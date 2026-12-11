@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { generate, LADDER, SEGMENTS } from "../fixtures/analytic.mjs";
+import { CHAMFER, generate, LADDER, SEGMENTS } from "../fixtures/analytic.mjs";
 import * as M from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
 import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
 
@@ -21,6 +21,7 @@ const cube = load("hollow-cube", 0);
 const tube = load("tube", 1);
 const pin = load("pin", 2);
 const ladder = load("wall-ladder", 3);
+const chamfer = load("chamfer-wall", 4);
 const frame = { minZ: 0 };
 
 test("committed fixtures match the generator", () => {
@@ -132,6 +133,27 @@ test("minimum wall by sections matches the rays", () => {
     near(M.minWallSections(cube, frame, { stepMm: 1 }).minWidthMm, 2);
     near(M.minWallSections(tube, frame, { stepMm: 1 }).minWidthMm, 7 * COS);
     assert.throws(() => M.minWallSections(cube, frame, { stepMm: 0.001 }), { code: "too_many_planes" });
+});
+
+test("minimum wall is a sampled, angle-filtered estimate that can miss a steep taper", () => {
+    // The true in-plane minimum is 0.6 mm at the top edge; the chamfer lies outside the 30 deg filter.
+    const width = (z) => 2 - ((2 - CHAMFER.profile[3][0]) * (z - 3)) / 1;
+    for (const r of [M.minWallRay(chamfer, frame), M.minWallSections(chamfer, frame, { stepMm: 0.1 })]) {
+        near(r.minThicknessMm ?? r.minWidthMm, 2, `${r.method} reports only the parallel wall`);
+        assert.equal(r.scope.provenGlobalMinimum, false);
+        assert.equal(r.scope.estimate, "sampled");
+        assert.equal(r.scope.maxOpposingAngleDeg, 30);
+        assert.ok(r.scope.excludedSamples > 0, `${r.method} counts the excluded taper samples`);
+        assert.match(r.scope.excludes, /taper/);
+        assert.match(r.overlay.text, /^sampled min .*\(≤30°\)$/);
+    }
+    const section = M.sectionMeasure(chamfer, "z", 3.95, frame).minWallWidth;
+    assert.equal(section.scope.provenGlobalMinimum, false);
+    assert.ok(section.widthMm > 1, "default section width skips the taper");
+    const wide = M.minWallSections(chamfer, frame, { from: 3.95, to: 3.95, maxOpposingAngleDeg: 60 });
+    assert.equal(wide.planes, 1);
+    near(wide.minWidthMm, width(3.95), "a 60 deg filter measures the taper in that plane");
+    assert.match(wide.overlay.text, /^section width .*\(≤60°\)$/);
 });
 
 test("knife edges are not reported as walls", () => {

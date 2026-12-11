@@ -408,7 +408,7 @@
                 },
                 {
                     "name": "measure",
-                    "description": "Measure the loaded models in mm (export coordinates, Z up; printHeightMm is above the lowest loaded point) and show the result in the view. kind: distance {from, to} with dx/dy/dz; point_plane {point, plane}; clearance {a, b} between layers or shells; angle {points: 3} | {faces: 2} | {edges: 2}; circle {at, section?} hole/boss diameter and centre from the edge loop or a section; extents {layer?, material?} bounds, volume, area, mass; thickness {at} along the inward normal; min_wall {layer?, method: ray|sections} minimum wall thickness and where it is; clear removes shown measurements. Points are [x,y,z] or {at, snap}. Evidence only, not an acceptance result.",
+                    "description": "Measure the loaded models in mm (export coordinates, Z up; printHeightMm is above the lowest loaded point) and show the result in the view. kind: distance {from, to} with dx/dy/dz; point_plane {point, plane}; clearance {a, b} between layers or shells; angle {points: 3} | {faces: 2} | {edges: 2}; circle {at, section?} hole/boss diameter and centre from the edge loop or a section; extents {layer?, material?} bounds, volume, area, mass; thickness {at} along the inward normal; min_wall {layer?, method: ray|sections} thinnest sampled wall between roughly parallel faces and where it is; a sampled, angle-filtered estimate (see scope), not a proven global minimum, and chamfers or tapers beyond maxOpposingAngleDeg are excluded; clear removes shown measurements. Points are [x,y,z] or {at, snap}. Evidence only, not an acceptance result.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1043,7 +1043,7 @@
                                 "type": "number",
                                 "minimum": 0,
                                 "maximum": 89,
-                                "description": "min_wall: opposite wall must face back within this angle (default 30); sharper wedges count as knife edges, not walls."
+                                "description": "min_wall: opposite wall must face back within this angle (default 30); sharper wedges, chamfers and tapers are excluded (counted in scope.excludedSamples), not walls."
                             },
                             "featureAngleDeg": {
                                 "type": "number",

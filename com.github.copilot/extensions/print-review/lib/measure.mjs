@@ -626,6 +626,21 @@ export function sectionLoops(cut) {
     return loops;
 }
 
+// Scope of a wall/width minimum: it is sampled and angle-filtered, never a proven mesh-wide minimum.
+export function wallScope(method, maxOpposingAngleDeg, sampling, excludedSamples) {
+    return {
+        estimate: "sampled",
+        provenGlobalMinimum: false,
+        method,
+        sampling,
+        maxOpposingAngleDeg,
+        excludedSamples,
+        excludes: `Walls whose opposite face is tilted more than ${maxOpposingAngleDeg} deg from facing (chamfers, tapers, knife edges, sharp corners) are not measured; such regions can be thinner than this result.`,
+    };
+}
+
+const fmtDeg = (d) => `${round(d, 1)}°`;
+
 // Minimum material width in the section: rays cast in the plane from boundary samples into the
 // material (to the left of each oriented segment) until they leave it again.
 // Hits whose wall is tilted more than maxOpposingAngleDeg from facing the ray (knife edges and sharp
@@ -712,6 +727,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
             fromMm: r3(width.from),
             toMm: r3(width.to),
             midMm: r3(scale(add(width.from, width.to), 0.5)),
+            scope: wallScope("section", 30, "Rays cast in this plane from samples along the section outline (up to 4 per mm).", width.sharp),
         },
     };
     if (frame && result.minWallWidth) result.minWallWidth.printHeightMm = round(width.from[2] - frame.minZ);
@@ -860,7 +876,8 @@ export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaM
         sharpEdgeRays: sharp,
         maxOpposingAngleDeg,
         definition: "Distance from a surface sample, along its inward normal, to where the ray leaves the solid (signed crossings over all shells, so cavities count and overlapping shells do not). Samples whose opposite wall is tilted more than maxOpposingAngleDeg (knife edges, sharp corners) are counted in sharpEdgeRays, not reported as walls.",
-        overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `min wall ${round(min.t, 2)} mm` } : null,
+        scope: wallScope("ray", maxOpposingAngleDeg, "One inward ray from each triangle centroid, plus edge midpoints on triangles over 1 mm2.", sharp),
+        overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `sampled min wall ${round(min.t, 2)} mm (≤${fmtDeg(maxOpposingAngleDeg)})` } : null,
     };
 }
 
@@ -879,10 +896,12 @@ export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, 
     const count = Math.floor((end - start) / stepMm) + 1;
     if (count > maxPlanes) throw new MeasureError("too_many_planes", `${count} planes; raise stepMm or narrow from/to (max ${maxPlanes})`);
     const perPlane = [];
+    let excluded = 0;
     for (let i = 0; i < count; i++) {
         const position = start + i * stepMm;
         const cut = sectionCut(index, axis, position);
         const w = sectionMinWidth(index, cut, { samplesPerMm: 2, maxSamples: 3, maxOpposingAngleDeg });
+        excluded += w.sharp;
         if (w.width !== null) perPlane.push({ position, ...w });
     }
     perPlane.sort((x, y) => x.width - y.width);
@@ -913,6 +932,8 @@ export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, 
         lowest: chosen.map(describe),
         definition: "Smallest material width inside each section plane, from in-plane rays cast inward from the section outline to a roughly parallel wall (within maxOpposingAngleDeg).",
         maxOpposingAngleDeg,
-        overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `min width ${round(min.width, 2)} mm` } : null,
+        excludedSamples: excluded,
+        scope: wallScope("sections", maxOpposingAngleDeg, count === 1 ? `One ${axis} plane at ${round(start)}; rays from samples along its outline (up to 2 per mm).` : `${count} ${axis} planes every ${stepMm} mm; rays from samples along each outline (up to 2 per mm).`, excluded),
+        overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `${count === 1 ? "section width" : "sampled min section width"} ${round(min.width, 2)} mm (≤${fmtDeg(maxOpposingAngleDeg)})` } : null,
     };
 }

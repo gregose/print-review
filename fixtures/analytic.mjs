@@ -14,6 +14,9 @@ export const SEGMENTS = 96;
 export const CUBE = { outer: [[0, 0, 0], [20, 20, 20]], cavity: [[2, 2, 3], [18, 18, 17]] };
 export const TUBE = { outerRadius: 10, holeRadius: 3, height: 10, center: [0, 0] };
 export const PIN = { radius: 2.5, z: [-2, 12], center: [0, 0] };
+// Wall 2 mm thick with a steep chamfer on top: in-plane width falls from 2 mm at z 3 to 0.6 mm at z 4.
+// The chamfer is tilted atan(1.4) = 54.5 deg from the opposite face, outside the default 30 deg filter.
+export const CHAMFER = { profile: [[0, 0], [2, 0], [2, 3], [0.6, 4], [0, 4]], depth: 10 };
 export const LADDER = { thicknesses: [0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0], gap: 3, margin: 3, base: 2, height: 10, depth: 10 };
 
 const QUADS = [
@@ -127,6 +130,23 @@ export function ladder() {
     return tris;
 }
 
+// Convex (x, z) profile, counter-clockwise, extruded along +Y.
+export function chamferWall() {
+    const { profile, depth } = CHAMFER;
+    const P = ([x, z], y) => [x, y, z];
+    const tris = [];
+    for (let i = 1; i + 1 < profile.length; i++) {
+        tris.push([P(profile[0], 0), P(profile[i], 0), P(profile[i + 1], 0)]);
+        tris.push([P(profile[0], depth), P(profile[i + 1], depth), P(profile[i], depth)]);
+    }
+    const n = profile.length;
+    for (let i = 0; i < n; i++) {
+        const [p, q] = [profile[i], profile[(i + 1) % n]];
+        tris.push([P(p, 0), P(q, depth), P(q, 0)], [P(p, 0), P(p, depth), P(q, depth)]);
+    }
+    return tris;
+}
+
 export function binaryStl(triangles, name) {
     const buffer = Buffer.alloc(84 + triangles.length * 50);
     buffer.write(`print-review analytic fixture: ${name}`.slice(0, 80), 0, "latin1");
@@ -149,6 +169,7 @@ export const FIXTURES = {
     "tube.stl": tube,
     "pin.stl": pin,
     "wall-ladder.stl": ladder,
+    "chamfer-wall.stl": chamferWall,
 };
 
 export function generate() {

@@ -61,7 +61,7 @@ which snaps to the mesh.
 
 | `kind` | Input | Returns |
 |---|---|---|
-| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum. |
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
 | `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |

@@ -61,6 +61,7 @@ let labelItems = []; // { position: Vector3, text, cls, node }
 let grid = null;
 
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+let sectionCutting = false;
 const layers = new Map(); // layer id -> render objects
 let state = null;
 let appliedVersion = -1;
@@ -354,6 +355,9 @@ function effectiveSection() {
 function applySection() {
     const section = effectiveSection();
     const enabled = Boolean(section?.enabled && section.position !== null && state?.layers.length);
+    const wasCutting = sectionCutting;
+    const before = clipPlane.constant;
+    sectionCutting = enabled;
     const box = visibleBounds();
     const size = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() * 2;
     const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
@@ -363,6 +367,7 @@ function applySection() {
         clipPlane.normal.copy(AXIS_VECTORS[k]).multiplyScalar(sign);
         clipPlane.constant = -sign * section.position;
     }
+    if (enabled !== wasCutting || (enabled && before !== clipPlane.constant)) renderOverlays();
     for (const entry of layers.values()) {
         const { layer } = entry;
         entry.group.visible = layer.visible;
@@ -648,11 +653,15 @@ function segmentsObject(points, segments, color) {
     return object;
 }
 
+// Overlays anchored in the part the section removes are hidden with it, so a view shows only what is
+// measured at or below (or above) the cut.
+const cutAway = (position) => sectionCutting && clipPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
+
 function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
     for (const m of state?.measurements ?? []) {
-        if (!m.visible || !m.overlay) continue;
+        if (!m.visible || !m.overlay || (m.overlay.anchor && cutAway(m.overlay.anchor))) continue;
         const { points, segments, anchor, text } = m.overlay;
         if (segments?.length) overlayGroup.add(segmentsObject(points, segments, MEASURE_COLOR));
         // Endpoints only for short polylines; long loops would be a cloud of dots.
@@ -660,7 +669,7 @@ function renderOverlays() {
         if (anchor) items.push({ position: new THREE.Vector3(...anchor), text: `${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`, cls: "label" });
     }
     for (const a of state?.annotations ?? []) {
-        if (!a.position || a.status !== "open") continue;
+        if (!a.position || a.status !== "open" || cutAway(a.position)) continue;
         overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, 11));
         const tag = a.kind === "finding" ? `${a.severity}: ` : "";
         items.push({ position: new THREE.Vector3(...a.position), text: `${tag}${a.text}`, cls: `label pin ${a.kind === "finding" ? a.severity : ""}` });
@@ -677,14 +686,27 @@ function project(position, cam, width, height) {
     return [(v.x + 1) / 2 * width, (1 - v.y) / 2 * height];
 }
 
+// Moves a label box away from boxes already placed: pins downwards, measurement labels upwards.
+function unstack(box, placed, down) {
+    const hits = (b) => placed.some((p) => b.x < p.x + p.w && p.x < b.x + b.w && b.y < p.y + p.h && p.y < b.y + b.h);
+    let dy = 0;
+    for (let i = 0; hits({ ...box, y: box.y + dy }) && i < 20; i++) dy += (down ? 1 : -1) * (box.h + 2);
+    placed.push({ ...box, y: box.y + dy });
+    return dy;
+}
+
 function placeLabels() {
     const { clientWidth: w, clientHeight: h } = glCanvas;
+    const placed = [];
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? project(item.position, camera, w, h) : null;
         item.node.hidden = !xy;
         if (xy) {
+            const { offsetWidth: bw, offsetHeight: bh } = item.node;
+            const pin = item.cls.includes("pin");
+            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin);
             item.node.style.left = `${xy[0]}px`;
-            item.node.style.top = `${xy[1]}px`;
+            item.node.style.top = `${xy[1] + dy}px`;
         }
     }
 }
@@ -850,6 +872,7 @@ function drawLabels(ctx, cam, width, height) {
     const fontSize = Math.max(11, Math.round(width / 100));
     ctx.font = `${fontSize}px ${cssVar("--font-mono", "ui-monospace, SFMono-Regular, monospace")}`;
     ctx.textBaseline = "middle";
+    const placed = [];
     for (const item of labelItems) {
         const xy = project(item.position, cam, width, height);
         if (!xy) continue;
@@ -858,7 +881,9 @@ function drawLabels(ctx, cam, width, height) {
         const h = fontSize + 6;
         const x = Math.min(width - w - 2, Math.max(2, xy[0] - w / 2));
         // Pins label below their point, measurements above, so a finding on a measurement doesn't hide it.
-        const y = item.cls.includes("pin") ? Math.min(height - h - 2, xy[1] + 8) : Math.max(2, xy[1] - h - 6);
+        const pin = item.cls.includes("pin");
+        const y0 = pin ? Math.min(height - h - 2, xy[1] + 8) : Math.max(2, xy[1] - h - 6);
+        const y = y0 + unstack({ x, y: y0, w, h }, placed, pin);
         ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
         ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = item.cls.includes("pin") ? "#0969da" : "#d4580a";

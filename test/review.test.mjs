@@ -33,6 +33,8 @@ test("min_wall, annotations and findings persist in the session workspace", asyn
     assert.ok(Math.abs(wall.minThicknessMm - 0.2) < 0.01, `minimum ${wall.minThicknessMm}`);
     assert.ok(Math.abs(wall.at.midMm[0] - 3.1) < 0.01);
     assert.equal(wall.raw, undefined);
+    assert.match(wall.summary, /^sampled min wall \(ray\) 0\.2 mm .*walls within 30 deg only, steeper tapers and knife edges excluded; not a proven global minimum$/);
+    assert.equal(wall.scope.provenGlobalMinimum, false);
     const finding = await review.annotate({ text: "0.2 mm rib is below two perimeters", severity: "high", measurementId: wall.id });
     await review.annotate({ text: "seam side", at: [0, 0, 5] });
     assert.deepEqual(review.listFindings({ kind: "finding" }).annotations.map((a) => a.id), [finding.id]);

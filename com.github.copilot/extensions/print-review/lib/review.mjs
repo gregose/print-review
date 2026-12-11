@@ -54,7 +54,10 @@ function lineFor(result) {
         case "thickness": return `thickness ${result.thicknessMm} mm at [${result.fromMm.join(", ")}]`;
         case "min_wall": {
             const v = result.minThicknessMm ?? result.minWidthMm;
-            return v === null ? `min wall (${result.method}): none found` : `min wall ${v} mm (${result.method}) at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height`;
+            const deg = result.maxOpposingAngleDeg;
+            const what = result.method === "ray" ? "sampled min wall (ray)" : result.planes === 1 ? `section width at ${result.axis} ${result.at?.[`${result.axis}Mm`] ?? ""}:` : "sampled min section width";
+            if (v === null) return `${what}: none found within ${deg} deg`;
+            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg} deg only, steeper tapers and knife edges excluded; not a proven global minimum`;
         }
         default: return result.kind;
     }

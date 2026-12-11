@@ -116,7 +116,10 @@ With only `candidate` and no `diffDir`, the overlay is visual-only and labelled 
 Measurements run on the exact STL triangles (vertices welded at 1e-5 mm). Wall thickness casts from
 the surface along the inward normal and follows signed crossings over all shells, so cavities count
 and overlapping shells don't. Hits on a wall tilted more than `maxOpposingAngleDeg` (default 30°) from
-opposing are knife edges, not walls, and are counted separately. Circle fits are least squares, so a
+opposing are knife edges, not walls, and are counted separately. Chamfers and tapers fall in the same
+bucket, so `min_wall` is the thinnest sampled roughly parallel wall, not a proven global minimum.
+Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
+cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
 faceted hole reads between its inscribed and circumscribed radius.
 
 `test/measure.test.mjs` checks these against committed analytic fixtures within 0.01 mm:
@@ -240,7 +243,7 @@ Run on CLI 1.0.119 against the installed plugin, with the acceptance model (a tw
 | # | Check | Result |
 |---|---|---|
 | 1 | `list_canvas_capabilities` lists 9 actions including `measure`, `annotate`, `list_findings`, `save_review` | Pass, after the process restarted on the new install |
-| 2 | `measure` `min_wall` (ray) | Pass. 1.534 mm at [-0.529, 4.0008, 0.5], 0.5 mm print height: the bridge between the two fan openings. 62,917 rays, under a second. |
+| 2 | `measure` `min_wall` (ray) | Pass. 1.534 mm at [-0.529, 4.0008, 0.5], 0.5 mm print height: the bridge between the two fan openings. 62,917 rays, under a second. The exact bridge width from the section polygons is 1.500 mm from 0 to 3 mm height. A chamfer then narrows it to about 0.63 mm just below 4 mm, which the default 30° filter excludes. `method: "sections"` with `maxOpposingAngleDeg: 60` finds it (0.671 mm at 3.95 mm). |
 | 3 | `section` at 0.5 mm height with measurements | Pass. 1 outer loop and 6 holes; fan openings ⌀100.49 and ⌀96.49, four ⌀5.70 screw holes; minimum in-plane wall 1.5075 mm at the same bridge, which agrees with check 2. |
 | 4 | `annotate` a finding on the measurement | Pass. The pin is placed at the measurement anchor. |
 | 5 | `screenshot` from `top` with overlays | Pass. The min-wall marker, its label, the finding pin and the caption lines are drawn. |

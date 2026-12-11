@@ -1,0 +1,46 @@
+{
+  "$comment": "Pinned Muon3D Slicer Engine (OrcaSlicer compiled to WebAssembly, AGPL-3.0) and its profile set. scripts/fetch.mjs downloads these and checks every sha256.",
+  "engine": {
+    "repository": "https://github.com/Muon-3D/muon3d-slicer-engine",
+    "tag": "v0.6.0-m1.9",
+    "version": "0.6.0-m1.9",
+    "commit": "22ab25606c80ad78b9dfbe55d3c67e2fc69c46c4",
+    "orca": { "version": "2.5.0-dev", "commit": "2d1163eb6f5228de605150e3b4800081947070eb" },
+    "emsdk": "6.0.10",
+    "asset": "muon3d-slicer-engine-0.6.0-m1.9.tgz",
+    "bytes": 29206724,
+    "sha256": "fa38ea3eb38d27ce1c3491c91b0920bbfe8f7b594c81c7215299149cad551e34",
+    "dir": "muon3d-slicer-engine-0.6.0-m1.9",
+    "files": {
+      "manifest.json": "9e7b830a1101a30fb59c08fc3eceda7516de3d903c69dfe46e18f0fe213a95c4",
+      "host.0f3228fe296b95e5.js": "0f3228fe296b95e5d000023126285933d5b2c1ece7a8e74d8e22e453ba617b4c",
+      "host-chunk.2eb1edc7a29e6cf5.js": "2eb1edc7a29e6cf5c3832185f36424796f4be2187ff8219161ee245b52dcfb25",
+      "host-service.65ad13df900081e3.js": "65ad13df900081e3a0ce7ff97a6106b2e71ed517b07bf8c466f5b08fdb6b75dc",
+      "engine-st.mjs": "46602f1e095e45ddd8a96667486d0f4210dd967752e383e36207187474c5f53d",
+      "engine-st.wasm": "290e5825b14a0e9cbed453304af32644c2f1e269e413cf0bf37d7efc5c1ab6ea",
+      "engine-mt.mjs": "bc5e6f5115c536ce65a9b3bc8a8d2462948a99abfb009d80ba14e96df3a9c37c",
+      "engine-mt.wasm": "baebbbd9c9ed392c2d6585f788a4cc4c37ed82965fbddaa453a1ea08a6d58ac0",
+      "engine-mt64.mjs": "303b0f0d92883edbba3c5709595fe289a2895fa5c64b4fc75676c098764594d7",
+      "engine-mt64.wasm": "e34d7b2ba1ac0fe95bed2c2a37a23b3a21f00c16182f6d500c39078ee8c98eb9"
+    },
+    "source": {
+      "muon3d-slicer-engine-0.6.0-m1.9-source.tar.gz": "43c01997db4f593e4530aa48949162c7d6d504c750d7f266bdfea370411731ed",
+      "orcaslicer-2d1163eb6f-source.tar.xz": "7b6f5e064057d7ff77268eedcc7bf60df351f0f993ea36d8dfc73f3a94137804"
+    }
+  },
+  "profiles": {
+    "repository": "https://github.com/Muon-3D/muon3d-slicer-engine",
+    "tag": "v0.6.0-m1.9.p5",
+    "set": "0.6.0-m1.9.p5",
+    "sourceCommit": "9f7db3bf5034bd46f5c5176d5a3a148c0e73bdb6",
+    "asset": "muon3d-slicer-profiles-0.6.0-m1.9.p5.tgz",
+    "bytes": 10316698,
+    "sha256": "b6d18c715351e20cf403c52deea35451fcd977ce7097b10607c18e2a20c68b6d",
+    "dir": "muon3d-slicer-profiles-0.6.0-m1.9.p5"
+  },
+  "target": {
+    "machine": "Bambu Lab H2D 0.4 nozzle",
+    "process": "0.20mm Standard @BBL H2D",
+    "filament": "Bambu PETG HF @BBL H2D 0.4 nozzle"
+  }
+}

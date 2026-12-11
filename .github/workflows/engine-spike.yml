@@ -1,0 +1,68 @@
+name: Engine spike
+
+# Runs the pinned Muon3D Slicer Engine (OrcaSlicer in WebAssembly) in a Node worker thread under Node's permission
+# model: reads only engine/, may start workers, may not write files or start processes. Reports go to the job
+# summary. The reference comparison (engine/RESULTS.md) needs the maintainer's own model and reference G-code, which
+# are not in the repository, so CI slices a synthetic cube.
+
+on:
+  push:
+    paths:
+      - "engine/**"
+      - ".github/workflows/engine-spike.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-spike-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    name: Engine spike (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Fetch and verify the pinned engine and profiles
+        run: node engine/scripts/fetch.mjs
+      - name: Unit tests
+        run: node --test engine/test/*.test.mjs
+      - name: Config definitions (engine under --permission)
+        run: |
+          node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --definitions > definitions.json
+          { echo '### Config definitions summary'; echo '```json'; head -c 20000 definitions.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Slice a cube, single-threaded (st)
+        run: |
+          /usr/bin/time -v node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --cube --variant st > st.json 2> st.err || { cat st.err; exit 1; }
+          grep -E "Maximum resident|Elapsed" st.err
+          { echo '### st'; echo '```json'; head -c 30000 st.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Slice a cube, multi-threaded (mt)
+        run: |
+          /usr/bin/time -v node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --cube --variant mt > mt.json 2> mt.err || { cat mt.err; exit 1; }
+          grep -E "Maximum resident|Elapsed" mt.err
+          { echo '### mt'; echo '```json'; head -c 30000 mt.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The permission model holds (no fs-write, no child process)
+        run: |
+          set +e
+          node --permission --allow-fs-read="$PWD/engine" -e 'require("fs").writeFileSync("x","y")' 2>/dev/null
+          test $? -ne 0 || { echo "fs write was allowed"; exit 1; }
+          node --permission --allow-fs-read="$PWD/engine" -e 'require("child_process").execSync("true")' 2>/dev/null
+          test $? -ne 0 || { echo "child process was allowed"; exit 1; }
+          node --permission --allow-fs-read="$PWD/engine" engine/runner/slice.mjs --cube 2>/dev/null >/dev/null
+          test $? -ne 0 || { echo "worker was allowed without --allow-worker"; exit 1; }
+          echo "denied as expected"

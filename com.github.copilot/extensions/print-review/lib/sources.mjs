@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Resolve mesh sources: checkout-relative or absolute paths, read-only git refs,
+// pinned baselines from a pin manifest (default stl-baseline.json), and diff report folders.
+
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import { CanvasError } from "@microsoft/copilot-sdk/extension";
+
+const MAX_STL_BYTES = 512 * 1024 * 1024;
+const MAX_REPORT_BYTES = 16 * 1024 * 1024;
+const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/;
+export const DEFAULT_PIN_MANIFEST = "stl-baseline.json";
+export const DIFF_FILES = ["added", "removed", "added-outside", "removed-outside"];
+
+function git(cwd, args, encoding = "utf8") {
+    return new Promise((resolve, reject) => {
+        execFile("git", ["-C", cwd, ...args], { encoding, maxBuffer: MAX_STL_BYTES, windowsHide: true },
+            (error, stdout, stderr) => {
+                if (error) reject(new Error(String(stderr || error.message).trim()));
+                else resolve(stdout);
+            });
+    });
+}
+
+async function toplevel(dir) {
+    try {
+        return (await git(dir, ["rev-parse", "--show-toplevel"])).trim();
+    } catch {
+        return null;
+    }
+}
+
+// An explicit checkout must be an absolute path inside a git work tree; otherwise
+// fall back to the session working directory, then the process directory.
+export async function resolveCheckout(explicit, fallbacks) {
+    if (explicit !== undefined) {
+        if (!path.isAbsolute(explicit)) {
+            throw new CanvasError("checkout_invalid", "checkout must be an absolute path to a git checkout");
+        }
+        const root = await toplevel(explicit);
+        if (!root) throw new CanvasError("checkout_invalid", `Not a git checkout: ${explicit}`);
+        return root;
+    }
+    for (const dir of fallbacks) {
+        if (dir && path.isAbsolute(dir)) {
+            const root = await toplevel(dir);
+            if (root) return root;
+        }
+    }
+    return null;
+}
+
+function requireCheckout(checkout, what) {
+    if (!checkout) {
+        throw new CanvasError("checkout_required",
+            `${what} needs a git checkout. Pass "checkout" (absolute path) or use absolute file paths.`);
+    }
+}
+
+function repoRelative(p) {
+    const normalized = path.posix.normalize(String(p).replaceAll("\\", "/"));
+    if (path.posix.isAbsolute(normalized) || normalized === ".." || normalized.startsWith("../")) {
+        throw new CanvasError("path_invalid", `Git paths must be relative to the checkout root: ${p}`);
+    }
+    return normalized;
+}
+
+function requireStlName(p) {
+    if (!/\.stl$/i.test(p)) throw new CanvasError("path_invalid", `Only .stl files can be loaded: ${p}`);
+}
+
+async function resolveFile(p, checkout, what) {
+    let full;
+    if (path.isAbsolute(p)) {
+        full = path.resolve(p);
+    } else {
+        requireCheckout(checkout, `Relative path "${p}"`);
+        full = path.resolve(checkout, p);
+        const rel = path.relative(checkout, full);
+        if (rel.startsWith("..") || path.isAbsolute(rel)) {
+            throw new CanvasError("path_invalid", `Relative paths must stay inside the checkout: ${p}`);
+        }
+    }
+    let info;
+    try {
+        info = await stat(full);
+    } catch {
+        throw new CanvasError("file_not_found", `${what} not found: ${p}`);
+    }
+    return { full, info };
+}
+
+function displayName(full, checkout) {
+    if (checkout) {
+        const rel = path.relative(checkout, full);
+        if (!rel.startsWith("..") && !path.isAbsolute(rel)) return rel.split(path.sep).join("/");
+    }
+    return full;
+}
+
+export function normalizeSource(source) {
+    return typeof source === "string" ? { path: source } : { ...source };
+}
+
+async function readRef(checkout, ref, relPath) {
+    if (!REF_PATTERN.test(ref)) throw new CanvasError("ref_invalid", `Unsupported git ref: ${ref}`);
+    let commit;
+    try {
+        commit = (await git(checkout, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).trim();
+    } catch {
+        throw new CanvasError("ref_invalid", `Unknown git ref: ${ref}`);
+    }
+    try {
+        return { commit, buffer: await git(checkout, ["cat-file", "blob", `${commit}:${relPath}`], "buffer") };
+    } catch {
+        throw new CanvasError("file_not_found", `${relPath} does not exist at ${ref}`);
+    }
+}
+
+// Returns { buffer, label, origin } without parsing the mesh.
+export async function readSource(rawSource, checkout) {
+    const source = normalizeSource(rawSource);
+    requireStlName(source.path);
+    let buffer;
+    let origin;
+    if (!source.pinned && source.manifest !== undefined) {
+        throw new CanvasError("source_invalid", "manifest only applies to pinned sources");
+    }
+    if (source.pinned) {
+        if (source.ref) throw new CanvasError("source_invalid", "Use either pinned or ref, not both");
+        requireCheckout(checkout, "A pinned baseline");
+        const relPath = repoRelative(source.path);
+        const manifestPath = repoRelative(source.manifest ?? DEFAULT_PIN_MANIFEST);
+        if (!/\.json$/i.test(manifestPath)) throw new CanvasError("path_invalid", `Pin manifest must be a .json file: ${manifestPath}`);
+        let manifest;
+        try {
+            manifest = JSON.parse(await readFile(path.join(checkout, manifestPath), "utf8"));
+        } catch {
+            throw new CanvasError("baseline_unavailable", `${manifestPath} is missing or unreadable in the checkout`);
+        }
+        const expected = manifest?.sha256?.[relPath];
+        if (typeof manifest?.commit !== "string" || typeof expected !== "string") {
+            throw new CanvasError("baseline_unavailable", `${relPath} is not pinned in ${manifestPath}`);
+        }
+        const read = await readRef(checkout, manifest.commit, relPath);
+        buffer = read.buffer;
+        origin = { kind: "pinned", path: relPath, manifest: manifestPath, commit: read.commit, expectedSha256: expected };
+    } else if (source.ref) {
+        requireCheckout(checkout, "A git ref");
+        const relPath = repoRelative(source.path);
+        const read = await readRef(checkout, source.ref, relPath);
+        buffer = read.buffer;
+        origin = { kind: "git", path: relPath, ref: source.ref, commit: read.commit };
+    } else {
+        const { full, info } = await resolveFile(source.path, checkout, "STL file");
+        if (!info.isFile()) throw new CanvasError("path_invalid", `Not a file: ${source.path}`);
+        if (info.size > MAX_STL_BYTES) throw new CanvasError("file_too_large", `STL exceeds 512 MB: ${source.path}`);
+        buffer = await readFile(full);
+        origin = { kind: "file", path: displayName(full, checkout) };
+    }
+    const sha256 = createHash("sha256").update(buffer).digest("hex");
+    origin.sha256 = sha256;
+    if (origin.kind === "pinned") origin.sha256Match = sha256 === origin.expectedSha256;
+    const base = path.posix.basename(origin.path.replaceAll("\\", "/"));
+    const suffix = origin.kind === "pinned" ? " @ pinned baseline"
+        : origin.kind === "git" ? ` @ ${source.ref}` : "";
+    return { buffer, label: source.label || `${base}${suffix}`, origin };
+}
+
+// Reads report.json and lists the difference meshes in a diff report folder (format in docs/development.md).
+export async function readDiffFolder(dir, checkout) {
+    const { full, info } = await resolveFile(dir, checkout, "Diff folder");
+    if (!info.isDirectory()) throw new CanvasError("path_invalid", `Not a directory: ${dir}`);
+    const reportPath = path.join(full, "report.json");
+    let report;
+    try {
+        const reportInfo = await stat(reportPath);
+        if (reportInfo.size > MAX_REPORT_BYTES) throw new Error("too large");
+        report = JSON.parse(await readFile(reportPath, "utf8"));
+    } catch {
+        throw new CanvasError("report_unavailable", `No readable report.json in ${dir}`);
+    }
+    const files = [];
+    for (const name of DIFF_FILES) {
+        const candidate = path.join(full, `${name}.stl`);
+        try {
+            if ((await stat(candidate)).isFile()) files.push({ role: name, path: candidate });
+        } catch {
+            // A diff tool may omit a difference mesh when its volume is below tolerance.
+        }
+    }
+    return { folder: displayName(full, checkout), report, files };
+}

@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Print review</title>
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js"}}</script>
+<script type="module" src="./viewer.js"></script>
+</head>
+<body>
+<header id="bar">
+  <strong id="title">Print review</strong>
+  <span id="badge" class="muted"></span>
+  <span class="spacer"></span>
+  <span class="group" role="group" aria-label="Camera">
+    <button type="button" data-camera="fit" title="Fit the visible layers">Fit</button>
+    <button type="button" data-camera="iso">Iso</button>
+    <button type="button" data-camera="top" title="Look down -Z">Top</button>
+    <button type="button" data-camera="front" title="Look along +Y">Front</button>
+    <button type="button" data-camera="back" title="Look along -Y">Back</button>
+    <button type="button" data-camera="left" title="Look along +X">Left</button>
+    <button type="button" data-camera="right" title="Look along -X">Right</button>
+  </span>
+</header>
+<main>
+  <div id="viewport">
+    <canvas id="gl"></canvas>
+    <canvas id="triad" width="88" height="88"></canvas>
+    <div id="message" hidden></div>
+  </div>
+  <aside id="side">
+    <section id="diff" hidden>
+      <h2 id="diff-title">Diff</h2>
+      <p id="diff-notice" class="notice"></p>
+      <dl id="diff-report"></dl>
+    </section>
+    <section>
+      <h2>Layers</h2>
+      <ul id="layers"></ul>
+      <p id="scene-bounds" class="muted"></p>
+    </section>
+    <section id="section-panel">
+      <h2>Section</h2>
+      <div class="row">
+        <label><input type="checkbox" id="section-enabled"> Cut</label>
+        <select id="section-axis" aria-label="Axis"><option value="z">Z</option><option value="y">Y</option><option value="x">X</option></select>
+        <select id="section-keep" aria-label="Keep"><option value="below">keep below</option><option value="above">keep above</option></select>
+      </div>
+      <input type="range" id="section-slider" min="0" max="1" step="0.01" value="0.5" aria-label="Section position">
+      <div class="row">
+        <label class="field"><span id="position-label">Z export (mm)</span><input type="number" id="section-position" step="0.1"></label>
+        <label class="field"><span>Above lowest point (mm)</span><input type="number" id="section-height" step="0.1"></label>
+      </div>
+      <p class="muted">Export coordinates. For print-oriented STLs, height above the lowest point is print height.</p>
+    </section>
+  </aside>
+</main>
+<span id="probe" aria-hidden="true"></span>
+</body>
+</html>

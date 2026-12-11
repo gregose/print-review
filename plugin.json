@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "print-review",
+  "version": "0.1.0",
+  "description": "A shared canvas where agents and humans review 3D models and how they will print: load STLs, compare against an optional baseline, cut sections and take screenshots.",
+  "author": {
+    "name": "gregose",
+    "url": "https://github.com/gregose"
+  },
+  "homepage": "https://github.com/gregose/print-review",
+  "repository": "https://github.com/gregose/print-review",
+  "license": "AGPL-3.0-or-later",
+  "keywords": [
+    "3d-printing",
+    "canvas",
+    "stl",
+    "3mf",
+    "gcode",
+    "slicer",
+    "bambu",
+    "orcaslicer"
+  ],
+  "extensions": {
+    "com.github.copilot": {
+      "logo": "assets/preview.png"
+    }
+  }
+}

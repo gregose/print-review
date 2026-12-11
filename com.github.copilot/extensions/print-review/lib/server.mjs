@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Per-instance loopback HTTP server. Every URL lives under an unguessable token;
+// only bundled assets and meshes registered by open/actions (by opaque ID) are served.
+
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { fileURLToPath } from "node:url";
+import { CanvasError } from "@microsoft/copilot-sdk/extension";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const ASSETS = {
+    "viewer.js": ["web/viewer.js", "text/javascript; charset=utf-8"],
+    "style.css": ["web/style.css", "text/css; charset=utf-8"],
+    "vendor/three/three.core.min.js": ["vendor/three/three.core.min.js", "text/javascript; charset=utf-8"],
+    "vendor/three/three.module.min.js": ["vendor/three/three.module.min.js", "text/javascript; charset=utf-8"],
+    "vendor/three/OrbitControls.js": ["vendor/three/OrbitControls.js", "text/javascript; charset=utf-8"],
+};
+const assetCache = new Map();
+const MAX_POST_BYTES = 64 * 1024 * 1024;
+
+function asset(name) {
+    if (!assetCache.has(name)) assetCache.set(name, readFileSync(root + ASSETS[name][0]));
+    return assetCache.get(name);
+}
+
+let indexHtml;
+let contentSecurityPolicy;
+function indexPage() {
+    if (!indexHtml) {
+        indexHtml = readFileSync(root + "web/index.html", "utf8");
+        const importMap = /<script type="importmap">([\s\S]*?)<\/script>/.exec(indexHtml)[1];
+        const hash = createHash("sha256").update(importMap).digest("base64");
+        contentSecurityPolicy = [
+            "default-src 'none'",
+            `script-src 'self' 'sha256-${hash}'`,
+            "style-src 'self' 'unsafe-inline'",
+            "img-src 'self' data: blob:",
+            "connect-src 'self'",
+            "base-uri 'none'",
+            "form-action 'none'",
+        ].join("; ");
+    }
+    return indexHtml;
+}
+
+export const newId = (bytes = 12) => randomBytes(bytes).toString("base64url");
+
+export class InstanceServer {
+    constructor(getState, onUi) {
+        this.getState = getState;
+        this.onUi = onUi;
+        this.token = newId(24);
+        this.meshes = new Map();
+        this.clients = new Set();
+        this.pending = new Map();
+        this.clientReport = null;
+        this.server = createServer((req, res) => this.handle(req, res).catch(() => {
+            if (!res.headersSent) this.send(res, 500, "text/plain", "Internal error");
+            else res.destroy();
+        }));
+    }
+
+    async start() {
+        await new Promise((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+        this.port = this.server.address().port;
+        this.url = `http://127.0.0.1:${this.port}/${this.token}/`;
+        this.heartbeat = setInterval(() => {
+            for (const res of this.clients) res.write(": keep-alive\n\n");
+        }, 20000);
+        return this;
+    }
+
+    async close() {
+        clearInterval(this.heartbeat);
+        for (const res of this.clients) res.end();
+        this.clients.clear();
+        for (const { reject, timer } of this.pending.values()) {
+            clearTimeout(timer);
+            reject(new CanvasError("canvas_closed", "The canvas was closed"));
+        }
+        this.pending.clear();
+        await new Promise((resolve) => this.server.close(() => resolve()));
+    }
+
+    registerMesh(positions) {
+        const id = newId();
+        this.meshes.set(id, positions);
+        return id;
+    }
+
+    unregisterMesh(id) {
+        this.meshes.delete(id);
+    }
+
+    broadcast(message) {
+        const data = `data: ${JSON.stringify(message)}\n\n`;
+        for (const res of this.clients) res.write(data);
+    }
+
+    get attachedViews() {
+        return this.clients.size;
+    }
+
+    requestScreenshot(request, timeoutMs) {
+        if (this.clients.size === 0) {
+            return Promise.reject(new CanvasError("view_not_attached",
+                "No canvas view is attached, so nothing can be rendered. Open or focus the panel, then retry."));
+        }
+        const id = newId();
+        const result = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.pending.delete(id);
+                reject(new CanvasError("screenshot_timeout",
+                    `The view did not return a screenshot within ${timeoutMs} ms (it may be hidden or still loading meshes).`));
+            }, timeoutMs);
+            this.pending.set(id, { resolve, reject, timer });
+        });
+        this.broadcast({ type: "screenshot", id, ...request });
+        return result;
+    }
+
+    send(res, status, type, body, extra = {}) {
+        res.writeHead(status, {
+            "Content-Type": type,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            ...extra,
+        });
+        res.end(body);
+    }
+
+    validHost(req) {
+        const host = req.headers.host;
+        return host === `127.0.0.1:${this.port}` || host === `localhost:${this.port}`;
+    }
+
+    validOrigin(req) {
+        const origin = req.headers.origin;
+        return origin === undefined || origin === `http://127.0.0.1:${this.port}` || origin === `http://localhost:${this.port}`;
+    }
+
+    tokenMatches(candidate) {
+        const a = Buffer.from(candidate);
+        const b = Buffer.from(this.token);
+        return a.length === b.length && timingSafeEqual(a, b);
+    }
+
+    async readBody(req) {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+            size += chunk.length;
+            if (size > MAX_POST_BYTES) throw new Error("Body too large");
+            chunks.push(chunk);
+        }
+        return Buffer.concat(chunks);
+    }
+
+    async handle(req, res) {
+        if (!this.validHost(req)) return this.send(res, 403, "text/plain", "Forbidden");
+        const { pathname } = new URL(req.url, "http://127.0.0.1");
+        const match = /^\/([A-Za-z0-9_-]+)(\/.*)?$/.exec(pathname);
+        if (!match || !this.tokenMatches(match[1])) return this.send(res, 404, "text/plain", "Not found");
+        const route = match[2] ?? "";
+        if (req.method === "GET") return this.handleGet(req, res, route);
+        if (req.method === "POST") {
+            if (!this.validOrigin(req)) return this.send(res, 403, "text/plain", "Forbidden");
+            return this.handlePost(req, res, route);
+        }
+        return this.send(res, 405, "text/plain", "Method not allowed", { Allow: "GET, POST" });
+    }
+
+    handleGet(req, res, route) {
+        if (route === "") return this.send(res, 308, "text/plain", "", { Location: `/${this.token}/` });
+        if (route === "/") {
+            const html = indexPage();
+            return this.send(res, 200, "text/html; charset=utf-8", html, { "Content-Security-Policy": contentSecurityPolicy });
+        }
+        if (route === "/state") return this.send(res, 200, "application/json", JSON.stringify(this.getState()));
+        if (route === "/events") {
+            res.writeHead(200, {
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "no-store",
+                Connection: "keep-alive",
+                "X-Content-Type-Options": "nosniff",
+            });
+            res.write(`data: ${JSON.stringify({ type: "state", state: this.getState() })}\n\n`);
+            this.clients.add(res);
+            req.on("close", () => this.clients.delete(res));
+            return undefined;
+        }
+        const mesh = /^\/mesh\/([A-Za-z0-9_-]+)$/.exec(route);
+        if (mesh) {
+            const positions = this.meshes.get(mesh[1]);
+            if (!positions) return this.send(res, 404, "text/plain", "Not found");
+            const body = Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength);
+            return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
+        }
+        const name = route.slice(1);
+        if (Object.hasOwn(ASSETS, name)) return this.send(res, 200, ASSETS[name][1], asset(name));
+        return this.send(res, 404, "text/plain", "Not found");
+    }
+
+    async handlePost(req, res, route) {
+        const shot = /^\/shot\/([A-Za-z0-9_-]+)$/.exec(route);
+        if (shot) {
+            const entry = this.pending.get(shot[1]);
+            if (!entry) return this.send(res, 404, "text/plain", "Not found");
+            const body = await this.readBody(req);
+            this.pending.delete(shot[1]);
+            clearTimeout(entry.timer);
+            if (req.headers["content-type"] === "image/png") {
+                entry.resolve(body);
+            } else {
+                let message = "The view could not render the screenshot";
+                try {
+                    message = JSON.parse(body.toString("utf8")).error || message;
+                } catch {
+                    // Keep the generic message.
+                }
+                entry.reject(new CanvasError("screenshot_failed", String(message).slice(0, 500)));
+            }
+            return this.send(res, 204, "text/plain", "");
+        }
+        if (route === "/ui") {
+            const body = await this.readBody(req);
+            try {
+                this.onUi(JSON.parse(body.toString("utf8")));
+            } catch {
+                return this.send(res, 400, "text/plain", "Bad request");
+            }
+            return this.send(res, 204, "text/plain", "");
+        }
+        if (route === "/client") {
+            const body = await this.readBody(req);
+            try {
+                const report = JSON.parse(body.toString("utf8"));
+                this.clientReport = { ...report, receivedAt: new Date().toISOString() };
+            } catch {
+                return this.send(res, 400, "text/plain", "Bad request");
+            }
+            return this.send(res, 204, "text/plain", "");
+        }
+        return this.send(res, 404, "text/plain", "Not found");
+    }
+}

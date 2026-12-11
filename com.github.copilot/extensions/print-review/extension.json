@@ -1,0 +1,413 @@
+{
+    "schemaVersion": 1,
+    "initialization": "module",
+    "canvases": [
+        {
+            "id": "print-review",
+            "displayName": "Print review",
+            "description": "Shared 3D review space for agents and humans: load STLs, compare against an optional baseline with a diff overlay, move a section plane and take screenshots. Visual and measured evidence only, never an acceptance result.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "checkout": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Absolute path of a git checkout for relative paths and git refs. Defaults to the session working directory."
+                    },
+                    "files": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "STLs to load on open (same forms as the load action).",
+                        "items": {
+                            "anyOf": [
+                                {
+                                    "type": "string",
+                                    "minLength": 1
+                                },
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "required": [
+                                        "path"
+                                    ],
+                                    "properties": {
+                                        "path": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "description": "Checkout-relative or absolute .stl path."
+                                        },
+                                        "ref": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "description": "Read the file at this git ref (read-only)."
+                                        },
+                                        "pinned": {
+                                            "type": "boolean",
+                                            "description": "Load the baseline pinned in a pin manifest at its pinned commit and check its sha256."
+                                        },
+                                        "label": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 120,
+                                            "description": "Display label."
+                                        },
+                                        "manifest": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "pattern": "\\.json$",
+                                            "description": "Checkout-relative pin manifest for pinned sources: {\"commit\": \"<sha>\", \"sha256\": {\"<path>\": \"<hex>\"}}. Default stl-baseline.json."
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "title": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120,
+                        "description": "Panel title (default \"Print review\")."
+                    }
+                }
+            },
+            "actions": [
+                {
+                    "name": "load",
+                    "description": "Load STL files (binary or ASCII) as plain layers and fit the view. Each file is a path (checkout-relative or absolute), {path, ref} for a read-only git ref, or {path, pinned: true, manifest?} for a baseline pinned in a pin manifest (default stl-baseline.json, hash-checked).",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "files"
+                        ],
+                        "properties": {
+                            "files": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 8,
+                                "items": {
+                                    "anyOf": [
+                                        {
+                                            "type": "string",
+                                            "minLength": 1
+                                        },
+                                        {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                                "path"
+                                            ],
+                                            "properties": {
+                                                "path": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "Checkout-relative or absolute .stl path."
+                                                },
+                                                "ref": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "Read the file at this git ref (read-only)."
+                                                },
+                                                "pinned": {
+                                                    "type": "boolean",
+                                                    "description": "Load the baseline pinned in a pin manifest at its pinned commit and check its sha256."
+                                                },
+                                                "label": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "maxLength": 120,
+                                                    "description": "Display label."
+                                                },
+                                                "manifest": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "pattern": "\\.json$",
+                                                    "description": "Checkout-relative pin manifest for pinned sources: {\"commit\": \"<sha>\", \"sha256\": {\"<path>\": \"<hex>\"}}. Default stl-baseline.json."
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            },
+                            "replace": {
+                                "type": "boolean",
+                                "description": "Replace the current scene (default true) or add layers to it."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Absolute git checkout path for this call."
+                            },
+                            "camera": {
+                                "type": "string",
+                                "enum": [
+                                    "iso",
+                                    "top",
+                                    "bottom",
+                                    "front",
+                                    "back",
+                                    "left",
+                                    "right"
+                                ],
+                                "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "diff",
+                    "description": "Optional baseline-vs-new comparison. With diffDir (a diff report folder: report.json plus added/removed STLs) it shows added (green) and removed (red) material and quotes the report's status, reason and volumes verbatim; with only candidate it is a visual-only overlay. Never an acceptance result.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "baseline"
+                        ],
+                        "anyOf": [
+                            {
+                                "required": [
+                                    "diffDir"
+                                ]
+                            },
+                            {
+                                "required": [
+                                    "candidate"
+                                ]
+                            }
+                        ],
+                        "properties": {
+                            "baseline": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "path"
+                                        ],
+                                        "properties": {
+                                            "path": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Checkout-relative or absolute .stl path."
+                                            },
+                                            "ref": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Read the file at this git ref (read-only)."
+                                            },
+                                            "pinned": {
+                                                "type": "boolean",
+                                                "description": "Load the baseline pinned in a pin manifest at its pinned commit and check its sha256."
+                                            },
+                                            "label": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 120,
+                                                "description": "Display label."
+                                            },
+                                            "manifest": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "pattern": "\\.json$",
+                                                "description": "Checkout-relative pin manifest for pinned sources: {\"commit\": \"<sha>\", \"sha256\": {\"<path>\": \"<hex>\"}}. Default stl-baseline.json."
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "candidate": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "path"
+                                        ],
+                                        "properties": {
+                                            "path": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Checkout-relative or absolute .stl path."
+                                            },
+                                            "ref": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Read the file at this git ref (read-only)."
+                                            },
+                                            "pinned": {
+                                                "type": "boolean",
+                                                "description": "Load the baseline pinned in a pin manifest at its pinned commit and check its sha256."
+                                            },
+                                            "label": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 120,
+                                                "description": "Display label."
+                                            },
+                                            "manifest": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "pattern": "\\.json$",
+                                                "description": "Checkout-relative pin manifest for pinned sources: {\"commit\": \"<sha>\", \"sha256\": {\"<path>\": \"<hex>\"}}. Default stl-baseline.json."
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "diffDir": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Diff report folder containing report.json and optional added/removed(-outside) STLs."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Absolute git checkout path for this call."
+                            },
+                            "camera": {
+                                "type": "string",
+                                "enum": [
+                                    "iso",
+                                    "top",
+                                    "bottom",
+                                    "front",
+                                    "back",
+                                    "left",
+                                    "right"
+                                ],
+                                "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "section",
+                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1); returns per-layer outline stats.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "enabled": {
+                                "type": "boolean",
+                                "description": "Set false to remove the cut."
+                            },
+                            "axis": {
+                                "type": "string",
+                                "enum": [
+                                    "x",
+                                    "y",
+                                    "z"
+                                ]
+                            },
+                            "position": {
+                                "type": "number"
+                            },
+                            "height": {
+                                "type": "number"
+                            },
+                            "fraction": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1
+                            },
+                            "keep": {
+                                "type": "string",
+                                "enum": [
+                                    "below",
+                                    "above"
+                                ]
+                            }
+                        },
+                        "not": {
+                            "anyOf": [
+                                {
+                                    "required": [
+                                        "position",
+                                        "height"
+                                    ]
+                                },
+                                {
+                                    "required": [
+                                        "position",
+                                        "fraction"
+                                    ]
+                                },
+                                {
+                                    "required": [
+                                        "height",
+                                        "fraction"
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "screenshot",
+                    "description": "Render the current view (optionally from a camera preset) and return it as a PNG image; requires the panel to be open.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "camera": {
+                                "type": "string",
+                                "enum": [
+                                    "iso",
+                                    "top",
+                                    "bottom",
+                                    "front",
+                                    "back",
+                                    "left",
+                                    "right"
+                                ],
+                                "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                            },
+                            "width": {
+                                "type": "integer",
+                                "minimum": 320,
+                                "maximum": 2400
+                            },
+                            "height": {
+                                "type": "integer",
+                                "minimum": 240,
+                                "maximum": 2400
+                            },
+                            "caption": {
+                                "type": "boolean",
+                                "description": "Draw a caption with layers, section and diff status (default true)."
+                            },
+                            "saveTo": {
+                                "type": "string",
+                                "pattern": "\\.png$",
+                                "description": "Also write the PNG to this path (absolute, or checkout-relative)."
+                            },
+                            "timeoutMs": {
+                                "type": "integer",
+                                "minimum": 1000,
+                                "maximum": 120000
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "status",
+                    "description": "Read-only summary of loaded layers, bounds, section, diff report and attached views.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {}
+                    }
+                }
+            ]
+        }
+    ]
+}

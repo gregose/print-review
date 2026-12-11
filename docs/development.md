@@ -123,6 +123,14 @@ wall result (`min_wall` and `section` `minWallWidth`) carries a `scope` object: 
 `provenGlobalMinimum: false`, the sampling, `maxOpposingAngleDeg`, `excludedSamples` and what is
 excluded. Labels and summaries say "sampled min wall", "sampled min section width" or "section width"
 (one plane) with the angle filter.
+Thin tapers are flagged separately so they are not lost: `min_wall` (both methods) and the `section`
+action add `taperWarnings`, section widths thinner than the reported minimum whose walls are parallel
+in the plane but whose faces tilt between `maxOpposingAngleDeg` and `taperMaxAngleDeg` (default 60°;
+0 turns them off). They come only from section planes (default 0.2 mm apart for `min_wall`), never
+from ray samples, and in-plane corners stay excluded. Each warning gives `widthMm`, `midMm`,
+`printHeightMm`, `opposingAngleDeg` and a `scope` with `minOpposingAngleDeg`. A taper that runs out
+to a feather edge reads close to zero near its tip, which is the sliver a slicer sees there. The
+reported minimum is unchanged, and the sweep adds a few seconds on large meshes.
 Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
 cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
 faceted hole reads between its inscribed and circumscribed radius.
@@ -249,7 +257,7 @@ Run on CLI 1.0.119 against the installed plugin, with the acceptance model (a tw
 | # | Check | Result |
 |---|---|---|
 | 1 | `list_canvas_capabilities` lists 9 actions including `measure`, `annotate`, `list_findings`, `save_review` | Pass, after the process restarted on the new install |
-| 2 | `measure` `min_wall` (ray) | Pass. 1.534 mm at [-0.529, 4.0008, 0.5], 0.5 mm print height: the bridge between the two fan openings. 62,917 rays, under a second. The exact bridge width from the section polygons is 1.500 mm from 0 to 3 mm height. A chamfer then narrows it to about 0.63 mm just below 4 mm, which the default 30° filter excludes. `method: "sections"` with `maxOpposingAngleDeg: 60` finds it (0.671 mm at 3.95 mm). |
+| 2 | `measure` `min_wall` (ray) | Pass. 1.534 mm at [-0.529, 4.0008, 0.5], 0.5 mm print height: the bridge between the two fan openings. 62,917 rays, under a second. The exact bridge width from the section polygons is 1.500 mm from 0 to 3 mm height. A chamfer then narrows it to about 0.63 mm just below 4 mm, which the default 30° filter excludes. `method: "sections"` with `maxOpposingAngleDeg: 60` finds it (0.671 mm at 3.95 mm). The default run's `taperWarnings` list it at 0.716 mm (z 3.9, 41°), and the `section` action at 3.95 mm lists it at 0.671 mm. They also list feather-edge slivers where a shallow ramp meets a wall near y -100.5 (0.011 to 0.96 mm, z 10.1 to 10.7, 54.5°). With the warnings sweep, the default run takes about 5 seconds. |
 | 3 | `section` at 0.5 mm height with measurements | Pass. 1 outer loop and 6 holes; fan openings ⌀100.49 and ⌀96.49, four ⌀5.70 screw holes; minimum in-plane wall 1.5075 mm at the same bridge, which agrees with check 2. |
 | 4 | `annotate` a finding on the measurement | Pass. The pin is placed at the measurement anchor. |
 | 5 | `screenshot` from `top` with overlays | Pass. At 0.5 mm the view shows the sampled min-wall marker, the direct 1.500 mm width and the finding, with stacked labels. At 3.95 mm the view shows the 60° section width (0.671 mm); the default 30° section there reports 18.86 mm and excludes 675 samples. |

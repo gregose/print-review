@@ -61,7 +61,7 @@ which snaps to the mesh.
 
 | `kind` | Input | Returns |
 |---|---|---|
-| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. |
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. Thin tapers outside the filter are listed in `taperWarnings` (`taperMaxAngleDeg`, default 60). |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
 | `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
@@ -75,7 +75,11 @@ which snaps to the mesh.
 overlapping shells don't create false thin spots. Knife edges and sharp corners, where
 the opposite wall is tilted more than `maxOpposingAngleDeg` (default 30°), are counted in
 `sharpEdgeRays` rather than reported as walls. That also excludes chamfers and tapers,
-which can be thinner in a layer than any parallel wall. Check suspect areas with `section`,
+which can be thinner in a layer than any parallel wall, so they're listed separately in
+`taperWarnings`: section widths thinner than the reported minimum whose faces tilt between
+`maxOpposingAngleDeg` and `taperMaxAngleDeg` (default 60°). Each has `widthMm`, `midMm`,
+`printHeightMm` and a `scope`. Report them as sampled taper warnings, separate from the
+minimum; a warning near zero is usually a feather edge at the tip of a slope. Check suspect areas with `section`,
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 `heightRangeMm`. Both methods sample, so treat results as estimates to a few hundredths of
 a millimetre. Every result carries a "not an acceptance result" notice.

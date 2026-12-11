@@ -40,7 +40,9 @@ function compactOverlay(overlay) {
         segments = points.map((_, i) => [i, (i + 1) % points.length]);
         points.push(last);
     }
-    return { points: points.map(r4), segments, anchor: r4(overlay.anchor), text: overlay.text };
+    const out = { points: points.map(r4), segments, anchor: overlay.anchor ? r4(overlay.anchor) : null, text: overlay.text };
+    if (overlay.labels?.length) out.labels = overlay.labels.map(({ anchor, text }) => ({ anchor: r4(anchor), text }));
+    return out;
 }
 
 function lineFor(result) {
@@ -56,8 +58,11 @@ function lineFor(result) {
             const v = result.minThicknessMm ?? result.minWidthMm;
             const deg = result.maxOpposingAngleDeg;
             const what = result.method === "ray" ? "sampled min wall (ray)" : result.planes === 1 ? `section width at ${result.axis} ${result.at?.[`${result.axis}Mm`] ?? ""}:` : "sampled min section width";
-            if (v === null) return `${what}: none found within ${deg} deg`;
-            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg} deg only, steeper tapers and knife edges excluded; not a proven global minimum`;
+            const tapers = result.taperWarnings ?? [];
+            const t = tapers[0];
+            const warn = !tapers.length ? "" : `; ${tapers.length} taper warning${tapers.length === 1 ? "" : "s"} (${t.scope.minOpposingAngleDeg}-${t.scope.maxOpposingAngleDeg} deg, sampled), thinnest ${t.widthMm} mm at [${t.midMm.join(", ")}], ${t.printHeightMm} mm print height`;
+            if (v === null) return `${what}: none found within ${deg} deg${warn}`;
+            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg} deg only, steeper tapers and knife edges excluded; not a proven global minimum${warn}`;
         }
         default: return result.kind;
     }
@@ -130,7 +135,7 @@ export function runMeasurement(models, input, frame) {
             return M.thicknessPoint(models, input.at, frame);
         case "min_wall": {
             const model = singleModel(models, input.layer, "min_wall");
-            const common = { limit: input.limit ?? 5, maxOpposingAngleDeg: input.maxOpposingAngleDeg ?? 30 };
+            const common = { limit: input.limit ?? 5, maxOpposingAngleDeg: input.maxOpposingAngleDeg ?? 30, taperMaxAngleDeg: input.taperMaxAngleDeg ?? 60 };
             if ((input.method ?? "ray") === "ray") return M.minWallRay(model, frame, common);
             const axis = input.axis ?? "z";
             const k = M.AXES[axis];

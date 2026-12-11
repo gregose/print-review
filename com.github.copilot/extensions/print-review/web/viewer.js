@@ -661,12 +661,15 @@ function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
     for (const m of state?.measurements ?? []) {
-        if (!m.visible || !m.overlay || (m.overlay.anchor && cutAway(m.overlay.anchor))) continue;
-        const { points, segments, anchor, text } = m.overlay;
+        if (!m.visible || !m.overlay) continue;
+        const { points, segments, anchor, text, labels = [] } = m.overlay;
+        const shownLabels = labels.filter((l) => !cutAway(l.anchor));
+        if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
         if (segments?.length) overlayGroup.add(segmentsObject(points, segments, MEASURE_COLOR));
         // Endpoints only for short polylines; long loops would be a cloud of dots.
         if (points.length <= 8) overlayGroup.add(pointsObject(points, MEASURE_COLOR));
-        if (anchor) items.push({ position: new THREE.Vector3(...anchor), text: `${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`, cls: "label" });
+        if (anchor && !cutAway(anchor)) items.push({ position: new THREE.Vector3(...anchor), text: `${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`, cls: "label" });
+        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: l.text, cls: "label" });
     }
     for (const a of state?.annotations ?? []) {
         if (!a.position || a.status !== "open" || cutAway(a.position)) continue;

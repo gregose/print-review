@@ -156,6 +156,26 @@ test("minimum wall is a sampled, angle-filtered estimate that can miss a steep t
     assert.match(wide.overlay.text, /^section width .*\(≤60°\)$/);
 });
 
+test("thin tapers are flagged separately without changing the reported minimum", () => {
+    const width = (z) => 2 - ((2 - CHAMFER.profile[3][0]) * (z - 3)) / 1;
+    for (const r of [M.minWallRay(chamfer, frame), M.minWallSections(chamfer, frame, { stepMm: 0.1 })]) {
+        near(r.minThicknessMm ?? r.minWidthMm, 2, `${r.method} minimum stays at the 30 deg wall`);
+        assert.ok(r.taperWarnings.length >= 1, `${r.method} lists the taper`);
+        const [w] = r.taperWarnings;
+        near(w.widthMm, width(w.printHeightMm), "taper width matches the chamfer at that height");
+        assert.ok(w.widthMm < 0.8, "the warning is near the 0.6 mm top edge");
+        assert.ok(w.opposingAngleDeg > 30 && w.opposingAngleDeg <= 60);
+        assert.equal(w.scope.provenGlobalMinimum, false);
+        assert.equal(w.scope.estimate, "sampled");
+        assert.deepEqual([w.scope.minOpposingAngleDeg, w.scope.maxOpposingAngleDeg], [30, 60]);
+        assert.match(r.overlay.labels[0].text, /^taper warning /);
+    }
+    near(M.minWallSections(chamfer, frame, { stepMm: 0.1 }).taperWarnings[0].widthMm, width(3.95));
+    const section = M.sectionMeasure(chamfer, "z", 3.95, frame);
+    near(section.taperWarnings[0].widthMm, width(3.95), "the section action flags the taper too");
+    assert.equal(M.minWallRay(chamfer, frame, { taperMaxAngleDeg: 0 }).taperWarnings, undefined);
+});
+
 test("knife edges are not reported as walls", () => {
     // A 45 degree wedge, 5 mm wide: only its parallel sides form a wall; the tip is a knife edge.
     const h = 10;
@@ -167,4 +187,10 @@ test("knife edges are not reported as walls", () => {
     const r = M.minWallRay(wedge, frame);
     near(r.minThicknessMm, 5);
     assert.ok(r.sharpEdgeRays > 0);
+    // Warnings come only from section planes: each is the width a slicer sees there, never a ray sample.
+    assert.ok(r.taperWarnings.length > 0);
+    for (const w of r.taperWarnings) {
+        assert.equal(w.scope.method, "sections");
+        near(w.widthMm, h - w.zMm, "warning is the true in-plane width of the ramp");
+    }
 });

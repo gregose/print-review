@@ -645,12 +645,17 @@ const fmtDeg = (d) => `${round(d, 1)}°`;
 // material (to the left of each oriented segment) until they leave it again.
 // Hits whose wall is tilted more than maxOpposingAngleDeg from facing the ray (knife edges and sharp
 // corners) and hits on another shell are not walls and are only counted.
-export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, skipBelowMm = 1e-4, maxOpposingAngleDeg = 30 } = {}) {
+// With taperMaxAngleDeg, an excluded hit whose walls are parallel in the plane but whose faces tilt
+// out of it (a chamfer or taper, opposing angle up to taperMaxAngleDeg) is kept separately as `taper`.
+// Corners that close in the plane stay excluded, so knife-edge slivers do not become tapers.
+export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, skipBelowMm = 1e-4, maxOpposingAngleDeg = 30, taperMaxAngleDeg = null } = {}) {
     const { segments, pointOfEdge, a } = cut;
     const axisVec = [0, 0, 0];
     axisVec[a] = 1;
     const cosLimit = Math.cos((maxOpposingAngleDeg * Math.PI) / 180);
+    const cosTaper = taperMaxAngleDeg > maxOpposingAngleDeg ? Math.cos((taperMaxAngleDeg * Math.PI) / 180) : null;
     let best = null;
+    let taper = null;
     let inconsistent = 0;
     let sharp = 0;
     for (const s of segments) {
@@ -669,18 +674,23 @@ export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, 
                 inconsistent++;
                 continue;
             }
-            if (best && hit.t >= best.width) continue;
             const n = index.normal(hit.tri);
             const inPlane = [...n];
             inPlane[a] = 0;
-            if (dot(normalize(inPlane), dir) < cosLimit || -dot(n, index.normal(s.tri)) < cosLimit) {
+            const inPlaneCos = dot(normalize(inPlane), dir);
+            const opposingCos = -dot(n, index.normal(s.tri));
+            if (cosTaper !== null && inPlaneCos >= cosLimit && opposingCos < cosLimit && opposingCos >= cosTaper && (!taper || hit.t < taper.width)) {
+                taper = { width: hit.t, from: origin, to: add(origin, scale(dir, hit.t)), tri: s.tri, angle: (Math.acos(Math.min(1, opposingCos)) * 180) / Math.PI };
+            }
+            if (best && hit.t >= best.width) continue;
+            if (inPlaneCos < cosLimit || opposingCos < cosLimit) {
                 sharp++;
                 continue;
             }
-            if (!best || hit.t < best.width) best = { width: hit.t, from: origin, to: add(origin, scale(dir, hit.t)), tri: s.tri };
+            best = { width: hit.t, from: origin, to: add(origin, scale(dir, hit.t)), tri: s.tri };
         }
     }
-    return best ? { ...best, inconsistent, sharp } : { width: null, inconsistent, sharp };
+    return { ...(best ?? { width: null }), taper, inconsistent, sharp };
 }
 
 export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, circularTolerance = 0.02 } = {}) {
@@ -711,7 +721,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
         }
         return out;
     });
-    const width = sectionMinWidth(index, cut);
+    const width = sectionMinWidth(index, cut, { taperMaxAngleDeg: 60 });
     const result = {
         layer: model.label,
         segments: cut.segments.length,
@@ -731,6 +741,16 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
         },
     };
     if (frame && result.minWallWidth) result.minWallWidth.printHeightMm = round(width.from[2] - frame.minZ);
+    const taper = width.taper && (width.width === null || width.taper.width < width.width) ? width.taper : null;
+    result.taperWarnings = taper ? [{
+        widthMm: round(taper.width),
+        fromMm: r3(taper.from),
+        toMm: r3(taper.to),
+        midMm: r3(scale(add(taper.from, taper.to), 0.5)),
+        printHeightMm: frame ? round(taper.from[2] - frame.minZ) : undefined,
+        opposingAngleDeg: round(taper.angle, 1),
+        scope: taperScope(30, 60, "Rays cast in this plane from samples along the section outline (up to 4 per mm)."),
+    }] : [];
     if (loops.length > maxLoops) result.loopsTruncated = loops.length - maxLoops;
     if (width.inconsistent) result.inconsistentRays = width.inconsistent;
     result.raw = { loops, width };
@@ -822,7 +842,7 @@ export function thicknessPoint(models, spec, frame) {
 
 // Minimum wall thickness over a mesh by inward ray casting from every triangle (plus sub-samples on
 // large triangles). Returns the global minimum and up to `limit` spatially separated low spots.
-export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaMm2 = 1e-6, maxOpposingAngleDeg = 30 } = {}) {
+export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaMm2 = 1e-6, maxOpposingAngleDeg = 30, taperMaxAngleDeg = 60 } = {}) {
     const { index } = model;
     const samples = [];
     let rays = 0;
@@ -864,7 +884,7 @@ export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaM
         opposingAngleDeg: round(s.angle, 2),
     });
     const min = chosen[0];
-    return {
+    const result = {
         kind: "min_wall",
         method: "ray",
         layer: model.label,
@@ -879,10 +899,12 @@ export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaM
         scope: wallScope("ray", maxOpposingAngleDeg, "One inward ray from each triangle centroid, plus edge midpoints on triangles over 1 mm2.", sharp),
         overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `sampled min wall ${round(min.t, 2)} mm (≤${fmtDeg(maxOpposingAngleDeg)})` } : null,
     };
+    return addTaperWarnings(result, model, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm: min ? min.t : null });
 }
 
-// Minimum in-plane wall width over a stack of sections (default: Z planes at layer-height spacing).
-export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, to, limit = 5, maxPlanes = 600, maxOpposingAngleDeg = 30 } = {}) {
+// Section planes along an axis (default: Z planes at layer-height spacing), each with its minimum
+// in-plane width and, with taperMaxAngleDeg, its thinnest taper.
+function sweepSections(model, { axis = "z", stepMm = 0.2, from, to, maxPlanes = 600, maxOpposingAngleDeg = 30, taperMaxAngleDeg = null } = {}) {
     const { index } = model;
     const a = AXES[axis];
     let lo = Infinity;
@@ -895,32 +917,92 @@ export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, 
     const end = to ?? hi;
     const count = Math.floor((end - start) / stepMm) + 1;
     if (count > maxPlanes) throw new MeasureError("too_many_planes", `${count} planes; raise stepMm or narrow from/to (max ${maxPlanes})`);
-    const perPlane = [];
+    const widths = [];
+    const tapers = [];
     let excluded = 0;
     for (let i = 0; i < count; i++) {
         const position = start + i * stepMm;
         const cut = sectionCut(index, axis, position);
-        const w = sectionMinWidth(index, cut, { samplesPerMm: 2, maxSamples: 3, maxOpposingAngleDeg });
+        const w = sectionMinWidth(index, cut, { samplesPerMm: 2, maxSamples: 3, maxOpposingAngleDeg, taperMaxAngleDeg });
         excluded += w.sharp;
-        if (w.width !== null) perPlane.push({ position, ...w });
+        if (w.width !== null) widths.push({ position, ...w });
+        if (w.taper) tapers.push({ position, ...w.taper });
     }
-    perPlane.sort((x, y) => x.width - y.width);
+    const sampling = count === 1 ? `One ${axis} plane at ${round(start)}; rays from samples along its outline (up to 2 per mm).` : `${count} ${axis} planes every ${stepMm} mm; rays from samples along each outline (up to 2 per mm).`;
+    return { axis, a, stepMm, count, widths, tapers, excluded, sampling };
+}
+
+// Lowest values first, keeping only spots well apart from those already kept.
+function separatedLowest(items, limit) {
     const chosen = [];
-    for (const s of perPlane) {
+    for (const s of [...items].sort((x, y) => x.width - y.width)) {
         if (chosen.length >= limit) break;
         const mid = scale(add(s.from, s.to), 0.5);
         if (chosen.every((c) => Math.sqrt(dist2(c.mid, mid)) > Math.max(2, 2 * c.width))) chosen.push({ ...s, mid });
     }
-    const describe = (s) => ({
+    return chosen;
+}
+
+function describeWidth(s, sweep, frame) {
+    return {
         widthMm: round(s.width),
-        [`${NAMES[a]}Mm`]: round(s.position),
+        [`${NAMES[sweep.a]}Mm`]: round(s.position),
         midMm: r3(s.mid),
         fromMm: r3(s.from),
         toMm: r3(s.to),
         printHeightMm: frame ? round(s.mid[2] - frame.minZ) : undefined,
-    });
-    const min = chosen[0];
+    };
+}
+
+function taperScope(minDeg, maxDeg, sampling) {
+    const { excludedSamples, ...scope } = wallScope("sections", maxDeg, sampling, null);
     return {
+        ...scope,
+        minOpposingAngleDeg: minDeg,
+        excludes: `Only walls parallel in the section plane whose faces tilt ${minDeg}-${maxDeg} deg out of facing each other; steeper tapers, knife edges and in-plane corners are not measured.`,
+    };
+}
+
+// Thin tapers the reported minimum excludes: section widths whose walls are parallel in the plane but
+// tilt out of it between maxOpposingAngleDeg and taperMaxAngleDeg, thinner than the reported minimum.
+function taperReport(sweep, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belowMm, limit }) {
+    const thin = sweep.tapers.filter((t) => belowMm === null || t.width < belowMm);
+    const scope = taperScope(maxOpposingAngleDeg, taperMaxAngleDeg, sweep.sampling);
+    const chosen = separatedLowest(thin, limit);
+    return { warnings: chosen.map((s) => ({ ...describeWidth(s, sweep, frame), opposingAngleDeg: round(s.angle, 1), scope })), chosen };
+}
+
+function withTaperOverlay(overlay, chosen) {
+    if (!chosen.length) return overlay;
+    const base = overlay ?? { points: [], segments: [], anchor: null, text: null };
+    const points = [...base.points];
+    const segments = [...base.segments];
+    for (const t of chosen) {
+        segments.push([points.length, points.length + 1]);
+        points.push(t.from, t.to);
+    }
+    return { ...base, points, segments, labels: chosen.map((t) => ({ anchor: t.mid, text: `taper warning ${round(t.width, 2)} mm (${round(t.angle, 0)}°)` })) };
+}
+
+function addTaperWarnings(result, model, frame, opts, sweep) {
+    const { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm } = opts;
+    if (!(taperMaxAngleDeg > maxOpposingAngleDeg)) return result;
+    const s = sweep ?? sweepSections(model, { maxOpposingAngleDeg, taperMaxAngleDeg });
+    const report = taperReport(s, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belowMm, limit });
+    result.taperWarnings = report.warnings;
+    result.taperWarnBelowMm = belowMm === null ? null : round(belowMm);
+    result.overlay = withTaperOverlay(result.overlay, report.chosen);
+    return result;
+}
+
+// Minimum in-plane wall width over a stack of sections (default: Z planes at layer-height spacing).
+export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, to, limit = 5, maxPlanes = 600, maxOpposingAngleDeg = 30, taperMaxAngleDeg = 60 } = {}) {
+    const sweep = sweepSections(model, { axis, stepMm, from, to, maxPlanes, maxOpposingAngleDeg, taperMaxAngleDeg });
+    const { count, excluded } = sweep;
+    const chosen = separatedLowest(sweep.widths, limit);
+    const describe = (s) => describeWidth(s, sweep, frame);
+    const min = chosen[0];
+    const result = {
         kind: "min_wall",
         method: "sections",
         layer: model.label,
@@ -933,7 +1015,8 @@ export function minWallSections(model, frame, { axis = "z", stepMm = 0.2, from, 
         definition: "Smallest material width inside each section plane, from in-plane rays cast inward from the section outline to a roughly parallel wall (within maxOpposingAngleDeg).",
         maxOpposingAngleDeg,
         excludedSamples: excluded,
-        scope: wallScope("sections", maxOpposingAngleDeg, count === 1 ? `One ${axis} plane at ${round(start)}; rays from samples along its outline (up to 2 per mm).` : `${count} ${axis} planes every ${stepMm} mm; rays from samples along each outline (up to 2 per mm).`, excluded),
+        scope: wallScope("sections", maxOpposingAngleDeg, sweep.sampling, excluded),
         overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `${count === 1 ? "section width" : "sampled min section width"} ${round(min.width, 2)} mm (≤${fmtDeg(maxOpposingAngleDeg)})` } : null,
     };
+    return addTaperWarnings(result, model, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm: min ? min.width : null }, sweep);
 }

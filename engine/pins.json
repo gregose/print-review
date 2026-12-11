@@ -41,6 +41,8 @@
   "target": {
     "machine": "Bambu Lab H2D 0.4 nozzle",
     "process": "0.20mm Standard @BBL H2D",
-    "filament": "Bambu PETG HF @BBL H2D 0.4 nozzle"
+    "filament": "Bambu PETG HF @BBL H2D 0.4 nozzle",
+    "bedType": "High Temp Plate",
+    "extruder": "2"
   }
 }

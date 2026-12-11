@@ -8,6 +8,8 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget } from "./sources.mjs";
 import { InstanceServer, newId } from "./server.mjs";
+import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
+import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES } from "./review.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -17,18 +19,22 @@ const CANDIDATE = [0.33, 0.55, 0.95];
 const PALETTE = [[0.72, 0.75, 0.8], [0.33, 0.55, 0.95], [0.95, 0.6, 0.2], [0.65, 0.4, 0.9], [0.2, 0.75, 0.75]];
 const CAMERAS = ["iso", "top", "bottom", "front", "back", "left", "right"];
 const VISUAL_NOTICE = "Visual overlay only - not an acceptance result. Use a geometric diff report for a verdict.";
+const MEASURE_NOTICE = "Measurements are evidence for review, not an acceptance result.";
+const ANNOTATION_KINDS = ["note", "finding"];
 const REPORT_NOTICE = "Overlay is a visual aid. The status shown is the diff report's, quoted verbatim.";
 const REPORT_KEYS = ["status", "reason", "tolerance_mm3", "volumes_mm3", "byte_identical", "net_boolean_volume_delta_mm3",
     "raw_signed_volume_delta_mm3", "delta_disagreement_mm3", "surface_area_delta_mm2", "diagnostic_bounds_mm", "topology_note"];
 
 export class Review {
-    constructor({ title, checkout, workingDirectory }) {
+    constructor({ title, checkout, workingDirectory, workspacePath }) {
         this.title = title || "Print review";
         this.defaultCheckout = checkout;
         this.workingDirectory = workingDirectory;
         this.version = 0;
         this.layers = [];
         this.positions = new Map();
+        this.indexes = new Map();
+        this.doc = new ReviewDocument({ title: this.title, workspacePath });
         this.diff = null;
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
         this.view = { preset: "iso", version: 0 };
@@ -38,7 +44,26 @@ export class Review {
     }
 
     // Changes made with the panel's own controls, so status and screenshots match what the maintainer sees.
+    // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "measure") {
+            return this.run((r) => r.measure(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id, summary: result.summary }));
+        }
+        if (message.kind === "annotate") {
+            return this.run((r) => r.annotate(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id ?? result.removed }));
+        }
+        if (message.kind === "measurement") {
+            const entry = this.doc.measurements.find((m) => m.id === message.id);
+            if (!entry || typeof message.visible !== "boolean") throw new Error("bad measurement update");
+            entry.visible = message.visible;
+            this.changed();
+            return this.saveSession();
+        }
+        if (message.kind === "clear_measurements") {
+            this.doc.removeMeasurements("all");
+            this.changed();
+            return this.saveSession();
+        }
         if (message.kind === "layer") {
             const layer = this.layers.find((l) => l.id === message.id);
             if (!layer || typeof message.visible !== "boolean") throw new Error("bad layer update");
@@ -121,6 +146,7 @@ export class Review {
         }
         const live = new Set(this.layers.map((layer) => layer.id));
         for (const id of this.positions.keys()) if (!live.has(id)) this.positions.delete(id);
+        for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
         this.clampSection();
         this.error = null;
     }
@@ -135,8 +161,9 @@ export class Review {
         const append = !replace && !this.diff;
         this.diff = null;
         this.replaceLayers(layers, append);
+        const restored = await this.openReview();
         this.changed({ fit: true, camera });
-        return { loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()) };
+        return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()) };
     }
 
     async diffScene({ baseline, candidate, diffDir, checkout, camera }, workingDirectory) {
@@ -179,8 +206,9 @@ export class Review {
         }
         this.diff = diff;
         this.replaceLayers(layers);
+        const restored = await this.openReview();
         this.changed({ fit: true, camera });
-        return { diff, layers: this.layers.map(summarizeLayer), sceneBoundsMm: describeBounds(this.sceneBounds()) };
+        return { review: restored, diff, layers: this.layers.map(summarizeLayer), sceneBoundsMm: describeBounds(this.sceneBounds()) };
     }
 
     sceneBounds() {
@@ -227,14 +255,15 @@ export class Review {
             keep: input.keep ?? this.section.keep,
         };
         this.changed();
-        return this.sectionReport();
+        return this.sectionReport(input.measure ?? true);
     }
 
-    sectionReport() {
+    sectionReport(detail = false) {
         const bounds = this.sceneBounds();
         const { enabled, axis, position, keep } = this.section;
         if (!bounds || position === null) return { enabled: false };
         const k = AXES[axis];
+        const models = detail ? this.measureModels() : null;
         return {
             enabled,
             axis,
@@ -248,8 +277,124 @@ export class Review {
                 role: layer.role,
                 visible: layer.visible,
                 ...sectionStats(this.positions.get(layer.id), axis, position),
+                ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
             })),
         };
+    }
+
+    // ---------- Measurement and review ----------
+
+    measureModels() {
+        return this.layers.map((layer, position) => {
+            let index = this.indexes.get(layer.id);
+            if (!index) {
+                index = buildIndex(this.positions.get(layer.id));
+                this.indexes.set(layer.id, index);
+            }
+            return { id: layer.id, label: layer.label, role: layer.role, sha256: layer.info.source.sha256, visible: layer.visible, position, index };
+        });
+    }
+
+    frame() {
+        const bounds = this.sceneBounds();
+        return { minZ: bounds.min[2], bounds };
+    }
+
+    async openReview() {
+        const models = this.layers.map((layer) => {
+            const source = layer.info.source;
+            const shown = source.path && path.isAbsolute(source.path) ? path.basename(source.path) : source.path;
+            return { label: layer.label, role: layer.role, sha256: source.sha256, source: { kind: source.kind, path: shown, commit: source.commit } };
+        });
+        const restored = await this.doc.open(models);
+        return {
+            restored,
+            measurements: this.doc.measurements.length,
+            annotations: this.doc.annotations.length,
+            sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
+        };
+    }
+
+    async saveSession() {
+        try {
+            await this.doc.persist();
+            this.saveError = null;
+        } catch (error) {
+            this.saveError = error.message;
+        }
+        return { saved: !this.saveError };
+    }
+
+    async measure(input, createdBy = "agent") {
+        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
+        if (input.kind === "clear") {
+            const removed = this.doc.removeMeasurements(input.ids ?? "all");
+            this.changed();
+            await this.saveSession();
+            return { removed };
+        }
+        let result;
+        try {
+            result = runMeasurement(this.measureModels(), input, this.frame());
+        } catch (error) {
+            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
+            throw error;
+        }
+        const entry = this.doc.addMeasurement(input, result, createdBy);
+        this.changed();
+        await this.saveSession();
+        return {
+            id: entry.id,
+            summary: entry.summary,
+            units: "mm",
+            coordinates: "model (export) coordinates; printHeightMm is above the lowest loaded point",
+            shown: entry.visible,
+            ...entry.result,
+            models: this.doc.models.map((m) => ({ label: m.label, sha256: m.sha256 })),
+            notice: MEASURE_NOTICE,
+        };
+    }
+
+    async annotate(input, createdBy = "agent") {
+        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
+        if (input.severity && !SEVERITIES.includes(input.severity)) throw new CanvasError("input_invalid", "bad severity");
+        if (input.status && !STATUSES.includes(input.status)) throw new CanvasError("input_invalid", "bad status");
+        if (input.kind && !ANNOTATION_KINDS.includes(input.kind)) throw new CanvasError("input_invalid", "bad kind");
+        let result;
+        try {
+            result = this.doc.annotate(input, createdBy);
+        } catch (error) {
+            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
+            throw error;
+        }
+        this.changed();
+        await this.saveSession();
+        return result;
+    }
+
+    listFindings(filter = {}) {
+        return { ...this.doc.findings(filter), saveError: this.saveError ?? undefined, notice: MEASURE_NOTICE };
+    }
+
+    async saveReview({ to = "session", path: rel, checkout }, workingDirectory) {
+        if (!this.doc.key) throw new CanvasError("scene_empty", "Load a mesh before saving a review");
+        if (to === "session") {
+            if (!this.doc.sessionFile) throw new CanvasError("workspace_unavailable", "This session has no workspace folder; save to the checkout instead");
+            await this.doc.persist();
+            return { saved: "session workspace", key: this.doc.key, measurements: this.doc.measurements.length, annotations: this.doc.annotations.length };
+        }
+        const root = await this.checkout(checkout, workingDirectory);
+        if (!root) throw new CanvasError("checkout_required", "Saving into the repository needs a git checkout");
+        const relative = rel ?? path.posix.join(".print-review", `${slug(this.title)}-${this.doc.key}.json`);
+        if (path.isAbsolute(relative)) throw new CanvasError("path_invalid", "path must be relative to the checkout");
+        const target = path.resolve(root, relative);
+        if (path.relative(root, target).startsWith("..")) throw new CanvasError("path_invalid", "path must stay inside the checkout");
+        if (!target.endsWith(".json")) throw new CanvasError("path_invalid", "path must end in .json");
+        this.doc.updatedAt = new Date().toISOString();
+        await writeJson(target, this.doc.toJSON());
+        return { saved: "checkout", path: path.relative(root, target).split(path.sep).join("/"), key: this.doc.key,
+            measurements: this.doc.measurements.length, annotations: this.doc.annotations.length,
+            note: "Written into the working tree only; nothing was committed." };
     }
 
     setCamera(preset) {
@@ -264,6 +409,11 @@ export class Review {
             lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
+        const shown = this.doc.measurements.filter((m) => m.visible);
+        for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
+        if (shown.length > 4) lines.push(`(+${shown.length - 4} more measurements)`);
+        const open = this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length;
+        if (open) lines.push(`${open} open finding${open === 1 ? "" : "s"}`);
         if (this.diff?.mode === "report") {
             lines.push(`Diff report status: ${this.diff.report.status ?? "(none)"} - ${this.diff.report.reason ?? ""}`);
         } else if (this.diff?.mode === "visual") {
@@ -272,7 +422,7 @@ export class Review {
         return lines;
     }
 
-    async screenshot({ camera, width = 1200, height = 800, caption = true, saveTo, timeoutMs = 30000 }, workingDirectory) {
+    async screenshot({ camera, width = 1200, height = 800, caption = true, overlays = true, saveTo, timeoutMs = 30000 }, workingDirectory) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before taking a screenshot");
         let target;
         if (saveTo) {
@@ -295,6 +445,7 @@ export class Review {
             width,
             height,
             caption: caption ? this.captionLines() : null,
+            overlays,
         }, timeoutMs);
         if (png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) {
             throw new CanvasError("screenshot_failed", "The view returned data that is not a PNG");
@@ -322,6 +473,15 @@ export class Review {
             diff: this.diff,
             section: this.sectionReport(),
             camera: this.view.preset,
+            review: {
+                key: this.doc.key,
+                measurements: this.doc.measurements.length,
+                annotations: this.doc.annotations.length,
+                openFindings: this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length,
+                restoredFrom: this.doc.restoredFrom,
+                sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
+                saveError: this.saveError ?? undefined,
+            },
         };
     }
 
@@ -363,7 +523,19 @@ export class Review {
             section: this.section,
             view: this.view,
             error: this.error,
+            measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy }) => ({ id, label, kind, summary, overlay, visible, createdBy })),
+            annotations: this.doc.annotations,
         };
+    }
+}
+
+// Section measurement for one layer: loops, hole fits and minimum in-plane wall width.
+function sectionDetail(model, axis, position, frame) {
+    if (!model) return undefined;
+    try {
+        return publicResult(sectionMeasure(model, axis, position, frame));
+    } catch (error) {
+        return { error: error.message };
     }
 }
 

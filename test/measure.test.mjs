@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Measurement math against the committed analytic fixtures. Expected values are exact for the
+// faceted geometry (96 segments), and every comparison uses a 0.01 mm tolerance.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import { generate, LADDER, SEGMENTS } from "../fixtures/analytic.mjs";
+import * as M from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
+import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
+
+const TOL = 0.01;
+const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) <= TOL, `${message ?? ""} expected ${expected}, got ${actual}`);
+const nearVec = (actual, expected, message) => expected.forEach((v, i) => near(actual[i], v, `${message ?? ""}[${i}]`));
+const COS = Math.cos(Math.PI / SEGMENTS);
+
+const load = (name, position) => {
+    const { positions } = parseStl(readFileSync(new URL(`../fixtures/${name}.stl`, import.meta.url)));
+    return { id: name, label: name, sha256: name, visible: true, position, index: M.buildIndex(positions) };
+};
+const cube = load("hollow-cube", 0);
+const tube = load("tube", 1);
+const pin = load("pin", 2);
+const ladder = load("wall-ladder", 3);
+const frame = { minZ: 0 };
+
+test("committed fixtures match the generator", () => {
+    for (const [name, data] of Object.entries(generate())) {
+        assert.ok(readFileSync(new URL(`../fixtures/${name}`, import.meta.url)).equals(data), `${name} is stale; run node fixtures/analytic.mjs`);
+    }
+});
+
+test("extents, volume, area and mass", () => {
+    const c = M.extents(cube, { material: "pla" });
+    nearVec(c.boundsMm.size, [20, 20, 20]);
+    near(c.volumeMm3, 8000 - 16 * 16 * 14);
+    near(c.surfaceAreaMm2, 6 * 400 + 2 * (16 * 16 + 2 * 16 * 14));
+    assert.equal(c.shells, 2);
+    assert.equal(c.openEdges, 0);
+    near(c.mass.grams, (4416 / 1000) * 1.24);
+    const t = M.extents(tube, { densityGcm3: 1 });
+    const polygonArea = (r) => (SEGMENTS / 2) * r * r * Math.sin((2 * Math.PI) / SEGMENTS);
+    near(t.volumeMm3, (polygonArea(10) - polygonArea(3)) * 10);
+    near(M.extents(ladder).volumeMm3, LADDER.depth * (44 * LADDER.base + LADDER.thicknesses.reduce((s, x) => s + x, 0) * 8));
+});
+
+test("distance snaps to vertices and faces and reports axis deltas", () => {
+    const d = M.distance([cube], { at: [0.3, -0.2, 20.4], snap: "vertex" }, { at: [19.8, 20.1, 0.2], snap: "vertex" }, frame);
+    near(d.distanceMm, Math.sqrt(3) * 20);
+    assert.deepEqual(d.deltaMm, { x: 20, y: 20, z: -20 });
+    near(d.from.printHeightMm, 20);
+    const f = M.distance([cube], { at: [5, 5, 23], snap: "face" }, [5, 5, 0], frame);
+    near(f.distanceMm, 20);
+    const e = M.distance([cube], { at: [10, 0.3, 20.2], snap: "edge" }, { at: [10, 10, 10], snap: "none" }, frame);
+    nearVec(e.from.mm, [10, 0, 20]);
+    const auto = M.distance([cube], { at: [10, 10, 25], snap: "centroid" }, [10, 10, 0], frame);
+    assert.equal(auto.from.snap, "centroid");
+});
+
+test("point to plane, from an axis plane and from a picked face", () => {
+    near(M.pointToPlane([cube], [5, 5, 20], { axis: "z", position: 0 }, frame).distanceMm, 20);
+    const p = M.pointToPlane([cube], { at: [2.3, 9, 9], snap: "face" }, { face: { at: [18, 9, 9] } }, frame);
+    near(p.distanceMm, 16, "cavity wall to cavity wall");
+});
+
+test("clearance between a pin and the hole it sits in", () => {
+    const c = M.clearance([tube, pin], { layer: "tube" }, { layer: "pin" }, frame);
+    near(c.clearanceMm, 0.5 * COS);
+    assert.equal(c.touching, false);
+});
+
+test("angles from points and from faces", () => {
+    near(M.angle([cube], { points: [[1, 0, 0], [0, 0, 0], [1, 1, 0]] }, frame).angleDeg, 45);
+    near(M.angle([cube], { faces: [{ at: [0, 5, 5] }, { at: [5, 5, 0] }] }, frame).betweenPlanesDeg, 90);
+    near(M.angle([cube], { faces: [{ at: [0, 5, 5] }, { at: [20, 5, 5] }] }, frame).betweenPlanesDeg, 0);
+});
+
+test("hole and boss diameters from edge loops and sections", () => {
+    const hole = M.circleFromEdges([tube], { at: [3, 0.1, 10] }, frame);
+    assert.equal(hole.type, "hole");
+    near(hole.diameterMm, 6);
+    nearVec(hole.centerMm, [0, 0, 10]);
+    const boss = M.circleFromEdges([tube], { at: [9.9, 0.5, 0] }, frame);
+    assert.equal(boss.type, "boss");
+    near(boss.diameterMm, 20);
+    near(M.circleFromEdges([pin], { at: [2.5, 0, 12] }, frame).diameterMm, 5);
+    const section = M.circleFromSection([tube], { layer: "tube", axis: "z", position: 5, at: [3, 0, 5] }, frame);
+    assert.equal(section.type, "hole");
+    near(section.diameterMm, 6);
+    nearVec(section.centerMm, [0, 0, 5]);
+});
+
+test("section loops, perimeters and minimum wall width", () => {
+    const c = M.sectionMeasure(cube, "z", 10, frame);
+    assert.equal(c.outerLoops, 1);
+    assert.equal(c.holes, 1);
+    near(c.loops.find((l) => l.role === "outer").perimeterMm, 80);
+    near(c.loops.find((l) => l.role === "hole").perimeterMm, 64);
+    near(c.materialAreaMm2, 400 - 256);
+    near(c.minWallWidth.widthMm, 2);
+
+    const t = M.sectionMeasure(tube, "z", 5, frame);
+    const hole = t.loops.find((l) => l.role === "hole");
+    near(hole.perimeterMm, 2 * SEGMENTS * 3 * Math.sin(Math.PI / SEGMENTS));
+    near(hole.circle.diameterMm, 6);
+    near(t.minWallWidth.widthMm, 7 * COS);
+
+    const l = M.sectionMeasure(ladder, "z", 6, frame);
+    assert.equal(l.outerLoops, LADDER.thicknesses.length);
+    near(l.minWallWidth.widthMm, 0.2);
+    near(M.sectionMeasure(ladder, "z", 1, frame).minWallWidth.widthMm, LADDER.depth, "base slab is depth-limited in plane");
+});
+
+test("thickness at a point", () => {
+    near(M.thicknessPoint([cube], { at: [0, 5, 5] }, frame).thicknessMm, 2);
+    near(M.thicknessPoint([cube], { at: [5, 5, 20] }, frame).thicknessMm, 3);
+    near(M.thicknessPoint([ladder], { at: [3 + 0.2 + 3 + 0.4, 5, 6] }, frame).thicknessMm, 0.4);
+});
+
+test("minimum wall by rays finds the thinnest rung and where it is", () => {
+    const l = M.minWallRay(ladder, frame);
+    near(l.minThicknessMm, 0.2);
+    near(l.at.midMm[0], LADDER.margin + 0.1, "rung x");
+    assert.ok(l.at.printHeightMm > LADDER.base && l.at.printHeightMm < LADDER.height);
+    near(M.minWallRay(cube, frame).minThicknessMm, 2);
+    near(M.minWallRay(tube, frame).minThicknessMm, 7 * COS);
+});
+
+test("minimum wall by sections matches the rays", () => {
+    const l = M.minWallSections(ladder, frame, { stepMm: 0.5 });
+    near(l.minWidthMm, 0.2);
+    near(l.at.midMm[0], LADDER.margin + 0.1);
+    near(M.minWallSections(cube, frame, { stepMm: 1 }).minWidthMm, 2);
+    near(M.minWallSections(tube, frame, { stepMm: 1 }).minWidthMm, 7 * COS);
+    assert.throws(() => M.minWallSections(cube, frame, { stepMm: 0.001 }), { code: "too_many_planes" });
+});
+
+test("knife edges are not reported as walls", () => {
+    // A 45 degree wedge, 5 mm wide: only its parallel sides form a wall; the tip is a knife edge.
+    const h = 10;
+    const v = [[0, 0, 0], [10, 0, 0], [10, 0, h], [0, 5, 0], [10, 5, 0], [10, 5, h]];
+    const tris = [[0, 1, 2], [3, 5, 4], [0, 4, 1], [0, 3, 4], [1, 5, 2], [1, 4, 5], [0, 5, 3], [0, 2, 5]];
+    const positions = new Float32Array(tris.flatMap((t) => t.flatMap((i) => v[i])));
+    const wedge = { id: "w", label: "wedge", visible: true, position: 0, index: M.buildIndex(positions) };
+    near(M.extents(wedge).volumeMm3, 250);
+    const r = M.minWallRay(wedge, frame);
+    near(r.minThicknessMm, 5);
+    assert.ok(r.sharpEdgeRays > 0);
+});

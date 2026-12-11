@@ -55,7 +55,9 @@ test("serves registered meshes by opaque id", async (t) => {
 
 test("accepts UI posts from its own origin only", async (t) => {
     const received = [];
-    const server = await started(t, (m) => received.push(m));
+    const server = await started(t, (m) => {
+        received.push(m);
+    });
     const path = `/${server.token}/ui`;
     const foreign = await call(server, { method: "POST", path, headers: { Origin: "http://evil.example" }, body: "{}" });
     assert.equal(foreign.status, 403);
@@ -63,6 +65,22 @@ test("accepts UI posts from its own origin only", async (t) => {
     assert.equal(ok.status, 204);
     assert.equal((await call(server, { method: "POST", path, body: "not json" })).status, 400);
     assert.deepEqual(received, [{ axis: "z" }]);
+});
+
+test("UI posts return handler results and coded errors as JSON", async (t) => {
+    const server = await started(t, async (m) => {
+        if (m.fail) throw Object.assign(new Error("No mesh to snap to"), { code: "scene_empty" });
+        if (m.boom) throw new Error("internal detail");
+        return { id: "m-1" };
+    });
+    const path = `/${server.token}/ui`;
+    const ok = await call(server, { method: "POST", path, body: "{}" });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(JSON.parse(ok.body), { id: "m-1" });
+    const coded = await call(server, { method: "POST", path, body: '{"fail":true}' });
+    assert.equal(coded.status, 400);
+    assert.deepEqual(JSON.parse(coded.body), { error: "No mesh to snap to" });
+    assert.deepEqual(JSON.parse((await call(server, { method: "POST", path, body: '{"boom":true}' })).body), { error: "Bad request" });
 });
 
 test("screenshot needs an attached view", async (t) => {

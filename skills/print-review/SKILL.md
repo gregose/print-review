@@ -1,6 +1,6 @@
 ---
 name: print-review
-description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights and capture screenshots as evidence. Use when asked to inspect, compare or show an STL, or to check how a model will print.
+description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare or show an STL, or to check how a model will print.
 ---
 
 # Print review
@@ -44,23 +44,59 @@ because each one changes the shared scene.
 |---|---|
 | `load` | Load `files` as plain layers (`replace` defaults to true) and fit the view. Returns bounds in mm. |
 | `diff` | Optional comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. |
-| `section` | Move the cut plane. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1). Returns the outline length and bounds at that layer. |
-| `screenshot` | Return a PNG of the current view, optionally from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). Pass `saveTo` to also write the file. It needs the panel to be visible (`view_not_attached` otherwise). |
-| `status` | Read-only summary of layers, bounds, section, diff report and attached views. |
+| `section` | Move the cut plane. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1). Returns the outline length and bounds and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
+| `measure` | Measure in mm and draw the result in the view. See below. |
+| `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`). Update with `id`, delete an annotation or measurement with `remove`. |
+| `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
+| `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
+| `screenshot` | Return a PNG of the current view, optionally from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs the panel to be visible (`view_not_attached` otherwise). |
+| `status` | Read-only summary of layers, bounds, section, diff report, review counts and attached views. |
+
+## Measuring
+
+All values are mm in the model's export coordinates. `printHeightMm` is the height above
+the lowest loaded point. A point is `[x, y, z]` (used exactly) or
+`{ "at": [x, y, z], "snap": "face" | "vertex" | "edge" | "centroid" | "auto", "layer": "..." }`,
+which snaps to the mesh.
+
+| `kind` | Input | Returns |
+|---|---|---|
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` | Thinnest wall, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots |
+| `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
+| `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
+| `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
+| `clearance` | `a`, `b` (`{layer, shell}`; default the two visible layers) | Smallest gap and the two closest points |
+| `angle` | `points` (3, vertex in the middle), `faces` (2) or `edges` (2) | Angle in degrees |
+| `circle` | `at` near a hole or boss rim, optional `section` | Diameter, centre, axis, hole or boss, fit deviation |
+| `extents` | `layer`, `material` or `densityGcm3` | Bounds, size, volume, area, shells and mass |
+| `clear` | `ids` (default all) | Removes drawn measurements |
+
+`min_wall` counts signed crossings over all shells, so cavities count as walls and
+overlapping shells don't create false thin spots. Knife edges and sharp corners, where
+the opposite wall is tilted more than `maxOpposingAngleDeg` (default 30°), are counted in
+`sharpEdgeRays` rather than reported as walls. Use `method: "sections"` to see what a
+slicer sees per layer. Every result carries a "not an acceptance result" notice.
 
 ## Review workflow
 
 1. Open the canvas with the model, and run `status` to read its bounds and size.
 2. Take a screenshot from `iso`, then from `top` or `front` for whatever needs a closer look.
-3. Step the `section` through print heights: the first layers, any overhang or bridge
-   starts, thin features and the top. Compare outline lengths and bounds between steps.
-   A sudden change can mean an island, a gap or a feature that is thinner than expected.
-4. If you have a baseline, run `diff` and check where material was added or removed.
-5. Report your findings with the screenshots, section heights and numbers. State any
+3. Run `measure` with `kind: "min_wall"` and compare the result with the nozzle width and
+   perimeter count (for example, under about two line widths is worth a finding). Check
+   critical holes and bosses with `circle`, and fits with `clearance`.
+4. Step the `section` through print heights: the first layers, any overhang or bridge
+   starts, thin features and the top. Read each section's minimum wall width and hole
+   fits. A sudden change can mean an island, a gap or a feature thinner than expected.
+5. If you have a baseline, run `diff` and check where material was added or removed.
+6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),
+   then screenshot so the overlays and pins show the location.
+7. Report your findings with the screenshots, section heights and numbers. State any
    uncertainty, and leave the acceptance decision to the maintainer or the slicer evidence.
 
 ## Where to save files
 
 Session artifacts, such as screenshots taken while working, go in the session
 workspace. Write into the repository (for example `saveTo: "docs/review/part-iso.png"`)
-only when the maintainer asks for the file to be kept with the project.
+only when the maintainer asks for the file to be kept with the project. The same applies to
+the review file: it autosaves to the session workspace and is restored when the same models
+are loaded again; use `save_review` with `to: "checkout"` only when asked.

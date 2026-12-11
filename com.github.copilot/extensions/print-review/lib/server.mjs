@@ -237,12 +237,16 @@ export class InstanceServer {
         }
         if (route === "/ui") {
             const body = await this.readBody(req);
+            let result;
             try {
-                this.onUi(JSON.parse(body.toString("utf8")));
-            } catch {
-                return this.send(res, 400, "text/plain", "Bad request");
+                result = await this.onUi(JSON.parse(body.toString("utf8")));
+            } catch (error) {
+                // Measurement errors are useful to the maintainer; anything else stays generic.
+                const message = error?.code ? String(error.message).slice(0, 500) : "Bad request";
+                return this.send(res, 400, "application/json", JSON.stringify({ error: message }));
             }
-            return this.send(res, 204, "text/plain", "");
+            if (result === undefined) return this.send(res, 204, "text/plain", "");
+            return this.send(res, 200, "application/json", JSON.stringify(result));
         }
         if (route === "/client") {
             const body = await this.readBody(req);

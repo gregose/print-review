@@ -73,4 +73,7 @@ The CI workflow `.github/workflows/engine-spike.yml` does three things:
 
 This spike's own files are AGPL-3.0-or-later (SPDX headers). The vendored engine and profiles keep their upstream
 terms, AGPL-3.0-only, with their notices and third-party licences; see [vendor/README.md](vendor/README.md), which
-also covers the corresponding source and the open item about the two source archives too large to commit.
+also covers the corresponding source: the engine's build recipe and patches are committed in `vendor/source/`, and
+the full source set, including the OrcaSlicer tree and third-party sources too large to commit, is mirrored in this
+repository's [`engine-source-v0.6.0-m1.9`](https://github.com/gregose/print-review/releases/tag/engine-source-v0.6.0-m1.9)
+prerelease.

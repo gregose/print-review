@@ -6,7 +6,9 @@
 // extracts with the system tar, copies the pinned subset into vendor/, and writes vendor/SHA256SUMS. It runs no
 // package manager and no install script, and executes nothing from the downloads.
 //
-// Run it only after updating pins.json for a new release, then review the diff of vendor/.
+// Run it only after updating pins.json for a new release, then review the diff of vendor/. Then publish the new
+// release's Corresponding Source as a new source release of this repository and set engine.sourceMirror (see
+// vendor/README.md).
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";

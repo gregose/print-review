@@ -28,18 +28,26 @@
             "muon3d-slicer-engine-0.6.0-m1.9-source.tar.gz": {
                 "bytes": 2051628,
                 "sha256": "43c01997db4f593e4530aa48949162c7d6d504c750d7f266bdfea370411731ed",
-                "vendored": true
+                "vendored": true,
+                "mirrored": true
             },
             "orcaslicer-2d1163eb6f-source.tar.xz": {
                 "bytes": 138711328,
                 "sha256": "7b6f5e064057d7ff77268eedcc7bf60df351f0f993ea36d8dfc73f3a94137804",
-                "vendored": false
+                "vendored": false,
+                "mirrored": true
             },
             "third-party-sources-348d374e2e28.tar": {
                 "bytes": 179865600,
                 "sha256": "8514f759e1ba6941edb935a9dbb06046d67aa8e59726de548557e332cda261dc",
-                "vendored": false
+                "vendored": false,
+                "mirrored": true
             }
+        },
+        "sourceMirror": {
+            "$comment": "The full Corresponding Source of the vendored object code, mirrored byte-exact as assets of a prerelease of this repository. scripts/check-source-mirror.mjs checks the release's asset sizes and sha256 digests against engine.source.",
+            "repository": "https://github.com/gregose/print-review",
+            "tag": "engine-source-v0.6.0-m1.9"
         },
         "notices": [
             "LICENSE",

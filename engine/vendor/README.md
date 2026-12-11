@@ -21,19 +21,30 @@ libnoise, Qhull, libjpeg-turbo, zlib, libpng, musl, libc++, compiler-rt and the 
 
 ## Corresponding source
 
-The engine release publishes its Corresponding Source as three assets (see `SOURCE.md` in the engine folder). They
-are pinned in `engine/pins.json` by size and sha256:
+The engine release publishes its Corresponding Source as three assets (see `SOURCE.md` in the engine folder). They are
+pinned in `engine/pins.json` by size and sha256, and this repository provides all three itself:
 
-| Asset | Bytes | In this repository |
+| Asset | Bytes | Where this repository provides it |
 |---|---|---|
-| `muon3d-slicer-engine-0.6.0-m1.9-source.tar.gz` | 2,051,628 | Yes, in `source/` |
-| `orcaslicer-2d1163eb6f-source.tar.xz` | 138,711,328 | No: over GitHub's 100 MB file limit |
-| `third-party-sources-348d374e2e28.tar` | 179,865,600 | No: over GitHub's 100 MB file limit |
+| `muon3d-slicer-engine-0.6.0-m1.9-source.tar.gz` | 2,051,628 | Committed in `source/`, and in the source release |
+| `orcaslicer-2d1163eb6f-source.tar.xz` | 138,711,328 | Source release only: over GitHub's 100 MB file limit |
+| `third-party-sources-348d374e2e28.tar` | 179,865,600 | Source release only: over GitHub's 100 MB file limit |
 
-The two large archives are available from the same upstream release page, and `update-vendor.mjs` downloads and
-verifies them against the pins. Distributing the object code from this repository with those two archives offered only
-by reference to the upstream release is an **open licensing item** for the maintainer; options are listed in
-`engine/RESULTS.md` under Distribution.
+The source release is the prerelease
+[`engine-source-v0.6.0-m1.9`](https://github.com/gregose/print-review/releases/tag/engine-source-v0.6.0-m1.9) of
+this repository. Its assets are byte-exact copies of the upstream release's, checked against the upstream
+`SHA256SUMS` and the pins before upload. CI (`engine/scripts/check-source-mirror.mjs`) checks the release's asset
+sizes and sha256 digests against the pins. Together they hold:
+
+- the engine: bridge, host, build recipe (`engine/CMakeLists.txt`, `engine/cmake`, `engine/deps`), the out-of-tree
+  OrcaSlicer patches (`engine/cmake/OrcaSourcePatches.cmake`, `engine/PATCHES.md`) and build steps (`docs/BUILD.md`,
+  `engine/scripts/README.md`);
+- the OrcaSlicer tree at commit `2d1163eb6f5228de605150e3b4800081947070eb`, with its `LICENSE.txt`;
+- every third-party source archive the build uses (CGAL, Boost, cereal, Eigen, libjpeg-turbo, libnoise, NLopt,
+  oneTBB, Qhull, and the Emscripten ports zlib and libpng), with their own `SHA256SUMS`.
+
+On an engine bump, the maintainer creates a new source release with the new pinned assets, updates
+`engine.sourceMirror` in `pins.json`, and keeps the old source release for as long as the old binary is distributed.
 
 ## What is left out
 

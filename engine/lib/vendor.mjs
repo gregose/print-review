@@ -67,3 +67,18 @@ export function verifyVendor(dir = vendorDir) {
     }
     return { files: sums.size, bytes };
 }
+
+/**
+ * Checks a GitHub release (the REST API's JSON) of the source mirror against engine.source in pins.json: every pinned
+ * source archive is an asset with the pinned size and sha256 digest. Returns the checked asset names.
+ */
+export function checkSourceMirror(release, source = pins.engine.source) {
+    const assets = new Map((release.assets ?? []).map((a) => [a.name, a]));
+    for (const [name, want] of Object.entries(source)) {
+        const a = assets.get(name);
+        if (!a) throw new Error(`source mirror: ${name} is missing`);
+        if (a.size !== want.bytes) throw new Error(`source mirror: ${name} is ${a.size} bytes, pinned ${want.bytes}`);
+        if (a.digest !== `sha256:${want.sha256}`) throw new Error(`source mirror: ${name} digest ${a.digest}, pinned sha256:${want.sha256}`);
+    }
+    return Object.keys(source);
+}

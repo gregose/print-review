@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 
-import { pins, vendorDir, verifyVendor } from "../lib/vendor.mjs";
+import { checkSourceMirror, pins, vendorDir, verifyVendor } from "../lib/vendor.mjs";
 
 test("the committed vendor tree matches SHA256SUMS and the pins", () => {
     const { files } = verifyVendor();
@@ -27,4 +27,14 @@ test("verifyVendor rejects an unlisted, a missing or a modified file", (t) => {
 
     rmSync(notice);
     assert.throws(() => verifyVendor(dir), /NOTICE is missing/);
+});
+
+test("checkSourceMirror accepts the pinned assets and rejects a missing, resized or different one", () => {
+    const assets = () => Object.entries(pins.engine.source).map(([name, s]) => ({ name, size: s.bytes, digest: `sha256:${s.sha256}` }));
+    assert.equal(checkSourceMirror({ assets: assets() }).length, Object.keys(pins.engine.source).length);
+    assert.throws(() => checkSourceMirror({ assets: assets().slice(1) }), /missing/);
+    const resized = assets(); resized[0].size += 1;
+    assert.throws(() => checkSourceMirror({ assets: resized }), /bytes/);
+    const changed = assets(); changed[0].digest = `sha256:${"0".repeat(64)}`;
+    assert.throws(() => checkSourceMirror({ assets: changed }), /digest/);
 });

@@ -13,8 +13,8 @@ running in a Node worker under the permission model.
   [Escalation](#escalation).
 - **Distribution:** bundled in this repository (`engine/vendor`, 27.5 MB), so a repo-folder install carries the engine
   and nothing is downloaded. This is the maintainer's decision and supersedes the earlier opt-in-download
-  recommendation. Two upstream source archives are too large to commit; that licensing item is open. See
-  [Distribution](#distribution).
+  recommendation. The two upstream source archives too large to commit are mirrored as assets of this repository's
+  source prerelease. See [Distribution](#distribution).
 
 ## What was compared
 
@@ -189,15 +189,12 @@ modifications) and `THIRD-PARTY-NOTICES.md` (Boost, oneTBB, CGAL, Eigen, cereal,
 zlib, libpng and the Emscripten runtime). The engine's source bundle is committed. It holds the build recipe, the
 out-of-tree OrcaSlicer patches, the build steps and the licence texts.
 
-**Open item: the two large source archives.** The release's Corresponding Source also includes the OrcaSlicer tree
-(138.7 MB) and the third-party library sources (179.9 MB). Each is over GitHub's 100 MB file limit, so they are pinned
-by sha256 in `pins.json` and referenced to the upstream release, not committed. Whether that is enough when this
-repository conveys the object code is for the maintainer to decide. Options:
-
-1. Mirror both archives as assets of a pinned release of this repository, so the source sits next to the code in the
-   same project.
-2. Split them into parts under 100 MB and commit them, at about 318 MB of history per engine bump.
-3. Ship a written source offer with the plugin.
+**Corresponding source.** The release's Corresponding Source also includes the OrcaSlicer tree (138.7 MB) and the
+third-party library sources (179.9 MB). Each is over GitHub's 100 MB file limit, so, as the maintainer decided, both
+are mirrored byte-exact, with the engine source bundle, as assets of this repository's prerelease
+[`engine-source-v0.6.0-m1.9`](https://github.com/gregose/print-review/releases/tag/engine-source-v0.6.0-m1.9). They
+are pinned by size and sha256 in `pins.json` (`engine.sourceMirror`), and CI checks the release's asset digests against
+those pins. The plugin install stays at the size above; the source sits next to the code in the same project.
 
 ## Glue audit
 

@@ -39,6 +39,13 @@ jobs:
           node-version: ${{ matrix.node }}
       - name: Unit tests (include the vendored-file checksums)
         run: node --test engine/test/*.test.mjs
+      - name: The source release mirrors the pinned Corresponding Source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          TAG=$(node -p 'require("./engine/pins.json").engine.sourceMirror.tag')
+          gh api "repos/$REPO/releases/tags/$TAG" | node engine/scripts/check-source-mirror.mjs
       - name: Package the commit as a plugin install receives it
         run: |
           PKG="$RUNNER_TEMP/pkg"

@@ -14,7 +14,9 @@ The canvas extension does not use any of this yet.
 | Path | What |
 |---|---|
 | `pins.json` | The pinned engine and profile-set releases: tags, commits, asset sizes, the sha256 of each tarball and of every runtime file. |
-| `scripts/fetch.mjs` | Downloads the pinned assets into `.cache/` (git-ignored), checks every sha256, refuses unsafe archive entries and extracts them with the system `tar`. |
+| `vendor/` | The engine runtime (st and mt), its licence and notices, the profile set the runner reads, and the engine's source bundle, committed byte-exact and listed in `vendor/SHA256SUMS`. Provenance and licences: [vendor/README.md](vendor/README.md). |
+| `lib/vendor.mjs` | Paths into `vendor/`, and `verifyVendor()`, which checks the exact file set and every sha256 against `SHA256SUMS` and `pins.json`. |
+| `scripts/update-vendor.mjs` | Maintainer-only: downloads the pinned release assets into `.cache/` (git-ignored), checks every sha256, refuses unsafe archive entries, extracts them with the system `tar` and regenerates `vendor/`. Nothing at runtime calls it. |
 | `runner/slice.mjs` | The spike runner. It is a protocol v2 client over a worker thread, and writes the JSON report to stdout. |
 | `lib/zip.mjs`, `lib/mesh.mjs` | A ZIP reader, plus STL and 3MF readers (components, sub-models, build transforms, plates). |
 | `lib/profiles.mjs` | Loads the pinned profile set, checking each bundle's hash against the set's index, and flattens a preset's inheritance chain. All 2,614 selectable BBL presets match the set's goldens. |
@@ -22,13 +24,12 @@ The canvas extension does not use any of this yet.
 | `lib/gcode.mjs` | Analyses Orca and Bambu G-code the same way for both slicers and compares an engine slice with a reference against the acceptance bar. |
 | `test/` | Unit tests (`node --test engine/test/*.test.mjs`). |
 
-There are no dependencies. Nothing is installed from npm and no install script runs: the engine is a release
-tarball, pinned by sha256 and extracted with `tar`.
+There are no dependencies. Nothing is installed from npm and no install script runs. The engine is in the repository:
+a repo-folder install of the plugin carries it, and nothing is fetched at install, at startup or on a slice.
 
 ## Running it
 
 ```sh
-node engine/scripts/fetch.mjs
 node --test engine/test/*.test.mjs
 
 # A synthetic cube (no inputs needed):
@@ -49,8 +50,10 @@ Options:
 
 The CI workflow `.github/workflows/engine-spike.yml` does three things:
 
-- fetches and verifies the engine;
-- runs the tests, the definitions dump, and an st and an mt cube slice under the permission model;
+- runs the tests, which verify `vendor/` against its checksums;
+- packages the commit with `git archive` (what a repo-folder install receives), reports its size, and runs the
+  definitions dump and an st and an mt cube slice from that package under the permission model, in a network
+  namespace with no network;
 - checks that the permission model denies file writes, child processes, and workers without `--allow-worker`.
 
 ## Isolation
@@ -68,5 +71,6 @@ The CI workflow `.github/workflows/engine-spike.yml` does three things:
 
 ## Licence
 
-The engine is AGPL-3.0, and so is this spike (SPDX headers). The engine's corresponding source is published with each
-release; its source tarball hashes are pinned in `pins.json` under `engine.source`.
+This spike's own files are AGPL-3.0-or-later (SPDX headers). The vendored engine and profiles keep their upstream
+terms, AGPL-3.0-only, with their notices and third-party licences; see [vendor/README.md](vendor/README.md), which
+also covers the corresponding source and the open item about the two source archives too large to commit.

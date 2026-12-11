@@ -10,7 +10,7 @@
 
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Worker } from "node:worker_threads";
 
@@ -18,16 +18,13 @@ import { buildConfigs } from "../lib/configs.mjs";
 import { analyzeGcode, compareAnalyses } from "../lib/gcode.mjs";
 import { bounds, box, parse3mf, parseStl, translate } from "../lib/mesh.mjs";
 import { loadProfileSet } from "../lib/profiles.mjs";
+import { engineDir, pins, profilesDir, verifyVendor } from "../lib/vendor.mjs";
 import { readZip } from "../lib/zip.mjs";
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const pins = JSON.parse(readFileSync(path.join(here, "..", "pins.json"), "utf8"));
-const cache = path.join(here, "..", ".cache");
 
 const { values: args } = parseArgs({
     options: {
-        engine: { type: "string", default: path.join(cache, pins.engine.dir) },
-        profiles: { type: "string", default: path.join(cache, pins.profiles.dir, "profiles", pins.profiles.set) },
+        engine: { type: "string", default: engineDir },
+        profiles: { type: "string", default: profilesDir },
         model: { type: "string" },
         plate: { type: "string", default: "1" },
         cube: { type: "boolean", default: false },
@@ -155,6 +152,11 @@ function startHost(engineDir) {
 }
 
 async function main() {
+    if (!pins.engine.variants.includes(args.variant)) {
+        throw new Error(`--variant must be one of ${pins.engine.variants.join(", ")}; only these are bundled in engine/vendor`);
+    }
+    // The bundled engine is the default; a different --engine or --profiles directory is the caller's to vouch for.
+    if (args.engine === engineDir || args.profiles === profilesDir) verifyVendor();
     const ref = readReference(args.reference, args.plate);
     const set = loadProfileSet(args.profiles);
     const filamentIndex = args["filament-index"] !== undefined

@@ -1,0 +1,2 @@
+# Vendored upstream release files: byte-exact, pinned in vendor/SHA256SUMS. Never normalise line endings.
+vendor/** -text -diff linguist-vendored

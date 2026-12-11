@@ -1,9 +1,11 @@
 name: Engine spike
 
-# Runs the pinned Muon3D Slicer Engine (OrcaSlicer in WebAssembly) in a Node worker thread under Node's permission
-# model: reads only engine/, may start workers, may not write files or start processes. Reports go to the job
-# summary. The reference comparison (engine/RESULTS.md) needs the maintainer's own model and reference G-code, which
-# are not in the repository, so CI slices a synthetic cube.
+# Runs the vendored Muon3D Slicer Engine (OrcaSlicer in WebAssembly, engine/vendor) in a Node worker thread under
+# Node's permission model: reads only engine/, may start workers, may not write files or start processes. The slices
+# run from a clean `git archive` of the commit, the files a plugin install receives, inside a network namespace
+# with no network, so nothing can be fetched. Reports go to the job summary. The reference comparison
+# (engine/RESULTS.md) needs the maintainer's own model and reference G-code, which are not in the repository, so CI
+# slices a synthetic cube.
 
 on:
   push:
@@ -35,27 +37,55 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ matrix.node }}
-      - name: Fetch and verify the pinned engine and profiles
-        run: node engine/scripts/fetch.mjs
-      - name: Unit tests
+      - name: Unit tests (include the vendored-file checksums)
         run: node --test engine/test/*.test.mjs
-      - name: Config definitions (engine under --permission)
+      - name: Package the commit as a plugin install receives it
         run: |
-          node --permission --allow-worker --allow-fs-read="$PWD/engine" \
-            engine/runner/slice.mjs --definitions > definitions.json
-          { echo '### Config definitions summary'; echo '```json'; head -c 20000 definitions.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Slice a cube, single-threaded (st)
+          PKG="$RUNNER_TEMP/pkg"
+          mkdir -p "$PKG"
+          git archive --format=tar HEAD | tar -x -C "$PKG"
+          git archive --format=tar.gz HEAD > "$RUNNER_TEMP/pkg.tar.gz"
+          test ! -e "$PKG/engine/.cache" || { echo "engine/.cache is in the package"; exit 1; }
+          {
+            echo '### Package'
+            echo '| What | Bytes |'
+            echo '|---|---|'
+            echo "| Whole repository, tar.gz | $(stat -c %s "$RUNNER_TEMP/pkg.tar.gz") |"
+            echo "| Whole repository, unpacked | $(du -sb "$PKG" | cut -f1) |"
+            echo "| engine/vendor, unpacked | $(du -sb "$PKG/engine/vendor" | cut -f1) |"
+            echo "| engine/vendor files | $(find "$PKG/engine/vendor" -type f | wc -l) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "PKG=$PKG" >> "$GITHUB_ENV"
+      - name: Offline (no network namespace) checks
         run: |
-          /usr/bin/time -v node --permission --allow-worker --allow-fs-read="$PWD/engine" \
-            engine/runner/slice.mjs --cube --variant st > st.json 2> st.err || { cat st.err; exit 1; }
-          grep -E "Maximum resident|Elapsed" st.err
-          { echo '### st'; echo '```json'; head -c 30000 st.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Slice a cube, multi-threaded (mt)
+          sudo unshare --net -- sudo -u "$USER" env "PATH=$PATH" node -e 'fetch("https://github.com").then(() => process.exit(1), () => process.exit(0))' \
+            || { echo "network was reachable"; exit 1; }
+          echo "network unreachable, as intended"
+      - name: Config definitions (packaged engine, offline, under --permission)
+        working-directory: ${{ env.PKG }}
         run: |
-          /usr/bin/time -v node --permission --allow-worker --allow-fs-read="$PWD/engine" \
-            engine/runner/slice.mjs --cube --variant mt > mt.json 2> mt.err || { cat mt.err; exit 1; }
-          grep -E "Maximum resident|Elapsed" mt.err
-          { echo '### mt'; echo '```json'; head -c 30000 mt.json; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          sudo unshare --net -- sudo -u "$USER" env "PATH=$PATH" \
+            node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --definitions > "$RUNNER_TEMP/definitions.json"
+          { echo '### Config definitions summary'; echo '```json'; head -c 20000 "$RUNNER_TEMP/definitions.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Slice a cube, single-threaded (st; packaged engine, offline)
+        working-directory: ${{ env.PKG }}
+        run: |
+          sudo unshare --net -- sudo -u "$USER" env "PATH=$PATH" /usr/bin/time -v \
+            node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --cube --variant st > "$RUNNER_TEMP/st.json" 2> "$RUNNER_TEMP/st.err" \
+            || { cat "$RUNNER_TEMP/st.err"; exit 1; }
+          grep -E "Maximum resident|Elapsed" "$RUNNER_TEMP/st.err"
+          { echo '### st'; echo '```json'; head -c 30000 "$RUNNER_TEMP/st.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Slice a cube, multi-threaded (mt; packaged engine, offline)
+        working-directory: ${{ env.PKG }}
+        run: |
+          sudo unshare --net -- sudo -u "$USER" env "PATH=$PATH" /usr/bin/time -v \
+            node --permission --allow-worker --allow-fs-read="$PWD/engine" \
+            engine/runner/slice.mjs --cube --variant mt > "$RUNNER_TEMP/mt.json" 2> "$RUNNER_TEMP/mt.err" \
+            || { cat "$RUNNER_TEMP/mt.err"; exit 1; }
+          grep -E "Maximum resident|Elapsed" "$RUNNER_TEMP/mt.err"
+          { echo '### mt'; echo '```json'; head -c 30000 "$RUNNER_TEMP/mt.json"; echo; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: The permission model holds (no fs-write, no child process)
         run: |
           set +e

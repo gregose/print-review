@@ -11,7 +11,9 @@ running in a Node worker under the permission model.
 - Print time is reported, not gated. It comes out 8–11% longer than the reference's.
 - No escalation to a Bambu Studio build is needed for parity. The memory gap is an engine patch, listed under
   [Escalation](#escalation).
-- **Distribution:** an opt-in, sha256-pinned download from a GitHub release, not files in the repository folder. See
+- **Distribution:** bundled in this repository (`engine/vendor`, 27.5 MB), so a repo-folder install carries the engine
+  and nothing is downloaded. This is the maintainer's decision and supersedes the earlier opt-in-download
+  recommendation. Two upstream source archives are too large to commit; that licensing item is open. See
   [Distribution](#distribution).
 
 ## What was compared
@@ -148,38 +150,54 @@ For the product, this means:
 
 ## Distribution
 
-| Item | Raw | Brotli |
-|---|---|---|
-| One Node runtime: host, chunk and settings service | 0.55 MB | — |
-| st: glue + wasm | 11.17 MB | ~2.4 MB |
-| mt: glue + wasm | 11.83 MB | ~2.5 MB |
-| mt64 | 12.5 MB | — |
-| Release tarball (all variants, pre-compressed copies, notices) | 29.2 MB | — |
-| Profiles: index + BBL vendor + OrcaFilamentLibrary | 0.47 MB | — |
+**Decision: bundled in the repository.** The maintainer chose one repository and simpler distribution over an
+install-time download, as long as attribution and licensing are clear. The engine is in `engine/vendor`, so a
+repo-folder install of the plugin includes it, and there is no download at install, at startup or on the first slice.
+This supersedes the recommendation in the first version of this report: an opt-in, sha256-pinned download of one
+variant from the upstream release on first slice.
 
-A Node install with st and mt needs about 23.5 MB raw.
+| Item | Bytes |
+|---|---|
+| st: glue + wasm | 11,165,983 |
+| mt: glue + wasm | 11,829,456 |
+| Host, chunk, settings service, manifest | 562,178 |
+| Engine licence and notices (`LICENSE`, `NOTICE`, `SOURCE.md`, `THIRD-PARTY-NOTICES.md`) | 383,852 |
+| Profile set subset (index, 66 vendor bundles, `SOURCE.json`, licence, readme) | 1,482,720 |
+| Engine source bundle (`source/`) | 2,051,628 |
+| `SHA256SUMS` | 13,065 |
+| **`engine/vendor`, 83 checksummed files** | **27,475,817** |
 
-**Can a repo-folder install carry it?** It is unverified. The repo-folder install method documents no size or binary
-limits, and gist sharing cannot carry it (about 1 MB per file). Testing it would mean committing about 12 MB of
-wasm to the repository.
+The CI job measures the packaged repository (a `git archive` of the commit, both unpacked and as tar.gz) and shows the
+numbers in its summary. The wasm compresses about 4.5× with brotli, so a compressed git transfer is far smaller than
+the raw size.
 
-Even if a repo-folder install could carry it, carrying the engine in the repository folder has costs:
+What is left out, and why, is in [vendor/README.md](vendor/README.md): mt64 (the runner refuses it), the pre-compressed
+`.br`/`.gz` copies, and the parts of the profile set the runner does not read.
 
-- every engine bump adds 12–24 MB to git history for good;
-- the extension download grows by that for users who never slice;
-- the AGPL binary would be mixed into the plugin folder instead of shipped as a pinned release asset with its source
-  offer.
+**Integrity.** `vendor/SHA256SUMS` lists every vendored file. `verifyVendor()` checks the exact file set and each
+sha256, and checks that the engine runtime files and the source bundle are the ones pinned in `pins.json`. The runner
+runs it before starting the bundled engine, and the tests run it. `scripts/update-vendor.mjs` is the maintainer's only
+update path: it downloads the pinned release assets, checks them and regenerates `vendor/`.
 
-**Decision: an opt-in, sha256-pinned release download.** On first slice, after a visible prompt, the plugin would:
+**Offline evidence.** CI slices an st and an mt cube from a clean `git archive` of the commit, with no `.cache/`,
+inside a network namespace that has no network (checked by a failing `fetch`), under
+`--permission --allow-worker --allow-fs-read=<package>/engine`.
 
-1. download one variant from the pinned `muon3d-slicer-engine` release, either the `.wasm.br` files (~2.4 MB) or the
-   tarball;
-2. check every file against the sha256 in `pins.json`;
-3. decompress with Node's built-in brotli;
-4. cache the result under the user's extension data.
+**Licensing.** The vendored files keep their upstream terms: the engine and profiles are AGPL-3.0-only, with the
+engine's `NOTICE` (OrcaSlicer, Bambu Studio, PrusaSlicer, Slic3r, SuperSlicer and CuraEngine authors; Muon 3D's
+modifications) and `THIRD-PARTY-NOTICES.md` (Boost, oneTBB, CGAL, Eigen, cereal, NLopt, libnoise, Qhull, libjpeg-turbo,
+zlib, libpng and the Emscripten runtime). The engine's source bundle is committed. It holds the build recipe, the
+out-of-tree OrcaSlicer patches, the build steps and the licence texts.
 
-`scripts/fetch.mjs` is the first half of that. The profile set (0.47 MB for BBL) is small enough to ship in the
-repository, or to fetch the same way.
+**Open item: the two large source archives.** The release's Corresponding Source also includes the OrcaSlicer tree
+(138.7 MB) and the third-party library sources (179.9 MB). Each is over GitHub's 100 MB file limit, so they are pinned
+by sha256 in `pins.json` and referenced to the upstream release, not committed. Whether that is enough when this
+repository conveys the object code is for the maintainer to decide. Options:
+
+1. Mirror both archives as assets of a pinned release of this repository, so the source sits next to the code in the
+   same project.
+2. Split them into parts under 100 MB and commit them, at about 318 MB of history per engine bump.
+3. Ship a written source offer with the plugin.
 
 ## Glue audit
 

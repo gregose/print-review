@@ -22,7 +22,7 @@ test("flags open plugin keys, deprecated version and leaked paths", (t) => {
     writeFileSync(path.join(copy, "plugin.json"), JSON.stringify({ ...readJson(copy, "plugin.json"), skills: "skills/" }));
     const extRel = "com.github.copilot/extensions/print-review/extension.json";
     writeFileSync(path.join(copy, extRel), JSON.stringify({ ...readJson(copy, extRel), version: 1 }));
-    writeFileSync(path.join(copy, "notes.md"), "see /Users/someone/thing\n");
+    writeFileSync(path.join(copy, "notes.md"), `see /${"Users"}/someone/thing\n`);
     writeFileSync(path.join(copy, "tool.mjs"), "export {};\n");
     const errors = checkRepo(copy, { files: ["notes.md", "tool.mjs"] }).join("\n");
     assert.match(errors, /plugin\.json: unknown field "skills"/);

@@ -157,4 +157,27 @@ This summary is drawn from the Copilot SDK extension docs, the canvas authoring 
 
 The live checklist is run in the Copilot app against the installed plugin. Results for M0 are recorded below.
 
-LIVE_CHECKLIST_PLACEHOLDER
+Run on CLI 1.0.119 with Node 22. The fixtures are small synthetic STLs and a hand-written diff report, kept in the session workspace.
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `copilot plugin install <path to a clean export of the repo>` | Pass. Installed 1 skill and the extension. `copilot plugin list` shows `print-review` 0.1.0, enabled. The CLI warns that direct installs will later need `plugin@marketplace`. |
+| 2 | User-scope install from the repo-folder URL (`.../tree/<branch>/com.github.copilot/extensions/print-review`) | Pass. Loads as `user:print-review`. |
+| 3 | `Status: dormant` before the first open (both installs) | Pass |
+| 4 | Discovery: `list_canvas_capabilities` lists 5 actions with their schemas | Pass |
+| 5 | Invalid open input is rejected before `open` runs (`canvas_input_invalid`) | Pass |
+| 6 | `open_canvas` with `files`, `checkout` and `title` returns a loopback URL | Pass. Status "1 layer". The process starts on the first open. |
+| 7 | `status` reports layers, bounds and sha256 | Pass |
+| 8 | `load` of a non-STL file is rejected | Pass (`path_invalid`) |
+| 9 | `load` with `replace: false` adds an ASCII STL | Pass (format ascii, 12 triangles) |
+| 10 | `diff` with `diffDir` quotes the report status verbatim; input hashes are checked | Pass. Both hashes match; added material is shown. |
+| 11 | `diff` without a report (baseline optional) gives a visual overlay with an "evidence only" notice | Pass |
+| 12 | `section` at a height | Pass. A 40 × 1.2 mm wall gives an 82.4 mm outline, which matches the analytic value. |
+| 13 | `section` with conflicting inputs is rejected by the schema | Pass |
+| 14 | `screenshot` with no attached view | Pass (`view_not_attached`) |
+| 15 | `screenshot` with an attached view, saved into the checkout | Pass. 1280 × 720 PNG; `assets/preview.png` was captured this way. |
+| 16 | Re-open with the same `instanceId` keeps the scene | Pass |
+| 17 | Loopback server: page and assets 200, wrong token 404 | Pass |
+| 18 | Reserved verb `canvas.open` is rejected | Pass |
+| 19 | `extensions_reload` re-runs `open` with the stored input (rehydrate) | Pass. Later `load`/`diff` state is not kept, as documented. |
+| 20 | Both installs present: an unqualified `canvasId` is ambiguous | Expected. Pass `extensionId`, or keep only one install. |

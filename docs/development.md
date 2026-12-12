@@ -53,7 +53,8 @@ Run the tests with this command, which CI also uses. They never run OrcaSlicer: 
 with a fake engine.
 
 On a Mac with OrcaSlicer 2.5.3 in `/Applications`, `node --import ./test/support/register.mjs
-scripts/check-orca.mjs [speedster.stl reference.gcode.3mf]` slices real models: cubes on Bambu, Prusa
+scripts/check-orca.mjs [--model part.stl --reference plate.gcode.3mf --overrides overrides.json --rotate 30]`
+slices real models: cubes on Bambu, Prusa
 and Voron printers, an incompatible filament (refused before spawning), placement against the G-code
 extents, and optionally a parity and determinism check against a GUI-exported reference. It then
 reads the unified log for sandbox denials of network or WindowServer access.
@@ -266,10 +267,11 @@ kept as `orca.log`. The temp folder is deleted afterwards.
   time, volume and weight, per feature).
 - `job.json`, schema `print-review/slice@1`: `sliceId`, `createdAt`, `engine` (`name`, `version`,
   `path`, `teamId`), `inputs` (`path`, `sha256`, `label`, `role`), `profiles` (`machine`, `process`,
-  `filaments`, each `{name, inherits, vendor}`), `overrides` (snake_case keys, string values),
-  `placement` (`modelToBed`, `bedToModel`, plus `rotateZDeg`, `center` and `bed`), `gcode` (`file`,
-  `sha256`, `bytes`), `durationMs`, `exitCode`, and on failure `error` and `log` (a file name in the
-  folder; `gcode` is then null).
+  `filaments`, each `{name, inherits}`), `overrides` (snake_case keys, string values), `placement`
+  (`modelToBed`, `bedToModel`), `gcode` (`file`, `sha256`, `bytes`), `durationMs`, `exitCode`, and on
+  failure `log` (a file name in the folder whose first line gives the reason; `gcode` is then null).
+  The record holds only these keys plus `schema`; anything else needs a contract change agreed with
+  the viewer first.
 
 `statistics.json` (OrcaSlicer's own format, `version` 1) has `generator`, `units` (`s`, `mm`, `mm3`, `g`),
 `summary` (`time`, `prepare_time`, `travel_time`, `travel_distance`, `layer_count`, `volume`, `weight`,
@@ -286,8 +288,9 @@ with fixed values, and the hashes in `job.json` match the committed files.
 
 Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
 coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
-centre is rotated about Z by `rotateZDeg`, moved to `center` (default the bed centre from the
-printer's `printable_area`) and dropped so its lowest point is at Z 0. The transform is rigid and
+centre is rotated about Z by the `slice` action's `placement.rotateZDeg`, moved to its
+`placement.center` (default the bed centre from the printer's `printable_area`) and dropped so its
+lowest point is at Z 0. Those inputs are not recorded separately; the matrices carry them. The transform is rigid and
 `bedToModel · modelToBed` is the identity (to floating-point rounding).
 
 ### Security model

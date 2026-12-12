@@ -238,6 +238,11 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.deepEqual(readdirSync(dir).sort(), ["job.json", "plate_1.gcode", "statistics.json"]);
     const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
     assert.equal(job.schema, "print-review/slice@1");
+    // The slice artifact contract shared with the viewer: exactly these keys.
+    assert.deepEqual(Object.keys(job).sort(), ["createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
+        "placement", "profiles", "schema", "sliceId"]);
+    assert.deepEqual(Object.keys(job.placement).sort(), ["bedToModel", "modelToBed"]);
+    for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name"]);
     assert.equal(job.sliceId, result.sliceId);
     assert.deepEqual(job.engine, { name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
     assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256"]);
@@ -285,7 +290,10 @@ test("a failed slice is re-run with a debug log and reported with its reason", a
     const dir = path.join(workspace, "files", "print-review", "slices", id);
     const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
     assert.deepEqual([job.exitCode, job.gcode, job.log], [239, null, "orca.log"]);
-    assert.doesNotMatch(readFileSync(path.join(dir, "orca.log"), "utf8"), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(job.error, undefined);
+    const log = readFileSync(path.join(dir, "orca.log"), "utf8");
+    assert.match(log, /^Slice failed: the process preset is not compatible with the printer\n/);
+    assert.doesNotMatch(log, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 });
 
 test("list_profiles filters the catalog of the detected app", async (t) => {

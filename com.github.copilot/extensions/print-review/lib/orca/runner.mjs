@@ -281,9 +281,9 @@ async function execute(job) {
         await Promise.all([...vendors].map((v) => copyFile(path.join(engine.profilesDir, `${v}.opc`), path.join(dirs.datadir, "system", `${v}.opc`))));
 
         const profiles = {
-            machine: { name: "print-review machine", inherits: presets.machine.name, vendor: presets.machine.vendor },
-            process: { name: "print-review process", inherits: presets.process.name, vendor: presets.process.vendor },
-            filaments: presets.filaments.map((f, i) => ({ name: `print-review filament ${i + 1}`, inherits: f.name, vendor: f.vendor })),
+            machine: { name: "print-review machine", inherits: presets.machine.name },
+            process: { name: "print-review process", inherits: presets.process.name },
+            filaments: presets.filaments.map((f, i) => ({ name: `print-review filament ${i + 1}`, inherits: f.name })),
         };
         const machineFile = path.join(userDir("machine"), "machine.json");
         const processFile = path.join(userDir("process"), "process.json");
@@ -314,7 +314,7 @@ async function execute(job) {
             inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
             profiles,
             overrides,
-            placement: { modelToBed: placement.modelToBed, bedToModel: placement.bedToModel, rotateZDeg: placement.rotateZDeg, center: placement.center, bed },
+            placement: { modelToBed: placement.modelToBed, bedToModel: placement.bedToModel },
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,
@@ -341,8 +341,7 @@ async function execute(job) {
                 detail = summarizeLog(`${text}\n${run.stderr}`, replacements);
             }
             record.log = "orca.log";
-            record.error = reason;
-            await writeFile(path.join(artifactDir, "orca.log"), detail.tail ? `${detail.tail}\n` : "");
+            await writeFile(path.join(artifactDir, "orca.log"), `Slice failed: ${reason}\n${detail.tail ? `${detail.tail}\n` : ""}`);
             await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
             let why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
             if (/Plate \d+: .* does not support filament/.test(why) && !overrides.curr_bed_type) {

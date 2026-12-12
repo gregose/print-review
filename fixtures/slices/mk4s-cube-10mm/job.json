@@ -19,19 +19,16 @@
   "profiles": {
     "machine": {
       "name": "print-review machine",
-      "inherits": "Prusa MK4S 0.4 nozzle",
-      "vendor": "Prusa"
+      "inherits": "Prusa MK4S 0.4 nozzle"
     },
     "process": {
       "name": "print-review process",
-      "inherits": "0.20mm SPEED @MK4S 0.4",
-      "vendor": "Prusa"
+      "inherits": "0.20mm SPEED @MK4S 0.4"
     },
     "filaments": [
       {
         "name": "print-review filament 1",
-        "inherits": "Generic PETG @Prusa MK4S",
-        "vendor": "Prusa"
+        "inherits": "Generic PETG @Prusa MK4S"
       }
     ]
   },
@@ -72,22 +69,7 @@
       0,
       0,
       1
-    ],
-    "rotateZDeg": 30,
-    "center": [
-      100,
-      90
-    ],
-    "bed": {
-      "min": [
-        0,
-        0
-      ],
-      "max": [
-        250,
-        210
-      ]
-    }
+    ]
   },
   "gcode": {
     "file": "plate_1.gcode",

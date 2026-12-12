@@ -37,7 +37,13 @@ const workingDirectory = (ctx) => ctx.workingDirectory ?? ctx.session?.workingDi
 async function startReview(ctx) {
     const input = ctx.input ?? {};
     const workspace = workspaceOf(ctx);
-    const record = await readCanvasRecord(canvasRecordPath(workspace, ctx.instanceId));
+    let record = null;
+    let recordError = null;
+    try {
+        record = await readCanvasRecord(canvasRecordPath(workspace, ctx.instanceId));
+    } catch (error) {
+        recordError = error.message;
+    }
     const restore = record && (!input.files?.length || isDeepStrictEqual(record.openInput ?? {}, input));
     const entry = await new Review({
         title: input.title ?? (restore ? record.title : undefined),
@@ -47,6 +53,12 @@ async function startReview(ctx) {
         instanceId: ctx.instanceId,
         openInput: restore ? (record.openInput ?? {}) : input,
     }).start();
+    if (recordError) {
+        // Kept, and set aside only if new input deliberately replaces the scene.
+        entry.holdScene(recordError, { setAside: true });
+        entry.restore = { from: "canvas record", status: "unusable", error: recordError };
+        if (!input.files?.length) entry.error = `Could not restore the saved scene: ${recordError}`;
+    }
     if (restore) {
         await entry.run((r) => r.restoreScene(record, workingDirectory(ctx))).catch((error) => {
             entry.error = `Could not restore the saved scene: ${error.message}`;

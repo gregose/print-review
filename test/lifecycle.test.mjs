@@ -2,7 +2,7 @@
 // Canvas lifecycle through the real extension entry point: a panel the app restores after a provider
 // restart, session resume or input-free focus gets its latest scene and findings back.
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -105,6 +105,84 @@ test("new open input starts a new scene, and a failed restore keeps the saved re
     assert.match(status.error, /Could not restore the saved scene/);
     assert.equal(status.scene.restore.status, "failed");
     assert.equal(readFileSync(record, "utf8"), saved, "a failed restore must not rewrite the record");
+});
+
+test("an unusable scene record is reported and kept, and set aside only when new input replaces it", async (t) => {
+    const ws = workspace(t);
+    const record = path.join(ws.dir, "files", "print-review", "canvases", "panel.json");
+    const first = await provider(t);
+    await first.open(ctxFor(ws.dir, "panel", { files: [ws.ladder] }));
+    const saved = JSON.parse(readFileSync(record, "utf8"));
+
+    for (const [content, pattern] of [["{ truncated", /not valid JSON/],
+        [JSON.stringify({ ...saved, schema: "print-review/canvas@99" }), /schema "print-review\/canvas@99"/]]) {
+        writeFileSync(record, content);
+        const next = await provider(t);
+        const empty = ctxFor(ws.dir, "panel", {});
+        await next.open(empty);
+        const status = await next.act(empty, "status");
+        assert.match(status.error, pattern);
+        assert.equal(status.scene.restore.status, "unusable");
+        assert.match(status.scene.recordKept, pattern);
+        await next.act(empty, "status");
+        assert.equal(readFileSync(record, "utf8"), content, "an unusable record must not be replaced by an empty scene");
+    }
+
+    mkdirSync(path.dirname(record), { recursive: true });
+    rmSync(record);
+    mkdirSync(record);
+    const blocked = await provider(t);
+    const empty = ctxFor(ws.dir, "panel", {});
+    await blocked.open(empty);
+    assert.match((await blocked.act(empty, "status")).scene.recordKept, /could not be read/);
+    rmSync(record, { recursive: true });
+
+    writeFileSync(record, "{ truncated");
+    const replacing = await provider(t);
+    const fresh = ctxFor(ws.dir, "panel", { files: [ws.tube] });
+    await replacing.open(fresh);
+    const status = await replacing.act(fresh, "status");
+    assert.equal(status.scene.ready, true);
+    assert.equal(status.scene.recordKept, undefined);
+    assert.match(status.scene.restore.keptAs, /^panel\.json\.unusable-/);
+    const dir = path.dirname(record);
+    assert.equal(readFileSync(path.join(dir, status.scene.restore.keptAs), "utf8"), "{ truncated");
+    assert.deepEqual(JSON.parse(readFileSync(record, "utf8")).scene.loads[0].files, [ws.tube]);
+});
+
+test("after a partial restore, view changes keep the last complete record until a deliberate load", async (t) => {
+    const ws = workspace(t);
+    const first = await provider(t);
+    const base = ctxFor(ws.dir, "panel", { files: [ws.ladder] });
+    await first.open(base);
+    await first.act(base, "load", { files: [ws.tube], replace: false });
+    const record = path.join(ws.dir, "files", "print-review", "canvases", "panel.json");
+    const complete = readFileSync(record, "utf8");
+
+    rmSync(ws.tube);
+    const second = await provider(t);
+    const empty = ctxFor(ws.dir, "panel", {});
+    await second.open(empty);
+    let status = await second.act(empty, "status");
+    assert.equal(status.scene.restore.status, "failed");
+    assert.deepEqual(status.layers.map((l) => l.label), ["wall-ladder.stl"], "the first source loaded");
+    await second.act(empty, "section", { height: 1, measure: false });
+    await second.act(empty, "screenshot", {}).catch(() => undefined);
+    assert.equal(readFileSync(record, "utf8"), complete, "a partial scene must not replace the complete record");
+    assert.match((await second.act(empty, "status")).scene.recordKept, /restore failed/);
+
+    copyFileSync(path.join(fixtures, "tube.stl"), ws.tube);
+    await second.act(empty, "load", { files: [ws.ladder, ws.tube] });
+    status = await second.act(empty, "status");
+    assert.equal(status.error, null);
+    assert.equal(status.scene.ready, true);
+    assert.equal(status.scene.recordKept, undefined);
+    assert.match(status.scene.restore.status, /replaced by a new load/);
+    const section = await second.act(empty, "section", { height: 1.5, measure: false });
+    await second.act(empty, "status");
+    const after = JSON.parse(readFileSync(record, "utf8"));
+    assert.deepEqual(after.scene.loads[0].files, [ws.ladder, ws.tube]);
+    assert.equal(after.section.position, section.positionMm);
 });
 
 test("status separates provider, scene and renderer readiness and explains a missing view", async (t) => {

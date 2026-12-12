@@ -166,7 +166,12 @@ The app can open a panel again without the provider holding it: after an extensi
 session is resumed, and after a focus that stored empty input. When `open` gets input that names no
 models, or the same input the panel was first opened with, the scene is rebuilt from the record
 (models are read again, so a changed file is reported in `status.scene.restore`). Input that names
-other models starts a new scene. A failed restore reports an error and leaves the record untouched.
+other models starts a new scene. A missing record means a fresh panel. A record that can't be read,
+isn't valid JSON or has another schema is reported (`status.scene.restore.status: "unusable"`) and
+kept; new input that replaces the scene first moves it aside as `<panel>.json.unusable-<time>`. A
+failed restore, including one where only some sources loaded, reports an error and leaves the record
+untouched: later section, camera and visibility changes don't rewrite it while
+`status.scene.recordKept` explains why. A deliberate `load` or `diff` clears that and saves again.
 The workspace comes from the callback's `ctx.session`, which the runtime provides even while
 retained canvases rehydrate. Records are kept when a panel closes.
 

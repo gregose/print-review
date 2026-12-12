@@ -112,5 +112,7 @@ are loaded again; use `save_review` with `to: "checkout"` only when asked.
 
 A panel keeps a scene record in the session workspace, so focusing it, reloading extensions or
 resuming the session brings back its models, section and camera. Reopen an existing panel with the
-same `instanceId` and no input rather than reconstructing the scene. Before a screenshot, check
+same `instanceId` and no input rather than reconstructing the scene. If `status.scene.recordKept` is
+set, the saved scene could not be restored and is being kept; report it, and only `load` the models
+again when that is what the maintainer wants. Before a screenshot, check
 `status.renderer.ready`; if it is false, report `renderer.diagnosis` instead of retrying blindly.

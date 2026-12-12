@@ -2,7 +2,7 @@
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // The canvas only displays diff reports (format in docs/development.md); it never decides acceptance itself.
 
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
@@ -35,14 +35,27 @@ export function canvasRecordPath(workspacePath, instanceId) {
     return path.join(workspacePath, "files", "print-review", "canvases", `${instanceId}.json`);
 }
 
+// The panel's saved scene record, or null when there is none. A record that exists but can't be used
+// (unreadable, invalid JSON, another schema) throws, so callers keep it instead of starting over.
 export async function readCanvasRecord(file) {
     if (!file) return null;
+    let text;
     try {
-        const record = JSON.parse(await readFile(file, "utf8"));
-        return record?.schema === CANVAS_SCHEMA ? record : null;
-    } catch {
-        return null;
+        text = await readFile(file, "utf8");
+    } catch (error) {
+        if (error.code === "ENOENT") return null;
+        throw new Error(`the saved scene record could not be read (${error.message})`);
     }
+    let record;
+    try {
+        record = JSON.parse(text);
+    } catch (error) {
+        throw new Error(`the saved scene record is not valid JSON (${error.message})`);
+    }
+    if (record?.schema !== CANVAS_SCHEMA) {
+        throw new Error(`the saved scene record has schema ${JSON.stringify(record?.schema ?? null)}, not ${CANVAS_SCHEMA}`);
+    }
+    return record;
 }
 
 export class Review {
@@ -65,6 +78,10 @@ export class Review {
         this.openInput = openInput ?? {};
         this.sceneSpec = { loads: [], diff: null };
         this.restore = null;
+        // While set, the saved record is not rewritten: a failed restore or an unusable record is kept
+        // until a deliberate load or diff replaces the scene. { reason, setAside } where setAside moves an
+        // unusable record out of the way before it is replaced.
+        this.sceneHold = null;
         this.sceneWrite = Promise.resolve();
         this.queue = Promise.resolve();
         this.server = new InstanceServer(() => this.publicState(), (message) => this.handleUi(message));
@@ -195,6 +212,7 @@ export class Review {
         const append = !replace && !this.diff;
         this.diff = null;
         this.replaceLayers(layers, append);
+        await this.releaseSceneHold();
         const spec = { files, checkout: root ?? undefined };
         this.sceneSpec = append ? { loads: [...this.sceneSpec.loads, spec], diff: null } : { loads: [spec], diff: null };
         const restored = await this.openReview();
@@ -243,6 +261,7 @@ export class Review {
         }
         this.diff = diff;
         this.replaceLayers(layers);
+        await this.releaseSceneHold();
         this.sceneSpec = { loads: [], diff: { baseline, candidate, diffDir, checkout: root ?? undefined } };
         const restored = await this.openReview();
         this.changed({ fit: true, camera });
@@ -341,8 +360,32 @@ export class Review {
         };
     }
 
+    holdScene(reason, { setAside = false } = {}) {
+        this.sceneHold = { reason, setAside };
+    }
+
+    // A deliberate load or diff (not one replayed by a restore) replaces the scene, so the held record
+    // can be written again. An unusable record is first kept beside it, never overwritten.
+    async releaseSceneHold() {
+        if (!this.sceneHold || this.restoring) return;
+        const { setAside } = this.sceneHold;
+        this.sceneHold = null;
+        if (this.restore && ["failed", "unusable"].includes(this.restore.status)) this.restore.status = `${this.restore.status}; replaced by a new load`;
+        if (!setAside || !this.sceneFile) return;
+        await this.sceneWrite;
+        const kept = `${this.sceneFile}.unusable-${Date.now()}`;
+        try {
+            await rename(this.sceneFile, kept);
+            if (this.restore) this.restore.keptAs = path.basename(kept);
+        } catch (error) {
+            if (error.code !== "ENOENT") {
+                this.holdScene(`the unusable scene record could not be set aside (${error.message})`);
+            }
+        }
+    }
+
     persistScene() {
-        if (!this.sceneFile || this.restoring) return this.sceneWrite;
+        if (!this.sceneFile || this.restoring || this.sceneHold) return this.sceneWrite;
         const record = this.sceneRecord();
         this.sceneWrite = this.sceneWrite.then(() => writeJson(this.sceneFile, record)).then(() => {
             this.sceneSaveError = null;
@@ -375,6 +418,7 @@ export class Review {
         } catch (error) {
             this.restore.status = "failed";
             this.restore.error = error.message;
+            this.holdScene(`the last restore failed (${error.message}); the saved record is kept until a model is loaded`);
             throw error;
         } finally {
             this.restoring = false;
@@ -450,6 +494,15 @@ export class Review {
         return this.run(async () => {
             if (!this.sceneFile) {
                 this.sceneFile = canvasRecordPath(workspacePath, this.instanceId);
+                // A record saved by an earlier provider must not be replaced by a scene that never read it.
+                try {
+                    const record = await readCanvasRecord(this.sceneFile);
+                    if (record && !this.layers.length) {
+                        this.holdScene("a saved scene exists but this panel opened before the session workspace was known; open the panel again to restore it");
+                    }
+                } catch (error) {
+                    this.holdScene(error.message, { setAside: true });
+                }
                 this.persistScene();
             }
             try {
@@ -638,6 +691,7 @@ export class Review {
                 restore: this.restore ?? undefined,
                 record: this.sceneFile ? "session workspace" : "not available",
                 recordError: this.sceneSaveError ?? undefined,
+                recordKept: this.sceneHold?.reason,
             },
             renderer,
             attachedViews: renderer.attachedViews,

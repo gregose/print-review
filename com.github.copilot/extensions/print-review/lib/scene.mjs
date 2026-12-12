@@ -126,7 +126,10 @@ export class Review {
             this.section = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
         } else if (message.kind === "camera") {
             if (!CAMERAS.includes(message.preset)) throw new Error("bad camera update");
-            this.view = { preset: message.preset, version: this.view.version };
+            // A deliberate move is shared: every attached view applies it, except the view it came from,
+            // which already moved. It is saved with the scene.
+            this.view = { preset: message.preset, version: this.view.version + 1,
+                origin: typeof message.view === "string" ? message.view : null };
         } else {
             throw new Error("unknown update");
         }
@@ -646,7 +649,7 @@ export class Review {
             camera
                 ? `Rendered ${width}x${height} PNG (${png.length} bytes) from the ${camera} preset; the shared view was not moved.`
                 : `Rendered ${width}x${height} PNG (${png.length} bytes) from the current view.`,
-            `View used: the most recently connected of ${view.attachedViews} attached view${view.attachedViews === 1 ? "" : "s"}.`,
+            `View used: the ${view.rendered ?? "most recently connected view"}, of ${view.attachedViews} attached view${view.attachedViews === 1 ? "" : "s"}.`,
             ...this.captionLines(),
         ];
         if (this.diff && !lines.includes(this.diff.notice)) lines.push(this.diff.notice);

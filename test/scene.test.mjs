@@ -32,7 +32,7 @@ test("a preset screenshot renders from that preset without moving the shared or 
     const result = await review.screenshot({ camera: "top" });
     assert.equal(requests[0].preset, "top");
     assert.match(result.textResultForLlm, /from the top preset; the shared view was not moved/);
-    assert.match(result.textResultForLlm, /most recently connected of 2 attached views/);
+    assert.match(result.textResultForLlm, /of 2 attached views/);
     assert.deepEqual(review.view, viewBefore, "the shared camera is unchanged");
     assert.equal(review.version, versionBefore, "no state change is broadcast to other views");
     await review.sceneWrite;
@@ -45,6 +45,21 @@ test("a preset screenshot renders from that preset without moving the shared or 
     // Deliberate camera moves still persist.
     await review.load({ files: [path.join(dir, "part.stl")], camera: "front" }, dir);
     assert.equal(JSON.parse(readFileSync(record, "utf8")).camera, "front");
+});
+
+test("a toolbar camera move is shared with every view, except the one that made it, and saved", async (t) => {
+    const dir = tempDir(t);
+    writeFileSync(path.join(dir, "part.stl"), binaryStl(boxTriangles()));
+    const review = await new Review({ workspacePath: dir, instanceId: "moves" }).start();
+    t.after(() => review.close());
+    await review.load({ files: [path.join(dir, "part.stl")] }, dir);
+    const before = review.view.version;
+    await review.handleUi({ kind: "camera", preset: "front", view: "viewA" });
+    assert.equal(review.view.preset, "front");
+    assert.equal(review.view.version, before + 1, "other views apply the move");
+    assert.equal(review.publicState().view.origin, "viewA", "the view that moved is not moved again");
+    await review.sceneWrite;
+    assert.equal(JSON.parse(readFileSync(path.join(dir, "files", "print-review", "canvases", "moves.json"), "utf8")).camera, "front");
 });
 
 test("screenshot refuses a relative saveTo that leaves the checkout", async (t) => {

@@ -357,7 +357,7 @@
                 },
                 {
                     "name": "screenshot",
-                    "description": "Render the current view, or this capture only from a camera preset, and return it as a PNG image. A preset never moves the view anyone sees or the saved camera. The most recently connected view renders it; requires an attached view.",
+                    "description": "Render the current view, or this capture only from a camera preset, and return it as a PNG image. A preset never moves the view anyone sees or the saved camera. With several views, the one a person used most recently renders it; requires an attached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

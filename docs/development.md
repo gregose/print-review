@@ -200,11 +200,14 @@ in (entries made in the meantime win) before anything is written, so earlier wor
 page started, whether WebGL2 is available, script load failures and uncaught errors (at most 20
 reports per page, no page content), and flags a viewer that has not connected after 15 s. A
 `screenshot` with no attached view fails with `view_not_attached` and the same diagnosis. With several
-views attached, only the most recently connected one is asked to render, so other views never see the
-request; if it disconnects first the call fails with `view_detached`. A `camera` preset on
-`screenshot` frames a camera private to that capture: the shared view, other views and the saved
-scene record keep their camera. Deliberate moves (toolbar presets, `camera` on `load`/`diff`) still
-update and persist the shared view.
+views attached, exactly one is asked to render: the view a person used most recently (a panel control,
+or an orbit or zoom, reported with the random view id each page connects with), else the most recently
+connected one. Other views never see the request; if the chosen view disconnects first the call fails
+with `view_detached`. A `camera` preset on `screenshot` frames a camera private to that capture: the
+shared view, other views and the saved scene record keep their camera. Deliberate moves still update
+and persist the shared view: a toolbar preset moves every attached view (the view it was clicked in
+has already moved), and so does `camera` on `load`/`diff`. Orbit, pan and zoom stay local to a view
+and are not saved. A move made at the same moment as an agent's capture request can still miss it.
 
 ### Security model
 

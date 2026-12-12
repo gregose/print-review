@@ -50,6 +50,13 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1));
 const controls = new OrbitControls(camera, glCanvas);
 controls.enableDamping = false;
 controls.addEventListener("change", () => requestRender());
+let lastUsedReport = 0;
+controls.addEventListener("end", () => {
+    const now = Date.now();
+    if (now - lastUsedReport < 300) return;
+    lastUsedReport = now;
+    postJson("client", { kind: "used", view: viewId }).catch(() => undefined);
+});
 
 const content = new THREE.Group();
 scene.add(content);
@@ -70,6 +77,9 @@ let currentPreset = "iso";
 let chain = Promise.resolve();
 let renderQueued = false;
 let localSection = null;
+// Identifies this view to the extension, so screenshots render from the view a person last used and a
+// camera move made here isn't applied twice.
+const viewId = crypto.randomUUID().replace(/-/g, "");
 
 // ---------- Theme ----------
 
@@ -454,7 +464,9 @@ async function applyState(next) {
     renderOverlays();
     if (next.layers.length && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
-        setView(next.view.preset);
+        // A move made in this view was applied when it was clicked.
+        if (next.view.origin !== viewId || appliedVersion < 0) setView(next.view.preset);
+        else currentPreset = next.view.preset;
     }
     appliedVersion = next.version;
     renderPanels();
@@ -569,7 +581,7 @@ function postJson(route, body) {
 }
 
 function postUi(message) {
-    postJson("ui", message).catch(() => showMessage("Lost connection to the extension", true));
+    postJson("ui", { ...message, view: viewId }).catch(() => showMessage("Lost connection to the extension", true));
 }
 
 function sectionFromControls(overrides = {}) {
@@ -993,7 +1005,7 @@ function enqueue(task) {
 let latestState = null;
 
 function connect() {
-    const events = new EventSource("events");
+    const events = new EventSource(`events?view=${viewId}`);
     events.onopen = () => {
         window.printReviewReady = true;
         window.printReviewReport?.({ kind: "ready" });

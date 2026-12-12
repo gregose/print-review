@@ -170,7 +170,10 @@ extrusion, G90/G91, G92 and G2/G3 arcs. Feature names map to shared roles (`oute
 `inner_wall`, `sparse_infill` and so on). Moves before the first layer marker (start G-code, purge
 lines) count in the totals but in no layer. Without markers, a layer starts at each new extrusion Z.
 Header totals (layer count, filament, maximum Z) are checked against the parsed moves and reported
-in `checks`; per-layer slicer time comes from M73 R.
+in `checks`; per-layer slicer time comes from M73 R. Filament, like the slicer's own figure, is the
+E pushed during X/Y moves; retracts and the unretracts that follow (E with no X/Y move) are
+reported separately as `retractedMm` and `unretractedMm`. A slice whose `job.json` has
+`gcode: null` failed; loading it returns `slice_failed` with the exit code, error and log name.
 
 A slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the plate G-code,
 optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The canvas reads

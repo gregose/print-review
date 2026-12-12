@@ -443,13 +443,16 @@ export class Toolpath {
 
     rangeStats(from, to) {
         const roles = {};
-        let extrusions = 0, travels = 0, filament = 0, retract = 0, travelMm = 0, seconds = 0;
+        let extrusions = 0, travels = 0, filament = 0, retract = 0, unretract = 0, travelMm = 0, seconds = 0;
         const bounds = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
         for (let i = from; i < to; i++) {
             seconds += this.moveSeconds(i);
             const kind = this.kind[i];
             const de = this.des[i];
-            if (de > 0) filament += de;
+            // Slicers report filament as the E pushed while the nozzle moves. E with no X/Y motion is
+            // a retract or the unretract/prime that refills it, so it is counted separately.
+            if (de > 0 && kind === EXTRUDE) filament += de;
+            else if (de > 0) unretract += de;
             else retract -= de;
             if (kind === EXTRUDE) {
                 extrusions++;
@@ -481,7 +484,7 @@ export class Toolpath {
         }
         return {
             extrusionMoves: extrusions, travelMoves: travels, travelMm: round(travelMm), filamentMm: round(filament, 4),
-            retractedMm: round(retract, 4), secondsNoAccel: round(seconds, 1),
+            retractedMm: round(retract, 4), unretractedMm: round(unretract, 4), secondsNoAccel: round(seconds, 1),
             boundsMm: bounds.min[0] === Infinity ? null : { min: bounds.min.map((v) => round(v, 4)), max: bounds.max.map((v) => round(v, 4)) }, roles,
         };
     }

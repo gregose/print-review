@@ -134,6 +134,13 @@ export async function readSliceFolder(dir) {
     if (job?.schema !== SLICE_SCHEMA) {
         throw new CanvasError("slice_invalid", `job.json has schema ${JSON.stringify(job?.schema ?? null)}, not ${SLICE_SCHEMA}`);
     }
+    if (job.gcode === null) {
+        // The slicer ran but produced no G-code; job.json records why.
+        const exit = Number.isInteger(job.exitCode) ? `exit code ${job.exitCode}` : "no exit code";
+        const why = typeof job.error === "string" && job.error ? `: ${job.error.slice(0, 500)}` : "";
+        const log = typeof job.log === "string" && NAME.test(job.log) ? ` See ${job.log} in the slice folder.` : "";
+        throw new CanvasError("slice_failed", `This slice failed and has no G-code (${exit})${why}.${log}`);
+    }
     const file = job.gcode?.file;
     if (typeof file !== "string" || !NAME.test(file) || !/\.gcode(\.3mf)?$/i.test(file)) {
         throw new CanvasError("slice_invalid", "job.json gcode.file must be a plain .gcode or .gcode.3mf file name in the slice folder");

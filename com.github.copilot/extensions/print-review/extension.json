@@ -1423,7 +1423,7 @@
                 },
                 {
                     "name": "layer_stats",
-                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted, time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
+                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted and unretracted (E with no X/Y move, not counted as filament), time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

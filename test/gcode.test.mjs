@@ -92,6 +92,18 @@ test("roles are shared across slicers, and unknown names map to other", () => {
     assert.ok(ROLES.length < 32, "roles must fit the 5-bit role field served to the viewer");
 });
 
+test("filament counts only E pushed while moving; retracts and unretracts are reported apart", async () => {
+    // Shape of OrcaSlicer output: retract, wipe while retracting, travel, unretract, extrude.
+    const text = "; filament used [mm] = 3.00\nM83\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\n;TYPE:Outer wall\n"
+        + "G1 X0 Y0 Z0.2 F600\nG1 X10 Y0 E1 F1200\nG1 E-.16 F2100\nG1 X10 Y5 E-.64\nG1 X20 Y5 F9000\n"
+        + "G1 E.8 F2100\nG1 X20 Y25 E2 F1200\n";
+    const tp = await parseGcode(text);
+    near(tp.totals.filamentMm, 3, 1e-6);
+    near(tp.totals.retractedMm, 0.8, 1e-6);
+    near(tp.totals.unretractedMm, 0.8, 1e-6);
+    near(tp.totals.roles.outer_wall.filamentMm, 3, 1e-6);
+});
+
 test("parsing is chunk-boundary independent, handles CRLF, G91, G92 and arcs", async () => {
     const text = "M83\r\nG1 X0 Y0 Z0.2 F600\r\n;LAYER_CHANGE\r\n;Z:0.2\r\n;HEIGHT:0.2\r\n;TYPE:Outer wall\r\n"
         + "G1 X10 Y0 E1 F1200\r\nG91\r\nG1 X0 Y10 E1\r\nG90\r\nG2 X0 Y10 I-5 J0 E0.5\r\nG92 X100\r\n";
@@ -149,6 +161,8 @@ test("slice folders are validated: schema, file name, sha256 and placement", asy
     const write = (value) => writeFileSync(path.join(dir, "job.json"), JSON.stringify(value));
     write({ ...job, schema: "other" });
     await assert.rejects(readSliceFolder(dir), /schema/);
+    write({ ...job, gcode: null, exitCode: 1, error: "No printable objects", log: "orca.log" });
+    await assert.rejects(readSliceFolder(dir), { code: "slice_failed", message: /failed and has no G-code \(exit code 1\): No printable objects\. See orca\.log/ });
     write({ ...job, gcode: { ...job.gcode, file: "../plate_1.gcode" } });
     await assert.rejects(readSliceFolder(dir), /plain .gcode/);
     write({ ...job, gcode: { ...job.gcode, sha256: "0".repeat(64) } });

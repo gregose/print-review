@@ -178,32 +178,62 @@ export class ReviewDocument {
     // Start a document for a new model set, restoring the session copy when the models match.
     async open(models) {
         this.reset(models);
+        const saved = await this.readSaved();
+        if (!saved) return false;
+        this.measurements = saved.measurements;
+        this.annotations = saved.annotations;
+        this.createdAt = saved.createdAt ?? this.createdAt;
+        this.restoredFrom = "session";
+        return true;
+    }
+
+    // The session workspace can become known after the document was opened (a canvas reopened while the
+    // extension is still joining its session). Merge the saved copy in before anything is written, so the
+    // next save can't replace earlier work with only the entries made since. Entries already in memory win.
+    async attachWorkspace(workspacePath) {
+        if (this.workspacePath || !workspacePath) return false;
+        this.workspacePath = workspacePath;
+        const saved = await this.readSaved();
+        if (!saved) return false;
+        const merge = (older, newer) => {
+            const ids = new Set(newer.map((entry) => entry.id));
+            return [...older.filter((entry) => !ids.has(entry.id)), ...newer];
+        };
+        const unsaved = this.measurements.length + this.annotations.length;
+        this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
+        this.annotations = merge(saved.annotations, this.annotations);
+        this.createdAt = saved.createdAt ?? this.createdAt;
+        this.restoredFrom = "session";
+        if (unsaved) await this.persist();
+        return true;
+    }
+
+    // The saved session copy for this key, or null. An unreadable copy is kept aside, never overwritten.
+    async readSaved() {
         const file = this.sessionFile;
-        if (!file) return false;
+        if (!file) return null;
         let text;
         try {
             text = await readFile(file, "utf8");
         } catch (error) {
-            if (error.code === "ENOENT") return false;
-            this.restoreWarning = `Could not read the saved review: ${error.message}`;
-            return false;
+            if (error.code !== "ENOENT") this.restoreWarning = `Could not read the saved review: ${error.message}`;
+            return null;
         }
         let saved;
         try {
             saved = JSON.parse(text);
         } catch (error) {
-            // Keep the unreadable copy rather than overwriting it with an empty review on the next save.
             const backup = `${file}.unreadable-${Date.now()}`;
             await rename(file, backup).catch(() => undefined);
             this.restoreWarning = `The saved review was not valid JSON (${error.message}); it was kept as ${path.basename(backup)} and a new review was started`;
-            return false;
+            return null;
         }
-        if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) return false;
-        this.measurements = Array.isArray(saved.measurements) ? saved.measurements : [];
-        this.annotations = Array.isArray(saved.annotations) ? saved.annotations : [];
-        this.createdAt = saved.createdAt ?? this.createdAt;
-        this.restoredFrom = "session";
-        return true;
+        if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) return null;
+        return {
+            measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
+            annotations: Array.isArray(saved.annotations) ? saved.annotations : [],
+            createdAt: saved.createdAt,
+        };
     }
 
     toJSON() {

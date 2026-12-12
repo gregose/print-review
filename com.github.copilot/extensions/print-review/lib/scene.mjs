@@ -327,7 +327,18 @@ export class Review {
         } catch (error) {
             this.saveError = error.message;
         }
-        return { saved: !this.saveError };
+        return { saved: Boolean(this.doc.sessionFile) && !this.saveError };
+    }
+
+    // Called once the session workspace is known; see ReviewDocument.attachWorkspace.
+    attachWorkspace(workspacePath) {
+        return this.run(async () => {
+            try {
+                if (await this.doc.attachWorkspace(workspacePath)) this.changed();
+            } catch (error) {
+                this.saveError = error.message;
+            }
+        });
     }
 
     async measure(input, createdBy = "agent") {
@@ -429,10 +440,11 @@ export class Review {
     async screenshot({ camera, width = 1200, height = 800, caption = true, overlays = true, saveTo, timeoutMs = 30000 }, workingDirectory) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before taking a screenshot");
         let target;
+        let root;
         if (saveTo) {
             if (path.isAbsolute(saveTo)) target = path.resolve(saveTo);
             else {
-                const root = await this.checkout(undefined, workingDirectory);
+                root = await this.checkout(undefined, workingDirectory);
                 if (!root) throw new CanvasError("checkout_required", "Relative saveTo needs a git checkout; use an absolute path");
                 target = await resolveWriteTarget(root, saveTo);
             }
@@ -454,6 +466,9 @@ export class Review {
         if (png.length < 8 || png.readUInt32BE(0) !== 0x89504e47) {
             throw new CanvasError("screenshot_failed", "The view returned data that is not a PNG");
         }
+        // Checked again after the wait for the view, so a folder swapped for a symlink meanwhile can't
+        // move the write outside the checkout.
+        if (root) target = await resolveWriteTarget(root, saveTo);
         if (target) await writeFile(target, png);
         const lines = [
             `Rendered ${width}x${height} PNG (${png.length} bytes), camera ${this.view.preset}.`,

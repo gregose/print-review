@@ -133,7 +133,8 @@ from ray samples, and in-plane corners stay excluded. Each warning gives `widthM
 to a feather edge reads close to zero near its tip, which is the sliver a slicer sees there. The
 reported minimum is unchanged, and the sweep adds a few seconds on large meshes. With the ray method
 the sweep never fails on tall parts: past 600 planes it coarsens the step to fit and records `planes`,
-`stepMm` and `requestedStepMm` in each warning's `scope` (its `sampling` text says so too). The
+`stepMm` and `requestedStepMm` in `taperScope` on the result, so a sweep that found nothing still says
+how coarse it was. Each warning's `scope` repeats it, and its `sampling` text says so too. The
 `sections` method still refuses more than 600 planes. A reversed `heightRangeMm` is an error.
 `snap: "auto"` takes a vertex or sharp edge only within `toleranceMm` (default 0.5 mm), else the face.
 An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
@@ -163,6 +164,9 @@ of the loaded models, autosaved to `files/print-review/<key>.json` in the sessio
 restored whenever the same models are loaded. `save_review` with `to: "checkout"` writes a copy into
 the repository working tree (default `.print-review/<title>-<key>.json`; relative paths only, must stay
 inside the checkout). Nothing is ever committed. Absolute source paths are stored as file names only.
+A canvas reopened while the extension is still joining its session has no workspace yet. Its panel
+edits report `saved: false`, and when the workspace becomes known the saved review is read and merged
+in (entries made in the meantime win) before anything is written, so earlier work is never replaced.
 
 ### Security model
 

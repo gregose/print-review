@@ -13,14 +13,14 @@ import { Review } from "./lib/scene.mjs";
 const reviews = new Map();
 
 // Session workspace folder for review files. Set once joinSession resolves; a canvas rehydrated
-// during joinSession picks it up on its next action.
+// during joinSession is attached then, which merges its saved review before any write.
 let session = null;
 
 async function review(ctx) {
     const pending = reviews.get(ctx.instanceId);
     if (!pending) throw new CanvasError("instance_unknown", "This canvas instance is not open; open it again");
     const entry = await pending;
-    entry.doc.workspacePath ??= session?.workspacePath;
+    if (!entry.doc.workspacePath && session?.workspacePath) await entry.attachWorkspace(session.workspacePath);
     return entry;
 }
 
@@ -94,3 +94,7 @@ session = await joinSession({
         ],
     },
 });
+
+for (const pending of reviews.values()) {
+    pending.then((entry) => entry.attachWorkspace(session.workspacePath)).catch(() => undefined);
+}

@@ -750,6 +750,8 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
     };
     if (frame && result.minWallWidth) result.minWallWidth.printHeightMm = round(width.from[2] - frame.minZ);
     const taper = width.taper && (width.width === null || width.taper.width < width.width) ? width.taper : null;
+    const sectionTaperScope = taperScope(30, 60, "Rays cast in this plane from samples along the section outline (up to 4 per mm).");
+    result.taperScope = sectionTaperScope;
     result.taperWarnings = taper ? [{
         widthMm: round(taper.width),
         fromMm: r3(taper.from),
@@ -757,7 +759,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
         midMm: r3(scale(add(taper.from, taper.to), 0.5)),
         printHeightMm: frame ? round(taper.from[2] - frame.minZ) : undefined,
         opposingAngleDeg: round(taper.angle, 1),
-        scope: taperScope(30, 60, "Rays cast in this plane from samples along the section outline (up to 4 per mm)."),
+        scope: sectionTaperScope,
     }] : [];
     if (loops.length > maxLoops) result.loopsTruncated = loops.length - maxLoops;
     if (width.inconsistent) result.inconsistentRays = width.inconsistent;
@@ -995,7 +997,7 @@ function taperReport(sweep, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belo
     const thin = sweep.tapers.filter((t) => belowMm === null || t.width < belowMm);
     const scope = { ...taperScope(maxOpposingAngleDeg, taperMaxAngleDeg, sweep.sampling), planes: sweep.count, stepMm: round(sweep.stepMm), requestedStepMm: sweep.requestedStepMm };
     const chosen = separatedLowest(thin, limit);
-    return { warnings: chosen.map((s) => ({ ...describeWidth(s, sweep, frame), opposingAngleDeg: round(s.angle, 1), scope })), chosen };
+    return { warnings: chosen.map((s) => ({ ...describeWidth(s, sweep, frame), opposingAngleDeg: round(s.angle, 1), scope })), chosen, scope };
 }
 
 function withTaperOverlay(overlay, chosen) {
@@ -1016,6 +1018,8 @@ function addTaperWarnings(result, model, frame, opts, sweep) {
     const s = sweep ?? sweepSections(model, { ...opts.sweep, maxOpposingAngleDeg, taperMaxAngleDeg });
     const report = taperReport(s, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belowMm, limit });
     result.taperWarnings = report.warnings;
+    // On the result itself, so a sweep that found nothing still says how coarse it was.
+    result.taperScope = report.scope;
     result.taperWarnBelowMm = belowMm === null ? null : round(belowMm);
     result.overlay = withTaperOverlay(result.overlay, report.chosen);
     return result;

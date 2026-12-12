@@ -121,3 +121,29 @@ test("an unreadable saved review is kept aside and reported, not silently droppe
     const backup = readdirSync(dir).find((f) => f.includes(".unreadable-"));
     assert.equal(readFileSync(path.join(dir, backup), "utf8"), "{ truncated");
 });
+
+test("a review reopened before the session workspace is known merges the saved copy instead of replacing it", async (t) => {
+    const workspace = tempDir(t);
+    const first = await open(t, workspace);
+    const kept = await first.annotate({ text: "earlier finding", severity: "high", at: [0, 0, 1] });
+    const { id } = await first.measure({ kind: "extents" });
+
+    const reloaded = await open(t, undefined);
+    assert.equal(reloaded.doc.annotations.length, 0);
+    const late = await reloaded.annotate({ text: "made before the workspace was known", at: [0, 0, 2] });
+    const panel = await reloaded.measure({ kind: "extents" }, "maintainer");
+    assert.deepEqual(await reloaded.handleUi({ kind: "measurement", id: panel.id, visible: false }), { saved: false },
+        "a panel edit with no workspace must not claim it was saved");
+
+    await reloaded.attachWorkspace(workspace);
+    assert.deepEqual(reloaded.doc.annotations.map((a) => a.id), [kept.id, late.id]);
+    assert.deepEqual(reloaded.doc.measurements.map((m) => m.id), [id, panel.id]);
+    assert.equal(reloaded.doc.measurements[1].visible, false);
+    const dir = path.join(workspace, "files", "print-review");
+    const saved = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
+    assert.deepEqual(saved.annotations.map((a) => a.text), ["earlier finding", "made before the workspace was known"]);
+    assert.equal(saved.measurements.length, 2);
+
+    await reloaded.attachWorkspace(path.join(workspace, "other"));
+    assert.equal(reloaded.doc.workspacePath, workspace, "the workspace is attached once");
+});

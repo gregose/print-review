@@ -79,7 +79,8 @@ the opposite wall is tilted more than `maxOpposingAngleDeg` (default 30°), are 
 which can be thinner in a layer than any parallel wall, so they're listed separately in
 `taperWarnings`: section widths thinner than the reported minimum whose faces tilt between
 `maxOpposingAngleDeg` and `taperMaxAngleDeg` (default 60°). Each has `widthMm`, `midMm`,
-`printHeightMm` and a `scope`. Report them as sampled taper warnings, separate from the
+`printHeightMm` and a `scope`; `taperScope` on the result says how the sweep sampled (`planes`,
+`stepMm`, and `requestedStepMm` if it was coarsened), even when it found nothing. Report them as sampled taper warnings, separate from the
 minimum; a warning near zero is usually a feather edge at the tip of a slope. Check suspect areas with `section`,
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 `heightRangeMm`. Both methods sample, so treat results as estimates to a few hundredths of

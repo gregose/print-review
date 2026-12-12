@@ -212,6 +212,24 @@ test("default min_wall on tall parts coarsens the taper sweep instead of failing
     }
 });
 
+test("a coarsened taper sweep that finds nothing still records its scope on the result", () => {
+    const part = solid("tall-400", box([0, 0, 0], [3, 40, 400]));
+    const short = solid("short", box([0, 0, 0], [3, 40, 10]));
+    const sections = runMeasurement([short], { kind: "min_wall", method: "sections" }, frameOf(short));
+    assert.deepEqual(sections.taperWarnings, []);
+    assert.equal(sections.taperScope.planes, sections.planes);
+    assert.equal(sections.taperScope.requestedStepMm, undefined);
+    for (const method of ["ray"]) {
+        const r = runMeasurement([part], { kind: "min_wall", method }, frameOf(part));
+        assert.deepEqual(r.taperWarnings, []);
+        assert.equal(r.taperScope.provenGlobalMinimum, false);
+        assert.ok(r.taperScope.planes <= 600, `${method} planes ${r.taperScope.planes}`);
+        assert.ok(r.taperScope.stepMm > 0.6, `${method} step ${r.taperScope.stepMm}`);
+        assert.equal(r.taperScope.requestedStepMm, 0.2);
+        assert.match(r.taperScope.sampling, /coarsened from 0\.2 mm/);
+    }
+});
+
 test("min_wall ray honours heightRangeMm and stepMm, and rejects a reversed range", () => {
     const part = solid("stack", [...box([0, 0, 0], [6, 20, 10]), ...box([0, 0, 10], [2, 20, 30])]);
     const f = frameOf(part);

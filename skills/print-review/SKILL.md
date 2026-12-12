@@ -116,3 +116,9 @@ same `instanceId` and no input rather than reconstructing the scene. If `status.
 set, the saved scene could not be restored and is being kept; report it, and only `load` the models
 again when that is what the maintainer wants. Before a screenshot, check
 `status.renderer.ready`; if it is false, report `renderer.diagnosis` instead of retrying blindly.
+
+If a canvas call fails with `did not register its advertised contribution print-review with matching
+metadata; declaration withdrawn`, the plugin was updated while this session's copy was running. Tell
+the maintainer that extensions need a reload in this session (or reload them yourself if you're
+allowed to), then check `status.provider.build`. The panel comes back from its scene record.
+Retrying without a reload reaches the old build.

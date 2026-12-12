@@ -28,9 +28,17 @@ The Copilot app uses the same installed plugins. Keep one print-review install e
 providers for the same canvas make every open ambiguous.
 
 To update, run `copilot plugin marketplace update gregose` and then
-`copilot plugin update print-review@gregose`. Each session runs its own copy of the extension, so a
-session that was already open keeps the old code until its extensions are reloaded or it is
-resumed. The canvas `status` action reports the running build (plugin version and a content hash).
+`copilot plugin update print-review@gregose`.
+
+**After updating, reload extensions in every session that was already open, or resume it.** Each
+session runs its own copy of the extension. It registers the canvas once, when it starts, from the
+`extension.json` it was started from, and it cannot re-register. Once the host picks up the updated
+plugin, it compares the new `extension.json` with what the running copy registered. Any difference,
+even a changed action description, makes the first canvas call in that session fail with
+`... did not register its advertised contribution print-review with matching metadata; declaration
+withdrawn`. Calls after that reach the old code again. Reloading starts the new build, and open
+panels come back from their saved scene. The canvas `status` action reports the running build
+(plugin version and a content hash), so you can confirm the reload took.
 
 To try a local checkout without installing it, start Copilot with
 `--plugin-dir /path/to/print-review`. The canvas appears as `print-review`; its Node process starts

@@ -174,9 +174,14 @@ function visibleBounds() {
         box.expandByPoint(new THREE.Vector3(...min));
         box.expandByPoint(new THREE.Vector3(...max));
     }
-    if (box.isEmpty() && state?.bounds) {
-        box.expandByPoint(new THREE.Vector3(...state.bounds.min));
-        box.expandByPoint(new THREE.Vector3(...state.bounds.max));
+    if (state?.toolpath) {
+        box.expandByPoint(new THREE.Vector3(...state.toolpath.bounds.min));
+        box.expandByPoint(new THREE.Vector3(...state.toolpath.bounds.max));
+    }
+    const fallback = state?.viewBounds ?? state?.bounds;
+    if (box.isEmpty() && fallback) {
+        box.expandByPoint(new THREE.Vector3(...fallback.min));
+        box.expandByPoint(new THREE.Vector3(...fallback.max));
     }
     return box;
 }
@@ -414,9 +419,10 @@ function updateGrid() {
         grid.material.dispose();
         grid = null;
     }
-    if (!state?.bounds) return;
-    const [minX, minY, minZ] = state.bounds.min;
-    const [maxX, maxY] = state.bounds.max;
+    const bounds = state?.viewBounds ?? state?.bounds;
+    if (!bounds) return;
+    const [minX, minY, minZ] = bounds.min;
+    const [maxX, maxY] = bounds.max;
     const span = Math.max(maxX - minX, maxY - minY);
     const step = span > 400 ? 50 : 10;
     const size = Math.ceil((span * 1.4) / step) * step;
@@ -428,6 +434,174 @@ function updateGrid() {
     grid.material.depthWrite = false;
     scene.add(grid);
     applyTheme();
+}
+
+// ---------- Toolpaths ----------
+
+// Served per layer: x0 y0 z0 x1 y1 z1 (model coordinates), width, role + 32 * kind.
+const SEGMENT_FLOATS = 8;
+const EXTRUDE = 1;
+const TRAVEL_COLOR = 0x3b6fd8;
+// Layer data kept for quick stepping back and forth; older layers are dropped first.
+const TOOLPATH_CACHE_FLOATS = 32e6;
+const toolpathGroup = new THREE.Group();
+scene.add(toolpathGroup);
+const toolpathData = new Map(); // `${id}:${layer}` -> Float32Array, least recently used first
+let toolpathCacheFloats = 0;
+const toolpathShown = new Map(); // layer index -> { key, group }
+let toolpathId = null;
+let localToolpathLayer = null;
+
+async function fetchToolpathLayer(tp, index) {
+    const key = `${tp.id}:${index}`;
+    let data = toolpathData.get(key);
+    if (data) {
+        toolpathData.delete(key);
+        toolpathData.set(key, data);
+        return data;
+    }
+    const response = await fetch(`toolpath/${tp.id}/${index}`);
+    if (!response.ok) throw new Error(`Could not fetch toolpath layer ${index} (${response.status})`);
+    data = new Float32Array(await response.arrayBuffer());
+    toolpathData.set(key, data);
+    toolpathCacheFloats += data.length;
+    for (const [k, d] of toolpathData) {
+        if (toolpathCacheFloats <= TOOLPATH_CACHE_FLOATS) break;
+        if (k === key) continue;
+        toolpathData.delete(k);
+        toolpathCacheFloats -= d.length;
+    }
+    return data;
+}
+
+function dropToolpathCache(keepId) {
+    for (const [k, d] of toolpathData) {
+        if (k.startsWith(`${keepId}:`)) continue;
+        toolpathData.delete(k);
+        toolpathCacheFloats -= d.length;
+    }
+}
+
+function disposeToolpathLayer(entry) {
+    toolpathGroup.remove(entry.group);
+    for (const child of entry.group.children) {
+        child.geometry.dispose();
+        child.material.dispose();
+    }
+}
+
+// Extrusions are flat ribbons of the line width at the nozzle height (top of the bead), plus a centre
+// line so they stay visible edge-on. Layers below the current one are dimmed. Travel is a thin line.
+function buildToolpathLayer(data, tp, { current, hidden, travel }) {
+    const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
+    const fallback = srgb([0.6, 0.6, 0.6]);
+    let quads = 0;
+    let travels = 0;
+    for (let o = 0; o < data.length; o += SEGMENT_FLOATS) {
+        const code = data[o + 7];
+        const kind = Math.floor(code / 32);
+        if (kind === EXTRUDE) {
+            if (!hidden.has(code % 32)) quads++;
+        } else if (travel) travels++;
+    }
+    const pos = new Float32Array(quads * 12);
+    const col = new Float32Array(quads * 12);
+    const index = new Uint32Array(quads * 6);
+    const linePos = new Float32Array(quads * 6);
+    const lineCol = new Float32Array(quads * 6);
+    const travelPos = new Float32Array(travels * 6);
+    let q = 0;
+    let t = 0;
+    for (let o = 0; o < data.length; o += SEGMENT_FLOATS) {
+        const code = data[o + 7];
+        const kind = Math.floor(code / 32);
+        const role = code % 32;
+        const x0 = data[o], y0 = data[o + 1], z0 = data[o + 2], x1 = data[o + 3], y1 = data[o + 4], z1 = data[o + 5];
+        if (kind !== EXTRUDE) {
+            if (travel) {
+                travelPos.set([x0, y0, z0, x1, y1, z1], t * 6);
+                t++;
+            }
+            continue;
+        }
+        if (hidden.has(role)) continue;
+        const w = (data[o + 6] || 0.4) / 2;
+        const dx = x1 - x0, dy = y1 - y0;
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = (-dy / len) * w, ny = (dx / len) * w;
+        const v = q * 12;
+        pos.set([x0 + nx, y0 + ny, z0, x0 - nx, y0 - ny, z0, x1 - nx, y1 - ny, z1, x1 + nx, y1 + ny, z1], v);
+        const c = colors.get(role) ?? fallback;
+        for (let k = 0; k < 4; k++) col.set([c.r, c.g, c.b], v + k * 3);
+        const base = q * 4;
+        index.set([base, base + 1, base + 2, base, base + 2, base + 3], q * 6);
+        linePos.set([x0, y0, z0, x1, y1, z1], q * 6);
+        lineCol.set([c.r, c.g, c.b, c.r, c.g, c.b], q * 6);
+        q++;
+    }
+    const group = new THREE.Group();
+    if (quads) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(col, 3));
+        geometry.setIndex(new THREE.BufferAttribute(index, 1));
+        const ribbons = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+            vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        }));
+        ribbons.renderOrder = 30;
+        const lineGeometry = new THREE.BufferGeometry();
+        lineGeometry.setAttribute("position", new THREE.BufferAttribute(linePos, 3));
+        lineGeometry.setAttribute("color", new THREE.BufferAttribute(lineCol, 3));
+        const lines = new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        lines.renderOrder = 31;
+        group.add(ribbons, lines);
+    }
+    if (travels) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(travelPos, 3));
+        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: TRAVEL_COLOR, transparent: true, opacity: 0.7 }));
+        lines.renderOrder = 32;
+        group.add(lines);
+    }
+    return group;
+}
+
+// Builds only the layers in the window (current layer and `below` under it); others are released.
+async function applyToolpath(tp) {
+    if (!tp || tp.id !== toolpathId) {
+        for (const entry of toolpathShown.values()) disposeToolpathLayer(entry);
+        toolpathShown.clear();
+        toolpathId = tp?.id ?? null;
+        dropToolpathCache(toolpathId);
+        if (!tp) {
+            requestRender();
+            return;
+        }
+    }
+    const layer = localToolpathLayer ?? tp.view.layer;
+    const hidden = new Set(tp.roles.filter((r) => tp.view.hidden.includes(r.role)).map((r) => r.index));
+    const from = Math.max(0, layer - tp.view.below);
+    const wanted = new Map();
+    // Travel only on the current layer, so a window stays readable.
+    for (let i = from; i <= layer; i++) wanted.set(i, `${i === layer}|${tp.view.hidden.join()}|${tp.view.travel && i === layer}`);
+    for (const [i, entry] of toolpathShown) {
+        if (wanted.get(i) !== entry.key) {
+            disposeToolpathLayer(entry);
+            toolpathShown.delete(i);
+        }
+    }
+    const missing = [...wanted.keys()].filter((i) => !toolpathShown.has(i));
+    for (let b = 0; b < missing.length; b += 8) {
+        const batch = missing.slice(b, b + 8);
+        const datas = await Promise.all(batch.map((i) => fetchToolpathLayer(tp, i)));
+        if (tp.id !== toolpathId) return;
+        batch.forEach((i, n) => {
+            const group = buildToolpathLayer(datas[n], tp, { current: i === layer, hidden, travel: tp.view.travel && i === layer });
+            toolpathGroup.add(group);
+            toolpathShown.set(i, { key: wanted.get(i), group });
+        });
+    }
+    requestRender();
 }
 
 // ---------- State ----------
@@ -459,10 +633,13 @@ async function applyState(next) {
         }
         added = true;
     }
-    if (added || !previous || previous.bounds?.min.join() !== next.bounds?.min.join()) updateGrid();
+    localToolpathLayer = null;
+    await applyToolpath(next.toolpath);
+    const box = (s) => [...(s?.viewBounds?.min ?? []), ...(s?.viewBounds?.max ?? [])].join();
+    if (added || !previous || box(previous) !== box(next)) updateGrid();
     applySection();
     renderOverlays();
-    if (next.layers.length && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
+    if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
         // A move made in this view was applied when it was clicked.
         if (next.view.origin !== viewId || appliedVersion < 0) setView(next.view.preset);
@@ -517,8 +694,9 @@ function renderPanels() {
         $("scene-bounds").textContent = `Scene ${size.map((v) => fmt(v)).join(" x ")} mm, `
             + `z ${fmt(state.bounds.min[2])} to ${fmt(state.bounds.max[2])}`;
     } else {
-        $("scene-bounds").textContent = state.layers.length ? "" : "No meshes loaded. Use the load or diff action.";
+        $("scene-bounds").textContent = state.layers.length || state.toolpath ? "" : "No meshes loaded. Use the load or diff action.";
     }
+    renderToolpathPanel();
     renderDiff();
     renderSectionControls();
     renderMeasurePanel();
@@ -631,6 +809,77 @@ for (const button of document.querySelectorAll("[data-camera]")) {
         postUi({ kind: "camera", preset });
     });
 }
+
+// ---------- Toolpath panel ----------
+
+function shownLayer() {
+    return localToolpathLayer ?? state?.toolpath?.view.layer ?? 0;
+}
+
+function renderToolpathPanel() {
+    const tp = state?.toolpath;
+    $("toolpath-panel").hidden = !tp;
+    if (!tp) return;
+    const n = tp.layers.length;
+    const layer = shownLayer();
+    const [bedZ, height, topZ, moves] = tp.layers[layer];
+    $("tp-label").textContent = `${tp.label}${tp.frame === "bed" ? " (bed coordinates; no placement)" : ""}`;
+    const slider = $("tp-slider");
+    slider.max = String(n - 1);
+    if (document.activeElement !== slider) slider.value = String(layer);
+    if (document.activeElement !== $("tp-layer")) $("tp-layer").value = String(layer + 1);
+    $("tp-layer").max = String(n);
+    if (document.activeElement !== $("tp-z")) $("tp-z").value = fmt(bedZ, 3);
+    if (document.activeElement !== $("tp-below")) $("tp-below").value = String(tp.view.below);
+    $("tp-travel").checked = tp.view.travel;
+    $("tp-sync").checked = tp.view.syncSection;
+    $("tp-info").textContent = `Layer ${layer + 1} of ${n}, print Z ${fmt(bedZ, 3)} mm, height ${fmt(height, 3)} mm`
+        + `${tp.frame === "model" && Math.abs(topZ - bedZ) > 1e-6 ? `, model z ${fmt(topZ, 3)} mm` : ""}, ${moves.toLocaleString()} extrusion moves`;
+    $("tp-roles").replaceChildren(...tp.roles.map((r) => {
+        const box = el("input", { type: "checkbox" });
+        box.checked = !tp.view.hidden.includes(r.role);
+        box.addEventListener("change", () => {
+            const hidden = new Set(state.toolpath.view.hidden);
+            if (box.checked) hidden.delete(r.role);
+            else hidden.add(r.role);
+            postUi({ kind: "toolpath", hidden: [...hidden] });
+        });
+        const swatch = el("span", { class: "swatch" });
+        swatch.style.background = `#${srgb(r.color).getHexString(THREE.SRGBColorSpace)}`;
+        return el("li", {}, el("label", {}, box, swatch, el("span", { text: r.role.replaceAll("_", " ") })));
+    }));
+}
+
+function gotoToolpathLayer(layer) {
+    const tp = state?.toolpath;
+    if (!tp) return;
+    const next = Math.max(0, Math.min(tp.layers.length - 1, layer));
+    postUi({ kind: "toolpath", layer: next });
+}
+
+$("tp-slider").addEventListener("input", (event) => {
+    if (!state?.toolpath) return;
+    localToolpathLayer = Number(event.target.value);
+    renderToolpathPanel();
+    enqueue(() => applyToolpath(state.toolpath));
+});
+$("tp-slider").addEventListener("change", (event) => gotoToolpathLayer(Number(event.target.value)));
+$("tp-prev").addEventListener("click", () => gotoToolpathLayer(shownLayer() - 1));
+$("tp-next").addEventListener("click", () => gotoToolpathLayer(shownLayer() + 1));
+$("tp-layer").addEventListener("change", (event) => gotoToolpathLayer(Number(event.target.value) - 1));
+$("tp-z").addEventListener("change", (event) => {
+    const tp = state?.toolpath;
+    const z = Number(event.target.value);
+    if (!tp || !Number.isFinite(z)) return;
+    const index = tp.layers.findIndex(([bedZ]) => bedZ >= z - 1e-6);
+    gotoToolpathLayer(index < 0 ? tp.layers.length - 1 : index);
+});
+$("tp-below").addEventListener("change", (event) => {
+    const below = Math.max(0, Math.min(200, Math.round(Number(event.target.value)) || 0));
+    postUi({ kind: "toolpath", below });
+});
+$("tp-travel").addEventListener("change", (event) => postUi({ kind: "toolpath", travel: event.target.checked }));
+$("tp-sync").addEventListener("change", (event) => postUi({ kind: "toolpath", syncSection: event.target.checked }));
 
 // ---------- Measurement ----------
 

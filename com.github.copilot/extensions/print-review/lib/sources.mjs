@@ -67,11 +67,16 @@ function repoRelative(p) {
     return normalized;
 }
 
-function requireStlName(p) {
-    if (!/\.stl$/i.test(p)) throw new CanvasError("path_invalid", `Only .stl files can be loaded: ${p}`);
+const KINDS = {
+    stl: { pattern: /\.stl$/i, what: "STL file", only: ".stl files" },
+    gcode: { pattern: /\.(gcode|gco|g|gcode\.3mf)$/i, what: "G-code file", only: ".gcode, .gco, .g or .gcode.3mf files" },
+};
+
+function requireName(p, kind) {
+    if (!KINDS[kind].pattern.test(p)) throw new CanvasError("path_invalid", `Only ${KINDS[kind].only} can be loaded here: ${p}`);
 }
 
-async function resolveFile(p, checkout, what) {
+export async function resolveFile(p, checkout, what) {
     let full;
     if (path.isAbsolute(p)) {
         full = path.resolve(p);
@@ -170,10 +175,10 @@ async function readRef(checkout, ref, relPath) {
     }
 }
 
-// Returns { buffer, label, origin } without parsing the mesh.
-export async function readSource(rawSource, checkout) {
+// Returns { buffer, label, origin } without parsing it. kind is "stl" (default) or "gcode".
+export async function readSource(rawSource, checkout, kind = "stl") {
     const source = normalizeSource(rawSource);
-    requireStlName(source.path);
+    requireName(source.path, kind);
     let buffer;
     let origin;
     if (!source.pinned && source.manifest !== undefined) {
@@ -205,9 +210,9 @@ export async function readSource(rawSource, checkout) {
         buffer = read.buffer;
         origin = { kind: "git", path: relPath, ref: source.ref, commit: read.commit };
     } else {
-        const { full, info } = await resolveFile(source.path, checkout, "STL file");
+        const { full, info } = await resolveFile(source.path, checkout, KINDS[kind].what);
         if (!info.isFile()) throw new CanvasError("path_invalid", `Not a file: ${source.path}`);
-        if (info.size > MAX_STL_BYTES) throw new CanvasError("file_too_large", `STL exceeds 512 MB: ${source.path}`);
+        if (info.size > MAX_STL_BYTES) throw new CanvasError("file_too_large", `${KINDS[kind].what} exceeds 512 MB: ${source.path}`);
         buffer = await readFile(full);
         origin = { kind: "file", path: displayName(full, checkout) };
     }

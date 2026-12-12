@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// G-code parsing and toolpath layers against the committed synthetic fixtures, whose layout is exact
+// (fixtures/gcode.mjs): both marker dialects, relative and absolute extrusion, .gcode.3mf and a slice
+// artifact with a placement.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { generate, squareExpected, SQUARE, E_PER_MM, PURGE_E } from "../fixtures/gcode.mjs";
+
+await import("./support/register.mjs");
+const { parseGcode, roleOf, ROLES, GcodeParser } = await import("../com.github.copilot/extensions/print-review/lib/gcode.mjs");
+const { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, SEGMENT_FLOATS } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
+
+const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
+const read = (name) => readFileSync(path.join(fixtures, name));
+const near = (a, b, tol = 0.01) => assert.ok(Math.abs(a - b) <= tol, `${a} != ${b} (tolerance ${tol})`);
+const expected = squareExpected();
+
+test("committed G-code fixtures match their generator", () => {
+    for (const [name, data] of Object.entries(generate())) {
+        assert.ok(read(name).equals(data), `${name} is stale; run node fixtures/gcode.mjs`);
+    }
+});
+
+for (const dialect of ["bambu", "prusa"]) {
+    test(`${dialect} G-code: layers, Z, per-role lengths, widths and filament match the analytic layout`, async () => {
+        const tp = await parseGcode(read(`square-${dialect}.gcode`));
+        assert.equal(tp.markers.dialect, dialect);
+        assert.equal(tp.extrusionMode, dialect === "bambu" ? "relative" : "absolute");
+        assert.equal(tp.layers.length, SQUARE.layers);
+        tp.layers.forEach((layer, i) => {
+            near(layer.z, SQUARE.height * (i + 1), 1e-6);
+            near(layer.height, SQUARE.height, 1e-6);
+        });
+        for (const [role, mm] of Object.entries(expected.perLayer)) {
+            near(tp.totals.roles[role].pathMm, mm * SQUARE.layers);
+            near(tp.totals.roles[role].filamentMm, mm * SQUARE.layers * E_PER_MM, 0.001);
+            assert.deepEqual(tp.totals.roles[role].widthMm, [SQUARE.width, SQUARE.width]);
+        }
+        // The purge line is before the first layer: in the totals, not in any layer.
+        near(tp.totals.filamentMm, expected.headerFilamentMm, 0.001);
+        near(tp.totals.beforeFirstLayer.filamentMm, PURGE_E, 1e-6);
+        const stats = tp.layerStats(2);
+        assert.equal(stats.extrusionMoves, expected.extrusionMovesPerLayer);
+        near(stats.filamentMm, expected.filamentMm / SQUARE.layers, 0.001);
+        near(stats.roles.outer_wall.pathMm, 80);
+        near(tp.header.filamentMm, expected.headerFilamentMm, 0.005);
+    });
+}
+
+test("Bambu header totals and M73 per-layer estimates are read", async () => {
+    const tp = await parseGcode(read("square-bambu.gcode"));
+    assert.equal(tp.header.layers, SQUARE.layers);
+    assert.equal(tp.header.totalTimeSeconds, 90);
+    assert.equal(tp.header.modelTimeSeconds, 60);
+    assert.equal(tp.config.filament_diameter, "1.75");
+    assert.equal(tp.layerStats(0).slicerSecondsFromM73, 60);
+});
+
+test("the load summary's layer count, filament and slicer time match the header in both dialects", async () => {
+    for (const [name, headerLayers] of [["square-bambu.gcode", true], ["square-prusa.gcode", false]]) {
+        const layer = await ToolpathLayer.parse(read(name), { label: name, source: {}, frame: "bed" });
+        const s = layer.summary();
+        assert.equal(s.layers, SQUARE.layers, name);
+        // Prusa-style headers carry no layer count, so there is nothing to check against.
+        if (headerLayers) assert.equal(s.checks.layers.match, true, name);
+        else assert.equal(s.checks.layers, null, name);
+        assert.equal(s.checks.filamentMm.match, true, name);
+        assert.equal(s.slicerTimeSeconds.total, 90, name);
+    }
+    const slice = await readSliceFolder(path.join(fixtures, "slice-square"));
+    const layer = await ToolpathLayer.parse(slice.buffer, { label: "square", source: {}, transform: slice.transform, frame: "model" });
+    assert.deepEqual(layer.summary().slicerTimeSeconds, { model: 60, total: 90 });
+});
+
+test("a .gcode.3mf plate parses the same as the plain G-code", async () => {
+    const picked = gcodeFrom3mf(read("square-bambu.gcode.3mf"));
+    assert.equal(picked.plate, 1);
+    assert.ok(picked.buffer.equals(read("square-bambu.gcode")));
+    assert.throws(() => gcodeFrom3mf(read("square-bambu.gcode.3mf"), 2), /Plate 2 is not in the 3MF/);
+    assert.throws(() => gcodeFrom3mf(Buffer.from("not a zip")), /Not a readable 3MF/);
+});
+
+test("roles are shared across slicers, and unknown names map to other", () => {
+    assert.equal(roleOf("Outer wall"), "outer_wall");
+    assert.equal(roleOf("External perimeter"), "outer_wall");
+    assert.equal(roleOf("Internal infill"), "sparse_infill");
+    assert.equal(roleOf("Sparse infill"), "sparse_infill");
+    assert.equal(roleOf("Something new"), "other");
+    assert.ok(ROLES.length < 32, "roles must fit the 5-bit role field served to the viewer");
+});
+
+test("parsing is chunk-boundary independent, handles CRLF, G91, G92 and arcs", async () => {
+    const text = "M83\r\nG1 X0 Y0 Z0.2 F600\r\n;LAYER_CHANGE\r\n;Z:0.2\r\n;HEIGHT:0.2\r\n;TYPE:Outer wall\r\n"
+        + "G1 X10 Y0 E1 F1200\r\nG91\r\nG1 X0 Y10 E1\r\nG90\r\nG2 X0 Y10 I-5 J0 E0.5\r\nG92 X100\r\n";
+    const whole = await parseGcode(text);
+    const byByte = new GcodeParser();
+    for (const ch of Buffer.from(text)) byByte.push(Buffer.from([ch]));
+    const split = byByte.end();
+    for (const tp of [whole, split]) {
+        assert.equal(tp.layers.length, 1);
+        assert.deepEqual(tp.end(1), [10, 0, 0.2].map(Math.fround));
+        assert.deepEqual(tp.end(2), [10, 10, 0.2].map(Math.fround));
+        near(tp.totals.roles.outer_wall.pathMm, 20 + Math.PI * 5, 0.01); // semicircle of radius 5
+        near(tp.totals.filamentMm, 2.5, 1e-6);
+    }
+});
+
+test("hostile input fails cleanly or is ignored, never hangs", async () => {
+    assert.equal((await parseGcode("")).moves, 0);
+    const junk = await parseGcode("G1 X1e999 Y-- E\nG1 XNaN\nG2 X0 Y0 I1e9 J0 E1\n;FEATURE:\n".repeat(50));
+    assert.ok(junk.moves > 0);
+    await assert.rejects(ToolpathLayer.parse(Buffer.from("M83\nG1 X1 Y1 F100\n"), { label: "x", source: {} }), /no extruding layers/);
+    // A huge arc is capped at 720 segments, so a hostile radius can't blow up memory.
+    const arc = await parseGcode("M83\nG1 Z0.2\nG2 X0 Y0 I1e6 J0 E1\n");
+    assert.ok(arc.moves <= 722);
+});
+
+test("a slice folder applies its placement: toolpaths land in model coordinates", async () => {
+    const slice = await readSliceFolder(path.join(fixtures, "slice-square"));
+    assert.equal(slice.placementCheck, "bedToModel and modelToBed are inverses");
+    const layer = await ToolpathLayer.parse(slice.buffer, { label: "square", source: { sha256: slice.sha256 }, transform: slice.transform, frame: "model" });
+    near(layer.bounds.min[0], 0, 1e-6);
+    near(layer.bounds.max[1], SQUARE.size, 1e-6);
+    const packed = layer.pack(0);
+    assert.equal(packed.length % SEGMENT_FLOATS, 0);
+    for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
+        if (Math.floor(packed[o + 7] / 32) !== 1) continue;
+        for (const k of [0, 1, 3, 4]) assert.ok(packed[o + k] >= -1e-4 && packed[o + k] <= SQUARE.size + 1e-4, "extrusion outside the model square");
+    }
+    const z = layer.layerZ(0);
+    near(z.slicePlaneZ, SQUARE.height / 2, 1e-6);
+    assert.equal(layer.layerAt({ height: 0.5 }), 2);
+    assert.equal(layer.layerAt({ z: 0.39 }), 1);
+    const hit = layer.nearest([10, 0, 0.6], 2);
+    near(hit.distanceMm, 0, 1e-4);
+    assert.equal(layer.describeMove(hit.move).role, "outer_wall");
+});
+
+test("slice folders are validated: schema, file name, sha256 and placement", async (t) => {
+    const { mkdtempSync, writeFileSync, copyFileSync, rmSync } = await import("node:fs");
+    const os = await import("node:os");
+    const dir = mkdtempSync(path.join(os.tmpdir(), "pr-slice-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    copyFileSync(path.join(fixtures, "slice-square", "plate_1.gcode"), path.join(dir, "plate_1.gcode"));
+    const job = JSON.parse(read("slice-square/job.json"));
+    const write = (value) => writeFileSync(path.join(dir, "job.json"), JSON.stringify(value));
+    write({ ...job, schema: "other" });
+    await assert.rejects(readSliceFolder(dir), /schema/);
+    write({ ...job, gcode: { ...job.gcode, file: "../plate_1.gcode" } });
+    await assert.rejects(readSliceFolder(dir), /plain .gcode/);
+    write({ ...job, gcode: { ...job.gcode, sha256: "0".repeat(64) } });
+    await assert.rejects(readSliceFolder(dir), /does not match the sha256/);
+    write({ ...job, placement: { ...job.placement, modelToBed: job.placement.bedToModel } });
+    await assert.rejects(readSliceFolder(dir), /not inverses/);
+    write({ ...job, placement: { bedToModel: [[1, 0, 0], [0, 1, 0]] } });
+    await assert.rejects(readSliceFolder(dir), /4x4 matrix/);
+    assert.throws(() => parseMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1], "m"), /affine/);
+});
+
+test("hostile archives and slice folders are refused: zip bombs, symlinks, huge lines, flooding statistics", async (t) => {
+    const { writeZip } = await import("../fixtures/gcode.mjs");
+    const { readZip } = await import("../com.github.copilot/extensions/print-review/lib/zip.mjs");
+    // A 64 MB entry that claims to be 10 bytes must stop inflating at 10 bytes.
+    const bomb = writeZip([{ name: "Metadata/plate_1.gcode", data: Buffer.alloc(64 * 1024 * 1024), deflate: true }]);
+    const eocd = bomb.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const cd = bomb.readUInt32LE(eocd + 16);
+    assert.equal(bomb.readUInt16LE(cd + 10), 8);
+    bomb.writeUInt32LE(10, cd + 24);
+    assert.throws(() => readZip(bomb).get("Metadata/plate_1.gcode")(), /does not inflate to its declared 10 bytes/);
+    assert.throws(() => readZip(bomb, { maxEntryBytes: 5 }).get("Metadata/plate_1.gcode")(), /over the 5-byte limit/);
+
+    await assert.rejects(parseGcode(`; ${"x".repeat(2 << 20)}`), /over 1048576 characters/);
+
+    const { mkdtempSync, writeFileSync, copyFileSync, symlinkSync, rmSync } = await import("node:fs");
+    const os = await import("node:os");
+    const dir = mkdtempSync(path.join(os.tmpdir(), "pr-slice-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    copyFileSync(path.join(fixtures, "slice-square", "job.json"), path.join(dir, "job.json"));
+    symlinkSync(path.join(fixtures, "slice-square", "plate_1.gcode"), path.join(dir, "plate_1.gcode"));
+    await assert.rejects(readSliceFolder(dir), /symlink/);
+    rmSync(path.join(dir, "plate_1.gcode"));
+    copyFileSync(path.join(fixtures, "slice-square", "plate_1.gcode"), path.join(dir, "plate_1.gcode"));
+    writeFileSync(path.join(dir, "statistics.json"), JSON.stringify({ note: "y".repeat(5000), list: Array(500).fill(1) }));
+    const { statistics } = await readSliceFolder(dir);
+    assert.equal(statistics.note.length, 201);
+    assert.equal(statistics.list.length, 101);
+});

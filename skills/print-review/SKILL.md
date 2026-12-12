@@ -49,6 +49,10 @@ because each one changes the shared scene.
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`). Update with `id`, delete an annotation or measurement with `remove`. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
+| `load_gcode` | Load sliced G-code as a toolpath beside the models. Give one of `slice` (a slice ID under the session workspace's `files/print-review/slices/`), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). A slice's placement puts toolpaths in model coordinates over the STL; a plain file stays in bed coordinates unless you pass `transform`. Returns layers, filament and path per feature role, and `checks` against the G-code header. |
+| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. With a placed toolpath and a model, the section moves to the layer's mid-layer slicing plane so walls and section line up; `measure: true` adds section measurements. |
+| `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
+| `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
@@ -85,6 +89,22 @@ minimum; a warning near zero is usually a feather edge at the tip of a slope. Ch
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 `heightRangeMm`. Both methods sample, so treat results as estimates to a few hundredths of
 a millimetre. Every result carries a "not an acceptance result" notice.
+
+## Toolpaths
+
+Toolpath layers are evidence about the slice, not a verdict on it. Typical loop:
+
+1. Load the model, then `load_gcode` with the slice ID. Check `checks` (layer count and filament
+   against the G-code header) and `frame` (`model` means it is placed over the STL).
+2. `goto_layer` to a height of interest with `measure: true`. Compare the section's walls with the
+   toolpath widths in `layer_stats`, and take a `screenshot` (the toolpath layer is drawn with
+   feature colours over the model section).
+3. `inspect_path` at a suspicious spot to quote the G-code line, speed and flow.
+
+Layers are 0-based in actions and 1-based in the panel and captions. Time from feedrates ignores
+acceleration; quote the slicer's estimate (`slicerSecondsFromM73` per layer, the header total for the print) for print time. The toolpath and its
+current layer are restored with the scene; if the G-code changed since it was loaded the restore
+fails and says so.
 
 ## Review workflow
 

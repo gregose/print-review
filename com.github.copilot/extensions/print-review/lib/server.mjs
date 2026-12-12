@@ -54,6 +54,7 @@ export class InstanceServer {
         this.onUi = onUi;
         this.token = newId(24);
         this.meshes = new Map();
+        this.toolpaths = new Map(); // id -> (layer index) => Float32Array | null
         this.clients = new Set();
         this.pending = new Map();
         this.connectedAt = new WeakMap();
@@ -113,6 +114,14 @@ export class InstanceServer {
 
     unregisterMesh(id) {
         this.meshes.delete(id);
+    }
+
+    registerToolpath(id, packLayer) {
+        this.toolpaths.set(id, packLayer);
+    }
+
+    unregisterToolpath(id) {
+        this.toolpaths.delete(id);
     }
 
     broadcast(message) {
@@ -293,6 +302,13 @@ export class InstanceServer {
             const positions = this.meshes.get(mesh[1]);
             if (!positions) return this.send(res, 404, "text/plain", "Not found");
             const body = Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength);
+            return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
+        }
+        const toolpath = /^\/toolpath\/([A-Za-z0-9_-]+)\/(\d{1,7})$/.exec(route);
+        if (toolpath) {
+            const packed = this.toolpaths.get(toolpath[1])?.(Number(toolpath[2]));
+            if (!packed) return this.send(res, 404, "text/plain", "Not found");
+            const body = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
             return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
         }
         const name = route.slice(1);

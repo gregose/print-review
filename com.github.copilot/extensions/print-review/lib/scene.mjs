@@ -6,7 +6,8 @@ import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
-import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget } from "./sources.mjs";
+import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile } from "./sources.mjs";
+import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
@@ -22,6 +23,8 @@ const CAMERAS = ["iso", "top", "bottom", "front", "back", "left", "right"];
 const VISUAL_NOTICE = "Visual overlay only - not an acceptance result. Use a geometric diff report for a verdict.";
 const MEASURE_NOTICE = "Measurements are evidence for review, not an acceptance result.";
 const ANNOTATION_KINDS = ["note", "finding"];
+const TOOLPATH_NOTICE = "Toolpaths are shown as written in the G-code; statistics are parsed from it. Evidence for review, not an acceptance result.";
+const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REPORT_NOTICE = "Overlay is a visual aid. The status shown is the diff report's, quoted verbatim.";
 const REPORT_KEYS = ["status", "reason", "tolerance_mm3", "volumes_mm3", "byte_identical", "net_boolean_volume_delta_mm3",
     "raw_signed_volume_delta_mm3", "delta_disagreement_mm3", "surface_area_delta_mm2", "diagnostic_bounds_mm", "topology_note"];
@@ -73,10 +76,12 @@ export class Review {
         this.view = { preset: "iso", version: 0 };
         this.error = null;
         this.instanceId = instanceId ?? null;
+        this.workspacePath = workspacePath ?? null;
+        this.toolpath = null;
         this.sceneFile = canvasRecordPath(workspacePath, instanceId);
         this.restoring = false;
         this.openInput = openInput ?? {};
-        this.sceneSpec = { loads: [], diff: null };
+        this.sceneSpec = { loads: [], diff: null, gcode: null };
         this.restore = null;
         // While set, the saved record is not rewritten: a failed restore or an unusable record is kept
         // until a deliberate load or diff replaces the scene. { reason, setAside } where setAside moves an
@@ -113,6 +118,16 @@ export class Review {
                 return this.saveSession();
             });
         }
+        if (message.kind === "toolpath") {
+            return this.run(async () => {
+                if (!this.toolpath) throw new Error("no toolpath");
+                const { layer, below, hidden, travel, syncSection } = message;
+                this.applyToolpathView({ layer, below, hidden, travel, syncSection });
+                this.changed();
+                await this.persistScene();
+                return undefined;
+            });
+        }
         if (message.kind === "layer") {
             const layer = this.layers.find((l) => l.id === message.id);
             if (!layer || typeof message.visible !== "boolean") throw new Error("bad layer update");
@@ -144,6 +159,7 @@ export class Review {
 
     async close() {
         await this.sceneWrite;
+        if (this.toolpath) this.server.unregisterToolpath(this.toolpath.id);
         return this.server.close();
     }
 
@@ -217,7 +233,8 @@ export class Review {
         this.replaceLayers(layers, append);
         await this.releaseSceneHold();
         const spec = { files, checkout: root ?? undefined };
-        this.sceneSpec = append ? { loads: [...this.sceneSpec.loads, spec], diff: null } : { loads: [spec], diff: null };
+        const gcode = this.sceneSpec.gcode ?? null;
+        this.sceneSpec = append ? { loads: [...this.sceneSpec.loads, spec], diff: null, gcode } : { loads: [spec], diff: null, gcode };
         const restored = await this.openReview();
         this.changed({ fit: true, camera });
         await this.persistScene();
@@ -265,7 +282,7 @@ export class Review {
         this.diff = diff;
         this.replaceLayers(layers);
         await this.releaseSceneHold();
-        this.sceneSpec = { loads: [], diff: { baseline, candidate, diffDir, checkout: root ?? undefined } };
+        this.sceneSpec = { loads: [], diff: { baseline, candidate, diffDir, checkout: root ?? undefined }, gcode: this.sceneSpec.gcode ?? null };
         const restored = await this.openReview();
         this.changed({ fit: true, camera });
         await this.persistScene();
@@ -358,6 +375,7 @@ export class Review {
             section: this.section,
             camera: this.view.preset,
             layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, visible: layer.visible, sha256: layer.info.source.sha256 })),
+            toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
         };
@@ -405,7 +423,7 @@ export class Review {
     // content changed since is reported, and its review is the one for the new content.
     async restoreScene(record, workingDirectory) {
         const scene = record.scene ?? {};
-        const steps = scene.diff ? 1 : (scene.loads?.length ?? 0);
+        const steps = (scene.diff ? 1 : (scene.loads?.length ?? 0)) + (scene.gcode ? 1 : 0);
         this.restore = { from: "canvas record", savedAt: record.updatedAt ?? null, status: "restoring" };
         if (!steps) {
             this.restore.status = "no models were loaded";
@@ -417,10 +435,11 @@ export class Review {
             if (scene.diff) {
                 await this.diffScene(scene.diff, workingDirectory);
             } else {
-                for (const [i, load] of scene.loads.entries()) {
+                for (const [i, load] of (scene.loads ?? []).entries()) {
                     await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 }, workingDirectory);
                 }
             }
+            if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
             this.restore.status = "failed";
             this.restore.error = error.message;
@@ -445,6 +464,15 @@ export class Review {
             this.clampSection();
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
+        if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
+            const { layer, below, hidden, travel, syncSection } = record.toolpath;
+            try {
+                this.toolpath.setView({ layer, below, hidden, travel, syncSection });
+            } catch {
+                // A view the restored G-code can't show (fewer layers now) keeps the defaults.
+            }
+            if (record.toolpath.sha256 && record.toolpath.sha256 !== this.toolpath.source.sha256) changedModels.push(this.toolpath.label);
+        }
         this.changed();
         await this.persistScene();
         this.restore.status = changedModels.length ? "restored; some models changed since" : "restored";
@@ -498,6 +526,7 @@ export class Review {
     // Called once the session workspace is known; see ReviewDocument.attachWorkspace.
     attachWorkspace(workspacePath) {
         return this.run(async () => {
+            this.workspacePath ??= workspacePath;
             if (!this.sceneFile) {
                 this.sceneFile = canvasRecordPath(workspacePath, this.instanceId);
                 // A record saved by an earlier provider must not be replaced by a scene that never read it.
@@ -598,6 +627,7 @@ export class Review {
             lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
+        if (this.toolpath) lines.push(this.toolpathCaption());
         const shown = this.doc.measurements.filter((m) => m.visible);
         for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
         if (shown.length > 4) lines.push(`(+${shown.length - 4} more measurements)`);
@@ -612,7 +642,7 @@ export class Review {
     }
 
     async screenshot({ camera, width = 1200, height = 800, caption = true, overlays = true, saveTo, timeoutMs = 30000 }, workingDirectory) {
-        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before taking a screenshot");
+        if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before taking a screenshot");
         let target;
         let root;
         if (saveTo) {
@@ -670,6 +700,7 @@ export class Review {
             diff: this.diff,
             section: this.sectionReport(),
             camera: this.view.preset,
+            toolpath: this.toolpath ? this.toolpathStatus() : null,
             review: {
                 key: this.doc.key,
                 measurements: this.doc.measurements.length,
@@ -692,8 +723,9 @@ export class Review {
             error: this.error,
             provider: { build: BUILD, instanceId: this.instanceId },
             scene: {
-                ready: this.layers.length > 0 && !this.error,
+                ready: (this.layers.length > 0 || Boolean(this.toolpath)) && !this.error,
                 layers: this.layers.length,
+                toolpath: Boolean(this.toolpath),
                 restore: this.restore ?? undefined,
                 record: this.sceneFile ? "session workspace" : "not available",
                 recordError: this.sceneSaveError ?? undefined,
@@ -708,7 +740,8 @@ export class Review {
         if (this.error) return `Error: ${this.error}`;
         if (this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
         if (this.diff?.mode === "visual") return "Visual overlay (not a verdict)";
-        return `${this.layers.length} layer${this.layers.length === 1 ? "" : "s"}`;
+        const models = `${this.layers.length} layer${this.layers.length === 1 ? "" : "s"}`;
+        return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
 
     publicState() {
@@ -735,8 +768,235 @@ export class Review {
             error: this.error,
             measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy }) => ({ id, label, kind, summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
+            toolpath: this.toolpath ? this.toolpath.publicState() : null,
+            // Models plus toolpath extrusion, for framing and the grid; bounds stays the models' (sections).
+            viewBounds: unionBounds(bounds, this.toolpath?.bounds),
         };
     }
+
+    // ---------- Toolpaths ----------
+
+    // Loads G-code from a file (.gcode or .gcode.3mf), a slice artifact in the session workspace
+    // (slice) or a slice folder elsewhere (sliceDir). Replaces any loaded toolpath; models stay.
+    async loadGcode(input, workingDirectory) {
+        const given = ["file", "slice", "sliceDir"].filter((key) => input[key] !== undefined);
+        if (given.length !== 1) throw new CanvasError("input_invalid", "Give exactly one of file, slice or sliceDir");
+        if (input.transform !== undefined && input.file === undefined) {
+            throw new CanvasError("input_invalid", "transform only applies to file; a slice uses the placement in its job.json");
+        }
+        const root = await this.checkout(input.checkout, workingDirectory);
+        let buffer;
+        let source;
+        let label;
+        let transform = null;
+        let slice = null;
+        let fileName;
+        if (input.file !== undefined) {
+            const read = await readSource(input.file, root, "gcode");
+            ({ buffer } = read);
+            source = read.origin;
+            label = read.label;
+            fileName = source.path;
+        } else {
+            let dir;
+            let shown;
+            if (input.slice !== undefined) {
+                if (typeof input.slice !== "string" || !SLICE_ID.test(input.slice)) throw new CanvasError("input_invalid", "slice must be a slice ID");
+                if (!this.workspacePath) throw new CanvasError("workspace_unavailable", "This session has no workspace folder; pass sliceDir instead");
+                dir = path.join(this.workspacePath, "files", "print-review", "slices", input.slice);
+                shown = `session workspace slices/${input.slice}`;
+            } else {
+                const { full, info } = await resolveFile(input.sliceDir, root, "Slice folder");
+                if (!info.isDirectory()) throw new CanvasError("path_invalid", `Not a folder: ${input.sliceDir}`);
+                dir = full;
+                shown = input.sliceDir;
+            }
+            const read = await readSliceFolder(dir);
+            ({ buffer, transform } = read);
+            const sliceId = typeof read.job.sliceId === "string" ? boundedData(read.job.sliceId) : (input.slice ?? path.basename(dir));
+            source = { kind: "slice", path: `${shown}/${read.file}`, sliceId, sha256: read.sha256 };
+            label = `${sliceId} ${read.file}`;
+            fileName = read.file;
+            const inputs = Array.isArray(read.job.inputs) ? read.job.inputs : [];
+            const loaded = new Map(this.layers.map((layer) => [layer.info.source.sha256, layer.label]));
+            slice = boundedData({
+                sliceId,
+                createdAt: read.job.createdAt,
+                engine: read.job.engine ? { name: read.job.engine.name, version: read.job.engine.version } : undefined,
+                placement: read.placementCheck,
+                inputs: inputs.map((entry) => ({ label: entry?.label, role: entry?.role, sha256: entry?.sha256,
+                    loadedAs: loaded.get(entry?.sha256) ?? null })),
+            });
+            slice.statistics = read.statistics;
+        }
+        if (/\.3mf$/i.test(fileName)) {
+            const picked = gcodeFrom3mf(buffer, input.plate);
+            buffer = picked.buffer;
+            source = { ...source, plate: picked.plate, plates: picked.plates };
+        } else if (input.plate !== undefined) {
+            throw new CanvasError("input_invalid", "plate only applies to a .gcode.3mf");
+        }
+        if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
+        const layer = await ToolpathLayer.parse(buffer, { label: input.label || label, source, transform, frame: transform ? "model" : "bed", slice });
+        layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below });
+        if (this.toolpath) this.server.unregisterToolpath(this.toolpath.id);
+        this.toolpath = layer;
+        this.server.registerToolpath(layer.id, (index) => layer.pack(index));
+        const spec = {};
+        for (const key of ["file", "slice", "sliceDir", "plate", "transform", "label"]) if (input[key] !== undefined) spec[key] = input[key];
+        if (root) spec.checkout = root;
+        this.sceneSpec = { ...this.sceneSpec, gcode: spec };
+        const section = this.syncSectionToLayer();
+        this.changed({ fit: !this.layers.length, camera: input.camera });
+        await this.persistScene();
+        return { ...layer.summary(), section, notice: TOOLPATH_NOTICE };
+    }
+
+    requireToolpath() {
+        if (!this.toolpath) throw new CanvasError("toolpath_empty", "Load G-code first (load_gcode)");
+        return this.toolpath;
+    }
+
+    // Moves the model section to the plane the slicer cut this layer at, when that is meaningful.
+    syncSectionToLayer() {
+        const t = this.toolpath;
+        if (!t?.view.syncSection) return { applied: false, reason: "section sync is off" };
+        const bounds = this.sceneBounds();
+        if (!bounds) return { applied: false, reason: "no model is loaded" };
+        if (t.frame !== "model") {
+            return { applied: false, reason: "the G-code has no placement (no job.json or transform), so it is in bed coordinates and not aligned with the model" };
+        }
+        if (!t.alignedZ) return { applied: false, reason: "the placement tilts Z, so no horizontal model section matches a print layer" };
+        const { slicePlaneZ } = t.layerZ(t.view.layer);
+        if (slicePlaneZ < bounds.min[2] - 1e-6 || slicePlaneZ > bounds.max[2] + 1e-6) {
+            return { applied: false, reason: `the layer's slicing plane z ${round(slicePlaneZ)} mm is outside the model's z range` };
+        }
+        this.section = { enabled: true, axis: "z", keep: "below", position: Math.min(bounds.max[2], Math.max(bounds.min[2], slicePlaneZ)) };
+        return { applied: true, positionMm: round(this.section.position), plane: "mid-layer slicing plane" };
+    }
+
+    applyToolpathView(input) {
+        const t = this.requireToolpath();
+        const before = t.view.layer;
+        t.setView(input);
+        return t.view.layer !== before || input.syncSection === true ? this.syncSectionToLayer() : null;
+    }
+
+    async gotoLayer(input) {
+        const t = this.requireToolpath();
+        const picks = ["layer", "height", "z", "step"].filter((key) => input[key] !== undefined);
+        if (picks.length > 1) throw new CanvasError("input_invalid", "Give one of layer, height, z or step");
+        const view = { below: input.below, hidden: input.hidden, travel: input.travel, syncSection: input.syncSection };
+        if (input.layer !== undefined) view.layer = input.layer;
+        else if (input.height !== undefined) view.layer = t.layerAt({ height: input.height });
+        else if (input.z !== undefined) {
+            if (t.frame !== "model") throw new CanvasError("input_invalid", "z is a model coordinate; this toolpath has no placement, so use height");
+            view.layer = t.layerAt({ z: input.z });
+        } else if (input.step !== undefined) {
+            if (!Number.isInteger(input.step)) throw new CanvasError("input_invalid", "step must be an integer");
+            view.layer = Math.max(0, Math.min(t.tp.layers.length - 1, t.view.layer + input.step));
+        }
+        const section = this.applyToolpathView(view) ?? { applied: false, reason: "the layer did not change" };
+        this.changed({ camera: input.camera });
+        await this.persistScene();
+        return {
+            layer: t.view.layer,
+            layers: t.tp.layers.length,
+            view: t.view,
+            stats: t.layerStats(t.view.layer),
+            section: { sync: section, ...(this.layers.length ? this.sectionReport(input.measure === true) : {}) },
+            notice: TOOLPATH_NOTICE,
+        };
+    }
+
+    layerStats(input = {}) {
+        const t = this.requireToolpath();
+        const index = input.layer ?? t.view.layer;
+        if (!Number.isInteger(index) || index < 0 || index >= t.tp.layers.length) {
+            throw new CanvasError("layer_out_of_range", `layer must be an integer from 0 to ${t.tp.layers.length - 1}`);
+        }
+        return { ...t.layerStats(index), layers: t.tp.layers.length, notice: TOOLPATH_NOTICE };
+    }
+
+    inspectPath(input) {
+        const t = this.requireToolpath();
+        const picks = ["at", "line", "move"].filter((key) => input[key] !== undefined);
+        if (picks.length !== 1) throw new CanvasError("input_invalid", "Give one of at, line or move");
+        let move;
+        let distanceMm;
+        if (input.move !== undefined) {
+            if (!Number.isInteger(input.move) || input.move < 0 || input.move >= t.tp.moves) {
+                throw new CanvasError("input_invalid", `move must be an integer from 0 to ${t.tp.moves - 1}`);
+            }
+            move = input.move;
+        } else if (input.line !== undefined) {
+            if (!Number.isInteger(input.line) || input.line < 1) throw new CanvasError("input_invalid", "line must be a G-code line number (1-based)");
+            move = t.moveAtLine(input.line);
+            if (move === null) throw new CanvasError("not_found", `G-code line ${input.line} is not a move`);
+        } else {
+            const at = input.at;
+            if (!Array.isArray(at) || at.length !== 3 || !at.every(Number.isFinite)) throw new CanvasError("input_invalid", "at must be [x, y, z]");
+            const index = input.layer ?? (input.nearestLayer === false ? t.view.layer : this.layerForPoint(t, at));
+            if (!Number.isInteger(index) || index < 0 || index >= t.tp.layers.length) {
+                throw new CanvasError("layer_out_of_range", `layer must be an integer from 0 to ${t.tp.layers.length - 1}`);
+            }
+            const hit = t.nearest(at, index, { includeTravel: input.includeTravel === true });
+            if (!hit) throw new CanvasError("not_found", `Layer ${index} has no ${input.includeTravel ? "moves" : "extrusion"}`);
+            ({ move, distanceMm } = hit);
+        }
+        return {
+            ...t.describeMove(move),
+            distanceMm: distanceMm === undefined ? undefined : round(distanceMm, 4),
+            coordinates: t.frame === "model" ? "from/to in model coordinates; fromBed/toBed as written" : "bed coordinates as written",
+            notice: TOOLPATH_NOTICE,
+        };
+    }
+
+    // The layer whose top is nearest above the point's z (the layer printed at that height).
+    layerForPoint(t, at) {
+        const z = at[2];
+        const layers = t.tp.layers;
+        let best = 0;
+        let bestD = Infinity;
+        for (let i = 0; i < layers.length; i++) {
+            const { topZ, heightMm } = t.layerZ(i);
+            const d = z > topZ ? z - topZ : Math.max(0, topZ - heightMm - z);
+            if (d < bestD) {
+                bestD = d;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    toolpathStatus() {
+        const t = this.toolpath;
+        const summary = t.summary();
+        return {
+            id: t.id, label: summary.label, source: summary.source, frame: summary.frame, layers: summary.layers,
+            extrusionMoves: summary.extrusionMoves, view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
+            checks: summary.checks, sectionAlignment: summary.sectionAlignment,
+        };
+    }
+
+    toolpathCaption() {
+        const t = this.toolpath;
+        const n = t.tp.layers.length;
+        const { bedZ, heightMm, topZ } = t.layerZ(t.view.layer);
+        const parts = [`Toolpath ${t.label}: layer ${t.view.layer + 1} of ${n}, print Z ${round(bedZ, 3)} mm (height ${round(heightMm, 3)} mm)`];
+        if (t.frame === "model" && Math.abs(topZ - bedZ) > 1e-6) parts.push(`model z ${round(topZ, 3)} mm`);
+        if (t.frame === "bed") parts.push("bed coordinates");
+        if (t.view.below) parts.push(`${t.view.below} layer${t.view.below === 1 ? "" : "s"} below shown`);
+        if (t.view.hidden.length) parts.push(`hidden: ${t.view.hidden.join(", ")}`);
+        if (t.view.travel) parts.push("travel shown");
+        return parts.join(", ");
+    }
+}
+
+function unionBounds(a, b) {
+    if (!a) return b ?? null;
+    if (!b) return a;
+    return { min: a.min.map((v, k) => Math.min(v, b.min[k])), max: a.max.map((v, k) => Math.max(v, b.max[k])) };
 }
 
 // Section measurement for one layer: loops, hole fits and minimum in-plane wall width.

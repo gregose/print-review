@@ -50,7 +50,8 @@ Ask the agent to open a model, for example "open models/part.stl in print review
 me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
-`save_review`, `screenshot`, `status`) and the review workflow. You can also orbit, toggle
+`save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
+`status`) and the review workflow. You can also orbit, toggle
 layers, move the section slider, measure and add notes directly in the panel. Reviews
 autosave to the session workspace; they're written into the repository only when you ask.
 
@@ -70,6 +71,9 @@ autosave to the session workspace; they're written into the repository only when
 - **M0, bootstrap:** viewer, optional baseline diff, section, screenshots, plugin layout and CI.
 - **M1, measurement:** distances, angles, holes, clearance, volume and mass, minimum wall,
   section measurements, annotations, review files and screenshot overlays.
+- **S2, toolpath viewer:** G-code toolpath layers (Bambu/Orca and Prusa dialects,
+  `.gcode.3mf`) over the model section, with feature colours, layer stepping, per-layer
+  statistics and move inspection.
 - **Later milestones:** mesh analyses (thickness heatmaps, mesh health) and in-canvas
   slicing with layer inspection. The first target printer is a Bambu Lab H2D, single
   nozzle, with PETG.

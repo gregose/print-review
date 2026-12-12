@@ -2,7 +2,7 @@
 // Canvas lifecycle through the real extension entry point: a panel the app restores after a provider
 // restart, session resume or input-free focus gets its latest scene and findings back.
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,36 @@ test("an unusable scene record is reported and kept, and set aside only when new
     assert.equal(status.scene.recordKept, undefined);
     assert.match(status.scene.restore.keptAs, /^panel\.json\.unusable-/);
     const dir = path.dirname(record);
+    assert.equal(readFileSync(path.join(dir, status.scene.restore.keptAs), "utf8"), "{ truncated");
+    assert.deepEqual(JSON.parse(readFileSync(record, "utf8")).scene.loads[0].files, [ws.tube]);
+});
+
+test("an unusable record that can't be set aside stays held, and a later load retries the set-aside", { skip: process.getuid?.() === 0 }, async (t) => {
+    const ws = workspace(t);
+    const record = path.join(ws.dir, "files", "print-review", "canvases", "panel.json");
+    const dir = path.dirname(record);
+    const first = await provider(t);
+    await first.open(ctxFor(ws.dir, "panel", { files: [ws.ladder] }));
+    writeFileSync(record, "{ truncated");
+
+    const next = await provider(t);
+    const empty = ctxFor(ws.dir, "panel", {});
+    await next.open(empty);
+    chmodSync(dir, 0o555);
+    t.after(() => {
+        if (existsSync(dir)) chmodSync(dir, 0o755);
+    });
+    await next.act(empty, "load", { files: [ws.tube] });
+    let status = await next.act(empty, "status");
+    assert.match(status.scene.recordKept, /could not be set aside/);
+    assert.equal(status.scene.restore.status, "unusable");
+    assert.equal(readFileSync(record, "utf8"), "{ truncated");
+
+    chmodSync(dir, 0o755);
+    await next.act(empty, "load", { files: [ws.tube] });
+    status = await next.act(empty, "status");
+    assert.equal(status.scene.recordKept, undefined);
+    assert.match(status.scene.restore.keptAs, /^panel\.json\.unusable-/);
     assert.equal(readFileSync(path.join(dir, status.scene.restore.keptAs), "utf8"), "{ truncated");
     assert.deepEqual(JSON.parse(readFileSync(record, "utf8")).scene.loads[0].files, [ws.tube]);
 });

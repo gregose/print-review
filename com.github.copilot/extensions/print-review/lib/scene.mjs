@@ -369,19 +369,22 @@ export class Review {
     async releaseSceneHold() {
         if (!this.sceneHold || this.restoring) return;
         const { setAside } = this.sceneHold;
-        this.sceneHold = null;
-        if (this.restore && ["failed", "unusable"].includes(this.restore.status)) this.restore.status = `${this.restore.status}; replaced by a new load`;
-        if (!setAside || !this.sceneFile) return;
-        await this.sceneWrite;
-        const kept = `${this.sceneFile}.unusable-${Date.now()}`;
-        try {
-            await rename(this.sceneFile, kept);
-            if (this.restore) this.restore.keptAs = path.basename(kept);
-        } catch (error) {
-            if (error.code !== "ENOENT") {
-                this.holdScene(`the unusable scene record could not be set aside (${error.message})`);
+        if (setAside && this.sceneFile) {
+            await this.sceneWrite;
+            const kept = `${this.sceneFile}.unusable-${Date.now()}`;
+            try {
+                await rename(this.sceneFile, kept);
+                if (this.restore) this.restore.keptAs = path.basename(kept);
+            } catch (error) {
+                // Still held, and the next deliberate load tries to set it aside again.
+                if (error.code !== "ENOENT") {
+                    this.holdScene(`the unusable scene record could not be set aside (${error.message})`, { setAside: true });
+                    return;
+                }
             }
         }
+        this.sceneHold = null;
+        if (this.restore && ["failed", "unusable"].includes(this.restore.status)) this.restore.status = `${this.restore.status}; replaced by a new load`;
     }
 
     persistScene() {

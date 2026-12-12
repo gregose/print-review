@@ -1,6 +1,6 @@
 ---
 name: print-review
-description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare or show an STL, or to check how a model will print.
+description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, slice with the installed OrcaSlicer for any printer, process and filament preset, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare, slice or show an STL, or to check how a model will print.
 ---
 
 # Print review
@@ -50,6 +50,8 @@ because each one changes the shared scene.
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
+| `list_profiles` | List the installed OrcaSlicer's printer (`type: "machine"`), process or filament presets. Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. |
+| `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`. See below. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
@@ -85,6 +87,29 @@ minimum; a warning near zero is usually a feather edge at the tip of a slope. Ch
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 `heightRangeMm`. Both methods sample, so treat results as estimates to a few hundredths of
 a millimetre. Every result carries a "not an acceptance result" notice.
+
+## Slicing
+
+`slice` runs the installed OrcaSlicer 2.5.3 (macOS only) as a sandboxed background process: no network,
+no window, nothing read from or written to the maintainer's own OrcaSlicer profiles. It takes a few
+seconds for a large part. Use preset names exactly as `list_profiles` returns them:
+
+1. `list_profiles` with `type: "machine"` (filter with `search` or `nozzle`) to pick the printer.
+2. `list_profiles` with `type: "process"` and that `machine`, then `type: "filament"` with the
+   `machine` and `process` (filter with `filamentType`, for example `PETG`).
+3. `slice` with `machine`, `process`, `filaments` and any `overrides`, for example
+   `{"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "15%"}`. Bambu printers usually
+   need the build plate: `"curr_bed_type": "Textured PEI Plate"` (or `"High Temp Plate"`,
+   `"Cool Plate"`, `"Engineering Plate"`). On the H2D, `"filament_map": 2` with
+   `"filament_map_mode": "Manual"` prints from the right nozzle.
+
+An incompatible process or filament is refused before slicing. The model is placed at the bed centre
+unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
+per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
+`plate_1.gcode`, `statistics.json`); `job.json` holds the placement matrices that map the G-code back
+onto the STL. Always say the numbers come from OrcaSlicer 2.5.3, and for Bambu printers that the final
+check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
+If the slice fails, quote the error, which includes OrcaSlicer's reason when it logged one.
 
 ## Review workflow
 

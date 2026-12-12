@@ -147,3 +147,39 @@ test("a review reopened before the session workspace is known merges the saved c
     await reloaded.attachWorkspace(path.join(workspace, "other"));
     assert.equal(reloaded.doc.workspacePath, workspace, "the workspace is attached once");
 });
+
+test("entries made before the workspace is known are written when it has no usable saved copy", async (t) => {
+    const empty = tempDir(t);
+    const review = await open(t, undefined);
+    await review.annotate({ text: "made before the workspace was known", at: [0, 0, 2] });
+    await review.attachWorkspace(empty);
+    const dir = path.join(empty, "files", "print-review");
+    const saved = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
+    assert.deepEqual(saved.annotations.map((a) => a.text), ["made before the workspace was known"]);
+
+    const corrupt = tempDir(t);
+    const first = await open(t, corrupt);
+    await first.annotate({ text: "lost to corruption", at: [0, 0, 1] });
+    const corruptDir = path.join(corrupt, "files", "print-review");
+    const file = path.join(corruptDir, readdirSync(corruptDir)[0]);
+    writeFileSync(file, "{ truncated");
+    const late = await open(t, undefined);
+    await late.annotate({ text: "after the move", at: [0, 0, 2] });
+    await late.attachWorkspace(corrupt);
+    assert.match(late.listFindings().restoreWarning, /not valid JSON/);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).annotations.map((a) => a.text), ["after the move"]);
+    assert.ok(readdirSync(corruptDir).some((f) => f.includes(".unreadable-")));
+
+    const blocked = tempDir(t);
+    const probe = await open(t, blocked);
+    await probe.annotate({ text: "probe", at: [0, 0, 1] });
+    const blockedDir = path.join(blocked, "files", "print-review");
+    const blockedFile = path.join(blockedDir, readdirSync(blockedDir)[0]);
+    rmSync(blockedFile);
+    mkdirSync(blockedFile);
+    const other = await open(t, undefined);
+    await other.annotate({ text: "not written over an unreadable path", at: [0, 0, 2] });
+    await other.attachWorkspace(blocked);
+    assert.match(other.listFindings().restoreWarning, /Could not read/);
+    assert.deepEqual(readdirSync(blockedFile), [], "other read errors leave the saved path alone");
+});

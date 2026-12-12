@@ -4,6 +4,7 @@
 
 import { createHash } from "node:crypto";
 import { readFile, lstat, open } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
@@ -128,10 +129,10 @@ export function gcodeFrom3mf(buffer, plate) {
 // The slicer log's first line states why a slice failed. Read at most 4 KB of a regular file.
 async function firstLogLine(file) {
     try {
-        const info = await lstat(file);
-        if (!info.isFile()) return null;
-        const handle = await open(file, "r");
+        // O_NOFOLLOW and a check on the open handle, so the file can't be swapped for a symlink.
+        const handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
         try {
+            if (!(await handle.stat()).isFile()) return null;
             const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0);
             const line = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0].replace(/[\u0000-\u001f\u007f]/g, " ").trim();
             return line ? line.slice(0, 500) : null;
@@ -157,7 +158,7 @@ export async function readSliceFolder(dir) {
         const exit = Number.isInteger(job.exitCode) ? `exit code ${job.exitCode}` : "no exit code";
         const log = typeof job.log === "string" && NAME.test(job.log) ? job.log : null;
         const first = log ? await firstLogLine(path.join(dir, log)) : null;
-        const why = first ? `: ${first}` : "";
+        const why = first ? `; the slicer log says ${JSON.stringify(first)}` : "";
         const see = log ? ` See ${log} in the slice folder.` : "";
         throw new CanvasError("slice_failed", `This slice failed and has no G-code (${exit})${why}.${see}`);
     }

@@ -163,7 +163,11 @@ test("slice folders are validated: schema, file name, sha256 and placement", asy
     await assert.rejects(readSliceFolder(dir), /schema/);
     writeFileSync(path.join(dir, "orca.log"), "No printable objects\nmore detail\n");
     write({ ...job, gcode: null, exitCode: 1, log: "orca.log" });
-    await assert.rejects(readSliceFolder(dir), { code: "slice_failed", message: /failed and has no G-code \(exit code 1\): No printable objects\. See orca\.log/ });
+    await assert.rejects(readSliceFolder(dir), { code: "slice_failed", message: /failed and has no G-code \(exit code 1\); the slicer log says "No printable objects"\. See orca\.log/ });
+    const { symlinkSync } = await import("node:fs");
+    rmSync(path.join(dir, "orca.log"));
+    symlinkSync(path.join(fixtures, "slice-square", "job.json"), path.join(dir, "orca.log"));
+    await assert.rejects(readSliceFolder(dir), (e) => e.code === "slice_failed" && !/log says/.test(e.message));
     const { schema, ...noSchema } = job;
     write(noSchema);
     assert.equal((await readSliceFolder(dir)).placementCheck, "bedToModel and modelToBed are inverses");

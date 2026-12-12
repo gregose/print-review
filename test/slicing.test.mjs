@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Slicing without OrcaSlicer: preset cache reader, catalog and compatibility, condition expressions,
+// argv and override guards, placement, app detection, and the runner and actions against a fake engine.
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
+import { fakeApp, writeOpc, writeProfiles, FIXTURE_PROFILES } from "./support/orca-fixtures.mjs";
+
+await import("./support/register.mjs");
+const lib = "../com.github.copilot/extensions/print-review/lib";
+const { readOpc } = await import(`${lib}/orca/opc.mjs`);
+const { evaluateCondition } = await import(`${lib}/orca/condition.mjs`);
+const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${lib}/orca/catalog.mjs`);
+const { detectOrca } = await import(`${lib}/orca/app.mjs`);
+const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply } = await import(`${lib}/orca/project.mjs`);
+const runner = await import(`${lib}/orca/runner.mjs`);
+const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
+
+async function catalogIn(t) {
+    const dir = tempDir(t);
+    writeProfiles(dir);
+    return buildCatalog(dir);
+}
+
+test("opc reader round-trips a synthetic cache and rejects a corrupted one", () => {
+    const buf = writeOpc({ vendor: "Acme", entries: FIXTURE_PROFILES.Acme, models: [{ id: "Acme One", name: "Acme One", variants: ["0.4"] }] });
+    const opc = readOpc(buf);
+    assert.equal(opc.vendor, "Acme");
+    assert.deepEqual(opc.profile.models.map((m) => m.variants), [["0.4"]]);
+    const machine = opc.machine.find((e) => e.name === "Acme Two 0.6 nozzle");
+    assert.equal(machine.inherits, "fdm_machine_common");
+    assert.equal(machine.config.nozzle_diameter, "0.6,0.6");
+    assert.deepEqual(opc.process.find((e) => e.name === "0.20mm Acme").config.compatible_printers, ["Acme One 0.4 nozzle"]);
+    const bad = Buffer.from(buf);
+    bad[bad.length - 30] ^= 0xff;
+    assert.throws(() => readOpc(bad), /CRC/);
+    assert.throws(() => readOpc(Buffer.alloc(40)), /magic/);
+});
+
+test("condition subset follows OrcaSlicer's placeholder semantics", () => {
+    const cfg = { printer_model: "Acme Two", nozzle_diameter: "0.6,0.4", printer_notes: "x PRINTER_VENDOR_ACME y" };
+    assert.equal(evaluateCondition('printer_model == "Acme Two" and nozzle_diameter[0] == 0.6', cfg), true);
+    assert.equal(evaluateCondition("nozzle_diameter[1] > 0.5 || !(printer_model == \"Acme Two\")", cfg), false);
+    assert.equal(evaluateCondition("printer_notes=~/.*PRINTER_VENDOR_ACME.*/", cfg), true);
+    assert.equal(evaluateCondition("printer_notes!~/.*VORON.*/ and num_extruders == 2", cfg, { num_extruders: 2 }), true);
+    assert.equal(evaluateCondition('missing_key == ""', cfg), true);
+    assert.throws(() => evaluateCondition("printer_model ==", cfg));
+});
+
+test("catalog flattens inherits across the vendor and the filament library", async (t) => {
+    const catalog = await catalogIn(t);
+    assert.deepEqual(catalog.machine.map((m) => m.name).sort(), ["Acme One 0.4 nozzle", "Acme Two 0.6 nozzle"]);
+    const two = catalog.index.machine.get("Acme Two 0.6 nozzle");
+    assert.deepEqual([two.extruders, two.defaultProcess, two._config.printable_area], [2, "0.30mm Acme Two", "0x0,200x0,200x180,0x180"]);
+    assert.equal(catalog.index.process.get("0.30mm Acme Two").layerHeight, 0.3);
+    assert.equal(catalog.index.process.get("0.20mm Acme").layerHeight, 0.2);
+    // Acme PLA inherits a library preset; fdm_* templates are not instantiable.
+    assert.equal(catalog.index.filament.get("Acme PLA").filamentType, "PLA");
+    assert.equal(catalog.index.filament.has("fdm_filament_pla"), false);
+    assert.ok(catalog.keys.has("wall_loops"));
+});
+
+test("compatibility: lists, conditions, prints and library exclusion by alias", async (t) => {
+    const catalog = await catalogIn(t);
+    const one = catalog.index.machine.get("Acme One 0.4 nozzle");
+    const two = catalog.index.machine.get("Acme Two 0.6 nozzle");
+    const names = (r) => r.presets.map((p) => p.name).sort();
+    assert.deepEqual(names(queryCatalog(catalog, { type: "process", machine: one.name })), ["0.20mm Acme"]);
+    assert.deepEqual(names(queryCatalog(catalog, { type: "process", machine: two.name })), ["0.30mm Acme Two"]);
+    // Acme PETG fits any printer but only the 0.20mm process.
+    assert.deepEqual(names(queryCatalog(catalog, { type: "filament", machine: one.name, process: "0.20mm Acme" })), ["Acme PETG", "Acme PLA", "Generic PETG @System", "Generic PLA @System"]);
+    assert.deepEqual(names(queryCatalog(catalog, { type: "filament", machine: two.name, process: "0.30mm Acme Two" })), ["Generic PETG @System", "Generic PLA @System"]);
+    assert.deepEqual(names(queryCatalog(catalog, { type: "filament", filamentType: "petg" })), ["Acme PETG", "Generic PETG @System"]);
+    assert.deepEqual(names(queryCatalog(catalog, { type: "machine", nozzle: 0.6 })), ["Acme Two 0.6 nozzle"]);
+    const generic = catalog.index.filament.get("Generic PLA @System");
+    assert.equal(compatibleWithPrinter({ ...generic, excludedFrom: [one.name] }, one), false);
+    assert.throws(() => queryCatalog(catalog, { type: "process", machine: "Nope" }), /Unknown machine/);
+});
+
+test("library filaments are excluded where a printer has its own same-alias filament", async (t) => {
+    const dir = tempDir(t);
+    const profiles = structuredClone(FIXTURE_PROFILES);
+    profiles.Acme.filament.push({ name: "Generic PLA @Acme One", inherits: "Generic PLA @System", config: { compatible_printers: ["Acme One 0.4 nozzle"] } });
+    writeProfiles(dir, profiles);
+    const catalog = await buildCatalog(dir);
+    const one = catalog.index.machine.get("Acme One 0.4 nozzle");
+    const two = catalog.index.machine.get("Acme Two 0.6 nozzle");
+    const generic = catalog.index.filament.get("Generic PLA @System");
+    assert.deepEqual(generic.excludedFrom, [one.name]);
+    assert.equal(compatibleWithPrinter(generic, one), false);
+    assert.equal(compatibleWithPrinter(generic, two), true);
+});
+
+test("argv guard requires --slice and refuses GUI-less or project-writing actions", () => {
+    assert.throws(() => runner.validateArgv(["--datadir", "/x", "model.stl"]), /without --slice/);
+    assert.throws(() => runner.validateArgv(["--slice", "0", "--export-3mf", "o.3mf"]), /--export-3mf/);
+    assert.throws(() => runner.validateArgv(["--slice", "0", "--pipe", "p"]), /--pipe/);
+    assert.deepEqual(runner.validateArgv(["--slice", "0", "m.3mf"]), ["--slice", "0", "m.3mf"]);
+    const argv = runner.buildArgv({ datadir: "/j/d", machineFile: "/j/m.json", processFile: "/j/p.json", filamentFiles: ["/j/f1.json", "/j/f2.json"], overrides: { wall_loops: "3" }, input: "/j/in/model.3mf", out: "/j/out" });
+    assert.deepEqual(argv, ["--datadir", "/j/d", "--load-settings", "/j/m.json;/j/p.json", "--load-filaments", "/j/f1.json;/j/f2.json", "--wall-loops=3",
+        "--arrange", "0", "--ensure-on-bed", "--slice", "0", "--export-statistics", "--outputdir", "/j/out", "/j/in/model.3mf"]);
+});
+
+test("overrides are validated against the known keys and converted for the CLI", () => {
+    const keys = new Set(["wall_loops", "layer_height", "post_process", "filename_format", "machine_start_gcode", "wall_filament"]);
+    const out = runner.normalizeOverrides({ "wall-loops": 3, layer_height: 0.16, curr_bed_type: "High Temp Plate", wall_filament: [1, 2], machine_start_gcode: "G28\\nG1 Z5" }, keys);
+    assert.deepEqual(out, { wall_loops: "3", layer_height: "0.16", curr_bed_type: "High Temp Plate", wall_filament: "1,2", machine_start_gcode: "G28\\nG1 Z5" });
+    assert.deepEqual(runner.overrideArgs({ curr_bed_type: "High Temp Plate" }), ["--curr-bed-type=High Temp Plate"]);
+    for (const [bad, pattern] of [
+        [{ post_process: "/bin/sh x" }, /not allowed/],
+        [{ filename_format: "x.gcode" }, /not allowed/],
+        [{ no_such_key: 1 }, /unknown OrcaSlicer setting/],
+        [{ "--slice": 1 }, /not a setting name/],
+        [{ machine_start_gcode: "G28\nM104" }, /control characters/],
+        [{ layer_height: Infinity }, /finite/],
+        [{ wall_loops: { a: 1 } }, /string, number/],
+        [{ wall_loops: 1, "wall-loops": 2 }, /twice/],
+    ]) {
+        assert.throws(() => runner.normalizeOverrides(bad, keys), pattern);
+    }
+});
+
+test("placement maps the model onto the bed and back", () => {
+    const bed = bedFromPrintableArea("0x0,350x0,350x320,0x320");
+    assert.deepEqual(bed, { min: [0, 0], max: [350, 320] });
+    const bounds = { min: [-10, -20, 5], max: [30, 20, 25] };
+    const p = computePlacement(bounds, bed, { rotateZDeg: 90 });
+    // Bounding-box centre (10, 0) at the bed centre, lowest point on the bed.
+    assert.deepEqual(apply(p.modelToBed, [10, 0, 5]), [175, 160, 0]);
+    // +X in the model points along +Y on the bed after a 90 degree turn.
+    assert.deepEqual(apply(p.modelToBed, [11, 0, 5]), [175, 161, 0]);
+    const identity = multiply(p.bedToModel, p.modelToBed).map((v) => Math.round(v * 1e12) / 1e12 + 0);
+    assert.deepEqual(identity, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+    const off = computePlacement(bounds, bed, { rotateZDeg: 30, center: [100, 80] });
+    const back = apply(off.bedToModel, apply(off.modelToBed, [3, -4, 7]));
+    back.forEach((v, i) => assert.ok(Math.abs(v - [3, -4, 7][i]) < 1e-9));
+});
+
+test("the input 3MF is a stored zip carrying the mesh and the build transform", () => {
+    const tris = boxTriangles([0, 0, 0], [10, 10, 10]);
+    const positions = Float32Array.from(tris.flat(2));
+    const p = computePlacement({ min: [0, 0, 0], max: [10, 10, 10] }, { min: [0, 0], max: [200, 180] });
+    const zip = build3mf(positions, p.modelToBed, "part");
+    assert.equal(zip.readUInt32LE(0), 0x04034b50);
+    const text = zip.toString("latin1");
+    assert.match(text, /3D\/3dmodel\.model/);
+    assert.match(text, /<item objectid="1" transform="1 0 0 0 1 0 0 0 1 95 85 0"\/>/);
+    assert.equal((text.match(/<vertex /g) ?? []).length, 8);
+    assert.equal((text.match(/<triangle /g) ?? []).length, 12);
+});
+
+test("app detection refuses other platforms, missing apps, unknown versions and bad signatures", async (t) => {
+    const { app } = fakeApp(tempDir(t));
+    const tools = (version, ok = true) => ({ version: async () => version, verify: async () => ({ ok, detail: ok ? "" : "bad seal" }) });
+    await assert.rejects(detectOrca({ app, tools: tools("2.5.3"), platform: "linux" }), { code: "engine_unavailable" });
+    await assert.rejects(detectOrca({ app: path.join(app, "nope.app"), tools: tools("2.5.3"), platform: "darwin" }), { code: "engine_unavailable" });
+    await assert.rejects(detectOrca({ app, tools: tools("2.6.0"), platform: "darwin" }), (e) => e.code === "engine_unsupported" && /2\.6\.0.*2\.5\.3/.test(e.message));
+    await assert.rejects(detectOrca({ app, tools: tools("2.5.3", false), platform: "darwin" }), { code: "engine_untrusted" });
+    const ok = await detectOrca({ app, tools: tools("2.5.3"), platform: "darwin" });
+    assert.equal(ok.teamId, "XQK7C38HH5");
+    assert.equal(ok.profilesDir, path.join(app, "Contents", "Resources", "profiles"));
+});
+
+// A stand-in for sandbox-exec + OrcaSlicer: records each call and writes outputs into --outputdir.
+function fakeEngine(behaviour = () => ({ code: 0 })) {
+    const calls = [];
+    const spawn = (file, args, options) => {
+        const call = { file, args, options };
+        calls.push(call);
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        child.kill = () => {};
+        setImmediate(() => {
+            const argv = args.slice(args.indexOf(args.find((a) => a.endsWith("/MacOS/OrcaSlicer"))) + 1);
+            const out = argv[argv.indexOf("--outputdir") + 1];
+            call.datadir = readdirSync(path.join(argv[argv.indexOf("--datadir") + 1], "system")).sort();
+            call.presets = argv[argv.indexOf("--load-settings") + 1].split(";").concat(argv[argv.indexOf("--load-filaments") + 1].split(";")).map((f) => JSON.parse(readFileSync(f, "utf8")));
+            call.input = readFileSync(argv.at(-1));
+            const { code, log } = behaviour(argv, calls.length);
+            if (code === 0) {
+                writeFileSync(path.join(out, "plate_1.gcode"), "; HEADER_BLOCK_START\n; total layer number: 50\n; max_z_height: 10.00\n; HEADER_BLOCK_END\n;LAYER_CHANGE\nG1 X1 Y1 E1\n");
+                writeFileSync(path.join(out, "plate_1.statistics.json"), JSON.stringify({ version: 1, summary: { time: 600.25, weight: 3.5, layer_count: 50, filaments: [{ id: 1, length: 1000.123, weight: 3.5, volume: 2800 }], features: { "Outer wall": { time: 100, volume: 600, weight: 0.75 } } } }));
+            }
+            if (log && argv.includes("--logfile")) writeFileSync(argv[argv.indexOf("--logfile") + 1], log);
+            child.emit("close", code, null);
+        });
+        return child;
+    };
+    return { spawn, calls };
+}
+
+async function sliceSetup(t) {
+    const root = tempDir(t);
+    const { engine } = fakeApp(root);
+    const workspace = path.join(root, "workspace");
+    const model = path.join(root, "part.stl");
+    writeFileSync(model, binaryStl(boxTriangles([-5, -5, -2], [5, 5, 8])));
+    return { root, engine, workspace, model, detect: async () => engine };
+}
+
+test("slice writes the artifact contract from a fake engine run in the sandbox", async (t) => {
+    const { engine, workspace, model, detect, root } = await sliceSetup(t);
+    const { spawn, calls } = fakeEngine();
+    const result = await slice({ files: [model], machine: "Acme One 0.4 nozzle", filaments: ["Acme PETG"], overrides: { "wall-loops": 3 }, placement: { rotateZDeg: 90 } },
+        { workspace, checkout: root, detect, spawn });
+    assert.equal(calls.length, 1);
+    const [{ file, args, options, datadir, presets, input }] = calls;
+    assert.equal(file, "/usr/bin/sandbox-exec");
+    assert.equal(args[0], "-p");
+    assert.match(args[1], /\(deny network\*\)/);
+    assert.match(args[1], /com\.apple\.windowserver\.active/);
+    assert.ok(args.includes(`APP=${engine.path}`));
+    const argv = args.slice(args.indexOf(engine.binary) + 1);
+    assert.ok(argv.includes("--slice") && argv.includes("--ensure-on-bed") && argv.includes("--wall-loops=3"));
+    assert.equal(argv[argv.indexOf("--arrange") + 1], "0");
+    assert.equal(options.shell, false);
+    assert.deepEqual(Object.keys(options.env).sort(), ["HOME", "LANG", "PATH", "TMPDIR"]);
+    assert.ok(options.env.TMPDIR.startsWith(options.cwd));
+    assert.deepEqual(datadir, ["Acme.opc", "OrcaFilamentLibrary.opc"]);
+    assert.deepEqual(presets.map((p) => [p.type, p.from, p.inherits, p.version]), [
+        ["machine", "User", "Acme One 0.4 nozzle", "2.5.3.0"], ["process", "User", "0.20mm Acme", "2.5.3.0"], ["filament", "User", "Acme PETG", "2.5.3.0"]]);
+    assert.match(input.toString("latin1"), /transform="0 1 0 -1 0 0 0 0 1 100 90 2"/);
+
+    assert.equal(result.layers, 50);
+    assert.equal(result.maxZ, 10);
+    assert.equal(result.engine, "OrcaSlicer 2.5.3");
+    assert.deepEqual(result.filament, { lengthMm: 1000.12, weightG: 3.5, perFilament: [{ id: 1, lengthMm: 1000.12, weightG: 3.5, volumeMm3: 2800 }] });
+    assert.deepEqual(result.features, { "Outer wall": { timeS: 100, weightG: 0.75 } });
+    assert.match(result.artifact.folder, /^files\/print-review\/slices\/[A-Za-z0-9-]+$/);
+
+    const dir = path.join(workspace, result.artifact.folder);
+    assert.deepEqual(readdirSync(dir).sort(), ["job.json", "plate_1.gcode", "statistics.json"]);
+    const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
+    assert.equal(job.schema, "print-review/slice@1");
+    assert.equal(job.sliceId, result.sliceId);
+    assert.deepEqual(job.engine, { name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
+    assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256"]);
+    assert.equal(job.inputs[0].role, "model");
+    assert.equal(job.profiles.machine.inherits, "Acme One 0.4 nozzle");
+    assert.equal(job.profiles.process.inherits, "0.20mm Acme");
+    assert.deepEqual(job.profiles.filaments.map((f) => f.inherits), ["Acme PETG"]);
+    assert.deepEqual(job.overrides, { wall_loops: "3" });
+    assert.equal(job.placement.modelToBed.length, 16);
+    assert.deepEqual(apply(job.placement.bedToModel, [100, 90, 0]), [0, 0, -2]);
+    assert.equal(job.gcode.file, "plate_1.gcode");
+    assert.equal(job.gcode.bytes, readFileSync(path.join(dir, "plate_1.gcode")).length);
+    assert.equal(job.exitCode, 0);
+    assert.equal(job.log, undefined);
+    // The per-job temp folder is gone.
+    assert.equal(existsSync(options.cwd), false);
+});
+
+test("incompatible or unknown presets and bad overrides are refused before spawning", async (t) => {
+    const { workspace, model, detect, root } = await sliceSetup(t);
+    const { spawn, calls } = fakeEngine();
+    const run = (input) => slice({ files: [model], ...input }, { workspace, checkout: root, detect, spawn });
+    await assert.rejects(run({ machine: "Acme Two 0.6 nozzle", filaments: ["Acme PLA"] }), (e) => e.code === "incompatible_profile" && /Acme PLA/.test(e.message));
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", process: "0.30mm Acme Two" }), { code: "incompatible_profile" });
+    await assert.rejects(run({ machine: "Acme Two 0.6 nozzle", filaments: ["Acme PETG"] }), { code: "incompatible_profile" });
+    await assert.rejects(run({ machine: "Nope" }), { code: "unknown_profile" });
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", filaments: ["Acme PLA", "Acme PLA"] }), /1 extruder/);
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", overrides: { post_process: "x" } }), { code: "invalid_input" });
+    // The 10 mm part pushed past the 200 x 180 bed edge, and a bed too small for it.
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", placement: { center: [197, 90] } }), (e) => e.code === "model_outside_bed" && /outside the 200 x 180 mm bed/.test(e.message));
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", overrides: { printable_height: 5 } }), /build height is 5 mm/);
+    await assert.rejects(slice({ files: [model, model], machine: "Acme One 0.4 nozzle" }, { workspace, checkout: root, detect, spawn }), /exactly one/);
+    assert.equal(calls.length, 0);
+});
+
+test("a failed slice is re-run with a debug log and reported with its reason", async (t) => {
+    const { workspace, model, detect, root } = await sliceSetup(t);
+    const { spawn, calls } = fakeEngine(() => ({ code: 239, log: "[info] cli mode\n[error] process not compatible with printer\n" }));
+    await assert.rejects(slice({ files: [model], machine: "Acme One 0.4 nozzle" }, { workspace, checkout: root, detect, spawn }),
+        (e) => e.code === "slice_failed" && /process preset is not compatible/.test(e.message) && /process not compatible with printer/.test(e.message));
+    assert.equal(calls.length, 2);
+    assert.ok(!calls[0].args.includes("--logfile"));
+    assert.ok(calls[1].args.includes("--logfile"));
+    const [id] = readdirSync(path.join(workspace, "files", "print-review", "slices"));
+    const dir = path.join(workspace, "files", "print-review", "slices", id);
+    const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
+    assert.deepEqual([job.exitCode, job.gcode, job.log], [239, null, "orca.log"]);
+    assert.doesNotMatch(readFileSync(path.join(dir, "orca.log"), "utf8"), new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+});
+
+test("list_profiles filters the catalog of the detected app", async (t) => {
+    const { detect } = await sliceSetup(t);
+    const result = await listProfiles({ type: "filament", machine: "Acme Two 0.6 nozzle", limit: 1 }, { detect });
+    assert.equal(result.engine.label, "OrcaSlicer 2.5.3");
+    assert.equal(result.total, 3);
+    assert.equal(result.presets.length, 1);
+    assert.deepEqual(Object.keys(result.presets[0]).sort(), ["filamentType", "filamentVendor", "name", "vendor"]);
+    await assert.rejects(listProfiles({ type: "process", machine: "Nope" }, { detect }), { code: "invalid_input" });
+});
+
+test("log summary keeps error lines, or else the last lines, with job paths replaced", () => {
+    const errors = runner.summarizeLog("[info] cli mode\n[error] /tmp/job1/in/model.3mf: bad\n[info] done\n", [["/tmp/job1", "<job>"]]);
+    assert.deepEqual(errors.reasons, ["<job>/in/model.3mf: bad"]);
+    const plain = runner.summarizeLog("cli mode, Current OrcaSlicer Version 2.5.3\nplate 1: Nothing to be sliced\n", []);
+    assert.deepEqual(plain.reasons, ["plate 1: Nothing to be sliced"]);
+});
+
+test("gcode header scan reads layer count and max Z", () => {
+    assert.deepEqual(gcodeHeader(Buffer.from("; total layer number: 423\n; max_z_height: 84.60\n")), { layers: 423, maxZ: 84.6 });
+    assert.deepEqual(gcodeHeader(Buffer.from("G28\n")), {});
+});

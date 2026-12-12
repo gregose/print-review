@@ -1,0 +1,363 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Runs one OrcaSlicer CLI slice inside guard rails and writes the slice artifact (job.json schema
+// print-review/slice@1, plate_1.gcode, statistics.json). Guard rails:
+//  - the binary is spawned directly with an argv array (no shell), always under sandbox-exec with a profile that
+//    denies the network and the WindowServer, with a timeout;
+//  - argv must contain --slice (OrcaSlicer 2.5.3 starts its GUI when there is no action) and no --export-3mf;
+//  - every job gets a fresh folder used as cwd, TMPDIR, --outputdir and --datadir, holding only copies of the
+//    needed vendor caches and generated `from: User` presets, so neither the app nor the user's own OrcaSlicer
+//    profile folder is read or written;
+//  - presets and filament compatibility are checked against the catalog before anything is spawned (the CLI
+//    itself never checks filaments);
+//  - placement is chosen here, written into the input 3MF and recorded, and sliced with --arrange 0.
+
+import { spawn as nodeSpawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CanvasError } from "@microsoft/copilot-sdk/extension";
+import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
+import { apply, bedFromPrintableArea, build3mf, computePlacement } from "./project.mjs";
+
+export const SCHEMA = "print-review/slice@1";
+export const DEFAULT_TIMEOUT_MS = 180_000;
+const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
+const PRESET_VERSION = "2.5.3.0";
+
+// Project-level keys that are not in any preset but that the CLI accepts as overrides.
+export const PROJECT_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
+// Keys that would run programs or rename the output the runner collects.
+export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "inherits", "from", "name", "version"]);
+const MAX_OVERRIDES = 200;
+const MAX_VALUE_LENGTH = 8192;
+
+export const SANDBOX_PROFILE = `(version 1)
+(deny default)
+(import "system.sb")
+(allow process-exec (subpath (param "APP")))
+(allow process-fork)
+(allow file-read* (subpath (param "APP")) (subpath (param "INPUT")) (subpath (param "DATADIR")) (subpath (param "OUT")))
+(allow file-write* (subpath (param "OUT")) (subpath (param "DATADIR")))
+(allow file-read-metadata)
+(allow sysctl-read)
+(allow system-info)
+(deny network*)
+(deny mach-lookup (global-name "com.apple.windowserver.active") (global-name-prefix "com.apple.dock") (global-name "com.apple.coreservices.launchservicesd"))
+`;
+
+const ACTIONS_ALLOWED = new Set(["--slice"]);
+const ACTIONS_REFUSED = /^--(export-3mf|export-slicedata|load-slicedata|export-settings|export-stls?|export-png|pipe|help|info|inspect-|uptodate|downward)/;
+
+/** Refuses any argv that could start the GUI or write a project file. */
+export function validateArgv(argv) {
+    if (!Array.isArray(argv) || argv.some((a) => typeof a !== "string" || a.includes("\0"))) throw new Error("argv must be an array of strings");
+    if (!argv.some((a) => ACTIONS_ALLOWED.has(a))) throw new Error("refusing to launch OrcaSlicer without --slice: it would start the GUI");
+    const bad = argv.find((a) => ACTIONS_REFUSED.test(a));
+    if (bad) throw new Error(`refusing OrcaSlicer argument ${bad}`);
+    return argv;
+}
+
+function scalar(key, value) {
+    if (typeof value === "boolean") return value ? "1" : "0";
+    if (typeof value === "number") {
+        if (!Number.isFinite(value)) throw new CanvasError("invalid_input", `overrides.${key} must be a finite number`);
+        return String(value);
+    }
+    if (typeof value === "string") {
+        // Control characters are refused; multi-line G-code is written with the "\n" escape OrcaSlicer uses.
+        if (/[\u0000-\u001f\u007f]/.test(value)) throw new CanvasError("invalid_input", `overrides.${key} must not contain control characters (write a newline as \\n)`);
+        return value;
+    }
+    throw new CanvasError("invalid_input", `overrides.${key} must be a string, number, boolean or an array of those`);
+}
+
+/**
+ * Normalises overrides to snake_case keys and string values, refusing unknown or blocked keys. `knownKeys` is the
+ * set of configuration keys in the installed app's preset caches.
+ */
+export function normalizeOverrides(overrides, knownKeys) {
+    if (overrides === undefined || overrides === null) return {};
+    if (typeof overrides !== "object" || Array.isArray(overrides)) throw new CanvasError("invalid_input", "overrides must be an object of setting: value");
+    const entries = Object.entries(overrides);
+    if (entries.length > MAX_OVERRIDES) throw new CanvasError("invalid_input", `at most ${MAX_OVERRIDES} overrides`);
+    const out = {};
+    for (const [raw, value] of entries) {
+        const key = raw.replace(/-/g, "_");
+        if (!/^[a-z][a-z0-9_]*$/.test(key)) throw new CanvasError("invalid_input", `override key ${JSON.stringify(raw)} is not a setting name`);
+        if (BLOCKED_KEYS.has(key)) throw new CanvasError("invalid_input", `override ${key} is not allowed`);
+        if (!knownKeys.has(key) && !PROJECT_KEYS.has(key)) throw new CanvasError("invalid_input", `unknown OrcaSlicer setting: ${key}`);
+        if (key in out) throw new CanvasError("invalid_input", `override ${key} is given twice`);
+        const text = Array.isArray(value) ? value.map((v) => scalar(key, v)).join(",") : scalar(key, value);
+        if (text.length > MAX_VALUE_LENGTH) throw new CanvasError("invalid_input", `overrides.${key} is longer than ${MAX_VALUE_LENGTH} characters`);
+        out[key] = text;
+    }
+    return out;
+}
+
+export const overrideArgs = (overrides) => Object.entries(overrides).map(([k, v]) => `--${k.replace(/_/g, "-")}=${v}`);
+
+/**
+ * Resolves and checks the presets before anything runs. Missing process/filaments default to the printer's
+ * defaults. Returns catalog records { machine, process, filaments }.
+ */
+export function resolvePresets(catalog, { machine, process, filaments }) {
+    if (typeof machine !== "string" || !machine) throw new CanvasError("invalid_input", "machine (a printer preset name) is required; see list_profiles");
+    const printer = catalog.index.machine.get(machine);
+    if (!printer) throw new CanvasError("unknown_profile", `Unknown printer preset ${JSON.stringify(machine)}; see list_profiles type machine`);
+    const processName = process ?? printer.defaultProcess;
+    if (!processName) throw new CanvasError("invalid_input", `${machine} has no default process; pass process`);
+    const print = catalog.index.process.get(processName);
+    if (!print) throw new CanvasError("unknown_profile", `Unknown process preset ${JSON.stringify(processName)}; see list_profiles type process`);
+    if (!compatibleWithPrinter(print, printer)) {
+        throw new CanvasError("incompatible_profile", `Process ${JSON.stringify(print.name)} is not compatible with ${printer.name}; see list_profiles type process with machine`);
+    }
+    const names = filaments ?? printer.defaultFilaments.slice(0, 1);
+    if (!Array.isArray(names) || names.length === 0) throw new CanvasError("invalid_input", "filaments must be a non-empty array of filament preset names");
+    if (names.length > Math.max(1, printer.extruders) && printer.extruders > 0) {
+        // Multi-material (AMS) jobs are out of scope for now: one filament per extruder.
+        throw new CanvasError("invalid_input", `${printer.name} has ${printer.extruders} extruder(s); at most that many filaments are supported`);
+    }
+    const resolved = names.map((name) => {
+        const f = catalog.index.filament.get(name);
+        if (!f) throw new CanvasError("unknown_profile", `Unknown filament preset ${JSON.stringify(name)}; see list_profiles type filament`);
+        if (!compatibleWithPrinter(f, printer)) {
+            throw new CanvasError("incompatible_profile", `Filament ${JSON.stringify(name)} is not compatible with ${printer.name}; see list_profiles type filament with machine`);
+        }
+        if (!compatibleWithPrint(f, print)) throw new CanvasError("incompatible_profile", `Filament ${JSON.stringify(name)} is not compatible with process ${print.name}`);
+        return f;
+    });
+    return { machine: printer, process: print, filaments: resolved };
+}
+
+const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
+
+export function newSliceId(now = new Date()) {
+    const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z").replace("T", "-");
+    return `${stamp}-${randomBytes(3).toString("hex")}`;
+}
+
+function userPreset(type, name, inherits) {
+    return JSON.stringify({ type, from: "User", name, inherits, version: PRESET_VERSION }, null, 1) + "\n";
+}
+
+/** Builds the CLI argv for a prepared job directory. */
+export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out, debugLog }) {
+    const argv = [
+        "--datadir", datadir,
+        "--load-settings", `${machineFile};${processFile}`,
+        "--load-filaments", filamentFiles.join(";"),
+        ...overrideArgs(overrides),
+        "--arrange", "0",
+        "--ensure-on-bed",
+        "--slice", "0",
+        "--export-statistics",
+        "--outputdir", out,
+    ];
+    if (debugLog) argv.push("--debug", "2", "--logfile", debugLog);
+    argv.push(input);
+    return validateArgv(argv);
+}
+
+function runProcess(spawn, file, args, { cwd, env, timeoutMs }) {
+    return new Promise((resolve) => {
+        const started = Date.now();
+        let child;
+        try {
+            child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true });
+        } catch (error) {
+            resolve({ code: null, signal: null, error, stdout: "", stderr: "", durationMs: 0 });
+            return;
+        }
+        const keep = (chunks) => (d) => {
+            chunks.push(d);
+            while (chunks.reduce((n, c) => n + c.length, 0) > 65536 && chunks.length > 1) chunks.shift();
+        };
+        const out = [];
+        const err = [];
+        child.stdout?.on("data", keep(out));
+        child.stderr?.on("data", keep(err));
+        let timedOut = false;
+        const timer = setTimeout(() => {
+            timedOut = true;
+            child.kill("SIGKILL");
+        }, timeoutMs);
+        child.on("error", (error) => {
+            clearTimeout(timer);
+            resolve({ code: null, signal: null, error, stdout: "", stderr: "", durationMs: Date.now() - started });
+        });
+        child.on("close", (code, signal) => {
+            clearTimeout(timer);
+            resolve({ code, signal, timedOut, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), durationMs: Date.now() - started });
+        });
+    });
+}
+
+const EXIT_REASONS = {
+    239: "the process preset is not compatible with the printer",
+    250: "the model could not be loaded",
+    251: "a preset could not be resolved",
+    134: "the slicer aborted",
+};
+
+/** Picks the useful lines of an OrcaSlicer debug log, with job paths replaced by placeholders. */
+export function summarizeLog(text, replacements) {
+    let clean = text;
+    for (const [from, to] of replacements) clean = clean.split(from).join(to);
+    const lines = clean.split(/\r?\n/).filter(Boolean);
+    const important = lines.filter((l) => /\b(error|fatal|failed|invalid|not compatible|exception|abort)/i.test(l) && !/\bdebug\b.*\bno error\b/i.test(l));
+    // Without a recognisable error line, the last lines usually say what happened.
+    const picked = important.length ? important.slice(-12) : lines.filter((l) => !/^cli mode\b/.test(l)).slice(-3);
+    return { tail: lines.slice(-60).join("\n"), reasons: picked.map((l) => l.replace(/^\[[^\]]*\]\s*/, "").slice(0, 400)) };
+}
+
+/** Refuses a placement that leaves the bed or the build height: OrcaSlicer would only say "Nothing to be sliced". */
+export function checkFits(bounds, placement, bed, height) {
+    const corners = [];
+    for (const x of [bounds.min[0], bounds.max[0]]) for (const y of [bounds.min[1], bounds.max[1]]) corners.push(apply(placement.modelToBed, [x, y, bounds.min[2]]));
+    const lo = [0, 1].map((k) => Math.min(...corners.map((c) => c[k])));
+    const hi = [0, 1].map((k) => Math.max(...corners.map((c) => c[k])));
+    const eps = 1e-6;
+    const size = (k) => (bounds.max[k] - bounds.min[k]).toFixed(1);
+    if (lo[0] < bed.min[0] - eps || lo[1] < bed.min[1] - eps || hi[0] > bed.max[0] + eps || hi[1] > bed.max[1] + eps) {
+        throw new CanvasError("model_outside_bed",
+            `The model (${size(0)} x ${size(1)} mm) placed at [${placement.center.map((v) => +v.toFixed(2)).join(", ")}] rotated ${placement.rotateZDeg}° spans X ${lo[0].toFixed(1)}..${hi[0].toFixed(1)}, Y ${lo[1].toFixed(1)}..${hi[1].toFixed(1)} mm, outside the ${bed.max[0] - bed.min[0]} x ${bed.max[1] - bed.min[1]} mm bed; change placement or choose a larger printer`);
+    }
+    if (Number.isFinite(height) && height > 0 && bounds.max[2] - bounds.min[2] > height + eps) {
+        throw new CanvasError("model_outside_bed", `The model is ${size(2)} mm tall; the printer's build height is ${height} mm`);
+    }
+}
+
+let queue = Promise.resolve();
+/** Runs `fn` after every earlier job: one slice at a time (each can take over a GiB). */
+function serialized(fn) {
+    const next = queue.then(fn, fn);
+    queue = next.catch(() => {});
+    return next;
+}
+
+/**
+ * Slices one model.
+ * @param {object} job
+ * @param {object} job.engine          detectOrca() result
+ * @param {object} job.catalog         buildCatalog() result for that engine
+ * @param {object} job.model           { positions, bounds, label, path, sha256 }
+ * @param {string} job.machine         printer preset name; job.process / job.filaments default to its defaults
+ * @param {object} [job.overrides]     setting: value (snake_case or kebab-case)
+ * @param {object} [job.placement]     { rotateZDeg, center: [x, y] } on the bed
+ * @param {string} job.artifactRoot    folder that receives <sliceId>/
+ */
+export function runSlice(job) {
+    // Validation happens before queueing so bad requests fail immediately and never spawn.
+    const presets = resolvePresets(job.catalog, job);
+    const overrides = normalizeOverrides(job.overrides, job.catalog.keys);
+    const placementOptions = job.placement ?? {};
+    if (placementOptions.rotateZDeg !== undefined && !Number.isFinite(placementOptions.rotateZDeg)) throw new CanvasError("invalid_input", "placement.rotateZDeg must be a number");
+    if (placementOptions.center !== undefined && !(Array.isArray(placementOptions.center) && placementOptions.center.length === 2 && placementOptions.center.every(Number.isFinite))) {
+        throw new CanvasError("invalid_input", "placement.center must be [x, y] in bed millimetres");
+    }
+    const bed = bedFromPrintableArea(overrides.printable_area ?? presets.machine._config.printable_area);
+    const placement = computePlacement(job.model.bounds, bed, placementOptions);
+    checkFits(job.model.bounds, placement, bed, Number(overrides.printable_height ?? presets.machine._config.printable_height));
+    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+}
+
+async function execute(job) {
+    const { engine, presets, overrides, placement, bed, model } = job;
+    const spawn = job.spawn ?? nodeSpawn;
+    const timeoutMs = job.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const sliceId = job.sliceId ?? newSliceId();
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(sliceId)) throw new Error("bad slice id");
+    const root = await realpath(await mkdtemp(path.join(job.tempRoot ?? os.tmpdir(), "print-review-slice-")));
+    if (/[;,\0]/.test(root)) throw new CanvasError("slice_failed", "The temporary folder path contains ';' or ',', which OrcaSlicer cannot take in a preset list");
+    try {
+        const dirs = { input: path.join(root, "in"), datadir: path.join(root, "datadir"), out: path.join(root, "out") };
+        const tmp = path.join(dirs.out, "tmp");
+        const userDir = (type) => path.join(dirs.datadir, "user", "default", type);
+        await Promise.all([mkdir(dirs.input), mkdir(tmp, { recursive: true }), mkdir(path.join(dirs.datadir, "system"), { recursive: true }),
+            ...["machine", "process", "filament"].map((t) => mkdir(userDir(t), { recursive: true }))]);
+
+        const vendors = new Set([presets.machine.vendor, presets.process.vendor, ...presets.filaments.map((f) => f.vendor), LIBRARY]);
+        await Promise.all([...vendors].map((v) => copyFile(path.join(engine.profilesDir, `${v}.opc`), path.join(dirs.datadir, "system", `${v}.opc`))));
+
+        const profiles = {
+            machine: { name: "print-review machine", inherits: presets.machine.name, vendor: presets.machine.vendor },
+            process: { name: "print-review process", inherits: presets.process.name, vendor: presets.process.vendor },
+            filaments: presets.filaments.map((f, i) => ({ name: `print-review filament ${i + 1}`, inherits: f.name, vendor: f.vendor })),
+        };
+        const machineFile = path.join(userDir("machine"), "machine.json");
+        const processFile = path.join(userDir("process"), "process.json");
+        const filamentFiles = profiles.filaments.map((_, i) => path.join(userDir("filament"), `filament-${i + 1}.json`));
+        await writeFile(machineFile, userPreset("machine", profiles.machine.name, profiles.machine.inherits));
+        await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits));
+        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits))));
+
+        const input = path.join(dirs.input, "model.3mf");
+        await writeFile(input, build3mf(model.positions, placement.modelToBed, "model"));
+
+        const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out };
+        const sandboxArgs = (argv) => [
+            "-p", SANDBOX_PROFILE,
+            "-D", `APP=${engine.path}`, "-D", `INPUT=${dirs.input}`, "-D", `DATADIR=${dirs.datadir}`, "-D", `OUT=${dirs.out}`,
+            engine.binary, ...argv,
+        ];
+        const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
+        const run = await runProcess(spawn, SANDBOX_EXEC, sandboxArgs(buildArgv(base)), { cwd: dirs.out, env, timeoutMs });
+
+        const artifactDir = path.join(job.artifactRoot, sliceId);
+        await mkdir(artifactDir, { recursive: true });
+        const record = {
+            schema: SCHEMA,
+            sliceId,
+            createdAt: new Date().toISOString(),
+            engine: { name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
+            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
+            profiles,
+            overrides,
+            placement: { modelToBed: placement.modelToBed, bedToModel: placement.bedToModel, rotateZDeg: placement.rotateZDeg, center: placement.center, bed },
+            gcode: null,
+            durationMs: run.durationMs,
+            exitCode: run.code,
+        };
+        const replacements = [[root, "<job>"], [engine.path, "<app>"]];
+
+        const ok = run.code === 0 && !run.timedOut;
+        let gcode = null;
+        if (ok) {
+            gcode = await readFile(path.join(dirs.out, "plate_1.gcode")).catch(() => null);
+        }
+        if (!ok || !gcode) {
+            let reason;
+            if (run.timedOut) reason = `timed out after ${Math.round(timeoutMs / 1000)} s`;
+            else if (run.error) reason = `could not start: ${run.error.message}`;
+            else if (run.code === 0) reason = "finished without writing plate_1.gcode";
+            else reason = EXIT_REASONS[run.code] ?? `exit code ${run.code ?? run.signal}`;
+            // Exit codes say little (239 prints nothing), so re-run once with a debug log to find out why.
+            let detail = { tail: "", reasons: [] };
+            if (!run.timedOut && !run.error) {
+                const debugLog = path.join(dirs.out, "debug.log");
+                await runProcess(spawn, SANDBOX_EXEC, sandboxArgs(buildArgv({ ...base, debugLog })), { cwd: dirs.out, env, timeoutMs });
+                const text = await readFile(debugLog, "utf8").catch(() => "");
+                detail = summarizeLog(`${text}\n${run.stderr}`, replacements);
+            }
+            record.log = "orca.log";
+            record.error = reason;
+            await writeFile(path.join(artifactDir, "orca.log"), detail.tail ? `${detail.tail}\n` : "");
+            await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
+            let why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
+            if (/Plate \d+: .* does not support filament/.test(why) && !overrides.curr_bed_type) {
+                why += ". Choose the build plate with overrides.curr_bed_type, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
+            }
+            throw new CanvasError("slice_failed", `OrcaSlicer failed (${reason})${why}. Details: ${path.join(artifactDir, "orca.log")}`);
+        }
+
+        const statistics = await readFile(path.join(dirs.out, "plate_1.statistics.json")).catch(() => null);
+        await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
+        if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);
+        record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
+        await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
+        return { record, artifactDir, gcode, statistics: statistics ? JSON.parse(statistics.toString("utf8")) : null };
+    } finally {
+        await rm(root, { recursive: true, force: true });
+    }
+}

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { readDiffFolder, readSource, resolveCheckout } from "../com.github.copilot/extensions/print-review/lib/sources.mjs";
+import { readDiffFolder, readSource, resolveCheckout, resolveWriteTarget } from "../com.github.copilot/extensions/print-review/lib/sources.mjs";
 import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
@@ -90,4 +90,27 @@ test("reads a diff report folder and lists the meshes present", async (t) => {
     assert.equal(folder.report.status, "accepted");
     assert.deepEqual(folder.files.map((f) => f.role), ["added"]);
     await assert.rejects(readDiffFolder("models", dir), { code: "report_unavailable" });
+});
+
+test("a report.json that is not a JSON object is report_unavailable", async (t) => {
+    const { dir } = makeRepo(t);
+    for (const [name, body] of [["null-report", "null"], ["array-report", "[]"], ["number-report", "3"]]) {
+        mkdirSync(path.join(dir, name));
+        writeFileSync(path.join(dir, name, "report.json"), body);
+        await assert.rejects(readDiffFolder(name, dir), { code: "report_unavailable" }, name);
+    }
+});
+
+test("resolveWriteTarget keeps relative write targets inside the checkout", async (t) => {
+    const root = tempDir(t);
+    const outside = tempDir(t);
+    mkdirSync(path.join(root, "shots"));
+    symlinkSync(outside, path.join(root, "linked-dir"));
+    symlinkSync(path.join(outside, "x.png"), path.join(root, "linked-file.png"));
+    assert.equal(await resolveWriteTarget(root, "shots/a.png"), path.join(root, "shots", "a.png"));
+    assert.equal(await resolveWriteTarget(root, "new/deeper/a.png"), path.join(root, "new", "deeper", "a.png"));
+    for (const bad of ["../x.png", "../../x.png", "shots/../../x.png", "linked-dir/x.png", "linked-dir/new/x.png",
+        "linked-file.png", path.join(outside, "x.png"), "", "."]) {
+        await assert.rejects(resolveWriteTarget(root, bad), { code: "path_invalid" }, bad);
+    }
 });

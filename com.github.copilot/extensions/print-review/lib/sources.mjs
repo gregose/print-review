@@ -4,7 +4,7 @@
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 
@@ -90,6 +90,57 @@ async function resolveFile(p, checkout, what) {
         throw new CanvasError("file_not_found", `${what} not found: ${p}`);
     }
     return { full, info };
+}
+
+const isInside = (base, p) => {
+    const rel = path.relative(base, p);
+    return rel !== "" && rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+};
+
+// Validates a file to be written at relPath under root. The nearest existing parent folder (and the
+// target itself, if it is a symlink) must resolve inside realpath(root), so symlinks can't escape.
+// Returns the absolute target; the caller decides whether a missing parent folder is acceptable.
+export async function resolveWriteTarget(root, relPath) {
+    const refuse = () => new CanvasError("path_invalid", `Relative paths must stay inside the checkout: ${relPath}`);
+    if (typeof relPath !== "string" || !relPath || path.isAbsolute(relPath)) throw refuse();
+    const base = path.resolve(root);
+    const target = path.resolve(base, relPath);
+    if (!isInside(base, target)) throw refuse();
+    let realRoot;
+    try {
+        realRoot = await realpath(base);
+    } catch {
+        throw new CanvasError("path_invalid", `Checkout not found: ${root}`);
+    }
+    let dir = path.dirname(target);
+    let realDir;
+    for (;;) {
+        try {
+            realDir = await realpath(dir);
+            break;
+        } catch (error) {
+            if (error.code !== "ENOENT" || dir === base) throw refuse();
+            dir = path.dirname(dir);
+        }
+    }
+    if (realDir !== realRoot && !isInside(realRoot, realDir)) throw refuse();
+    let info;
+    try {
+        info = await lstat(target);
+    } catch {
+        return target;
+    }
+    if (info.isDirectory()) throw new CanvasError("path_invalid", `Write target is a folder: ${relPath}`);
+    if (info.isSymbolicLink()) {
+        let realTarget;
+        try {
+            realTarget = await realpath(target);
+        } catch {
+            throw refuse();
+        }
+        if (!isInside(realRoot, realTarget)) throw refuse();
+    }
+    return target;
 }
 
 function displayName(full, checkout) {
@@ -181,6 +232,9 @@ export async function readDiffFolder(dir, checkout) {
         report = JSON.parse(await readFile(reportPath, "utf8"));
     } catch {
         throw new CanvasError("report_unavailable", `No readable report.json in ${dir}`);
+    }
+    if (report === null || typeof report !== "object" || Array.isArray(report)) {
+        throw new CanvasError("report_unavailable", `report.json in ${dir} is not a JSON object`);
     }
     const files = [];
     for (const name of DIFF_FILES) {

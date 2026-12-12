@@ -40,7 +40,7 @@ workflow. You can also orbit, toggle layers and move the section slider directly
 | `plugin.json` | Agent Plugins 1.0.0 manifest |
 | `skills/print-review/` | Agent skill for using the canvas |
 | `com.github.copilot/extensions/print-review/` | The canvas extension (no build step, no runtime dependencies) |
-| `test/`, `scripts/` | `node --test` suites and the manifest and hygiene checks |
+| `test/`, `scripts/` | `node --test` suites (run with the command in `docs/development.md`) and the manifest and hygiene checks |
 | `docs/development.md` | Architecture, security model, practices and the live checklist |
 
 ## Roadmap

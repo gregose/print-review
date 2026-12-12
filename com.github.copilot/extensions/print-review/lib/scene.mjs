@@ -6,7 +6,7 @@ import { writeFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
-import { resolveCheckout, readSource, readDiffFolder } from "./sources.mjs";
+import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget } from "./sources.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -280,7 +280,7 @@ export class Review {
             else {
                 const root = await this.checkout(undefined, workingDirectory);
                 if (!root) throw new CanvasError("checkout_required", "Relative saveTo needs a git checkout; use an absolute path");
-                target = path.resolve(root, saveTo);
+                target = await resolveWriteTarget(root, saveTo);
             }
             try {
                 if (!(await stat(path.dirname(target))).isDirectory()) throw new Error();

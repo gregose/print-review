@@ -36,6 +36,9 @@ node --import ./test/support/register.mjs --test "test/**/*.test.mjs"
 node scripts/check-manifests.mjs
 ```
 
+Run the tests with exactly this command, which CI also uses. A plain `node --test` fails because
+nothing maps the SDK import outside the app.
+
 `test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. This lets the
 library modules and `extension.mjs` load outside the app. The wiring test imports `extension.mjs` and
 asserts that the registered canvas equals the `extension.json` entry plus handlers, which is what the runtime
@@ -113,6 +116,9 @@ repository only when someone saves them there explicitly.
 - Responses carry a strict Content-Security-Policy: `default-src 'none'`, with scripts from self
   plus one hashed import map. They also carry `no-store` and `nosniff`.
 - Git is only read. Refs are validated, and paths must stay inside the checkout.
+- Relative write targets (`screenshot` `saveTo`) go through `resolveWriteTarget` in `lib/sources.mjs`: the
+  nearest existing parent folder, and the target itself if it is a symlink, must resolve inside the
+  checkout's realpath, so `..` and symlinked folders can't escape. Absolute `saveTo` paths stay allowed.
 
 ## Practices applied
 

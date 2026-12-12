@@ -69,3 +69,13 @@ test("screenshot needs an attached view", async (t) => {
     const server = await started(t);
     await assert.rejects(server.requestScreenshot({}, 1000), { code: "view_not_attached" });
 });
+
+test("a listen failure rejects start with a CanvasError instead of crashing", async () => {
+    const server = new InstanceServer(() => ({ layers: [] }), () => {});
+    server.server.listen = function () {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("bind failed"), { code: "EADDRNOTAVAIL" })));
+        return this;
+    };
+    await assert.rejects(server.start(), { code: "server_start_failed", message: /EADDRNOTAVAIL/ });
+    assert.equal(server.heartbeat, undefined);
+});

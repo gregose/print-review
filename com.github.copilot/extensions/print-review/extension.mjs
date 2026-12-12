@@ -8,22 +8,39 @@ import manifest from "./extension.json" with { type: "json" };
 import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/extension";
 import { Review } from "./lib/scene.mjs";
 
+// instanceId -> promise of a started Review. The promise is stored before the first await so
+// overlapping opens share one server and an early onClose can still find it.
 const reviews = new Map();
 
-function review(ctx) {
-    const entry = reviews.get(ctx.instanceId);
-    if (!entry) throw new CanvasError("instance_unknown", "This canvas instance is not open; open it again");
-    return entry;
+async function review(ctx) {
+    const pending = reviews.get(ctx.instanceId);
+    if (!pending) throw new CanvasError("instance_unknown", "This canvas instance is not open; open it again");
+    return pending;
 }
 
 const workingDirectory = (ctx) => ctx.session?.workingDirectory;
 
+async function startReview(ctx) {
+    const input = ctx.input ?? {};
+    const entry = await new Review({
+        title: input.title,
+        checkout: input.checkout,
+        workingDirectory: workingDirectory(ctx),
+    }).start();
+    if (input.files?.length) {
+        await entry.run((r) => r.load({ files: input.files }, workingDirectory(ctx))).catch((error) => {
+            entry.error = error.message;
+        });
+    }
+    return entry;
+}
+
 const actionHandlers = {
-    load: (ctx) => review(ctx).run((r) => r.load(ctx.input, workingDirectory(ctx))),
-    diff: (ctx) => review(ctx).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
-    section: (ctx) => review(ctx).run((r) => r.setSection(ctx.input ?? {})),
-    screenshot: (ctx) => review(ctx).run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx))),
-    status: (ctx) => review(ctx).run((r) => r.status()),
+    load: async (ctx) => (await review(ctx)).run((r) => r.load(ctx.input, workingDirectory(ctx))),
+    diff: async (ctx) => (await review(ctx)).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
+    section: async (ctx) => (await review(ctx)).run((r) => r.setSection(ctx.input ?? {})),
+    screenshot: async (ctx) => (await review(ctx)).run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx))),
+    status: async (ctx) => (await review(ctx)).run((r) => r.status()),
 };
 
 const [declaration] = manifest.canvases;
@@ -39,29 +56,28 @@ await joinSession({
                 }),
                 // Idempotent: a re-open or rehydrate of a live instance keeps its scene.
                 open: async (ctx) => {
-                    const input = ctx.input ?? {};
-                    let entry = reviews.get(ctx.instanceId);
-                    if (!entry) {
-                        entry = await new Review({
-                            title: input.title,
-                            checkout: input.checkout,
-                            workingDirectory: workingDirectory(ctx),
-                        }).start();
-                        reviews.set(ctx.instanceId, entry);
-                        if (input.files?.length) {
-                            await entry.run((r) => r.load({ files: input.files }, workingDirectory(ctx))).catch((error) => {
-                                entry.error = error.message;
-                            });
-                        }
+                    let pending = reviews.get(ctx.instanceId);
+                    if (!pending) {
+                        pending = startReview(ctx);
+                        reviews.set(ctx.instanceId, pending);
+                        pending.catch(() => {
+                            if (reviews.get(ctx.instanceId) === pending) reviews.delete(ctx.instanceId);
+                        });
                     }
+                    const entry = await pending;
                     return { title: entry.title, url: entry.server.url, status: entry.statusText() };
                 },
                 onClose: async (ctx) => {
-                    const entry = reviews.get(ctx.instanceId);
-                    if (entry) {
-                        reviews.delete(ctx.instanceId);
-                        await entry.close();
+                    const pending = reviews.get(ctx.instanceId);
+                    if (!pending) return;
+                    reviews.delete(ctx.instanceId);
+                    let entry;
+                    try {
+                        entry = await pending;
+                    } catch {
+                        return;
                     }
+                    await entry.close();
                 },
             }),
         ],

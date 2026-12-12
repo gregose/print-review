@@ -62,7 +62,18 @@ export class InstanceServer {
     }
 
     async start() {
-        await new Promise((resolve) => this.server.listen(0, "127.0.0.1", resolve));
+        try {
+            await new Promise((resolve, reject) => {
+                this.server.once("error", reject);
+                this.server.listen(0, "127.0.0.1", () => {
+                    this.server.off("error", reject);
+                    resolve();
+                });
+            });
+        } catch (error) {
+            throw new CanvasError("server_start_failed",
+                `Could not start the loopback server: ${error.code ?? error.message}`);
+        }
         this.port = this.server.address().port;
         this.url = `http://127.0.0.1:${this.port}/${this.token}/`;
         this.heartbeat = setInterval(() => {

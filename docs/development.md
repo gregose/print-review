@@ -173,7 +173,9 @@ Header totals (layer count, filament, maximum Z) are checked against the parsed 
 in `checks`; per-layer slicer time comes from M73 R. Filament, like the slicer's own figure, is the
 E pushed during X/Y moves; retracts and the unretracts that follow (E with no X/Y move) are
 reported separately as `retractedMm` and `unretractedMm`. A slice whose `job.json` has
-`gcode: null` failed; loading it returns `slice_failed` with the exit code, error and log name.
+`gcode: null` failed; loading it returns `slice_failed` with the exit code, the first line of its
+log (the slicer's reason) and the log name. A `schema` field, if present, must be
+`print-review/slice@1`.
 
 A slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the plate G-code,
 optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The canvas reads

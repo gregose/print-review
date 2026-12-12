@@ -3,7 +3,7 @@
 // the current layer window and filters, and the per-layer geometry served to the viewer.
 
 import { createHash } from "node:crypto";
-import { readFile, lstat } from "node:fs/promises";
+import { readFile, lstat, open } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
@@ -125,21 +125,41 @@ export function gcodeFrom3mf(buffer, plate) {
     }
 }
 
+// The slicer log's first line states why a slice failed. Read at most 4 KB of a regular file.
+async function firstLogLine(file) {
+    try {
+        const info = await lstat(file);
+        if (!info.isFile()) return null;
+        const handle = await open(file, "r");
+        try {
+            const { buffer, bytesRead } = await handle.read(Buffer.alloc(4096), 0, 4096, 0);
+            const line = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0].replace(/[\u0000-\u001f\u007f]/g, " ").trim();
+            return line ? line.slice(0, 500) : null;
+        } finally {
+            await handle.close();
+        }
+    } catch {
+        return null;
+    }
+}
+
 /**
  * Reads a slice artifact folder (job.json with schema print-review/slice@1, its G-code and an optional
  * statistics.json). The G-code must be a plain file name inside the folder and match job.json's sha256.
  */
 export async function readSliceFolder(dir) {
     const job = await readJsonFile(path.join(dir, "job.json"), "job.json");
-    if (job?.schema !== SLICE_SCHEMA) {
+    if (!job || typeof job !== "object" || (job.schema !== undefined && job.schema !== SLICE_SCHEMA)) {
         throw new CanvasError("slice_invalid", `job.json has schema ${JSON.stringify(job?.schema ?? null)}, not ${SLICE_SCHEMA}`);
     }
     if (job.gcode === null) {
         // The slicer ran but produced no G-code; job.json records why.
         const exit = Number.isInteger(job.exitCode) ? `exit code ${job.exitCode}` : "no exit code";
-        const why = typeof job.error === "string" && job.error ? `: ${job.error.slice(0, 500)}` : "";
-        const log = typeof job.log === "string" && NAME.test(job.log) ? ` See ${job.log} in the slice folder.` : "";
-        throw new CanvasError("slice_failed", `This slice failed and has no G-code (${exit})${why}.${log}`);
+        const log = typeof job.log === "string" && NAME.test(job.log) ? job.log : null;
+        const first = log ? await firstLogLine(path.join(dir, log)) : null;
+        const why = first ? `: ${first}` : "";
+        const see = log ? ` See ${log} in the slice folder.` : "";
+        throw new CanvasError("slice_failed", `This slice failed and has no G-code (${exit})${why}.${see}`);
     }
     const file = job.gcode?.file;
     if (typeof file !== "string" || !NAME.test(file) || !/\.gcode(\.3mf)?$/i.test(file)) {

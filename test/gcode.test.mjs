@@ -161,8 +161,12 @@ test("slice folders are validated: schema, file name, sha256 and placement", asy
     const write = (value) => writeFileSync(path.join(dir, "job.json"), JSON.stringify(value));
     write({ ...job, schema: "other" });
     await assert.rejects(readSliceFolder(dir), /schema/);
-    write({ ...job, gcode: null, exitCode: 1, error: "No printable objects", log: "orca.log" });
+    writeFileSync(path.join(dir, "orca.log"), "No printable objects\nmore detail\n");
+    write({ ...job, gcode: null, exitCode: 1, log: "orca.log" });
     await assert.rejects(readSliceFolder(dir), { code: "slice_failed", message: /failed and has no G-code \(exit code 1\): No printable objects\. See orca\.log/ });
+    const { schema, ...noSchema } = job;
+    write(noSchema);
+    assert.equal((await readSliceFolder(dir)).placementCheck, "bedToModel and modelToBed are inverses");
     write({ ...job, gcode: { ...job.gcode, file: "../plate_1.gcode" } });
     await assert.rejects(readSliceFolder(dir), /plain .gcode/);
     write({ ...job, gcode: { ...job.gcode, sha256: "0".repeat(64) } });

@@ -1,0 +1,20 @@
+{
+  "name": "gregose",
+  "owner": {
+    "name": "gregose"
+  },
+  "metadata": {
+    "description": "Copilot plugins by gregose."
+  },
+  "plugins": [
+    {
+      "name": "print-review",
+      "description": "A shared canvas where agents and humans review 3D models and how they will print: load STLs, compare against an optional baseline, cut sections, measure and take screenshots.",
+      "version": "0.2.0",
+      "source": "./",
+      "homepage": "https://github.com/gregose/print-review",
+      "repository": "https://github.com/gregose/print-review",
+      "license": "AGPL-3.0-or-later"
+    }
+  ]
+}

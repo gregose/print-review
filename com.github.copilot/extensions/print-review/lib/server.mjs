@@ -10,6 +10,7 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const ASSETS = {
+    "boot.js": ["web/boot.js", "text/javascript; charset=utf-8"],
     "viewer.js": ["web/viewer.js", "text/javascript; charset=utf-8"],
     "style.css": ["web/style.css", "text/css; charset=utf-8"],
     "vendor/three/three.core.min.js": ["vendor/three/three.core.min.js", "text/javascript; charset=utf-8"],
@@ -18,6 +19,7 @@ const ASSETS = {
 };
 const assetCache = new Map();
 const MAX_POST_BYTES = 64 * 1024 * 1024;
+const MAX_CLIENT_ERRORS = 5;
 
 function asset(name) {
     if (!assetCache.has(name)) assetCache.set(name, readFileSync(root + ASSETS[name][0]));
@@ -54,7 +56,16 @@ export class InstanceServer {
         this.meshes = new Map();
         this.clients = new Set();
         this.pending = new Map();
+        this.connectedAt = new WeakMap();
+        // Which view each event stream belongs to, and the order in which views were last used by a person
+        // (a panel control or an orbit/zoom), so "the current view" is a deterministic choice.
+        this.viewOf = new WeakMap();
+        this.lastUsed = new Map();
+        this.useCounter = 0;
         this.clientReport = null;
+        // What the host's view has done so far, to tell "never navigated" from "loaded but failed".
+        this.page = { requests: 0, lastRequestAt: null, viewerScriptRequests: 0, bootAt: null, boot: null, readyAt: null,
+            streamsOpened: 0, lastStreamOpenedAt: null, lastStreamClosedAt: null, errors: [] };
         this.server = createServer((req, res) => this.handle(req, res).catch(() => {
             if (!res.headersSent) this.send(res, 500, "text/plain", "Internal error");
             else res.destroy();
@@ -113,11 +124,69 @@ export class InstanceServer {
         return this.clients.size;
     }
 
+    // Live renderer readiness. Only an open event stream counts as attached; earlier reports are history.
+    renderer() {
+        const p = this.page;
+        let state;
+        let diagnosis;
+        if (this.clients.size > 0) {
+            state = "attached";
+            diagnosis = "A view is connected and can render.";
+        } else if (p.requests === 0) {
+            state = "never_loaded";
+            diagnosis = "The host has not requested this panel's page, so no view exists. The panel is registered but not mounted; open or focus it in the app.";
+        } else if (p.errors.length && (!p.readyAt || p.errors.at(-1).at >= p.readyAt)) {
+            state = "failed";
+            diagnosis = `The page loaded but the viewer failed: ${p.errors.at(-1).message}`;
+        } else if (!p.streamsOpened) {
+            state = "loaded_not_connected";
+            diagnosis = p.bootAt
+                ? "The page started but the viewer never connected its event stream."
+                : "The page was requested but its scripts never reported starting.";
+        } else {
+            state = "detached";
+            diagnosis = "A view was connected earlier but is not now (panel hidden, closed or reloading).";
+        }
+        return {
+            state,
+            ready: state === "attached",
+            attachedViews: this.clients.size,
+            diagnosis,
+            page: { ...p, errors: [...p.errors] },
+            lastClientReport: this.clientReport,
+        };
+    }
+
+    markUsed(viewId) {
+        if (typeof viewId === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(viewId)) this.lastUsed.set(viewId, ++this.useCounter);
+    }
+
+    // The view a capture renders from: the attached view a person used most recently, else the most
+    // recently connected one.
+    renderingView() {
+        let best = null;
+        let bestUse = 0;
+        for (const res of this.clients) {
+            const use = this.lastUsed.get(this.viewOf.get(res)) ?? 0;
+            if (use > bestUse) {
+                best = res;
+                bestUse = use;
+            }
+        }
+        if (best) return { res: best, rendered: "view most recently used by a person" };
+        return { res: [...this.clients].at(-1), rendered: "most recently connected view (no view has been used yet)" };
+    }
+
+    // Exactly one view renders a screenshot (see renderingView). Other views get nothing, so a capture
+    // can't touch what they show. Resolves to { png, view } describing the view used.
     requestScreenshot(request, timeoutMs) {
         if (this.clients.size === 0) {
+            const { state, diagnosis } = this.renderer();
             return Promise.reject(new CanvasError("view_not_attached",
-                "No canvas view is attached, so nothing can be rendered. Open or focus the panel, then retry."));
+                `No canvas view is attached (${state}), so nothing can be rendered. ${diagnosis}`));
         }
+        const { res, rendered } = this.renderingView();
+        const view = { rendered, connectedAt: this.connectedAt.get(res) ?? null, attachedViews: this.clients.size };
         const id = newId();
         const result = new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
@@ -125,9 +194,9 @@ export class InstanceServer {
                 reject(new CanvasError("screenshot_timeout",
                     `The view did not return a screenshot within ${timeoutMs} ms (it may be hidden or still loading meshes).`));
             }, timeoutMs);
-            this.pending.set(id, { resolve, reject, timer });
+            this.pending.set(id, { resolve: (png) => resolve({ png, view }), reject, timer, res });
         });
-        this.broadcast({ type: "screenshot", id, ...request });
+        res.write(`data: ${JSON.stringify({ type: "screenshot", id, ...request })}\n\n`);
         return result;
     }
 
@@ -171,11 +240,11 @@ export class InstanceServer {
 
     async handle(req, res) {
         if (!this.validHost(req)) return this.send(res, 403, "text/plain", "Forbidden");
-        const { pathname } = new URL(req.url, "http://127.0.0.1");
+        const { pathname, searchParams } = new URL(req.url, "http://127.0.0.1");
         const match = /^\/([A-Za-z0-9_-]+)(\/.*)?$/.exec(pathname);
         if (!match || !this.tokenMatches(match[1])) return this.send(res, 404, "text/plain", "Not found");
         const route = match[2] ?? "";
-        if (req.method === "GET") return this.handleGet(req, res, route);
+        if (req.method === "GET") return this.handleGet(req, res, route, searchParams);
         if (req.method === "POST") {
             if (!this.validOrigin(req)) return this.send(res, 403, "text/plain", "Forbidden");
             return this.handlePost(req, res, route);
@@ -183,9 +252,11 @@ export class InstanceServer {
         return this.send(res, 405, "text/plain", "Method not allowed", { Allow: "GET, POST" });
     }
 
-    handleGet(req, res, route) {
+    handleGet(req, res, route, query) {
         if (route === "") return this.send(res, 308, "text/plain", "", { Location: `/${this.token}/` });
         if (route === "/") {
+            this.page.requests++;
+            this.page.lastRequestAt = new Date().toISOString();
             const html = indexPage();
             return this.send(res, 200, "text/html; charset=utf-8", html, { "Content-Security-Policy": contentSecurityPolicy });
         }
@@ -199,7 +270,22 @@ export class InstanceServer {
             });
             res.write(`data: ${JSON.stringify({ type: "state", state: this.getState() })}\n\n`);
             this.clients.add(res);
-            req.on("close", () => this.clients.delete(res));
+            this.page.streamsOpened++;
+            this.page.lastStreamOpenedAt = new Date().toISOString();
+            this.page.readyAt = this.page.lastStreamOpenedAt;
+            this.connectedAt.set(res, this.page.lastStreamOpenedAt);
+            const viewId = query?.get("view");
+            if (viewId && /^[A-Za-z0-9_-]{1,64}$/.test(viewId)) this.viewOf.set(res, viewId);
+            req.on("close", () => {
+                this.clients.delete(res);
+                this.page.lastStreamClosedAt = new Date().toISOString();
+                for (const [id, entry] of this.pending) {
+                    if (entry.res !== res) continue;
+                    this.pending.delete(id);
+                    clearTimeout(entry.timer);
+                    entry.reject(new CanvasError("view_detached", "The view rendering the screenshot disconnected before returning it."));
+                }
+            });
             return undefined;
         }
         const mesh = /^\/mesh\/([A-Za-z0-9_-]+)$/.exec(route);
@@ -210,6 +296,7 @@ export class InstanceServer {
             return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
         }
         const name = route.slice(1);
+        if (name === "viewer.js") this.page.viewerScriptRequests++;
         if (Object.hasOwn(ASSETS, name)) return this.send(res, 200, ASSETS[name][1], asset(name));
         return this.send(res, 404, "text/plain", "Not found");
     }
@@ -239,7 +326,9 @@ export class InstanceServer {
             const body = await this.readBody(req);
             let result;
             try {
-                result = await this.onUi(JSON.parse(body.toString("utf8")));
+                const message = JSON.parse(body.toString("utf8"));
+                this.markUsed(message?.view);
+                result = await this.onUi(message);
             } catch (error) {
                 // Measurement errors are useful to the maintainer; anything else stays generic.
                 const message = error?.code ? String(error.message).slice(0, 500) : "Bad request";
@@ -252,7 +341,17 @@ export class InstanceServer {
             const body = await this.readBody(req);
             try {
                 const report = JSON.parse(body.toString("utf8"));
-                this.clientReport = { ...report, receivedAt: new Date().toISOString() };
+                const at = new Date().toISOString();
+                if (report?.kind === "boot") {
+                    this.page.bootAt = at;
+                    this.page.boot = { webgl2: report.webgl2 === true, visibility: String(report.visibility ?? "") };
+                }
+                else if (report?.kind === "ready") this.page.readyAt = at;
+                else if (report?.kind === "used") this.markUsed(report.view);
+                else if (report?.kind === "error") {
+                    this.page.errors.push({ at, message: String(report.message ?? "unknown error").slice(0, 300) });
+                    if (this.page.errors.length > MAX_CLIENT_ERRORS) this.page.errors.shift();
+                } else this.clientReport = { ...report, receivedAt: at };
             } catch {
                 return this.send(res, 400, "text/plain", "Bad request");
             }

@@ -90,6 +90,91 @@ test("screenshot needs an attached view", async (t) => {
     await assert.rejects(server.requestScreenshot({}, 1000), { code: "view_not_attached" });
 });
 
+function stream(server, view) {
+    return new Promise((resolve, reject) => {
+        const messages = [];
+        const req = request({ host: "127.0.0.1", port: server.port, path: `/${server.token}/events${view ? `?view=${view}` : ""}` }, (res) => {
+            let buffer = "";
+            res.on("data", (chunk) => {
+                buffer += chunk;
+                let end;
+                while ((end = buffer.indexOf("\n\n")) >= 0) {
+                    const line = buffer.slice(0, end);
+                    buffer = buffer.slice(end + 2);
+                    if (line.startsWith("data: ")) messages.push(JSON.parse(line.slice(6)));
+                }
+            });
+            resolve({ messages, close: () => req.destroy() });
+        });
+        req.on("error", (error) => (error.code === "ECONNRESET" ? undefined : reject(error)));
+        req.end();
+    });
+}
+
+const until = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(check());
+};
+
+test("only the most recently connected view renders a screenshot", async (t) => {
+    const server = await started(t);
+    const first = await stream(server);
+    const second = await stream(server);
+    t.after(() => {
+        first.close();
+        second.close();
+    });
+    await until(() => server.attachedViews === 2);
+    const pending = server.requestScreenshot({ preset: "top" }, 5000);
+    await until(() => second.messages.some((m) => m.type === "screenshot"));
+    const shot = second.messages.find((m) => m.type === "screenshot");
+    assert.equal(shot.preset, "top");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await call(server, { method: "POST", path: `/${server.token}/shot/${shot.id}`, headers: { "Content-Type": "image/png" }, body: png });
+    const result = await pending;
+    assert.deepEqual(result.png, png);
+    assert.equal(result.view.attachedViews, 2);
+    assert.equal(first.messages.filter((m) => m.type === "screenshot").length, 0, "other views get no request");
+
+    const detached = server.requestScreenshot({}, 5000);
+    await until(() => second.messages.filter((m) => m.type === "screenshot").length === 2);
+    second.close();
+    await assert.rejects(detached, { code: "view_detached" });
+});
+
+test("a screenshot renders from the view a person used most recently, not the newest one", async (t) => {
+    const server = await started(t);
+    const used = await stream(server, "viewA");
+    const newer = await stream(server, "viewB");
+    t.after(() => {
+        used.close();
+        newer.close();
+    });
+    await until(() => server.attachedViews === 2);
+    const post = (route, body) => call(server, { method: "POST", path: `/${server.token}/${route}`,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const count = (s) => s.messages.filter((m) => m.type === "screenshot").length;
+    const shoot = async (expected, other) => {
+        const otherBefore = count(other);
+        const before = count(expected);
+        const pending = server.requestScreenshot({}, 5000);
+        await until(() => count(expected) === before + 1);
+        const shot = expected.messages.filter((m) => m.type === "screenshot").at(-1);
+        await call(server, { method: "POST", path: `/${server.token}/shot/${shot.id}`, headers: { "Content-Type": "image/png" }, body: png });
+        const result = await pending;
+        assert.equal(count(other), otherBefore, "the other view gets no request");
+        return result;
+    };
+
+    // A toolbar move in the older view makes it the current view.
+    await post("ui", { kind: "camera", preset: "left", view: "viewA" });
+    assert.equal((await shoot(used, newer)).view.rendered, "view most recently used by a person");
+    // An orbit or zoom in the newer view moves the choice there.
+    await post("client", { kind: "used", view: "viewB" });
+    await shoot(newer, used);
+});
+
 test("a listen failure rejects start with a CanvasError instead of crashing", async () => {
     const server = new InstanceServer(() => ({ layers: [] }), () => {});
     server.server.listen = function () {

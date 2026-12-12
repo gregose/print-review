@@ -357,7 +357,7 @@
                 },
                 {
                     "name": "screenshot",
-                    "description": "Render the current view (optionally from a camera preset) and return it as a PNG image; requires the panel to be open.",
+                    "description": "Render the current view, or this capture only from a camera preset, and return it as a PNG image. A preset never moves the view anyone sees or the saved camera. With several views, the one a person used most recently renders it; requires an attached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -373,7 +373,7 @@
                                     "left",
                                     "right"
                                 ],
-                                "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                                "description": "Preset used for this capture only, in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X. The shared view and saved camera are not changed; omit it to capture the current view."
                             },
                             "width": {
                                 "type": "integer",

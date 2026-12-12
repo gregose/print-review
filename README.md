@@ -16,14 +16,33 @@ verbatim.
 
 You need the GitHub Copilot app or the Copilot CLI with canvas support.
 
+This repository is its own plugin marketplace (`.github/plugin/marketplace.json`):
+
 ```bash
-copilot plugin install gregose/print-review
+copilot plugin marketplace add gregose/print-review
+copilot plugin install print-review@gregose
 copilot plugin list        # print-review should be listed and enabled
 ```
 
-To try a local checkout, run `copilot plugin install /path/to/print-review`. Local installs are
-cached, so reinstall after you change the source. The canvas appears as `print-review`.
-Its Node process starts the first time the canvas opens.
+The Copilot app uses the same installed plugins. Keep one print-review install enabled: two
+providers for the same canvas make every open ambiguous.
+
+To update, run `copilot plugin marketplace update gregose` and then
+`copilot plugin update print-review@gregose`.
+
+**After updating, reload extensions in every session that was already open, or resume it.** Each
+session runs its own copy of the extension. It registers the canvas once, when it starts, from the
+`extension.json` it was started from, and it cannot re-register. Once the host picks up the updated
+plugin, it compares the new `extension.json` with what the running copy registered. Any difference,
+even a changed action description, makes the first canvas call in that session fail with
+`... did not register its advertised contribution print-review with matching metadata; declaration
+withdrawn`. Calls after that reach the old code again. Reloading starts the new build, and open
+panels come back from their saved scene. The canvas `status` action reports the running build
+(plugin version and a content hash), so you can confirm the reload took.
+
+To try a local checkout without installing it, start Copilot with
+`--plugin-dir /path/to/print-review`. The canvas appears as `print-review`; its Node process starts
+the first time the canvas opens.
 
 ## Use
 

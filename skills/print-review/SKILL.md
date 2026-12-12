@@ -49,8 +49,8 @@ because each one changes the shared scene.
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`). Update with `id`, delete an annotation or measurement with `remove`. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
-| `screenshot` | Return a PNG of the current view, optionally from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs the panel to be visible (`view_not_attached` otherwise). |
-| `status` | Read-only summary of layers, bounds, section, diff report, review counts and attached views. |
+| `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
+| `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
 
@@ -109,3 +109,16 @@ workspace. Write into the repository (for example `saveTo: "docs/review/part-iso
 only when the maintainer asks for the file to be kept with the project. The same applies to
 the review file: it autosaves to the session workspace and is restored when the same models
 are loaded again; use `save_review` with `to: "checkout"` only when asked.
+
+A panel keeps a scene record in the session workspace, so focusing it, reloading extensions or
+resuming the session brings back its models, section and camera. Reopen an existing panel with the
+same `instanceId` and no input rather than reconstructing the scene. If `status.scene.recordKept` is
+set, the saved scene could not be restored and is being kept; report it, and only `load` the models
+again when that is what the maintainer wants. Before a screenshot, check
+`status.renderer.ready`; if it is false, report `renderer.diagnosis` instead of retrying blindly.
+
+If a canvas call fails with `did not register its advertised contribution print-review with matching
+metadata; declaration withdrawn`, the plugin was updated while this session's copy was running. Tell
+the maintainer that extensions need a reload in this session (or reload them yourself if you're
+allowed to), then check `status.provider.build`. The panel comes back from its scene record.
+Retrying without a reload reaches the old build.

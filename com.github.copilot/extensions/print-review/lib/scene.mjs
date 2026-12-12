@@ -2,12 +2,13 @@
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // The canvas only displays diff reports (format in docs/development.md); it never decides acceptance itself.
 
-import { writeFile, stat } from "node:fs/promises";
+import { readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget } from "./sources.mjs";
 import { InstanceServer, newId } from "./server.mjs";
+import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES } from "./review.mjs";
 
@@ -25,8 +26,27 @@ const REPORT_NOTICE = "Overlay is a visual aid. The status shown is the diff rep
 const REPORT_KEYS = ["status", "reason", "tolerance_mm3", "volumes_mm3", "byte_identical", "net_boolean_volume_delta_mm3",
     "raw_signed_volume_delta_mm3", "delta_disagreement_mm3", "surface_area_delta_mm2", "diagnostic_bounds_mm", "topology_note"];
 
+export const CANVAS_SCHEMA = "print-review/canvas@1";
+
+// Where a panel's scene record lives in the session workspace. The panel ID only points at what
+// to show; review data stays keyed by the model set (see ReviewDocument).
+export function canvasRecordPath(workspacePath, instanceId) {
+    if (!workspacePath || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(instanceId ?? "")) return null;
+    return path.join(workspacePath, "files", "print-review", "canvases", `${instanceId}.json`);
+}
+
+export async function readCanvasRecord(file) {
+    if (!file) return null;
+    try {
+        const record = JSON.parse(await readFile(file, "utf8"));
+        return record?.schema === CANVAS_SCHEMA ? record : null;
+    } catch {
+        return null;
+    }
+}
+
 export class Review {
-    constructor({ title, checkout, workingDirectory, workspacePath }) {
+    constructor({ title, checkout, workingDirectory, workspacePath, instanceId, openInput }) {
         this.title = title || "Print review";
         this.defaultCheckout = checkout;
         this.workingDirectory = workingDirectory;
@@ -39,6 +59,13 @@ export class Review {
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
         this.view = { preset: "iso", version: 0 };
         this.error = null;
+        this.instanceId = instanceId ?? null;
+        this.sceneFile = canvasRecordPath(workspacePath, instanceId);
+        this.restoring = false;
+        this.openInput = openInput ?? {};
+        this.sceneSpec = { loads: [], diff: null };
+        this.restore = null;
+        this.sceneWrite = Promise.resolve();
         this.queue = Promise.resolve();
         this.server = new InstanceServer(() => this.publicState(), (message) => this.handleUi(message));
     }
@@ -87,6 +114,7 @@ export class Review {
             throw new Error("unknown update");
         }
         this.changed();
+        this.persistScene();
     }
 
     async start() {
@@ -94,7 +122,8 @@ export class Review {
         return this;
     }
 
-    close() {
+    async close() {
+        await this.sceneWrite;
         return this.server.close();
     }
 
@@ -166,8 +195,11 @@ export class Review {
         const append = !replace && !this.diff;
         this.diff = null;
         this.replaceLayers(layers, append);
+        const spec = { files, checkout: root ?? undefined };
+        this.sceneSpec = append ? { loads: [...this.sceneSpec.loads, spec], diff: null } : { loads: [spec], diff: null };
         const restored = await this.openReview();
         this.changed({ fit: true, camera });
+        await this.persistScene();
         return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()) };
     }
 
@@ -211,8 +243,10 @@ export class Review {
         }
         this.diff = diff;
         this.replaceLayers(layers);
+        this.sceneSpec = { loads: [], diff: { baseline, candidate, diffDir, checkout: root ?? undefined } };
         const restored = await this.openReview();
         this.changed({ fit: true, camera });
+        await this.persistScene();
         return { review: restored, diff, layers: this.layers.map(summarizeLayer), sceneBoundsMm: describeBounds(this.sceneBounds()) };
     }
 
@@ -236,7 +270,7 @@ export class Review {
         this.section.position = Math.min(bounds.max[k], Math.max(bounds.min[k], this.section.position));
     }
 
-    setSection(input) {
+    async setSection(input) {
         const bounds = this.sceneBounds();
         if (!bounds) throw new CanvasError("scene_empty", "Load a mesh before setting a section");
         const axis = input.axis ?? this.section.axis;
@@ -260,6 +294,7 @@ export class Review {
             keep: input.keep ?? this.section.keep,
         };
         this.changed();
+        await this.persistScene();
         return this.sectionReport(input.measure ?? true);
     }
 
@@ -285,6 +320,86 @@ export class Review {
                 ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
             })),
         };
+    }
+
+    // ---------- Panel scene record ----------
+
+    // What this panel shows (title, the latest load or diff, section, camera, layer visibility), so a
+    // reopen without input, a provider reload or a session resume can rebuild it. Writes are ordered.
+    sceneRecord() {
+        return {
+            schema: CANVAS_SCHEMA,
+            title: this.title,
+            checkout: this.defaultCheckout,
+            openInput: this.openInput,
+            scene: this.sceneSpec,
+            section: this.section,
+            camera: this.view.preset,
+            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, visible: layer.visible, sha256: layer.info.source.sha256 })),
+            reviewKey: this.doc.key ?? undefined,
+            updatedAt: new Date().toISOString(),
+        };
+    }
+
+    persistScene() {
+        if (!this.sceneFile || this.restoring) return this.sceneWrite;
+        const record = this.sceneRecord();
+        this.sceneWrite = this.sceneWrite.then(() => writeJson(this.sceneFile, record)).then(() => {
+            this.sceneSaveError = null;
+        }, (error) => {
+            this.sceneSaveError = error.message;
+        });
+        return this.sceneWrite;
+    }
+
+    // Rebuild the scene from a saved record. Models are read again from their sources; a model whose
+    // content changed since is reported, and its review is the one for the new content.
+    async restoreScene(record, workingDirectory) {
+        const scene = record.scene ?? {};
+        const steps = scene.diff ? 1 : (scene.loads?.length ?? 0);
+        this.restore = { from: "canvas record", savedAt: record.updatedAt ?? null, status: "restoring" };
+        if (!steps) {
+            this.restore.status = "no models were loaded";
+            return this.restore;
+        }
+        // The record is only rewritten once the whole scene is back, so a failed restore keeps it.
+        this.restoring = true;
+        try {
+            if (scene.diff) {
+                await this.diffScene(scene.diff, workingDirectory);
+            } else {
+                for (const [i, load] of scene.loads.entries()) {
+                    await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 }, workingDirectory);
+                }
+            }
+        } catch (error) {
+            this.restore.status = "failed";
+            this.restore.error = error.message;
+            throw error;
+        } finally {
+            this.restoring = false;
+        }
+        const saved = new Map((record.layers ?? []).map((layer) => [`${layer.role}:${layer.label}`, layer]));
+        const changedModels = [];
+        for (const layer of this.layers) {
+            const before = saved.get(`${layer.role}:${layer.label}`);
+            if (!before) continue;
+            if (typeof before.visible === "boolean") layer.visible = before.visible;
+            if (before.sha256 && before.sha256 !== layer.info.source.sha256) changedModels.push(layer.label);
+        }
+        const bounds = this.sceneBounds();
+        const section = record.section;
+        if (bounds && section && Object.hasOwn(AXES, section.axis) && ["below", "above"].includes(section.keep)
+            && (section.position === null || Number.isFinite(section.position))) {
+            this.section = { enabled: Boolean(section.enabled), axis: section.axis, keep: section.keep, position: section.position };
+            this.clampSection();
+        }
+        if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
+        this.changed();
+        await this.persistScene();
+        this.restore.status = changedModels.length ? "restored; some models changed since" : "restored";
+        if (changedModels.length) this.restore.changedModels = changedModels;
+        return this.restore;
     }
 
     // ---------- Measurement and review ----------
@@ -333,6 +448,10 @@ export class Review {
     // Called once the session workspace is known; see ReviewDocument.attachWorkspace.
     attachWorkspace(workspacePath) {
         return this.run(async () => {
+            if (!this.sceneFile) {
+                this.sceneFile = canvasRecordPath(workspacePath, this.instanceId);
+                this.persistScene();
+            }
             try {
                 if (await this.doc.attachWorkspace(workspacePath)) this.changed();
             } catch (error) {
@@ -505,12 +624,23 @@ export class Review {
         };
     }
 
+    // Provider, scene and renderer readiness are reported separately: a provider can be running with a
+    // loaded scene while no view is attached, and a past client report is not a live attachment.
     status() {
+        const renderer = this.server.renderer();
         return {
             ...this.summary(),
             error: this.error,
-            attachedViews: this.server.attachedViews,
-            viewReport: this.server.clientReport,
+            provider: { build: BUILD, instanceId: this.instanceId },
+            scene: {
+                ready: this.layers.length > 0 && !this.error,
+                layers: this.layers.length,
+                restore: this.restore ?? undefined,
+                record: this.sceneFile ? "session workspace" : "not available",
+                recordError: this.sceneSaveError ?? undefined,
+            },
+            renderer,
+            attachedViews: renderer.attachedViews,
         };
     }
 

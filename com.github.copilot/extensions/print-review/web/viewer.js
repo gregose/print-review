@@ -993,6 +993,10 @@ let latestState = null;
 
 function connect() {
     const events = new EventSource("events");
+    events.onopen = () => {
+        window.printReviewReady = true;
+        window.printReviewReport?.({ kind: "ready" });
+    };
     events.onmessage = (event) => {
         const message = JSON.parse(event.data);
         if (message.type === "state") {

@@ -6,38 +6,57 @@
 
 import manifest from "./extension.json" with { type: "json" };
 import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/extension";
-import { Review } from "./lib/scene.mjs";
+import { Review, canvasRecordPath, readCanvasRecord } from "./lib/scene.mjs";
+import { isDeepStrictEqual } from "node:util";
 
 // instanceId -> promise of a started Review. The promise is stored before the first await so
 // overlapping opens share one server and an early onClose can still find it.
 const reviews = new Map();
 
-// Session workspace folder for review files. Set once joinSession resolves; a canvas rehydrated
-// during joinSession is attached then, which merges its saved review before any write.
+// Module-level session, only a fallback: callbacks get the live session as ctx.session, including
+// while retained canvases rehydrate before joinSession resolves.
 let session = null;
+
+const workspaceOf = (ctx) => ctx.session?.workspacePath ?? session?.workspacePath;
 
 async function review(ctx) {
     const pending = reviews.get(ctx.instanceId);
     if (!pending) throw new CanvasError("instance_unknown", "This canvas instance is not open; open it again");
     const entry = await pending;
-    if (!entry.doc.workspacePath && session?.workspacePath) await entry.attachWorkspace(session.workspacePath);
+    const workspace = workspaceOf(ctx);
+    if (!entry.doc.workspacePath && workspace) await entry.attachWorkspace(workspace);
     return entry;
 }
 
-const workingDirectory = (ctx) => ctx.session?.workingDirectory;
+const workingDirectory = (ctx) => ctx.workingDirectory ?? ctx.session?.workingDirectory;
 
+// A panel restored by the app (provider reload, session resume, or a focus that stored no input) is
+// rebuilt from its scene record: when the open input names no models, or is the same input the panel
+// was first opened with, the record's latest load/diff, section and camera win. New input starts a
+// new scene.
 async function startReview(ctx) {
     const input = ctx.input ?? {};
+    const workspace = workspaceOf(ctx);
+    const record = await readCanvasRecord(canvasRecordPath(workspace, ctx.instanceId));
+    const restore = record && (!input.files?.length || isDeepStrictEqual(record.openInput ?? {}, input));
     const entry = await new Review({
-        title: input.title,
-        checkout: input.checkout,
+        title: input.title ?? (restore ? record.title : undefined),
+        checkout: input.checkout ?? (restore ? record.checkout : undefined),
         workingDirectory: workingDirectory(ctx),
-        workspacePath: session?.workspacePath,
+        workspacePath: workspace,
+        instanceId: ctx.instanceId,
+        openInput: restore ? (record.openInput ?? {}) : input,
     }).start();
-    if (input.files?.length) {
+    if (restore) {
+        await entry.run((r) => r.restoreScene(record, workingDirectory(ctx))).catch((error) => {
+            entry.error = `Could not restore the saved scene: ${error.message}`;
+        });
+    } else if (input.files?.length) {
         await entry.run((r) => r.load({ files: input.files }, workingDirectory(ctx))).catch((error) => {
             entry.error = error.message;
         });
+    } else {
+        entry.persistScene();
     }
     return entry;
 }

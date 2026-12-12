@@ -30,3 +30,15 @@ test("flags open plugin keys, deprecated version and leaked paths", (t) => {
     assert.match(errors, /notes\.md: contains an absolute home path/);
     assert.match(errors, /tool\.mjs: missing the SPDX/);
 });
+
+test("the marketplace entry must match plugin.json", (t) => {
+    const copy = tempDir(t);
+    for (const name of ["plugin.json", "LICENSE", "assets", "skills", "com.github.copilot", ".github"]) {
+        cpSync(path.join(root, name), path.join(copy, name), { recursive: true });
+    }
+    const rel = ".github/plugin/marketplace.json";
+    const catalog = readJson(copy, rel);
+    catalog.plugins[0].version = "9.9.9";
+    writeFileSync(path.join(copy, rel), JSON.stringify(catalog));
+    assert.match(checkRepo(copy, { files: [] }).join("\n"), /marketplace\.json: version 9\.9\.9 does not match/);
+});

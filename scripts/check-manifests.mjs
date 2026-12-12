@@ -73,6 +73,21 @@ function checkPlugin(root, errors) {
     }
 }
 
+// The repository is its own marketplace. Its entry must point at this plugin and agree with plugin.json.
+function checkMarketplace(root, errors) {
+    const file = path.join(root, ".github", "plugin", "marketplace.json");
+    if (!existsSync(file)) return;
+    const catalog = readJson(file, errors);
+    const plugin = readJson(path.join(root, "plugin.json"), []);
+    if (!catalog || !plugin) return;
+    if (typeof catalog.name !== "string" || !PLUGIN_NAME.test(catalog.name)) errors.push("marketplace.json: name is required");
+    if (typeof catalog.owner?.name !== "string") errors.push("marketplace.json: owner.name is required");
+    const entry = Array.isArray(catalog.plugins) ? catalog.plugins.find((p) => p.name === plugin.name) : undefined;
+    if (!entry) return errors.push(`marketplace.json: no entry for ${plugin.name}`);
+    if (!["./", ".", ""].includes(entry.source)) errors.push("marketplace.json: the plugin source must be the repository root");
+    if (entry.version !== plugin.version) errors.push(`marketplace.json: version ${entry.version} does not match plugin.json ${plugin.version}`);
+}
+
 function checkExtension(dir, errors) {
     const name = path.basename(dir);
     const where = `${EXTENSIONS_DIR}/${name}/extension.json`;
@@ -206,6 +221,7 @@ function checkHygiene(root, files, errors) {
 export function checkRepo(root, { files = trackedFiles(root) } = {}) {
     const errors = [];
     checkPlugin(root, errors);
+    checkMarketplace(root, errors);
     checkSkills(root, errors);
     const base = path.join(root, EXTENSIONS_DIR);
     const dirs = existsSync(base) ? readdirSync(base).map((n) => path.join(base, n)) : [];

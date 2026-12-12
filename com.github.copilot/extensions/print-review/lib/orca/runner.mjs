@@ -3,7 +3,7 @@
 // print-review/slice@1, plate_1.gcode, statistics.json). Guard rails:
 //  - the binary is spawned directly with an argv array (no shell), always under sandbox-exec with a profile that
 //    denies the network and the WindowServer, with a timeout;
-//  - argv must contain --slice (OrcaSlicer 2.5.3 starts its GUI when there is no action) and no --export-3mf;
+//  - argv must contain --slice (OrcaSlicer starts its GUI when there is no action) and no --export-3mf;
 //  - every job gets a fresh folder used as cwd, TMPDIR, --outputdir and --datadir, holding only copies of the
 //    needed vendor caches and generated `from: User` presets, so neither the app nor the user's own OrcaSlicer
 //    profile folder is read or written;
@@ -19,11 +19,12 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
 import { apply, bedFromPrintableArea, build3mf, computePlacement } from "./project.mjs";
+import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
+
+export { SANDBOX_PROFILE };
 
 export const SCHEMA = "print-review/slice@1";
 export const DEFAULT_TIMEOUT_MS = 180_000;
-const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
-const PRESET_VERSION = "2.5.3.0";
 
 // Project-level keys that are not in any preset but that the CLI accepts as overrides.
 export const PROJECT_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
@@ -32,19 +33,6 @@ export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "inherit
 const MAX_OVERRIDES = 200;
 const MAX_VALUE_LENGTH = 8192;
 
-export const SANDBOX_PROFILE = `(version 1)
-(deny default)
-(import "system.sb")
-(allow process-exec (subpath (param "APP")))
-(allow process-fork)
-(allow file-read* (subpath (param "APP")) (subpath (param "INPUT")) (subpath (param "DATADIR")) (subpath (param "OUT")))
-(allow file-write* (subpath (param "OUT")) (subpath (param "DATADIR")))
-(allow file-read-metadata)
-(allow sysctl-read)
-(allow system-info)
-(deny network*)
-(deny mach-lookup (global-name "com.apple.windowserver.active") (global-name-prefix "com.apple.dock") (global-name "com.apple.coreservices.launchservicesd"))
-`;
 
 const ACTIONS_ALLOWED = new Set(["--slice"]);
 const ACTIONS_REFUSED = /^--(export-3mf|export-slicedata|load-slicedata|export-settings|export-stls?|export-png|pipe|help|info|inspect-|uptodate|downward)/;
@@ -137,9 +125,26 @@ export function newSliceId(now = new Date()) {
     return `${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
-function userPreset(type, name, inherits) {
-    return JSON.stringify({ type, from: "User", name, inherits, version: PRESET_VERSION }, null, 1) + "\n";
+function userPreset(type, name, inherits, version) {
+    return JSON.stringify({ type, from: "User", name, inherits, version }, null, 1) + "\n";
 }
+
+/**
+ * The OrcaSlicer command-line options the runner passes, and why. Discovery checks that the installed app's
+ * `--help` lists every one, so an app without them is refused up front with the missing options named.
+ */
+export const REQUIRED_CLI_OPTIONS = {
+    "--datadir": "per-job preset folder",
+    "--load-settings": "printer and process presets",
+    "--load-filaments": "filament presets",
+    "--arrange": "keeping the recorded placement",
+    "--ensure-on-bed": "dropping the model onto the bed",
+    "--slice": "headless slicing",
+    "--export-statistics": "statistics.json",
+    "--outputdir": "per-job output folder",
+    "--debug": "failure diagnosis",
+    "--logfile": "failure diagnosis",
+};
 
 /** Builds the CLI argv for a prepared job directory. */
 export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out, debugLog }) {
@@ -157,40 +162,6 @@ export function buildArgv({ datadir, machineFile, processFile, filamentFiles, ov
     if (debugLog) argv.push("--debug", "2", "--logfile", debugLog);
     argv.push(input);
     return validateArgv(argv);
-}
-
-function runProcess(spawn, file, args, { cwd, env, timeoutMs }) {
-    return new Promise((resolve) => {
-        const started = Date.now();
-        let child;
-        try {
-            child = spawn(file, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: false, windowsHide: true });
-        } catch (error) {
-            resolve({ code: null, signal: null, error, stdout: "", stderr: "", durationMs: 0 });
-            return;
-        }
-        const keep = (chunks) => (d) => {
-            chunks.push(d);
-            while (chunks.reduce((n, c) => n + c.length, 0) > 65536 && chunks.length > 1) chunks.shift();
-        };
-        const out = [];
-        const err = [];
-        child.stdout?.on("data", keep(out));
-        child.stderr?.on("data", keep(err));
-        let timedOut = false;
-        const timer = setTimeout(() => {
-            timedOut = true;
-            child.kill("SIGKILL");
-        }, timeoutMs);
-        child.on("error", (error) => {
-            clearTimeout(timer);
-            resolve({ code: null, signal: null, error, stdout: "", stderr: "", durationMs: Date.now() - started });
-        });
-        child.on("close", (code, signal) => {
-            clearTimeout(timer);
-            resolve({ code, signal, timedOut, stdout: Buffer.concat(out).toString("utf8"), stderr: Buffer.concat(err).toString("utf8"), durationMs: Date.now() - started });
-        });
-    });
 }
 
 const EXIT_REASONS = {
@@ -288,21 +259,17 @@ async function execute(job) {
         const machineFile = path.join(userDir("machine"), "machine.json");
         const processFile = path.join(userDir("process"), "process.json");
         const filamentFiles = profiles.filaments.map((_, i) => path.join(userDir("filament"), `filament-${i + 1}.json`));
-        await writeFile(machineFile, userPreset("machine", profiles.machine.name, profiles.machine.inherits));
-        await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits));
-        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits))));
+        await writeFile(machineFile, userPreset("machine", profiles.machine.name, profiles.machine.inherits, engine.presetVersion));
+        await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits, engine.presetVersion));
+        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits, engine.presetVersion))));
 
         const input = path.join(dirs.input, "model.3mf");
         await writeFile(input, build3mf(model.positions, placement.modelToBed, "model"));
 
         const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out };
-        const sandboxArgs = (argv) => [
-            "-p", SANDBOX_PROFILE,
-            "-D", `APP=${engine.path}`, "-D", `INPUT=${dirs.input}`, "-D", `DATADIR=${dirs.datadir}`, "-D", `OUT=${dirs.out}`,
-            engine.binary, ...argv,
-        ];
+        const sandboxed = (argv) => sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv);
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
-        const run = await runProcess(spawn, SANDBOX_EXEC, sandboxArgs(buildArgv(base)), { cwd: dirs.out, env, timeoutMs });
+        const run = await runProcess(spawn, SANDBOX_EXEC, sandboxed(buildArgv(base)), { cwd: dirs.out, env, timeoutMs });
 
         const artifactDir = path.join(job.artifactRoot, sliceId);
         await mkdir(artifactDir, { recursive: true });
@@ -336,7 +303,7 @@ async function execute(job) {
             let detail = { tail: "", reasons: [] };
             if (!run.timedOut && !run.error) {
                 const debugLog = path.join(dirs.out, "debug.log");
-                await runProcess(spawn, SANDBOX_EXEC, sandboxArgs(buildArgv({ ...base, debugLog })), { cwd: dirs.out, env, timeoutMs });
+                await runProcess(spawn, SANDBOX_EXEC, sandboxed(buildArgv({ ...base, debugLog })), { cwd: dirs.out, env, timeoutMs });
                 const text = await readFile(debugLog, "utf8").catch(() => "");
                 detail = summarizeLog(`${text}\n${run.stderr}`, replacements);
             }

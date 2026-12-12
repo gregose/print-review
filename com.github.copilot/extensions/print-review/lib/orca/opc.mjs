@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Reader for OrcaSlicer 2.5.3 per-vendor preset caches (Contents/Resources/profiles/<Vendor>.opc).
+// Reader for OrcaSlicer's per-vendor preset caches (Contents/Resources/profiles/<Vendor>.opc), format version 2.
+// Discovery (app.mjs) checks the format version in each file's header before the catalog reads it.
 // The layout follows src/libslic3r/PresetCacheFormat.{hpp,cpp}, Preset.hpp (VendorProfile) and Config.hpp
 // (option serialization) at the v2.5.3 tag: a 20-byte header (magic "ZCRO", format version 2, body size,
 // CRC-32) and one cereal binary body: format version, vendor name and version, an option dictionary, the

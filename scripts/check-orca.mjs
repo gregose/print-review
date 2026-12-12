@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// Opt-in checks against the installed OrcaSlicer 2.5.3 (macOS). Not part of CI: it runs the real slicer.
+// Opt-in checks against the installed OrcaSlicer (macOS). Not part of CI: it runs the real slicer.
 //
 //   node --import ./test/support/register.mjs scripts/check-orca.mjs \
 //     [--model part.stl --reference plate.gcode.3mf|plate.gcode --overrides overrides.json --machine ... \
 //      --process ... --filament ... --rotate 30]
 //
-// Always: app detection, catalog counts, 20 mm cubes on a Bambu H2D, a Prusa MK4S and a Voron 2.4 with their
+// Always: default discovery, a configured location (input and environment variable) using a temporary APFS
+// clone of the installed app at a non-standard path, refusal of a configured path that has no app, the clone's
+// change detection (a reinstalled app is checked again), catalog counts, 20 mm cubes on a Bambu H2D, a Prusa MK4S and a Voron 2.4 with their
 // default presets, refusal of an incompatible filament before spawning, and placement against the G-code
 // extents. With --model and --reference: slices the model twice and compares layers, max Z, filament and time
 // with the reference G-code (layers and max Z equal, filament within 2 %) and the two runs with each other.
 // Finally reads the unified log for sandbox denials of network or WindowServer access by OrcaSlicer.
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { inflateRawSync } from "node:zlib";
-import { detectOrca } from "../com.github.copilot/extensions/print-review/lib/orca/app.mjs";
+import { LOCATION_ENV, detectOrca } from "../com.github.copilot/extensions/print-review/lib/orca/app.mjs";
 import { apply } from "../com.github.copilot/extensions/print-review/lib/orca/project.mjs";
 import { catalogFor, slice } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
 
@@ -106,16 +108,63 @@ function featureExtents(gcode, feature) {
 const work = mkdtempSync(path.join(os.tmpdir(), "print-review-check-orca-"));
 const started = new Date();
 try {
-    const engine = await detectOrca();
-    check("app detected and signed", engine.version === "2.5.3" && engine.teamId === "XQK7C38HH5", `${engine.name} ${engine.version}, team ${engine.teamId}`);
-    const t0 = Date.now();
+    const workspace = path.join(work, "workspace");
+    const cube = path.join(work, "cube.stl");
+    writeFileSync(cube, cubeStl());
+    let t0 = Date.now();
+    const engine = await detectOrca({ env: {} });
+    check("default discovery", engine.source === "standard" && engine.teamId === "XQK7C38HH5" && engine.profiles.format === "opc",
+        `${engine.name} ${engine.version} (presets ${engine.presetVersion}) at ${engine.path}, team ${engine.teamId}, ${engine.profiles.vendors} preset caches format ${engine.profiles.version}, ${Date.now() - t0} ms; looked at ${engine.candidates.map((c) => `${c.path}: ${c.status}`).join("; ")}`);
+    t0 = Date.now();
+    await detectOrca({ env: {} });
+    check("discovery is cached while the app is unchanged", Date.now() - t0 < 500, `${Date.now() - t0} ms`);
+
+    // A clone shares the installed app's blocks (APFS copy-on-write), so it costs no space and leaves the app untouched.
+    const clone = path.join(realpathSync(work), "Apps", "Orca Copy.app");
+    execFileSync("/bin/mkdir", ["-p", path.dirname(clone)]);
+    execFileSync("/bin/cp", ["-Rc", engine.path, clone]);
+    const viaInput = await detectOrca({ location: clone, env: {} });
+    check("configured location (orcaslicer input)", viaInput.path === clone && viaInput.source === "input" && viaInput.version === engine.version,
+        `${viaInput.name} ${viaInput.version} at ${viaInput.path}, source ${viaInput.source}`);
+    const viaLink = await detectOrca({ location: path.join(work, "Apps", "Orca Copy.app"), env: {} });
+    check("a configured path through a symlink resolves to the real app", viaLink.path === clone, `${work} is a symlinked path; selected the resolved one`);
+    const viaEnv = await detectOrca({ env: { [LOCATION_ENV]: clone } });
+    check(`configured location (${LOCATION_ENV})`, viaEnv.path === clone && viaEnv.source === "environment", `source ${viaEnv.source}`);
+    try {
+        await detectOrca({ location: path.join(work, "Missing.app"), env: {} });
+        check("configured location without an app is refused", false, "it was accepted");
+    } catch (error) {
+        check("configured location without an app is refused", error.code === "engine_unavailable", error.message.replace(work, "<tmp>"));
+    }
+    const fromClone = await slice({ files: [cube], machine: "Prusa MK4S 0.4 nozzle", orcaslicer: clone }, { workspace, checkout: work });
+    const cloneJob = JSON.parse(readFileSync(path.join(workspace, fromClone.artifact.folder, "job.json"), "utf8"));
+    check("slice with the app at the configured location", fromClone.layers === 100 && cloneJob.engine.path === clone && fromClone.slicer.source === "input",
+        `${fromClone.layers} layers, job.json engine.path is the clone, version ${cloneJob.engine.version}`);
+    // macOS App Management refuses writes inside an app bundle, even this copy, so a changed install is
+    // simulated by reinstalling: remove the clone and clone the app again at the same path.
+    let blocked = "";
+    try {
+        appendFileSync(path.join(clone, "Contents", "Resources", "profiles", "Custom.opc"), "x");
+    } catch (error) {
+        blocked = error.code;
+    }
+    check("macOS refuses to modify a preset cache inside the app bundle", blocked === "EPERM", blocked || "the write succeeded");
+    t0 = Date.now();
+    await detectOrca({ location: clone, env: {} });
+    const cachedMs = Date.now() - t0;
+    rmSync(clone, { recursive: true, force: true });
+    execFileSync("/bin/cp", ["-Rc", engine.path, clone]);
+    t0 = Date.now();
+    const again = await detectOrca({ location: clone, env: {} });
+    const recheckMs = Date.now() - t0;
+    check("a reinstalled app is checked again", recheckMs > 10 * Math.max(cachedMs, 1) && again.stamp !== viaInput.stamp,
+        `cached ${cachedMs} ms, after reinstalling ${recheckMs} ms (signature, profiles and --help re-checked)`);
+
+    t0 = Date.now();
     const catalog = await catalogFor(engine);
     check("catalog built from the app's preset caches", catalog.machine.length > 100 && catalog.filament.length > 1000,
         `${Object.keys(catalog.vendors).length} vendors, ${catalog.machine.length} printers, ${catalog.process.length} processes, ${catalog.filament.length} filaments in ${Date.now() - t0} ms`);
 
-    const workspace = path.join(work, "workspace");
-    const cube = path.join(work, "cube.stl");
-    writeFileSync(cube, cubeStl());
     const cubes = [
         { machine: "Bambu Lab H2D 0.4 nozzle", process: "0.20mm Standard @BBL H2D", filaments: ["Bambu PETG HF @BBL H2D 0.4 nozzle"], overrides: { curr_bed_type: "High Temp Plate" } },
         { machine: "Prusa MK4S 0.4 nozzle" },

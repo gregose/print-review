@@ -3,7 +3,7 @@
 // catalog, runner and actions can be tested without OrcaSlicer. Values are strings or string lists
 // (option types string/strings), plus nozzle_diameter as floats.
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 
@@ -142,7 +142,7 @@ export function writeProfiles(dir, profiles = FIXTURE_PROFILES) {
 
 /** A fake OrcaSlicer.app (Info.plist, binary placeholder, profiles) for detection and the runner. */
 export function fakeApp(root) {
-    const app = path.join(root, "OrcaSlicer.app");
+    const app = path.join(realpathSync(root), "OrcaSlicer.app");
     mkdirSync(path.join(app, "Contents", "MacOS"), { recursive: true });
     writeFileSync(path.join(app, "Contents", "Info.plist"), "<plist/>");
     writeFileSync(path.join(app, "Contents", "MacOS", "OrcaSlicer"), "");
@@ -150,6 +150,10 @@ export function fakeApp(root) {
     writeProfiles(profilesDir);
     return {
         app,
-        engine: { name: "OrcaSlicer", version: "2.5.3", path: app, binary: path.join(app, "Contents", "MacOS", "OrcaSlicer"), profilesDir, teamId: "XQK7C38HH5" },
+        engine: {
+            name: "OrcaSlicer", version: "2.5.3", presetVersion: "2.5.3.0", path: app, binary: path.join(app, "Contents", "MacOS", "OrcaSlicer"), profilesDir,
+            teamId: "XQK7C38HH5", source: "standard", profiles: { format: "opc", version: 2, vendors: Object.keys(FIXTURE_PROFILES).length },
+            candidates: [{ path: app, status: "selected" }],
+        },
     };
 }

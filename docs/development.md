@@ -22,7 +22,7 @@ com.github.copilot/extensions/print-review/
   lib/scene.mjs                             # per-panel scene state and action logic
   lib/server.mjs                            # token-gated loopback server, SSE, screenshot round trip
   lib/slicing.mjs                           # slice and list_profiles actions, slice summary
-  lib/orca/app.mjs                          # find the installed OrcaSlicer, check version and signature
+  lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
   lib/orca/catalog.mjs                      # profile catalog: inherits, compatibility, queries
   lib/orca/condition.mjs                    # compatible_*_condition expression subset
@@ -52,12 +52,15 @@ node scripts/check-manifests.mjs
 Run the tests with this command, which CI also uses. They never run OrcaSlicer: the runner is tested
 with a fake engine.
 
-On a Mac with OrcaSlicer 2.5.3 in `/Applications`, `node --import ./test/support/register.mjs
+On a Mac with OrcaSlicer installed, `node --import ./test/support/register.mjs
 scripts/check-orca.mjs [--model part.stl --reference plate.gcode.3mf --overrides overrides.json --rotate 30]`
 slices real models: cubes on Bambu, Prusa
 and Voron printers, an incompatible filament (refused before spawning), placement against the G-code
 extents, and optionally a parity and determinism check against a GUI-exported reference. It then
-reads the unified log for sandbox denials of network or WindowServer access.
+reads the unified log for sandbox denials of network or WindowServer access. It also checks discovery
+(default, cached, and a temporary copy-on-write clone of the app at a non-standard path given through
+the input and the environment variable, through a symlink, and after reinstalling) and slices with the
+clone. Set `PRINT_REVIEW_ORCASLICER` to check an app elsewhere.
 
 `test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. Test files that
 load SDK-dependent modules also register it themselves, so a plain `node --test` passes too. This lets the
@@ -228,15 +231,50 @@ and are not saved. A move made at the same moment as an agent's capture request 
 
 ### Slicing
 
-`slice` and `list_profiles` use the OrcaSlicer app installed at `/Applications/OrcaSlicer.app`. Only
-version 2.5.3 is accepted, signed by team `XQK7C38HH5` (`codesign --verify --strict` against that
-requirement, cached until the app changes); anything else is refused with `engine_unsupported` or
-`engine_untrusted`.
+The requirement is "install OrcaSlicer"; `lib/orca/app.mjs` discovers and checks it rather than
+pinning a release.
+
+**Where.** An explicit location, the `orcaslicer` action input or else the `PRINT_REVIEW_ORCASLICER`
+environment variable, must be an absolute `.app` path and is the only app tried. Otherwise
+`/Applications/OrcaSlicer.app` and then `~/Applications/OrcaSlicer.app` are tried in that order and
+the first usable one is used; the result's `slicer.candidates` lists every location with its status
+(for example "installed, not used: an earlier location was usable"). Paths are resolved to the real
+app first, so a symlink cannot make the checks see one app and the launch another.
+
+**Identity**, checked separately from compatibility: `CFBundleIdentifier` `com.orcaslicer.OrcaSlicer`
+from `Info.plist` (`plutil`), and `codesign --verify --strict` against
+`anchor apple generic and identifier "com.orcaslicer.OrcaSlicer" and certificate leaf[subject.OU] =
+"XQK7C38HH5"`. Failure is `engine_untrusted`.
+
+**Compatibility**, failure is `engine_incompatible` with the precise reason:
+
+- `CFBundleShortVersionString` must be a `major.minor.patch` version; it is reported, and generated
+  user presets carry it as their `version` (`2.5.3` becomes `2.5.3.0`).
+- The bundled profiles must be `.opc` preset caches in format 2 (`PresetCacheFormat.cpp`) including
+  `OrcaFilamentLibrary.opc`. Older apps that ship only JSON profiles, other cache formats, and a
+  missing library are refused by name rather than read wrongly.
+- The command line must offer every option the runner passes (`REQUIRED_CLI_OPTIONS` in
+  `runner.mjs`), found by running `OrcaSlicer --help` once under the same sandbox as a slice, with a
+  20 s timeout. `--help` is an action, so it cannot fall back to the GUI; discovery never launches
+  the app without arguments.
+
+Results are cached per app, keyed by the device, inode, size and times of `Info.plist`, the binary and
+every preset cache, so an update, reinstall or replaced app is checked again and the profile catalog
+rebuilt. A failed `--help` probe is not cached. Not installed, or not macOS, is `engine_unavailable`;
+a malformed location is `invalid_input`. Tested: OrcaSlicer 2.5.3 on macOS (Apple silicon, Node 22),
+including a copy at a non-standard path; other versions are covered only by unit tests with a fake
+app, so that is evidence, not a promise for every release.
+
+**Other hosts.** Only discovery's version, profile and capability checks are portable. Running is
+macOS specific: the `.app` layout and `plutil`, `codesign` identity checks, and `sandbox-exec`
+isolation (`lib/orca/sandbox.mjs`). A Windows or Linux runner would need its own install locations,
+signature or package verification, and a sandbox with the same guarantees (no network, no display,
+writes only to the job folder). Without those, slicing is refused there rather than run unsandboxed.
 
 **Profiles.** The catalog is read at run time from the signed app's own preset caches
 (`Contents/Resources/profiles/<Vendor>.opc`, OrcaSlicer's binary cache of its vendor profiles), so it
-always matches what the CLI resolves and needs no download. `lib/orca/opc.mjs` follows the 2.5.3 cache
-format (`PresetCacheFormat.cpp`) and rejects other format versions and bad CRCs. Presets are
+always matches what the CLI resolves and needs no download. `lib/orca/opc.mjs` follows cache format 2
+(`PresetCacheFormat.cpp`, read at the v2.5.3 tag) and rejects other format versions and bad CRCs. Presets are
 flattened through `inherits` and `includes` (vendor first, then `OrcaFilamentLibrary`), and only
 instantiable presets are listed. Compatibility follows OrcaSlicer's `Preset.cpp`:
 `compatible_printers` lists, `compatible_printers_condition` and `compatible_prints(_condition)`

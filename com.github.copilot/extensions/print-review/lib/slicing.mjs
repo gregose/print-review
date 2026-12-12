@@ -12,9 +12,9 @@ import { parseStl } from "./stl.mjs";
 
 const catalogs = new Map();
 
-/** The catalog for a detected engine, built once per app identity from its signed preset caches. */
+/** The catalog for a detected engine, built once per app state (path, binary and preset caches) from its signed caches. */
 export function catalogFor(engine) {
-    const key = `${engine.path}|${engine.version}`;
+    const key = engine.stamp ?? `${engine.path}|${engine.version}`;
     let pending = catalogs.get(key);
     if (!pending) {
         pending = buildCatalog(engine.profilesDir);
@@ -24,13 +24,23 @@ export function catalogFor(engine) {
     return pending;
 }
 
-const engineInfo = (engine) => ({ name: engine.name, version: engine.version, label: `${engine.name} ${engine.version}` });
+const engineInfo = (engine) => ({
+    name: engine.name,
+    version: engine.version,
+    label: `${engine.name} ${engine.version}`,
+    path: engine.path,
+    binary: engine.binary,
+    source: engine.source,
+    profiles: engine.profiles,
+    candidates: engine.candidates,
+});
 
 export async function listProfiles(input, { detect = detectOrca } = {}) {
-    const engine = await detect();
+    const engine = await detect({ location: input.orcaslicer });
     const catalog = await catalogFor(engine);
     try {
-        const result = queryCatalog(catalog, input);
+        const { orcaslicer, ...query } = input;
+        const result = queryCatalog(catalog, query);
         return { engine: engineInfo(engine), type: input.type, ...result };
     } catch (error) {
         throw new CanvasError("invalid_input", error.message);
@@ -88,7 +98,7 @@ export async function slice(input, { workspace, checkout, detect = detectOrca, s
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
-    const engine = await detect();
+    const engine = await detect({ location: input.orcaslicer });
     const catalog = await catalogFor(engine);
     const { buffer, label, origin } = await readSource(source, checkout);
     let mesh;
@@ -110,5 +120,5 @@ export async function slice(input, { workspace, checkout, detect = detectOrca, s
         spawn,
         timeoutMs,
     });
-    return sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
+    return { ...sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor }), slicer: engineInfo(engine) };
 }

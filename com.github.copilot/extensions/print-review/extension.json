@@ -1227,7 +1227,7 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL with the installed OrcaSlicer 2.5.3 (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, statistics.json) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Results are OrcaSlicer's, not Bambu Studio's.",
+                    "description": "Slice one STL with the installed OrcaSlicer, found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, statistics.json) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Results are OrcaSlicer's, not Bambu Studio's.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1370,13 +1370,20 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "description": "Absolute git checkout path for this call."
+                            },
+                            "orcaslicer": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
                             }
                         }
                     }
                 },
                 {
                     "name": "list_profiles",
-                    "description": "List the installed OrcaSlicer 2.5.3 printer (machine), process and filament presets. With machine, only processes and filaments compatible with that printer are listed (with process too, filaments compatible with both), using OrcaSlicer's own compatibility rules. Use the names with slice.",
+                    "description": "List the installed OrcaSlicer's printer (machine), process and filament presets. With machine, only processes and filaments compatible with that printer are listed (with process too, filaments compatible with both), using OrcaSlicer's own compatibility rules. Use the names with slice. The result's engine names the OrcaSlicer app and version used and every location looked at.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1437,6 +1444,13 @@
                             "offset": {
                                 "type": "integer",
                                 "minimum": 0
+                            },
+                            "orcaslicer": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
                             }
                         }
                     }

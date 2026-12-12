@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Profile catalog for the installed OrcaSlicer: every instantiable machine, process and filament preset of
-// every vendor cache in the app bundle, flattened through `inherits` and `includes` the way OrcaSlicer 2.5.3
-// resolves them (PresetBundle::resolve_vendor_preset: parent in the vendor, then OrcaFilamentLibrary), with the
-// keys needed to choose presets and to check compatibility (Preset.cpp is_compatible_with_printer/_print).
+// every vendor cache in the app bundle, flattened through `inherits` and `includes` the way OrcaSlicer
+// resolves them (PresetBundle::resolve_vendor_preset, read at the v2.5.3 tag: parent in the vendor, then
+// OrcaFilamentLibrary), with the keys needed to choose presets and to check compatibility (Preset.cpp
+// is_compatible_with_printer/_print).
 
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";

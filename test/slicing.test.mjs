@@ -3,7 +3,7 @@
 // argv and override guards, placement, app detection, and the runner and actions against a fake engine.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -16,7 +16,7 @@ const lib = "../com.github.copilot/extensions/print-review/lib";
 const { readOpc } = await import(`${lib}/orca/opc.mjs`);
 const { evaluateCondition } = await import(`${lib}/orca/condition.mjs`);
 const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${lib}/orca/catalog.mjs`);
-const { detectOrca } = await import(`${lib}/orca/app.mjs`);
+const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
 const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply } = await import(`${lib}/orca/project.mjs`);
 const runner = await import(`${lib}/orca/runner.mjs`);
 const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
@@ -154,16 +154,110 @@ test("the input 3MF is a stored zip carrying the mesh and the build transform", 
     assert.equal((text.match(/<triangle /g) ?? []).length, 12);
 });
 
-test("app detection refuses other platforms, missing apps, unknown versions and bad signatures", async (t) => {
+// Discovery tools that stand in for plutil, codesign and the sandboxed `--help` probe.
+function fakeTools({ version = "2.5.3", bundleId = "com.orcaslicer.OrcaSlicer", signed = true, options, probe } = {}) {
+    const calls = { info: 0, verify: 0, help: 0 };
+    const listed = options ?? Object.keys(runner.REQUIRED_CLI_OPTIONS);
+    const tools = {
+        info: async () => { calls.info++; return { bundleId, version }; },
+        verify: async () => { calls.verify++; return { ok: signed, detail: signed ? "" : "a sealed resource is missing or invalid" }; },
+        help: async () => {
+            calls.help++;
+            return probe ?? { code: 0, stdout: `OrcaSlicer-${version}:\nOPTIONS:\n${listed.map((o) => ` ${o}   does something`).join("\n")}\n` };
+        },
+    };
+    return { tools, calls };
+}
+
+test("discovery finds any compatible version and records it, with the preset version derived from it", async (t) => {
     const { app } = fakeApp(tempDir(t));
-    const tools = (version, ok = true) => ({ version: async () => version, verify: async () => ({ ok, detail: ok ? "" : "bad seal" }) });
-    await assert.rejects(detectOrca({ app, tools: tools("2.5.3"), platform: "linux" }), { code: "engine_unavailable" });
-    await assert.rejects(detectOrca({ app: path.join(app, "nope.app"), tools: tools("2.5.3"), platform: "darwin" }), { code: "engine_unavailable" });
-    await assert.rejects(detectOrca({ app, tools: tools("2.6.0"), platform: "darwin" }), (e) => e.code === "engine_unsupported" && /2\.6\.0.*2\.5\.3/.test(e.message));
-    await assert.rejects(detectOrca({ app, tools: tools("2.5.3", false), platform: "darwin" }), { code: "engine_untrusted" });
-    const ok = await detectOrca({ app, tools: tools("2.5.3"), platform: "darwin" });
-    assert.equal(ok.teamId, "XQK7C38HH5");
-    assert.equal(ok.profilesDir, path.join(app, "Contents", "Resources", "profiles"));
+    for (const [version, preset] of [["2.5.3", "2.5.3.0"], ["2.6.1", "2.6.1.0"], ["3.0.0-beta", "3.0.0.0"]]) {
+        const found = await detectOrca({ locations: [app], env: {}, tools: fakeTools({ version }).tools, platform: "darwin" });
+        assert.deepEqual([found.version, found.presetVersion, found.source, found.profiles.format, found.profiles.version], [version, preset, "standard", "opc", 2]);
+        assert.deepEqual(found.candidates, [{ path: app, status: "selected" }]);
+    }
+});
+
+test("discovery separates identity from compatibility and names the missing capability", async (t) => {
+    const { app } = fakeApp(tempDir(t));
+    const detect = (opts) => detectOrca({ locations: [app], env: {}, platform: "darwin", tools: fakeTools(opts).tools });
+    await assert.rejects(detectOrca({ locations: [app], tools: fakeTools().tools, platform: "linux" }), { code: "engine_unavailable" });
+    await assert.rejects(detect({ bundleId: "com.example.Other" }), (e) => e.code === "engine_untrusted" && /bundle identifier is com\.example\.Other/.test(e.message));
+    await assert.rejects(detect({ signed: false }), (e) => e.code === "engine_untrusted" && /signature check for the OrcaSlicer team XQK7C38HH5/.test(e.message));
+    await assert.rejects(detect({ version: "9.0.0", options: ["--slice", "--datadir"] }),
+        (e) => e.code === "engine_incompatible" && /OrcaSlicer 9\.0\.0 at .* lacks command-line options --load-settings \(printer and process presets\),/.test(e.message)
+            && /--export-statistics \(statistics\.json\)/.test(e.message));
+    await assert.rejects(detect({ version: "nightly" }), (e) => e.code === "engine_incompatible" && /not major\.minor\.patch/.test(e.message));
+    await assert.rejects(detect({ probe: { code: null, timedOut: true, stdout: "" } }), (e) => e.code === "engine_incompatible" && /--help, sandboxed\) timed out/.test(e.message));
+});
+
+test("discovery reports unsupported profile layouts precisely", async (t) => {
+    const root = tempDir(t);
+    const { app } = fakeApp(root);
+    const profiles = path.join(app, "Contents", "Resources", "profiles");
+    const detect = () => detectOrca({ locations: [app], env: {}, platform: "darwin", tools: fakeTools().tools });
+    const acme = readFileSync(path.join(profiles, "Acme.opc"));
+    const v3 = Buffer.from(acme);
+    v3.writeUInt32LE(3, 4);
+    writeFileSync(path.join(profiles, "Acme.opc"), v3);
+    await assert.rejects(detect(), (e) => e.code === "engine_incompatible" && /preset caches in format 3; print-review reads format 2/.test(e.message));
+    rmSync(profiles, { recursive: true });
+    mkdirSync(profiles);
+    writeFileSync(path.join(profiles, "Acme.json"), "{}");
+    await assert.rejects(detect(), (e) => e.code === "engine_incompatible" && /JSON files without preset caches \(\.opc\)/.test(e.message));
+    writeFileSync(path.join(profiles, "Acme.opc"), acme);
+    await assert.rejects(detect(), (e) => e.code === "engine_incompatible" && /no OrcaFilamentLibrary\.opc/.test(e.message));
+});
+
+test("discovery tries standard locations in order and an explicit location alone", async (t) => {
+    const first = fakeApp(tempDir(t)).app;
+    const second = fakeApp(tempDir(t)).app;
+    const missing = path.join(tempDir(t), "OrcaSlicer.app");
+    const ok = fakeTools().tools;
+    const both = await detectOrca({ locations: [first, second], env: {}, platform: "darwin", tools: ok });
+    assert.equal(both.path, first);
+    assert.deepEqual(both.candidates.map((c) => c.status), ["selected", "installed, not used: an earlier location was usable"]);
+    const skip = await detectOrca({ locations: [missing, second], env: {}, platform: "darwin", tools: ok });
+    assert.deepEqual([skip.path, skip.candidates[0].status], [second, "not found"]);
+    await assert.rejects(detectOrca({ locations: [missing], env: {}, platform: "darwin", tools: ok }),
+        (e) => e.code === "engine_unavailable" && /Install OrcaSlicer/.test(e.message) && /PRINT_REVIEW_ORCASLICER/.test(e.message));
+    // An incompatible first install is reported, not silently skipped, when nothing else is usable.
+    await assert.rejects(detectOrca({ locations: [first, missing], env: {}, platform: "darwin", tools: fakeTools({ options: ["--slice"] }).tools }),
+        (e) => e.code === "engine_incompatible" && /lacks command-line options/.test(e.message) && /also looked at .*: not found/.test(e.message));
+
+    const viaEnv = await detectOrca({ locations: [first], env: { PRINT_REVIEW_ORCASLICER: `${second}/` }, platform: "darwin", tools: ok });
+    assert.deepEqual([viaEnv.path, viaEnv.source], [second, "environment"]);
+    const viaInput = await detectOrca({ location: second, locations: [first], env: { PRINT_REVIEW_ORCASLICER: first }, platform: "darwin", tools: ok });
+    assert.deepEqual([viaInput.path, viaInput.source], [second, "input"]);
+    await assert.rejects(detectOrca({ location: missing, locations: [first], env: {}, platform: "darwin", tools: ok }),
+        (e) => e.code === "engine_unavailable" && /given by the orcaslicer input/.test(e.message));
+    await assert.rejects(detectOrca({ location: "OrcaSlicer.app", env: {}, platform: "darwin", tools: ok }), { code: "invalid_input" });
+});
+
+test("discovery is cached until the app or its preset caches change", async (t) => {
+    const { app } = fakeApp(tempDir(t));
+    const { tools, calls } = fakeTools();
+    const detect = () => detectOrca({ locations: [app], env: {}, platform: "darwin", tools });
+    const a = await detect();
+    await detect();
+    assert.deepEqual(calls, { info: 1, verify: 1, help: 1 });
+    appendFileSync(path.join(app, "Contents", "Resources", "profiles", "Acme.opc"), "x");
+    const b = await detect();
+    assert.equal(calls.verify, 2);
+    assert.notEqual(a.stamp, b.stamp);
+    // A probe that could not run is retried rather than cached.
+    const flaky = fakeTools({ probe: { code: null, error: new Error("spawn EAGAIN"), stdout: "" } });
+    const { app: other } = fakeApp(tempDir(t));
+    await assert.rejects(detectOrca({ locations: [other], env: {}, platform: "darwin", tools: flaky.tools }));
+    await assert.rejects(detectOrca({ locations: [other], env: {}, platform: "darwin", tools: flaky.tools }));
+    assert.equal(flaky.calls.help, 2);
+});
+
+test("parseHelp reads option names and every option the runner passes is required", () => {
+    assert.deepEqual([...parseHelp(" --slice option      Slice\n --datadir   Load\nPrint setting priorities:\n\t1) --not-an-option\n")], ["--slice", "--datadir"]);
+    const argv = runner.buildArgv({ datadir: "/d", machineFile: "/m", processFile: "/p", filamentFiles: ["/f"], overrides: {}, input: "/i", out: "/o", debugLog: "/l" });
+    const used = new Set(argv.filter((a) => /^--[a-z]/.test(a)));
+    assert.deepEqual([...used].filter((o) => !(o in runner.REQUIRED_CLI_OPTIONS)), []);
 });
 
 // A stand-in for sandbox-exec + OrcaSlicer: records each call and writes outputs into --outputdir.

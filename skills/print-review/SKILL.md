@@ -50,8 +50,8 @@ because each one changes the shared scene.
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
-| `list_profiles` | List the installed OrcaSlicer's printer (`type: "machine"`), process or filament presets. Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. |
-| `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`. See below. |
+| `list_profiles` | List the installed OrcaSlicer's printer (`type: "machine"`), process or filament presets. Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer`: the `.app` to use. |
+| `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer`, the `.app` to use. See below. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
@@ -90,7 +90,7 @@ a millimetre. Every result carries a "not an acceptance result" notice.
 
 ## Slicing
 
-`slice` runs the installed OrcaSlicer 2.5.3 (macOS only) as a sandboxed background process: no network,
+`slice` runs the installed OrcaSlicer (macOS only) as a sandboxed background process: no network,
 no window, nothing read from or written to the maintainer's own OrcaSlicer profiles. It takes a few
 seconds for a large part. Use preset names exactly as `list_profiles` returns them:
 
@@ -107,9 +107,18 @@ An incompatible process or filament is refused before slicing. The model is plac
 unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
 `plate_1.gcode`, `statistics.json`); `job.json` holds the placement matrices that map the G-code back
-onto the STL. Always say the numbers come from OrcaSlicer 2.5.3, and for Bambu printers that the final
+onto the STL. Always say the numbers come from the OrcaSlicer version in the result's `engine` (for example
+"OrcaSlicer 2.5.3"), and for Bambu printers that the final
 check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
 If the slice fails, quote the error, which includes OrcaSlicer's reason when it logged one.
+
+print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
+or only the app named by the `orcaslicer` input (an absolute `.app` path) or the
+`PRINT_REVIEW_ORCASLICER` environment variable. The result's `slicer` says which app and version ran
+and every location looked at. Errors to quote as they are: `engine_unavailable` (OrcaSlicer not
+installed, or not macOS: ask the maintainer to install it), `engine_untrusted` (not OrcaSlicer's signed
+app), `engine_incompatible` (the installed version lacks a command-line option or profile format
+print-review needs; the message names it).
 
 ## Review workflow
 

@@ -4,7 +4,7 @@
 // workspace; writing it into a checkout only happens through an explicit save_review.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile, rename } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
 
@@ -135,12 +135,18 @@ export function runMeasurement(models, input, frame) {
             return M.thicknessPoint(models, input.at, frame);
         case "min_wall": {
             const model = singleModel(models, input.layer, "min_wall");
-            const common = { limit: input.limit ?? 5, maxOpposingAngleDeg: input.maxOpposingAngleDeg ?? 30, taperMaxAngleDeg: input.taperMaxAngleDeg ?? 60 };
-            if ((input.method ?? "ray") === "ray") return M.minWallRay(model, frame, common);
-            const axis = input.axis ?? "z";
+            const common = { limit: input.limit ?? 5, maxOpposingAngleDeg: input.maxOpposingAngleDeg ?? 30, taperMaxAngleDeg: input.taperMaxAngleDeg ?? 60, stepMm: input.stepMm ?? 0.2 };
+            const ray = (input.method ?? "ray") === "ray";
+            const axis = ray ? "z" : input.axis ?? "z";
             const k = M.AXES[axis];
-            const [from, to] = input.heightRangeMm ? input.heightRangeMm.map((h) => frame.bounds.min[k] + h) : [];
-            return M.minWallSections(model, frame, { ...common, axis, stepMm: input.stepMm ?? 0.2, from, to });
+            const range = input.heightRangeMm;
+            if (range !== undefined && (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite))) {
+                throw new M.MeasureError("range_invalid", "heightRangeMm is [low, high] in mm above the lowest point");
+            }
+            if (range && range[0] > range[1]) throw new M.MeasureError("range_invalid", `heightRangeMm [${range.join(", ")}] is reversed; give [low, high]`);
+            const [from, to] = range ? range.map((h) => frame.bounds.min[k] + h) : [];
+            if (ray) return M.minWallRay(model, frame, { ...common, from, to });
+            return M.minWallSections(model, frame, { ...common, axis, from, to });
         }
         default:
             throw new M.MeasureError("kind_unknown", `Unknown measurement kind ${input.kind}`);
@@ -162,6 +168,7 @@ export class ReviewDocument {
         this.createdAt = now();
         this.updatedAt = this.createdAt;
         this.restoredFrom = null;
+        this.restoreWarning = null;
     }
 
     get sessionFile() {
@@ -173,10 +180,22 @@ export class ReviewDocument {
         this.reset(models);
         const file = this.sessionFile;
         if (!file) return false;
+        let text;
+        try {
+            text = await readFile(file, "utf8");
+        } catch (error) {
+            if (error.code === "ENOENT") return false;
+            this.restoreWarning = `Could not read the saved review: ${error.message}`;
+            return false;
+        }
         let saved;
         try {
-            saved = JSON.parse(await readFile(file, "utf8"));
-        } catch {
+            saved = JSON.parse(text);
+        } catch (error) {
+            // Keep the unreadable copy rather than overwriting it with an empty review on the next save.
+            const backup = `${file}.unreadable-${Date.now()}`;
+            await rename(file, backup).catch(() => undefined);
+            this.restoreWarning = `The saved review was not valid JSON (${error.message}); it was kept as ${path.basename(backup)} and a new review was started`;
             return false;
         }
         if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) return false;
@@ -288,15 +307,23 @@ export class ReviewDocument {
             annotations,
             measurements: includeMeasurements ? this.measurements.map(({ id, label, kind: k, summary, createdBy, visible }) => ({ id, label, kind: k, summary, createdBy, visible })) : undefined,
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
+            restoreWarning: this.restoreWarning ?? undefined,
         };
     }
 }
 
+// Atomic replace through a fresh temp file: the random name and exclusive create mean concurrent
+// writers never share a temp file and a pre-planted file or symlink at that name is refused.
 export async function writeJson(file, data) {
     await mkdir(path.dirname(file), { recursive: true });
-    const temp = `${file}.${process.pid}.tmp`;
-    await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`);
-    await rename(temp, file);
+    const temp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+        await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx" });
+        await rename(temp, file);
+    } catch (error) {
+        await unlink(temp).catch(() => undefined);
+        throw error;
+    }
 }
 
 export function slug(text) {

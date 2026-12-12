@@ -57,11 +57,12 @@ because each one changes the shared scene.
 All values are mm in the model's export coordinates. `printHeightMm` is the height above
 the lowest loaded point. A point is `[x, y, z]` (used exactly) or
 `{ "at": [x, y, z], "snap": "face" | "vertex" | "edge" | "centroid" | "auto", "layer": "..." }`,
-which snaps to the mesh.
+which snaps to the mesh. `auto` takes a vertex or sharp edge within `toleranceMm` (default 0.5),
+else the face.
 
 | `kind` | Input | Returns |
 |---|---|---|
-| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"` with `stepMm`, `heightRangeMm` Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. Thin tapers outside the filter are listed in `taperWarnings` (`taperMaxAngleDeg`, default 60). |
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. Thin tapers outside the filter are listed in `taperWarnings` (`taperMaxAngleDeg`, default 60). |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
 | `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |

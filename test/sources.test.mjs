@@ -4,8 +4,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { readDiffFolder, readSource, resolveCheckout, resolveWriteTarget } from "../com.github.copilot/extensions/print-review/lib/sources.mjs";
 import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
+
+// Registered here too so a plain `node --test` resolves the app-provided SDK import.
+await import("./support/register.mjs");
+const { readDiffFolder, readSource, resolveCheckout, resolveWriteTarget } = await import("../com.github.copilot/extensions/print-review/lib/sources.mjs");
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 

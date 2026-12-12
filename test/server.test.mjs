@@ -2,7 +2,9 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import test from "node:test";
-import { InstanceServer } from "../com.github.copilot/extensions/print-review/lib/server.mjs";
+// Registered here too so a plain `node --test` resolves the app-provided SDK import.
+await import("./support/register.mjs");
+const { InstanceServer } = await import("../com.github.copilot/extensions/print-review/lib/server.mjs");
 
 function call(server, { method = "GET", path = "/", headers = {}, body } = {}) {
     return new Promise((resolve, reject) => {

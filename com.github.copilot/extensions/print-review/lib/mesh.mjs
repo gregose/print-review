@@ -198,7 +198,8 @@ export class MeshIndex {
                 tb[t * 6 + 3 + k] = Math.max(a, b, c);
             }
         }
-        const maxNodes = Math.max(1, 2 * Math.ceil(n / LEAF) * 2);
+        // Every split leaves both children non-empty, so a binary tree over n leaves-of-triangles has at most 2n - 1 nodes.
+        const maxNodes = Math.max(1, 2 * n - 1);
         const box = new Float64Array(maxNodes * 6);
         const left = new Int32Array(maxNodes);
         const start = new Uint32Array(maxNodes);
@@ -245,6 +246,7 @@ export class MeshIndex {
             }
             let split = i;
             if (split === lo || split === hi) split = (lo + hi) >> 1;
+            if (used + 2 > maxNodes) throw new Error(`BVH node budget ${maxNodes} exceeded`);
             const l = used++;
             used++;
             left[node] = l;

@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { CHAMFER, generate, LADDER, SEGMENTS } from "../fixtures/analytic.mjs";
+import { box, CHAMFER, generate, LADDER, SEGMENTS } from "../fixtures/analytic.mjs";
 import * as M from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
+import { runMeasurement } from "../com.github.copilot/extensions/print-review/lib/review.mjs";
 import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
 
 const TOL = 0.01;
@@ -193,4 +194,68 @@ test("knife edges are not reported as walls", () => {
         assert.equal(w.scope.method, "sections");
         near(w.widthMm, h - w.zMm, "warning is the true in-plane width of the ramp");
     }
+});
+
+const solid = (id, triangles) => ({ id, label: id, sha256: id, visible: true, position: 9, index: M.buildIndex(new Float32Array(triangles.flat(2))) });
+const frameOf = (model) => {
+    const V = model.index.V;
+    const min = [0, 1, 2].map((k) => Math.min(...V.filter((_, i) => i % 3 === k)));
+    return { minZ: min[2], bounds: { min } };
+};
+
+test("default min_wall on tall parts coarsens the taper sweep instead of failing", () => {
+    for (const height of [121, 200]) {
+        const part = solid(`tall-${height}`, box([0, 0, 0], [3, 40, height]));
+        const r = runMeasurement([part], { kind: "min_wall" }, frameOf(part));
+        near(r.minThicknessMm, 3);
+        assert.deepEqual(r.taperWarnings, [], "a plain box has no tapers");
+    }
+});
+
+test("min_wall ray honours heightRangeMm and stepMm, and rejects a reversed range", () => {
+    const part = solid("stack", [...box([0, 0, 0], [6, 20, 10]), ...box([0, 0, 10], [2, 20, 30])]);
+    const f = frameOf(part);
+    const all = runMeasurement([part], { kind: "min_wall" }, f);
+    near(all.minThicknessMm, 2);
+    const low = runMeasurement([part], { kind: "min_wall", heightRangeMm: [1, 9], stepMm: 1 }, f);
+    near(low.minThicknessMm, 6);
+    assert.deepEqual(low.heightRangeMm, [1, 9]);
+    assert.ok(low.at.printHeightMm >= 1 && low.at.printHeightMm <= 9);
+    for (const method of ["ray", "sections"]) {
+        assert.throws(() => runMeasurement([part], { kind: "min_wall", method, heightRangeMm: [10, 5] }, f), (e) => e.code === "range_invalid");
+    }
+});
+
+test("taper sweep records a coarsened step when the part needs more than maxPlanes", () => {
+    const r = M.minWallRay(chamfer, frame, { maxPlanes: 10 });
+    assert.ok(r.taperWarnings.length > 0, "the chamfer still warns at the coarser step");
+    const { scope } = r.taperWarnings[0];
+    assert.equal(scope.planes, 10);
+    assert.equal(scope.requestedStepMm, 0.2);
+    assert.ok(scope.stepMm > 0.2);
+    assert.match(scope.sampling, /coarsened from 0\.2 mm/);
+});
+
+test("auto snap only snaps to a vertex or edge within the tolerance", () => {
+    const plate = solid("plate", box([0, 0, 0], [100, 100, 10]));
+    const r = M.distance([plate], { at: [40, 50, 10], snap: "auto" }, { at: [60, 50, 10], snap: "auto" }, frame);
+    near(r.distanceMm, 20);
+    assert.equal(r.from.snap, "face");
+    const corner = M.distance([plate], { at: [0.2, 0.2, 10], snap: "auto" }, { at: [60, 50, 10], snap: "auto" }, frame);
+    assert.equal(corner.from.snap, "vertex");
+    nearVec(corner.from.mm, [0, 0, 10]);
+});
+
+test("an angle with a zero-length arm is an error, not 90 degrees", () => {
+    assert.throws(() => M.angle([cube], { points: [[1, 2, 3], [1, 2, 3], [5, 2, 3]] }, frame), (e) => e.code === "degenerate_angle");
+});
+
+test("bounding-volume tree fits a maximally unbalanced split", () => {
+    const tris = [0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096, 8192, 16384]
+        .map((x) => [[x, 0, 0], [x + 1e-3, 0, 0], [x, 1e-3, 0]]);
+    const index = M.buildIndex(new Float32Array(tris.flat(2)));
+    assert.ok(index.bvh.nodes <= 2 * tris.length - 1);
+    for (const x of [0, 4, 16384]) near(index.closestPoint([x, 0, 1]).distance, 1);
+    const hit = index.raycast([16384.0002, 0.0002, 5], [0, 0, -1]);
+    assert.ok(hit, "the far triangle is reachable");
 });

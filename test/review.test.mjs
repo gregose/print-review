@@ -3,12 +3,14 @@
 // session workspace, restore on reload, and explicit save into a checkout.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { Review } from "../com.github.copilot/extensions/print-review/lib/scene.mjs";
+// Registered here too so a plain `node --test` resolves the app-provided SDK import.
+await import("./support/register.mjs");
+const { Review } = await import("../com.github.copilot/extensions/print-review/lib/scene.mjs");
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
 
@@ -69,4 +71,37 @@ test("save_review writes into the checkout only inside it", async (t) => {
     assert.equal(JSON.parse(readFileSync(path.join(checkout, result.path), "utf8")).measurements.length, 1);
     await assert.rejects(review.saveReview({ to: "checkout", checkout, path: "../out.json" }), { code: "path_invalid" });
     await assert.rejects(review.saveReview({ to: "checkout", checkout, path: "/tmp/out.json" }), { code: "path_invalid" });
+});
+
+test("panel edits and agent actions save in turn without corrupting the review", async (t) => {
+    const workspace = tempDir(t);
+    const review = await open(t, workspace);
+    const { id } = await review.measure({ kind: "extents" });
+    const jobs = [];
+    for (let i = 0; i < 20; i++) {
+        jobs.push(review.handleUi({ kind: "measurement", id, visible: i % 2 === 0 }));
+        jobs.push(review.annotate({ text: `note ${i}`, at: [0, 0, i] }));
+    }
+    const results = await Promise.all(jobs);
+    assert.ok(results.filter((r) => "saved" in r).every((r) => r.saved), "every panel save succeeded");
+    assert.equal(review.saveError, null);
+    const dir = path.join(workspace, "files", "print-review");
+    assert.deepEqual(readdirSync(dir).filter((f) => !f.endsWith(".json")), [], "no temp files left behind");
+    const saved = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
+    assert.equal(saved.annotations.length, 20);
+    assert.equal(saved.measurements[0].visible, false);
+});
+
+test("an unreadable saved review is kept aside and reported, not silently dropped", async (t) => {
+    const workspace = tempDir(t);
+    const first = await open(t, workspace);
+    await first.annotate({ text: "keep me", at: [0, 0, 1] });
+    const dir = path.join(workspace, "files", "print-review");
+    const file = path.join(dir, readdirSync(dir)[0]);
+    writeFileSync(file, "{ truncated");
+    const again = await open(t, workspace);
+    assert.match(again.listFindings().restoreWarning, /not valid JSON.*kept as .*unreadable/);
+    assert.match(again.summary().review.restoreWarning, /not valid JSON/);
+    const backup = readdirSync(dir).find((f) => f.includes(".unreadable-"));
+    assert.equal(readFileSync(path.join(dir, backup), "utf8"), "{ truncated");
 });

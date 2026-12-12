@@ -467,7 +467,7 @@
                                                     "auto",
                                                     "none"
                                                 ],
-                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                             },
                                             "layer": {
                                                 "type": "string",
@@ -519,7 +519,7 @@
                                                     "auto",
                                                     "none"
                                                 ],
-                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                             },
                                             "layer": {
                                                 "type": "string",
@@ -571,7 +571,7 @@
                                                     "auto",
                                                     "none"
                                                 ],
-                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                             },
                                             "layer": {
                                                 "type": "string",
@@ -623,7 +623,7 @@
                                                     "auto",
                                                     "none"
                                                 ],
-                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                             },
                                             "layer": {
                                                 "type": "string",
@@ -707,7 +707,7 @@
                                                             "auto",
                                                             "none"
                                                         ],
-                                                        "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                        "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                                     },
                                                     "layer": {
                                                         "type": "string",
@@ -816,7 +816,7 @@
                                                         "auto",
                                                         "none"
                                                     ],
-                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                                 },
                                                 "layer": {
                                                     "type": "string",
@@ -874,7 +874,7 @@
                                                         "auto",
                                                         "none"
                                                     ],
-                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                                 },
                                                 "layer": {
                                                     "type": "string",
@@ -932,7 +932,7 @@
                                                         "auto",
                                                         "none"
                                                     ],
-                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm, else face."
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
                                                 },
                                                 "layer": {
                                                     "type": "string",
@@ -1022,7 +1022,7 @@
                                 "type": "number",
                                 "minimum": 0.01,
                                 "maximum": 50,
-                                "description": "min_wall sections spacing (default 0.2)."
+                                "description": "min_wall: section spacing in mm (default 0.2), for the sections method and the taper sweep. With the ray method the sweep coarsens to stay within 600 planes and says so in taperWarnings[].scope."
                             },
                             "heightRangeMm": {
                                 "type": "array",
@@ -1031,7 +1031,7 @@
                                 "items": {
                                     "type": "number"
                                 },
-                                "description": "min_wall sections range, mm above the lowest point."
+                                "description": "min_wall: [low, high] in mm above the lowest point; limits the walls reported and the taper sweep for both methods."
                             },
                             "limit": {
                                 "type": "integer",

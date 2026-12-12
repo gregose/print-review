@@ -40,10 +40,10 @@ node --import ./test/support/register.mjs --test "test/**/*.test.mjs"
 node scripts/check-manifests.mjs
 ```
 
-Run the tests with exactly this command, which CI also uses. A plain `node --test` fails because
-nothing maps the SDK import outside the app.
+Run the tests with this command, which CI also uses.
 
-`test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. This lets the
+`test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. Test files that
+load SDK-dependent modules also register it themselves, so a plain `node --test` passes too. This lets the
 library modules and `extension.mjs` load outside the app. The wiring test imports `extension.mjs` and
 asserts that the registered canvas equals the `extension.json` entry plus handlers, which is what the runtime
 enforces on first open.
@@ -126,11 +126,17 @@ excluded. Labels and summaries say "sampled min wall", "sampled min section widt
 Thin tapers are flagged separately so they are not lost: `min_wall` (both methods) and the `section`
 action add `taperWarnings`, section widths thinner than the reported minimum whose walls are parallel
 in the plane but whose faces tilt between `maxOpposingAngleDeg` and `taperMaxAngleDeg` (default 60°;
-0 turns them off). They come only from section planes (default 0.2 mm apart for `min_wall`), never
+0 turns them off). They come only from section planes (default 0.2 mm apart for `min_wall`, set by
+`stepMm` and limited by `heightRangeMm` for both methods), never
 from ray samples, and in-plane corners stay excluded. Each warning gives `widthMm`, `midMm`,
 `printHeightMm`, `opposingAngleDeg` and a `scope` with `minOpposingAngleDeg`. A taper that runs out
 to a feather edge reads close to zero near its tip, which is the sliver a slicer sees there. The
-reported minimum is unchanged, and the sweep adds a few seconds on large meshes.
+reported minimum is unchanged, and the sweep adds a few seconds on large meshes. With the ray method
+the sweep never fails on tall parts: past 600 planes it coarsens the step to fit and records `planes`,
+`stepMm` and `requestedStepMm` in each warning's `scope` (its `sampling` text says so too). The
+`sections` method still refuses more than 600 planes. A reversed `heightRangeMm` is an error.
+`snap: "auto"` takes a vertex or sharp edge only within `toleranceMm` (default 0.5 mm), else the face.
+An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
 Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
 cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
 faceted hole reads between its inscribed and circumscribed radius.

@@ -88,6 +88,9 @@ export function extents(model, { material, densityGcm3 } = {}) {
 
 // ---------- Snapping ----------
 
+// Auto snap picks a vertex or sharp edge only this close to the requested point, else the face.
+export const AUTO_SNAP_TOLERANCE_MM = 0.5;
+
 // Resolve a point spec: [x, y, z] (taken as is) or { at, snap, layer, toleranceMm }.
 // snap: none | face (closest surface point) | vertex | edge (feature edge) | centroid (planar face) | auto.
 export function resolvePoint(models, spec, { featureAngleDeg = 30 } = {}) {
@@ -101,7 +104,7 @@ export function resolvePoint(models, spec, { featureAngleDeg = 30 } = {}) {
     if (!near) throw new MeasureError("scene_empty", "No mesh to snap to");
     const { model, hit } = near;
     const index = model.index;
-    const tolerance = spec.toleranceMm ?? Infinity;
+    const tolerance = spec.toleranceMm ?? AUTO_SNAP_TOLERANCE_MM;
     const base = { model, tri: hit.tri, normal: index.normal(hit.tri), surfaceDistance: hit.distance };
     const vertexSnap = () => {
         let best = null;
@@ -292,11 +295,16 @@ export function clearance(models, a, b, frame) {
 
 const deg = (rad) => (rad * 180) / Math.PI;
 const angleOf = (u, v) => deg(Math.acos(Math.max(-1, Math.min(1, dot(normalize(u), normalize(v))))));
+// Reported angles: a zero-length arm, edge or normal has no direction, so refuse rather than report 90.
+function checkedAngle(u, v, what) {
+    if (!(length(u) > 1e-9) || !(length(v) > 1e-9)) throw new MeasureError("degenerate_angle", `A ${what} has zero length, so the angle is undefined`);
+    return angleOf(u, v);
+}
 
 export function angle(models, spec, frame, options) {
     if (spec.points) {
         const [a, b, c] = spec.points.map((p) => resolvePoint(models, p, options));
-        const value = angleOf(sub(a.point, b.point), sub(c.point, b.point));
+        const value = checkedAngle(sub(a.point, b.point), sub(c.point, b.point), "arm (two points coincide)");
         return {
             kind: "angle",
             mode: "points",
@@ -307,7 +315,7 @@ export function angle(models, spec, frame, options) {
     }
     if (spec.faces) {
         const planes = spec.faces.map((f) => resolvePlane(models, { face: f }, options));
-        const between = angleOf(planes[0].normal, planes[1].normal);
+        const between = checkedAngle(planes[0].normal, planes[1].normal, "face normal");
         return {
             kind: "angle",
             mode: "faces",
@@ -331,7 +339,7 @@ export function angle(models, spec, frame, options) {
             if (!e) throw new MeasureError("no_feature_edge", "No sharp edge near the point");
             return e;
         });
-        const between = angleOf(sub(edges[0].b, edges[0].a), sub(edges[1].b, edges[1].a));
+        const between = checkedAngle(sub(edges[0].b, edges[0].a), sub(edges[1].b, edges[1].a), "edge");
         const mid = (e) => scale(add(e.a, e.b), 0.5);
         return {
             kind: "angle",
@@ -842,8 +850,10 @@ export function thicknessPoint(models, spec, frame) {
 
 // Minimum wall thickness over a mesh by inward ray casting from every triangle (plus sub-samples on
 // large triangles). Returns the global minimum and up to `limit` spatially separated low spots.
-export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaMm2 = 1e-6, maxOpposingAngleDeg = 30, taperMaxAngleDeg = 60 } = {}) {
+export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaMm2 = 1e-6, maxOpposingAngleDeg = 30, taperMaxAngleDeg = 60, stepMm = 0.2, from, to, maxPlanes = 600 } = {}) {
     const { index } = model;
+    checkRange(from, to);
+    const inRange = (p) => (from === undefined || p[2] >= from - 1e-9) && (to === undefined || p[2] <= to + 1e-9);
     const samples = [];
     let rays = 0;
     let skipped = 0;
@@ -861,6 +871,7 @@ export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaM
                 skipped++;
                 continue;
             }
+            if (!inRange(scale(add(r.from, r.to), 0.5))) continue;
             if (r.opposingAngleDeg > maxOpposingAngleDeg) {
                 sharp++;
                 continue;
@@ -896,15 +907,23 @@ export function minWallRay(model, frame, { limit = 5, separationMm = 2, minAreaM
         sharpEdgeRays: sharp,
         maxOpposingAngleDeg,
         definition: "Distance from a surface sample, along its inward normal, to where the ray leaves the solid (signed crossings over all shells, so cavities count and overlapping shells do not). Samples whose opposite wall is tilted more than maxOpposingAngleDeg (knife edges, sharp corners) are counted in sharpEdgeRays, not reported as walls.",
-        scope: wallScope("ray", maxOpposingAngleDeg, "One inward ray from each triangle centroid, plus edge midpoints on triangles over 1 mm2.", sharp),
+        heightRangeMm: from === undefined && to === undefined ? undefined : [from, to].map((v) => (v === undefined || !frame ? v : round(v - frame.minZ))),
+        scope: wallScope("ray", maxOpposingAngleDeg, `One inward ray from each triangle centroid, plus edge midpoints on triangles over 1 mm2${from === undefined && to === undefined ? "" : ", keeping walls whose midpoint is in the height range"}.`, sharp),
         overlay: min ? { points: [min.from, min.to], segments: [[0, 1]], anchor: min.mid, text: `sampled min wall ${round(min.t, 2)} mm (≤${fmtDeg(maxOpposingAngleDeg)})` } : null,
     };
-    return addTaperWarnings(result, model, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm: min ? min.t : null });
+    return addTaperWarnings(result, model, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm: min ? min.t : null, sweep: { stepMm, from, to, maxPlanes, fitToMaxPlanes: true } });
+}
+
+function checkRange(from, to) {
+    if (from !== undefined && to !== undefined && from > to) throw new MeasureError("range_invalid", `Range start ${round(from)} is above its end ${round(to)}; give [low, high]`);
 }
 
 // Section planes along an axis (default: Z planes at layer-height spacing), each with its minimum
 // in-plane width and, with taperMaxAngleDeg, its thinnest taper.
-function sweepSections(model, { axis = "z", stepMm = 0.2, from, to, maxPlanes = 600, maxOpposingAngleDeg = 30, taperMaxAngleDeg = null } = {}) {
+// fitToMaxPlanes coarsens the step to stay within maxPlanes instead of refusing.
+function sweepSections(model, { axis = "z", stepMm = 0.2, from, to, maxPlanes = 600, maxOpposingAngleDeg = 30, taperMaxAngleDeg = null, fitToMaxPlanes = false } = {}) {
+    checkRange(from, to);
+    if (!(stepMm > 0)) throw new MeasureError("step_invalid", "stepMm must be above 0");
     const { index } = model;
     const a = AXES[axis];
     let lo = Infinity;
@@ -915,7 +934,12 @@ function sweepSections(model, { axis = "z", stepMm = 0.2, from, to, maxPlanes = 
     }
     const start = from ?? lo + stepMm / 2;
     const end = to ?? hi;
-    const count = Math.floor((end - start) / stepMm) + 1;
+    const requestedStepMm = stepMm;
+    let count = Math.max(1, Math.floor((end - start) / stepMm) + 1);
+    if (count > maxPlanes && fitToMaxPlanes) {
+        stepMm = (end - start) / (maxPlanes - 1);
+        count = maxPlanes;
+    }
     if (count > maxPlanes) throw new MeasureError("too_many_planes", `${count} planes; raise stepMm or narrow from/to (max ${maxPlanes})`);
     const widths = [];
     const tapers = [];
@@ -928,8 +952,10 @@ function sweepSections(model, { axis = "z", stepMm = 0.2, from, to, maxPlanes = 
         if (w.width !== null) widths.push({ position, ...w });
         if (w.taper) tapers.push({ position, ...w.taper });
     }
-    const sampling = count === 1 ? `One ${axis} plane at ${round(start)}; rays from samples along its outline (up to 2 per mm).` : `${count} ${axis} planes every ${stepMm} mm; rays from samples along each outline (up to 2 per mm).`;
-    return { axis, a, stepMm, count, widths, tapers, excluded, sampling };
+    const coarsened = stepMm !== requestedStepMm;
+    const sampling = count === 1 ? `One ${axis} plane at ${round(start)}; rays from samples along its outline (up to 2 per mm).`
+        : `${count} ${axis} planes every ${round(stepMm)} mm${coarsened ? ` (coarsened from ${requestedStepMm} mm to stay within ${maxPlanes} planes, so features thinner than a step in ${axis} can be missed)` : ""}; rays from samples along each outline (up to 2 per mm).`;
+    return { axis, a, stepMm, requestedStepMm: coarsened ? requestedStepMm : undefined, count, widths, tapers, excluded, sampling };
 }
 
 // Lowest values first, keeping only spots well apart from those already kept.
@@ -967,7 +993,7 @@ function taperScope(minDeg, maxDeg, sampling) {
 // tilt out of it between maxOpposingAngleDeg and taperMaxAngleDeg, thinner than the reported minimum.
 function taperReport(sweep, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belowMm, limit }) {
     const thin = sweep.tapers.filter((t) => belowMm === null || t.width < belowMm);
-    const scope = taperScope(maxOpposingAngleDeg, taperMaxAngleDeg, sweep.sampling);
+    const scope = { ...taperScope(maxOpposingAngleDeg, taperMaxAngleDeg, sweep.sampling), planes: sweep.count, stepMm: round(sweep.stepMm), requestedStepMm: sweep.requestedStepMm };
     const chosen = separatedLowest(thin, limit);
     return { warnings: chosen.map((s) => ({ ...describeWidth(s, sweep, frame), opposingAngleDeg: round(s.angle, 1), scope })), chosen };
 }
@@ -987,7 +1013,7 @@ function withTaperOverlay(overlay, chosen) {
 function addTaperWarnings(result, model, frame, opts, sweep) {
     const { maxOpposingAngleDeg, taperMaxAngleDeg, limit, belowMm } = opts;
     if (!(taperMaxAngleDeg > maxOpposingAngleDeg)) return result;
-    const s = sweep ?? sweepSections(model, { maxOpposingAngleDeg, taperMaxAngleDeg });
+    const s = sweep ?? sweepSections(model, { ...opts.sweep, maxOpposingAngleDeg, taperMaxAngleDeg });
     const report = taperReport(s, frame, { maxOpposingAngleDeg, taperMaxAngleDeg, belowMm, limit });
     result.taperWarnings = report.warnings;
     result.taperWarnBelowMm = belowMm === null ? null : round(belowMm);

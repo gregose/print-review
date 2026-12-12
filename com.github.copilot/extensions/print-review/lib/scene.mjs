@@ -52,17 +52,22 @@ export class Review {
         if (message.kind === "annotate") {
             return this.run((r) => r.annotate(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id ?? result.removed }));
         }
+        // Queued with agent actions so saves never interleave.
         if (message.kind === "measurement") {
-            const entry = this.doc.measurements.find((m) => m.id === message.id);
-            if (!entry || typeof message.visible !== "boolean") throw new Error("bad measurement update");
-            entry.visible = message.visible;
-            this.changed();
-            return this.saveSession();
+            return this.run(async () => {
+                const entry = this.doc.measurements.find((m) => m.id === message.id);
+                if (!entry || typeof message.visible !== "boolean") throw new Error("bad measurement update");
+                entry.visible = message.visible;
+                this.changed();
+                return this.saveSession();
+            });
         }
         if (message.kind === "clear_measurements") {
-            this.doc.removeMeasurements("all");
-            this.changed();
-            return this.saveSession();
+            return this.run(async () => {
+                this.doc.removeMeasurements("all");
+                this.changed();
+                return this.saveSession();
+            });
         }
         if (message.kind === "layer") {
             const layer = this.layers.find((l) => l.id === message.id);
@@ -481,6 +486,7 @@ export class Review {
                 restoredFrom: this.doc.restoredFrom,
                 sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
                 saveError: this.saveError ?? undefined,
+                restoreWarning: this.doc.restoreWarning ?? undefined,
             },
         };
     }

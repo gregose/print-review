@@ -61,6 +61,10 @@ const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer
     "filament_type", "filament_density", "line_width", "outer_wall_line_width", "wall_loops", "perimeters",
     "sparse_infill_density", "fill_density", "enable_support", "support_material"]);
 
+// About 34 bytes per move: 30 M moves is about 1 GB of typed arrays. Real prints are a few million.
+export const MAX_MOVES = 30_000_000;
+const MAX_LINE_CHARS = 1 << 20;
+
 class Grow {
     constructor(Type, capacity = 1 << 16) {
         this.Type = Type;
@@ -176,6 +180,7 @@ export class GcodeParser {
             start = nl + 1;
         }
         this.rest = text.slice(start);
+        if (this.rest.length > MAX_LINE_CHARS) throw new Error(`G-code line ${this.lineNo + 1} is over ${MAX_LINE_CHARS} characters; this is not G-code`);
     }
 
     startLayer(z, line) {
@@ -298,6 +303,7 @@ export class GcodeParser {
     }
 
     emit(x, y, z, de, kind) {
+        if (this.kind.length >= MAX_MOVES) throw new Error(`The G-code has more than ${MAX_MOVES} moves, over the viewer's limit`);
         this.pts.reserve(3);
         const d = this.pts.data;
         const n = this.pts.length;

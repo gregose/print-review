@@ -3,7 +3,7 @@
 // the current layer window and filters, and the per-layer geometry served to the viewer.
 
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { readFile, lstat } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
@@ -75,10 +75,11 @@ function zPreserving(m) {
 async function readJsonFile(file, what) {
     let info;
     try {
-        info = await stat(file);
+        info = await lstat(file);
     } catch {
         throw new CanvasError("file_not_found", `${what} not found`);
     }
+    if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${what} is a symlink; slice files must be regular files in the folder`);
     if (!info.isFile() || info.size > MAX_JSON_BYTES) throw new CanvasError("slice_invalid", `${what} is not a readable JSON file under 4 MB`);
     try {
         return JSON.parse(await readFile(file, "utf8"));
@@ -87,11 +88,28 @@ async function readJsonFile(file, what) {
     }
 }
 
+// statistics.json is passed back to the agent as data. Bound it so a hostile file can't flood the result.
+export function boundedData(value, depth = 0) {
+    if (typeof value === "string") return value.length > 200 ? `${value.slice(0, 200)}…` : value;
+    if (value === null || typeof value !== "object") return value;
+    if (depth >= 6) return "…";
+    if (Array.isArray(value)) {
+        const out = value.slice(0, 100).map((v) => boundedData(v, depth + 1));
+        if (value.length > 100) out.push(`… ${value.length - 100} more`);
+        return out;
+    }
+    const keys = Object.keys(value);
+    const out = {};
+    for (const key of keys.slice(0, 100)) out[key.slice(0, 100)] = boundedData(value[key], depth + 1);
+    if (keys.length > 100) out["…"] = `${keys.length - 100} more keys`;
+    return out;
+}
+
 /** Picks Metadata/plate_<n>.gcode from a Bambu Studio / Orca .gcode.3mf. */
 export function gcodeFrom3mf(buffer, plate) {
     let entries;
     try {
-        entries = readZip(buffer);
+        entries = readZip(buffer, { maxEntryBytes: MAX_GCODE_BYTES });
     } catch (error) {
         throw new CanvasError("gcode_invalid", `Not a readable 3MF: ${error.message}`);
     }
@@ -123,10 +141,11 @@ export async function readSliceFolder(dir) {
     const full = path.join(dir, file);
     let info;
     try {
-        info = await stat(full);
+        info = await lstat(full);
     } catch {
         throw new CanvasError("file_not_found", `The slice's G-code (${file}) is missing`);
     }
+    if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${file} is a symlink; slice files must be regular files in the folder`);
     if (!info.isFile() || info.size > MAX_GCODE_BYTES) throw new CanvasError("slice_invalid", `${file} is not a file under 1 GB`);
     const buffer = await readFile(full);
     const sha256 = createHash("sha256").update(buffer).digest("hex");
@@ -149,7 +168,7 @@ export async function readSliceFolder(dir) {
     }
     let statistics;
     try {
-        statistics = await readJsonFile(path.join(dir, "statistics.json"), "statistics.json");
+        statistics = boundedData(await readJsonFile(path.join(dir, "statistics.json"), "statistics.json"));
     } catch (error) {
         if (error.code !== "file_not_found") statistics = { error: error.message };
     }
@@ -215,8 +234,25 @@ export class ToolpathLayer {
         return { min, max };
     }
 
-    // Packed segments of one layer, in model coordinates (see SEGMENT_FLOATS).
+    // Packed segments of one layer, in model coordinates (see SEGMENT_FLOATS). Recent layers are cached,
+    // since the page asks for the same window again as the view moves.
     pack(index) {
+        this.packed ??= new Map();
+        const hit = this.packed.get(index);
+        if (hit) {
+            this.packed.delete(index);
+            this.packed.set(index, hit);
+            return hit;
+        }
+        const out = this.packLayer(index);
+        if (out) {
+            this.packed.set(index, out);
+            if (this.packed.size > 64) this.packed.delete(this.packed.keys().next().value);
+        }
+        return out;
+    }
+
+    packLayer(index) {
         const { tp } = this;
         const layer = tp.layers[index];
         if (!layer) return null;

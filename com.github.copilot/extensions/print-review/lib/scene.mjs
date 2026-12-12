@@ -7,7 +7,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile } from "./sources.mjs";
-import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix } from "./toolpath.mjs";
+import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
@@ -813,21 +813,21 @@ export class Review {
             }
             const read = await readSliceFolder(dir);
             ({ buffer, transform } = read);
-            const sliceId = typeof read.job.sliceId === "string" ? read.job.sliceId : (input.slice ?? path.basename(dir));
+            const sliceId = typeof read.job.sliceId === "string" ? boundedData(read.job.sliceId) : (input.slice ?? path.basename(dir));
             source = { kind: "slice", path: `${shown}/${read.file}`, sliceId, sha256: read.sha256 };
             label = `${sliceId} ${read.file}`;
             fileName = read.file;
             const inputs = Array.isArray(read.job.inputs) ? read.job.inputs : [];
             const loaded = new Map(this.layers.map((layer) => [layer.info.source.sha256, layer.label]));
-            slice = {
+            slice = boundedData({
                 sliceId,
                 createdAt: read.job.createdAt,
                 engine: read.job.engine ? { name: read.job.engine.name, version: read.job.engine.version } : undefined,
                 placement: read.placementCheck,
                 inputs: inputs.map((entry) => ({ label: entry?.label, role: entry?.role, sha256: entry?.sha256,
                     loadedAs: loaded.get(entry?.sha256) ?? null })),
-                statistics: read.statistics,
-            };
+            });
+            slice.statistics = read.statistics;
         }
         if (/\.3mf$/i.test(fileName)) {
             const picked = gcodeFrom3mf(buffer, input.plate);

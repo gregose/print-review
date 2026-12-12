@@ -15,8 +15,11 @@ function findEocd(buf) {
     throw new Error("zip: end of central directory not found");
 }
 
-/** Returns Map<name, () => Buffer>. Entries are inflated lazily. */
-export function readZip(input) {
+/**
+ * Returns Map<name, () => Buffer>. Entries are inflated lazily, and never past their declared size or
+ * maxEntryBytes, so a hostile archive can't inflate without bound.
+ */
+export function readZip(input, { maxEntryBytes = 1024 * 1024 * 1024 } = {}) {
     const buf = Buffer.isBuffer(input) ? input : Buffer.from(input);
     const eocd = findEocd(buf);
     let count = buf.readUInt16LE(eocd + 10);
@@ -24,6 +27,7 @@ export function readZip(input) {
     if (count === 0xffff || offset === 0xffffffff) throw new Error("zip: ZIP64 archives are not supported");
     const entries = new Map();
     while (count-- > 0) {
+        if (offset + 46 > eocd) throw new Error("zip: central directory runs past its end");
         if (buf.readUInt32LE(offset) !== CDH) throw new Error("zip: bad central directory header");
         const method = buf.readUInt16LE(offset + 10);
         const compressed = buf.readUInt32LE(offset + 20);
@@ -36,12 +40,22 @@ export function readZip(input) {
         offset += 46 + nameLen + extraLen + commentLen;
         if (compressed === 0xffffffff || local === 0xffffffff) throw new Error("zip: ZIP64 entries are not supported");
         entries.set(name, () => {
-            if (buf.readUInt32LE(local) !== LFH) throw new Error(`zip: bad local header for ${name}`);
+            if (local + 30 > buf.length || buf.readUInt32LE(local) !== LFH) throw new Error(`zip: bad local header for ${name}`);
             const start = local + 30 + buf.readUInt16LE(local + 26) + buf.readUInt16LE(local + 28);
+            if (size > maxEntryBytes) throw new Error(`zip: ${name} is ${size} bytes, over the ${maxEntryBytes}-byte limit`);
+            if (start + compressed > buf.length) throw new Error(`zip: ${name} runs past the end of the archive`);
             const data = buf.subarray(start, start + compressed);
-            if (method === 0) return Buffer.from(data);
+            if (method === 0) {
+                if (compressed !== size) throw new Error(`zip: stored entry ${name} has inconsistent sizes`);
+                return Buffer.from(data);
+            }
             if (method === 8) {
-                const out = inflateRawSync(data);
+                let out;
+                try {
+                    out = inflateRawSync(data, { maxOutputLength: Math.max(1, size) });
+                } catch (error) {
+                    throw new Error(`zip: ${name} does not inflate to its declared ${size} bytes (${error.code ?? error.message})`);
+                }
                 if (out.length !== size) throw new Error(`zip: ${name} inflated to ${out.length} bytes, expected ${size}`);
                 return out;
             }

@@ -143,3 +143,32 @@ test("slice folders are validated: schema, file name, sha256 and placement", asy
     await assert.rejects(readSliceFolder(dir), /4x4 matrix/);
     assert.throws(() => parseMatrix([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1], "m"), /affine/);
 });
+
+test("hostile archives and slice folders are refused: zip bombs, symlinks, huge lines, flooding statistics", async (t) => {
+    const { writeZip } = await import("../fixtures/gcode.mjs");
+    const { readZip } = await import("../com.github.copilot/extensions/print-review/lib/zip.mjs");
+    // A 64 MB entry that claims to be 10 bytes must stop inflating at 10 bytes.
+    const bomb = writeZip([{ name: "Metadata/plate_1.gcode", data: Buffer.alloc(64 * 1024 * 1024), deflate: true }]);
+    const eocd = bomb.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const cd = bomb.readUInt32LE(eocd + 16);
+    assert.equal(bomb.readUInt16LE(cd + 10), 8);
+    bomb.writeUInt32LE(10, cd + 24);
+    assert.throws(() => readZip(bomb).get("Metadata/plate_1.gcode")(), /does not inflate to its declared 10 bytes/);
+    assert.throws(() => readZip(bomb, { maxEntryBytes: 5 }).get("Metadata/plate_1.gcode")(), /over the 5-byte limit/);
+
+    await assert.rejects(parseGcode(`; ${"x".repeat(2 << 20)}`), /over 1048576 characters/);
+
+    const { mkdtempSync, writeFileSync, copyFileSync, symlinkSync, rmSync } = await import("node:fs");
+    const os = await import("node:os");
+    const dir = mkdtempSync(path.join(os.tmpdir(), "pr-slice-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    copyFileSync(path.join(fixtures, "slice-square", "job.json"), path.join(dir, "job.json"));
+    symlinkSync(path.join(fixtures, "slice-square", "plate_1.gcode"), path.join(dir, "plate_1.gcode"));
+    await assert.rejects(readSliceFolder(dir), /symlink/);
+    rmSync(path.join(dir, "plate_1.gcode"));
+    copyFileSync(path.join(fixtures, "slice-square", "plate_1.gcode"), path.join(dir, "plate_1.gcode"));
+    writeFileSync(path.join(dir, "statistics.json"), JSON.stringify({ note: "y".repeat(5000), list: Array(500).fill(1) }));
+    const { statistics } = await readSliceFolder(dir);
+    assert.equal(statistics.note.length, 201);
+    assert.equal(statistics.list.length, 101);
+});

@@ -1,0 +1,73 @@
+{
+  "schema": "print-review/slice@1",
+  "sliceId": "square",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "engine": {
+    "name": "synthetic",
+    "version": "1.0"
+  },
+  "inputs": [],
+  "profiles": {},
+  "overrides": {},
+  "placement": {
+    "modelToBed": [
+      [
+        1,
+        0,
+        0,
+        100
+      ],
+      [
+        0,
+        1,
+        0,
+        100
+      ],
+      [
+        0,
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        1
+      ]
+    ],
+    "bedToModel": [
+      [
+        1,
+        0,
+        0,
+        -100
+      ],
+      [
+        0,
+        1,
+        0,
+        -100
+      ],
+      [
+        0,
+        0,
+        1,
+        0
+      ],
+      [
+        0,
+        0,
+        0,
+        1
+      ]
+    ]
+  },
+  "gcode": {
+    "file": "plate_1.gcode",
+    "sha256": "cc497724e95348f364e3be04c6981b18f5fbc4ac8cfa81bbb1ca45a2349f4ad6",
+    "bytes": 6735
+  },
+  "durationMs": 0,
+  "exitCode": 0
+}

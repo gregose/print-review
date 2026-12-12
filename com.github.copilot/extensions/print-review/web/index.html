@@ -42,6 +42,26 @@
       <ul id="layers"></ul>
       <p id="scene-bounds" class="muted"></p>
     </section>
+    <section id="toolpath-panel" hidden>
+      <h2>Toolpath</h2>
+      <p id="tp-label" class="muted"></p>
+      <div class="row">
+        <button type="button" id="tp-prev" title="Layer below" aria-label="Layer below">-</button>
+        <input type="range" id="tp-slider" min="0" max="0" step="1" value="0" aria-label="Toolpath layer">
+        <button type="button" id="tp-next" title="Layer above" aria-label="Layer above">+</button>
+      </div>
+      <div class="row">
+        <label class="field"><span>Layer</span><input type="number" id="tp-layer" min="1" step="1"></label>
+        <label class="field"><span>Print Z (mm)</span><input type="number" id="tp-z" step="0.01"></label>
+        <label class="field"><span>Layers below</span><input type="number" id="tp-below" min="0" max="200" step="1"></label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="tp-travel"> Travel</label>
+        <label><input type="checkbox" id="tp-sync"> Section follows layer</label>
+      </div>
+      <ul id="tp-roles"></ul>
+      <p id="tp-info" class="muted"></p>
+    </section>
     <section id="section-panel">
       <h2>Section</h2>
       <div class="row">

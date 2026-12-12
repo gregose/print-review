@@ -1217,6 +1217,280 @@
                     }
                 },
                 {
+                    "name": "load_gcode",
+                    "description": "Load sliced G-code as a toolpath layer beside the models (it replaces any loaded toolpath; models stay). Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL; a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, and the slicer's time estimate.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "slice": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 128,
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
+                                "description": "Slice ID under the session workspace's files/print-review/slices/."
+                            },
+                            "sliceDir": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Checkout-relative or absolute slice artifact folder (job.json with schema print-review/slice@1, plate G-code, optional statistics.json)."
+                            },
+                            "file": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "path"
+                                        ],
+                                        "properties": {
+                                            "path": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Checkout-relative or absolute G-code path."
+                                            },
+                                            "ref": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Read the file at this git ref (read-only)."
+                                            },
+                                            "label": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 120
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "plate": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "Plate number in a .gcode.3mf (default: the lowest)."
+                            },
+                            "transform": {
+                                "description": "4x4 bed-to-model matrix, row-major, acting on column vectors [x, y, z, 1]: four rows of four numbers or a flat list of 16. The last row must be 0 0 0 1.",
+                                "anyOf": [
+                                    {
+                                        "type": "array",
+                                        "minItems": 4,
+                                        "maxItems": 4,
+                                        "items": {
+                                            "type": "array",
+                                            "minItems": 4,
+                                            "maxItems": 4,
+                                            "items": {
+                                                "type": "number"
+                                            }
+                                        }
+                                    },
+                                    {
+                                        "type": "array",
+                                        "minItems": 16,
+                                        "maxItems": 16,
+                                        "items": {
+                                            "type": "number"
+                                        }
+                                    }
+                                ]
+                            },
+                            "label": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 120,
+                                "description": "Display label."
+                            },
+                            "layer": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Layer index to show first (default 0)."
+                            },
+                            "below": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 200,
+                                "description": "Also show this many layers below the current one (default 0)."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Absolute git checkout path for this call."
+                            },
+                            "camera": {
+                                "type": "string",
+                                "enum": [
+                                    "iso",
+                                    "top",
+                                    "bottom",
+                                    "front",
+                                    "back",
+                                    "left",
+                                    "right"
+                                ],
+                                "description": "Also move the shared view to this camera preset."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "goto_layer",
+                    "description": "Show a toolpath layer: by index (layer, 0-based), by print height in bed coordinates (height, mm), by model-coordinate z (z), or relative (step). Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, the model section moves to that layer's slicing plane (mid-layer, keep below) so walls and section line up. Returns the layer's statistics and the section report (with measurements when measure is true).",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "layer": {
+                                "type": "integer",
+                                "minimum": 0
+                            },
+                            "height": {
+                                "type": "number",
+                                "description": "Print height (bed Z, mm); picks the layer printed at that height."
+                            },
+                            "z": {
+                                "type": "number",
+                                "description": "Model-coordinate z (mm); needs a placed toolpath."
+                            },
+                            "step": {
+                                "type": "integer",
+                                "description": "Move this many layers up (positive) or down."
+                            },
+                            "below": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 200,
+                                "description": "Also show this many layers below the current one (default 0)."
+                            },
+                            "hidden": {
+                                "type": "array",
+                                "maxItems": 18,
+                                "items": {
+                                    "type": "string",
+                                    "enum": [
+                                        "other",
+                                        "outer_wall",
+                                        "inner_wall",
+                                        "overhang_wall",
+                                        "sparse_infill",
+                                        "solid_infill",
+                                        "top_surface",
+                                        "bottom_surface",
+                                        "bridge",
+                                        "gap_fill",
+                                        "skirt",
+                                        "brim",
+                                        "support",
+                                        "support_interface",
+                                        "support_transition",
+                                        "ironing",
+                                        "prime_tower",
+                                        "custom"
+                                    ]
+                                },
+                                "description": "Feature roles to hide. Roles are shared across slicers (Bambu 'Outer wall' and Prusa 'External perimeter' are both outer_wall)."
+                            },
+                            "travel": {
+                                "type": "boolean",
+                                "description": "Show travel moves (default false)."
+                            },
+                            "syncSection": {
+                                "type": "boolean",
+                                "description": "Move the model section to the layer's slicing plane (mid-layer) when the toolpath is placed in model coordinates (default true)."
+                            },
+                            "measure": {
+                                "type": "boolean",
+                                "description": "Include section measurements (loops, hole fits, minimum in-plane wall) in the result (default false)."
+                            },
+                            "camera": {
+                                "type": "string",
+                                "enum": [
+                                    "iso",
+                                    "top",
+                                    "bottom",
+                                    "front",
+                                    "back",
+                                    "left",
+                                    "right"
+                                ],
+                                "description": "Also move the shared view to this camera preset."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "layer_stats",
+                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted, time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "layer": {
+                                "type": "integer",
+                                "minimum": 0
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "inspect_path",
+                    "description": "Describe one toolpath move: the G-code line, feature role, kind (extrude, travel, wipe), line width, layer height, feedrate and speed, length, filament, volumetric flow (mm3/s) and flow ratio (filament used / filament a bead of that width and height needs). Pick it by at (model-coordinate point; nearest extrusion in the layer printed at that height, or in layer), by G-code line number (line) or by move index (move).",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "at": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                    "type": "number"
+                                },
+                                "description": "[x, y, z] in the toolpath's coordinates (model, or bed when it has no placement)."
+                            },
+                            "layer": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "With at: search this layer instead of the one at the point's height."
+                            },
+                            "includeTravel": {
+                                "type": "boolean",
+                                "description": "With at: also consider travel and wipe moves."
+                            },
+                            "line": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "description": "G-code line number (1-based)."
+                            },
+                            "move": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "description": "Move index, as returned by an earlier inspect_path."
+                            }
+                        },
+                        "oneOf": [
+                            {
+                                "required": [
+                                    "at"
+                                ]
+                            },
+                            {
+                                "required": [
+                                    "line"
+                                ]
+                            },
+                            {
+                                "required": [
+                                    "move"
+                                ]
+                            }
+                        ]
+                    }
+                },
+                {
                     "name": "status",
                     "description": "Read-only summary of loaded layers, bounds, section, diff report, review counts and attached views.",
                     "inputSchema": {

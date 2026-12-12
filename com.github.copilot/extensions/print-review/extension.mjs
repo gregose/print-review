@@ -82,6 +82,10 @@ const actionHandlers = {
     annotate: async (ctx) => (await review(ctx)).run((r) => r.annotate(ctx.input, "agent")),
     list_findings: async (ctx) => (await review(ctx)).run((r) => r.listFindings(ctx.input)),
     save_review: async (ctx) => (await review(ctx)).run((r) => r.saveReview(ctx.input, workingDirectory(ctx))),
+    load_gcode: async (ctx) => (await review(ctx)).run((r) => r.loadGcode(ctx.input, workingDirectory(ctx))),
+    goto_layer: async (ctx) => (await review(ctx)).run((r) => r.gotoLayer(ctx.input)),
+    layer_stats: async (ctx) => (await review(ctx)).run((r) => r.layerStats(ctx.input)),
+    inspect_path: async (ctx) => (await review(ctx)).run((r) => r.inspectPath(ctx.input)),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
 };
 

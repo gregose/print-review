@@ -247,3 +247,94 @@ test("status separates provider, scene and renderer readiness and explains a mis
     assert.equal(status.renderer.state, "detached");
     assert.ok(!existsSync(path.join(ws.dir, "models")));
 });
+
+// A slice artifact in the session workspace: the square print over the hollow cube's footprint.
+function sliceWorkspace(t) {
+    const ws = workspace(t);
+    const cube = path.join(ws.dir, "hollow-cube.stl");
+    copyFileSync(path.join(fixtures, "hollow-cube.stl"), cube);
+    const slice = path.join(ws.dir, "files", "print-review", "slices", "square");
+    mkdirSync(slice, { recursive: true });
+    for (const name of ["job.json", "plate_1.gcode"]) copyFileSync(path.join(fixtures, "slice-square", name), path.join(slice, name));
+    return { ...ws, cube, slice };
+}
+
+test("a toolpath, its current layer and the synced section are restored after a provider restart", async (t) => {
+    const ws = sliceWorkspace(t);
+    const first = await provider(t);
+    const base = ctxFor(ws.dir, "slice", { title: "Sliced cube", files: [ws.cube] });
+    await first.open(base);
+    const loaded = await first.act(base, "load_gcode", { slice: "square" });
+    assert.equal(loaded.frame, "model");
+    assert.equal(loaded.layers, 5);
+    assert.equal(loaded.checks.layers.match, true);
+    assert.equal(loaded.checks.filamentMm.match, true);
+    const moved = await first.act(base, "goto_layer", { layer: 3, below: 1, hidden: ["sparse_infill"] });
+    assert.equal(moved.section.sync.applied, true);
+    assert.equal(moved.section.positionMm, 0.7, "the section is at layer 3's mid-layer slicing plane");
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "slice", {});
+    const { url } = await second.open(restored);
+    const status = await second.act(restored, "status");
+    assert.equal(status.scene.restore.status, "restored");
+    assert.equal(status.scene.toolpath, true);
+    assert.deepEqual(status.layers.map((l) => l.label), ["hollow-cube.stl"]);
+    assert.equal(status.toolpath.view.layer, 3);
+    assert.equal(status.toolpath.view.below, 1);
+    assert.deepEqual(status.toolpath.view.hidden, ["sparse_infill"]);
+    assert.equal(status.section.positionMm, 0.7);
+    const stats = await second.act(restored, "layer_stats");
+    assert.equal(stats.layer, 3);
+    assert.equal(stats.slicePlaneZMm, 0.7);
+    const hit = await second.act(restored, "inspect_path", { at: [20, 10, 0.8] });
+    assert.equal(hit.role, "outer_wall");
+    assert.equal(hit.layer, 3);
+    assert.deepEqual(hit.to, [20, 20, 0.8]);
+    // The restored provider serves the layer geometry to the viewer.
+    const served = await fetch(`${url}toolpath/${status.toolpath.id}/3`);
+    assert.equal(served.status, 200);
+    assert.equal((await served.arrayBuffer()).byteLength % 32, 0);
+    assert.equal((await fetch(`${url}toolpath/${status.toolpath.id}/99`)).status, 404);
+});
+
+test("a slice that changed after it was loaded fails to restore and keeps the saved record", async (t) => {
+    const ws = sliceWorkspace(t);
+    const first = await provider(t);
+    const base = ctxFor(ws.dir, "changed", { files: [ws.cube] });
+    await first.open(base);
+    await first.act(base, "load_gcode", { slice: "square" });
+    const record = path.join(ws.dir, "files", "print-review", "canvases", "changed.json");
+    const saved = readFileSync(record, "utf8");
+    writeFileSync(path.join(ws.slice, "plate_1.gcode"), "; edited\n", { flag: "a" });
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "changed", {});
+    await second.open(restored);
+    const status = await second.act(restored, "status");
+    assert.equal(status.scene.restore.status, "failed");
+    assert.match(status.scene.restore.error, /does not match the sha256/);
+    assert.equal(status.toolpath, null);
+    await second.act(restored, "section", { height: 2, measure: false });
+    assert.equal(readFileSync(record, "utf8"), saved);
+});
+
+test("load_gcode reads plain files in bed coordinates and rejects ambiguous or unsafe input", async (t) => {
+    const ws = sliceWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "plain", { files: [ws.cube] });
+    await api.open(ctx);
+    const plain = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-prusa.gcode") });
+    assert.equal(plain.frame, "bed");
+    assert.match(plain.section.reason, /bed coordinates/);
+    const placed = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-bambu.gcode.3mf"),
+        transform: [[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, 0], [0, 0, 0, 1]] });
+    assert.equal(placed.frame, "model");
+    assert.equal(placed.source.plate, 1);
+    assert.equal(placed.section.applied, true);
+    await assert.rejects(api.act(ctx, "load_gcode", { slice: "square", file: "x.gcode" }), /exactly one/);
+    await assert.rejects(api.act(ctx, "load_gcode", { slice: "../square" }), /slice ID/);
+    await assert.rejects(api.act(ctx, "load_gcode", { file: path.join(fixtures, "tube.stl") }), /Only .gcode/);
+    await assert.rejects(api.act(ctx, "load_gcode", { slice: "square", transform: [1] }), /transform only applies to file/);
+    await assert.rejects(api.act(ctx, "goto_layer", { layer: 5 }), (error) => error.code === "layer_out_of_range");
+});

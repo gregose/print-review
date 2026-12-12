@@ -6,6 +6,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { joined } from "./support/sdk-stub.mjs";
 
+// Registered here too so a plain `node --test` resolves the app-provided SDK import.
+await import("./support/register.mjs");
+
 const base = new URL("../com.github.copilot/extensions/print-review/", import.meta.url);
 const manifest = JSON.parse(readFileSync(new URL("extension.json", base), "utf8"));
 

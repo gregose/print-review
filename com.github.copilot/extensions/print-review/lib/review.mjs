@@ -1,0 +1,361 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Measurements, annotations and the review file for one canvas instance.
+// The review file is plain JSON keyed by the loaded models' sha256s. It autosaves into the session
+// workspace; writing it into a checkout only happens through an explicit save_review.
+
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
+import path from "node:path";
+import * as M from "./measure.mjs";
+
+export const REVIEW_SCHEMA = "print-review/review@1";
+export const SEVERITIES = ["info", "low", "medium", "high"];
+export const STATUSES = ["open", "resolved", "wontfix"];
+const MAX_MEASUREMENTS = 200;
+const MAX_OVERLAY_POINTS = 400;
+
+const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
+const now = () => new Date().toISOString();
+const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
+
+export function reviewKey(models) {
+    const hashes = models.map((m) => m.sha256 ?? "").sort();
+    return createHash("sha256").update(hashes.join("\n")).digest("hex").slice(0, 16);
+}
+
+// Remove internal fields and the overlay so results serialize as compact JSON for the model.
+export function publicResult(result) {
+    return JSON.parse(JSON.stringify(result, (key, value) => (key === "raw" || key === "overlay" ? undefined : value)));
+}
+
+function compactOverlay(overlay) {
+    if (!overlay) return null;
+    let { points, segments } = overlay;
+    if (points.length > MAX_OVERLAY_POINTS) {
+        // Keep loops readable: subsample evenly, keep the last point (often a centre), rebuild a ring.
+        const last = points[points.length - 1];
+        const ring = points.slice(0, -1);
+        const step = Math.ceil(ring.length / (MAX_OVERLAY_POINTS - 1));
+        points = ring.filter((_, i) => i % step === 0);
+        segments = points.map((_, i) => [i, (i + 1) % points.length]);
+        points.push(last);
+    }
+    const out = { points: points.map(r4), segments, anchor: overlay.anchor ? r4(overlay.anchor) : null, text: overlay.text };
+    if (overlay.labels?.length) out.labels = overlay.labels.map(({ anchor, text }) => ({ anchor: r4(anchor), text }));
+    return out;
+}
+
+function lineFor(result) {
+    switch (result.kind) {
+        case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})`;
+        case "point_plane": return `point to plane ${result.distanceMm} mm`;
+        case "clearance": return `clearance ${result.clearanceMm} mm between ${result.between.join(" and ")}`;
+        case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg} deg (${result.mode})`;
+        case "circle": return `${result.type} D ${result.diameterMm} mm at [${result.centerMm.join(", ")}]`;
+        case "extents": return result.layers.map((l) => `${l.layer}: ${l.boundsMm.size.join(" x ")} mm, ${l.volumeMm3} mm3`).join("; ");
+        case "thickness": return `thickness ${result.thicknessMm} mm at [${result.fromMm.join(", ")}]`;
+        case "min_wall": {
+            const v = result.minThicknessMm ?? result.minWidthMm;
+            const deg = result.maxOpposingAngleDeg;
+            const what = result.method === "ray" ? "sampled min wall (ray)" : result.planes === 1 ? `section width at ${result.axis} ${result.at?.[`${result.axis}Mm`] ?? ""}:` : "sampled min section width";
+            const tapers = result.taperWarnings ?? [];
+            const t = tapers[0];
+            const warn = !tapers.length ? "" : `; ${tapers.length} taper warning${tapers.length === 1 ? "" : "s"} (${t.scope.minOpposingAngleDeg}-${t.scope.maxOpposingAngleDeg} deg, sampled), thinnest ${t.widthMm} mm at [${t.midMm.join(", ")}], ${t.printHeightMm} mm print height`;
+            if (v === null) return `${what}: none found within ${deg} deg${warn}`;
+            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg} deg only, steeper tapers and knife edges excluded; not a proven global minimum${warn}`;
+        }
+        default: return result.kind;
+    }
+}
+
+function need(input, keys) {
+    const missing = keys.filter((k) => input[k] === undefined);
+    if (missing.length) throw new M.MeasureError("input_invalid", `${input.kind} needs ${missing.join(", ")}`);
+}
+
+function boxOverlay(bounds, text) {
+    const [x0, y0, z0] = bounds.min;
+    const [x1, y1, z1] = bounds.max;
+    const points = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+    const segments = [[0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4], [0, 4], [1, 5], [2, 6], [3, 7]];
+    return { points, segments, anchor: points[6], text };
+}
+
+function singleModel(models, layer, kind) {
+    const candidates = M.pickModels(models, layer);
+    if (candidates.length !== 1) {
+        throw new M.MeasureError("layer_required", `${kind} works on one layer; ${candidates.length} are visible. Pass layer (label or id).`);
+    }
+    return candidates[0];
+}
+
+// Run one measurement. `frame.minZ` is the lowest loaded point; `frame.bounds` the scene bounds.
+export function runMeasurement(models, input, frame) {
+    const options = { featureAngleDeg: input.featureAngleDeg ?? 30 };
+    switch (input.kind) {
+        case "distance":
+            need(input, ["from", "to"]);
+            return M.distance(models, input.from, input.to, frame, options);
+        case "point_plane":
+            need(input, ["point", "plane"]);
+            return M.pointToPlane(models, input.point, input.plane, frame, options);
+        case "clearance": {
+            let { a, b } = input;
+            if (!a || !b) {
+                const visible = M.pickModels(models);
+                if (visible.length !== 2) throw new M.MeasureError("input_invalid", "clearance needs a and b unless exactly two layers are visible");
+                a = { layer: visible[0].id };
+                b = { layer: visible[1].id };
+            }
+            return M.clearance(models, a, b, frame);
+        }
+        case "angle":
+            return M.angle(models, input, frame, options);
+        case "circle": {
+            need(input, ["at"]);
+            if (!input.section) return M.circleFromEdges(models, Array.isArray(input.at) ? { at: input.at, layer: input.layer } : input.at, frame, options);
+            const at = Array.isArray(input.at) ? input.at : input.at.at;
+            const axis = input.section.axis ?? "z";
+            const k = M.AXES[axis];
+            const position = input.section.position ?? (input.section.height !== undefined ? frame.bounds.min[k] + input.section.height : at[k]);
+            const model = M.pickModels(models, Array.isArray(input.at) ? input.layer : input.at.layer ?? input.layer)
+                .map((m) => ({ m, d: m.index.closestPoint(at)?.distance ?? Infinity })).sort((x, y) => x.d - y.d)[0].m;
+            return M.circleFromSection([model], { layer: model.id, axis, position, at }, frame);
+        }
+        case "extents": {
+            const targets = M.pickModels(models, input.layer);
+            const layers = targets.map((m) => ({ layer: m.label, ...M.extents(m, { material: input.material, densityGcm3: input.densityGcm3 }) }));
+            const min = [0, 1, 2].map((k) => Math.min(...layers.map((l) => l.boundsMm.min[k])));
+            const max = [0, 1, 2].map((k) => Math.max(...layers.map((l) => l.boundsMm.max[k])));
+            const size = max.map((v, k) => M.round(v - min[k]));
+            return { kind: "extents", layers, overlay: boxOverlay({ min, max }, `${size.join(" x ")} mm`) };
+        }
+        case "thickness":
+            need(input, ["at"]);
+            return M.thicknessPoint(models, input.at, frame);
+        case "min_wall": {
+            const model = singleModel(models, input.layer, "min_wall");
+            const common = { limit: input.limit ?? 5, maxOpposingAngleDeg: input.maxOpposingAngleDeg ?? 30, taperMaxAngleDeg: input.taperMaxAngleDeg ?? 60, stepMm: input.stepMm ?? 0.2 };
+            const ray = (input.method ?? "ray") === "ray";
+            const axis = ray ? "z" : input.axis ?? "z";
+            const k = M.AXES[axis];
+            const range = input.heightRangeMm;
+            if (range !== undefined && (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isFinite))) {
+                throw new M.MeasureError("range_invalid", "heightRangeMm is [low, high] in mm above the lowest point");
+            }
+            if (range && range[0] > range[1]) throw new M.MeasureError("range_invalid", `heightRangeMm [${range.join(", ")}] is reversed; give [low, high]`);
+            const [from, to] = range ? range.map((h) => frame.bounds.min[k] + h) : [];
+            if (ray) return M.minWallRay(model, frame, { ...common, from, to });
+            return M.minWallSections(model, frame, { ...common, axis, from, to });
+        }
+        default:
+            throw new M.MeasureError("kind_unknown", `Unknown measurement kind ${input.kind}`);
+    }
+}
+
+export class ReviewDocument {
+    constructor({ title, workspacePath }) {
+        this.title = title;
+        this.workspacePath = workspacePath;
+        this.reset([]);
+    }
+
+    reset(models) {
+        this.models = models.map((m) => ({ label: m.label, role: m.role, source: m.source, sha256: m.sha256 }));
+        this.key = models.length ? reviewKey(models) : null;
+        this.measurements = [];
+        this.annotations = [];
+        this.createdAt = now();
+        this.updatedAt = this.createdAt;
+        this.restoredFrom = null;
+        this.restoreWarning = null;
+    }
+
+    get sessionFile() {
+        return this.workspacePath && this.key ? path.join(this.workspacePath, "files", "print-review", `${this.key}.json`) : null;
+    }
+
+    // Start a document for a new model set, restoring the session copy when the models match.
+    async open(models) {
+        this.reset(models);
+        const saved = await this.readSaved();
+        if (!saved) return false;
+        this.measurements = saved.measurements;
+        this.annotations = saved.annotations;
+        this.createdAt = saved.createdAt ?? this.createdAt;
+        this.restoredFrom = "session";
+        return true;
+    }
+
+    // The session workspace can become known after the document was opened (a canvas reopened while the
+    // extension is still joining its session). Merge the saved copy in before anything is written, so the
+    // next save can't replace earlier work with only the entries made since. Entries already in memory win.
+    async attachWorkspace(workspacePath) {
+        if (this.workspacePath || !workspacePath) return false;
+        this.workspacePath = workspacePath;
+        const saved = await this.readSaved();
+        if (!saved) return false;
+        const merge = (older, newer) => {
+            const ids = new Set(newer.map((entry) => entry.id));
+            return [...older.filter((entry) => !ids.has(entry.id)), ...newer];
+        };
+        const unsaved = this.measurements.length + this.annotations.length;
+        this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
+        this.annotations = merge(saved.annotations, this.annotations);
+        this.createdAt = saved.createdAt ?? this.createdAt;
+        this.restoredFrom = "session";
+        if (unsaved) await this.persist();
+        return true;
+    }
+
+    // The saved session copy for this key, or null. An unreadable copy is kept aside, never overwritten.
+    async readSaved() {
+        const file = this.sessionFile;
+        if (!file) return null;
+        let text;
+        try {
+            text = await readFile(file, "utf8");
+        } catch (error) {
+            if (error.code !== "ENOENT") this.restoreWarning = `Could not read the saved review: ${error.message}`;
+            return null;
+        }
+        let saved;
+        try {
+            saved = JSON.parse(text);
+        } catch (error) {
+            const backup = `${file}.unreadable-${Date.now()}`;
+            await rename(file, backup).catch(() => undefined);
+            this.restoreWarning = `The saved review was not valid JSON (${error.message}); it was kept as ${path.basename(backup)} and a new review was started`;
+            return null;
+        }
+        if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) return null;
+        return {
+            measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
+            annotations: Array.isArray(saved.annotations) ? saved.annotations : [],
+            createdAt: saved.createdAt,
+        };
+    }
+
+    toJSON() {
+        return {
+            schema: REVIEW_SCHEMA,
+            title: this.title,
+            key: this.key,
+            models: this.models,
+            units: "mm",
+            coordinates: "model (export) coordinates; printHeightMm is measured from the lowest loaded point",
+            notice: "Measurements are evidence for review, not an acceptance result.",
+            createdAt: this.createdAt,
+            updatedAt: this.updatedAt,
+            measurements: this.measurements,
+            annotations: this.annotations,
+        };
+    }
+
+    async persist() {
+        this.updatedAt = now();
+        const file = this.sessionFile;
+        if (!file) return null;
+        await writeJson(file, this.toJSON());
+        return file;
+    }
+
+    addMeasurement(input, result, createdBy) {
+        const entry = {
+            id: shortId("m"),
+            label: input.label ?? null,
+            kind: result.kind,
+            summary: lineFor(result),
+            input: publicResult(input),
+            result: publicResult(result),
+            overlay: compactOverlay(result.overlay),
+            visible: input.show !== false,
+            createdBy,
+            createdAt: now(),
+        };
+        this.measurements.push(entry);
+        if (this.measurements.length > MAX_MEASUREMENTS) this.measurements.shift();
+        return entry;
+    }
+
+    removeMeasurements(ids) {
+        const before = this.measurements.length;
+        this.measurements = ids === "all" ? [] : this.measurements.filter((m) => !ids.includes(m.id));
+        return before - this.measurements.length;
+    }
+
+    annotate(input, createdBy) {
+        if (input.remove) {
+            const before = this.annotations.length + this.measurements.length;
+            this.annotations = this.annotations.filter((a) => a.id !== input.remove);
+            this.measurements = this.measurements.filter((m) => m.id !== input.remove);
+            if (before === this.annotations.length + this.measurements.length) throw new M.MeasureError("id_unknown", `No annotation or measurement ${input.remove}`);
+            return { removed: input.remove };
+        }
+        if (input.measurementId && !this.measurements.some((m) => m.id === input.measurementId)) {
+            throw new M.MeasureError("id_unknown", `No measurement ${input.measurementId}`);
+        }
+        if (input.id) {
+            const existing = this.annotations.find((a) => a.id === input.id);
+            if (!existing) throw new M.MeasureError("id_unknown", `No annotation ${input.id}`);
+            for (const key of ["text", "severity", "status", "kind", "measurementId"]) if (input[key] !== undefined) existing[key] = input[key];
+            if (input.at !== undefined) existing.position = input.at ? r4(input.at) : null;
+            existing.updatedAt = now();
+            existing.updatedBy = createdBy;
+            return existing;
+        }
+        if (!input.text) throw new M.MeasureError("input_invalid", "A new annotation needs text");
+        const measurement = input.measurementId ? this.measurements.find((m) => m.id === input.measurementId) : null;
+        const position = input.at ?? measurement?.overlay?.anchor ?? null;
+        const kind = input.kind ?? (input.severity ? "finding" : "note");
+        const entry = {
+            id: shortId(kind === "finding" ? "f" : "n"),
+            kind,
+            text: input.text,
+            position: position ? r4(position) : null,
+            severity: input.severity ?? (kind === "finding" ? "medium" : "info"),
+            status: input.status ?? "open",
+            measurementId: input.measurementId ?? null,
+            createdBy,
+            createdAt: now(),
+        };
+        this.annotations.push(entry);
+        return entry;
+    }
+
+    findings({ status, severity, kind, includeMeasurements = true } = {}) {
+        const rank = (s) => SEVERITIES.indexOf(s);
+        const annotations = this.annotations
+            .filter((a) => (!kind || a.kind === kind) && (!status || a.status === status) && (!severity || rank(a.severity) >= rank(severity)))
+            .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt));
+        const counts = {};
+        for (const a of this.annotations) counts[a.status] = (counts[a.status] ?? 0) + 1;
+        return {
+            key: this.key,
+            models: this.models,
+            counts,
+            annotations,
+            measurements: includeMeasurements ? this.measurements.map(({ id, label, kind: k, summary, createdBy, visible }) => ({ id, label, kind: k, summary, createdBy, visible })) : undefined,
+            sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
+            restoreWarning: this.restoreWarning ?? undefined,
+        };
+    }
+}
+
+// Atomic replace through a fresh temp file: the random name and exclusive create mean concurrent
+// writers never share a temp file and a pre-planted file or symlink at that name is refused.
+export async function writeJson(file, data) {
+    await mkdir(path.dirname(file), { recursive: true });
+    const temp = `${file}.${randomBytes(8).toString("hex")}.tmp`;
+    try {
+        await writeFile(temp, `${JSON.stringify(data, null, 2)}\n`, { flag: "wx" });
+        await rename(temp, file);
+    } catch (error) {
+        await unlink(temp).catch(() => undefined);
+        throw error;
+    }
+}
+
+export function slug(text) {
+    return String(text || "review").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 60) || "review";
+}

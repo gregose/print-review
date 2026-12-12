@@ -12,10 +12,16 @@ import { Review } from "./lib/scene.mjs";
 // overlapping opens share one server and an early onClose can still find it.
 const reviews = new Map();
 
+// Session workspace folder for review files. Set once joinSession resolves; a canvas rehydrated
+// during joinSession is attached then, which merges its saved review before any write.
+let session = null;
+
 async function review(ctx) {
     const pending = reviews.get(ctx.instanceId);
     if (!pending) throw new CanvasError("instance_unknown", "This canvas instance is not open; open it again");
-    return pending;
+    const entry = await pending;
+    if (!entry.doc.workspacePath && session?.workspacePath) await entry.attachWorkspace(session.workspacePath);
+    return entry;
 }
 
 const workingDirectory = (ctx) => ctx.session?.workingDirectory;
@@ -26,6 +32,7 @@ async function startReview(ctx) {
         title: input.title,
         checkout: input.checkout,
         workingDirectory: workingDirectory(ctx),
+        workspacePath: session?.workspacePath,
     }).start();
     if (input.files?.length) {
         await entry.run((r) => r.load({ files: input.files }, workingDirectory(ctx))).catch((error) => {
@@ -40,12 +47,16 @@ const actionHandlers = {
     diff: async (ctx) => (await review(ctx)).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
     section: async (ctx) => (await review(ctx)).run((r) => r.setSection(ctx.input ?? {})),
     screenshot: async (ctx) => (await review(ctx)).run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx))),
+    measure: async (ctx) => (await review(ctx)).run((r) => r.measure(ctx.input, "agent")),
+    annotate: async (ctx) => (await review(ctx)).run((r) => r.annotate(ctx.input, "agent")),
+    list_findings: async (ctx) => (await review(ctx)).run((r) => r.listFindings(ctx.input)),
+    save_review: async (ctx) => (await review(ctx)).run((r) => r.saveReview(ctx.input, workingDirectory(ctx))),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
 };
 
 const [declaration] = manifest.canvases;
 
-await joinSession({
+session = await joinSession({
     canvases: {
         definitions: [
             createCanvas({
@@ -83,3 +94,7 @@ await joinSession({
         ],
     },
 });
+
+for (const pending of reviews.values()) {
+    pending.then((entry) => entry.attachWorkspace(session.workspacePath)).catch(() => undefined);
+}

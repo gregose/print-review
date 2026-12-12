@@ -5,7 +5,7 @@
         {
             "id": "print-review",
             "displayName": "Print review",
-            "description": "Shared 3D review space for agents and humans: load STLs, compare against an optional baseline with a diff overlay, move a section plane and take screenshots. Visual and measured evidence only, never an acceptance result.",
+            "description": "Shared 3D review space for agents and humans: load STLs, compare against an optional baseline with a diff overlay, move a section plane, measure, annotate and take screenshots. Visual and measured evidence only, never an acceptance result.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -291,7 +291,7 @@
                 },
                 {
                     "name": "section",
-                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1); returns per-layer outline stats.",
+                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -325,6 +325,10 @@
                                     "below",
                                     "above"
                                 ]
+                            },
+                            "measure": {
+                                "type": "boolean",
+                                "description": "Include section measurements (default true)."
                             }
                         },
                         "not": {
@@ -383,7 +387,7 @@
                             },
                             "caption": {
                                 "type": "boolean",
-                                "description": "Draw a caption with layers, section and diff status (default true)."
+                                "description": "Draw a caption with layers, section, measurements and diff status (default true)."
                             },
                             "saveTo": {
                                 "type": "string",
@@ -394,13 +398,827 @@
                                 "type": "integer",
                                 "minimum": 1000,
                                 "maximum": 120000
+                            },
+                            "overlays": {
+                                "type": "boolean",
+                                "description": "Draw measurements and annotation pins with labels (default true)."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "measure",
+                    "description": "Measure the loaded models in mm (export coordinates, Z up; printHeightMm is above the lowest loaded point) and show the result in the view. kind: distance {from, to} with dx/dy/dz; point_plane {point, plane}; clearance {a, b} between layers or shells; angle {points: 3} | {faces: 2} | {edges: 2}; circle {at, section?} hole/boss diameter and centre from the edge loop or a section; extents {layer?, material?} bounds, volume, area, mass; thickness {at} along the inward normal; min_wall {layer?, method: ray|sections} thinnest sampled wall between roughly parallel faces and where it is; a sampled, angle-filtered estimate (see scope), not a proven global minimum, and chamfers or tapers beyond maxOpposingAngleDeg are excluded from it and listed separately in taperWarnings (up to taperMaxAngleDeg); clear removes shown measurements. Points are [x,y,z] or {at, snap}. Evidence only, not an acceptance result.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "kind"
+                        ],
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "distance",
+                                    "point_plane",
+                                    "clearance",
+                                    "angle",
+                                    "circle",
+                                    "extents",
+                                    "thickness",
+                                    "min_wall",
+                                    "clear"
+                                ]
+                            },
+                            "from": {
+                                "anyOf": [
+                                    {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "description": "Exact [x, y, z] in mm, no snapping."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "at"
+                                        ],
+                                        "properties": {
+                                            "at": {
+                                                "type": "array",
+                                                "minItems": 3,
+                                                "maxItems": 3,
+                                                "items": {
+                                                    "type": "number"
+                                                },
+                                                "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                            },
+                                            "snap": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "face",
+                                                    "vertex",
+                                                    "edge",
+                                                    "centroid",
+                                                    "auto",
+                                                    "none"
+                                                ],
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                            },
+                                            "layer": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Layer label or id; default: the visible layers."
+                                            },
+                                            "toleranceMm": {
+                                                "type": "number",
+                                                "exclusiveMinimum": 0
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "to": {
+                                "anyOf": [
+                                    {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "description": "Exact [x, y, z] in mm, no snapping."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "at"
+                                        ],
+                                        "properties": {
+                                            "at": {
+                                                "type": "array",
+                                                "minItems": 3,
+                                                "maxItems": 3,
+                                                "items": {
+                                                    "type": "number"
+                                                },
+                                                "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                            },
+                                            "snap": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "face",
+                                                    "vertex",
+                                                    "edge",
+                                                    "centroid",
+                                                    "auto",
+                                                    "none"
+                                                ],
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                            },
+                                            "layer": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Layer label or id; default: the visible layers."
+                                            },
+                                            "toleranceMm": {
+                                                "type": "number",
+                                                "exclusiveMinimum": 0
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "point": {
+                                "anyOf": [
+                                    {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "description": "Exact [x, y, z] in mm, no snapping."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "at"
+                                        ],
+                                        "properties": {
+                                            "at": {
+                                                "type": "array",
+                                                "minItems": 3,
+                                                "maxItems": 3,
+                                                "items": {
+                                                    "type": "number"
+                                                },
+                                                "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                            },
+                                            "snap": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "face",
+                                                    "vertex",
+                                                    "edge",
+                                                    "centroid",
+                                                    "auto",
+                                                    "none"
+                                                ],
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                            },
+                                            "layer": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Layer label or id; default: the visible layers."
+                                            },
+                                            "toleranceMm": {
+                                                "type": "number",
+                                                "exclusiveMinimum": 0
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "at": {
+                                "anyOf": [
+                                    {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        },
+                                        "description": "Exact [x, y, z] in mm, no snapping."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "at"
+                                        ],
+                                        "properties": {
+                                            "at": {
+                                                "type": "array",
+                                                "minItems": 3,
+                                                "maxItems": 3,
+                                                "items": {
+                                                    "type": "number"
+                                                },
+                                                "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                            },
+                                            "snap": {
+                                                "type": "string",
+                                                "enum": [
+                                                    "face",
+                                                    "vertex",
+                                                    "edge",
+                                                    "centroid",
+                                                    "auto",
+                                                    "none"
+                                                ],
+                                                "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                            },
+                                            "layer": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Layer label or id; default: the visible layers."
+                                            },
+                                            "toleranceMm": {
+                                                "type": "number",
+                                                "exclusiveMinimum": 0
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "plane": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "{axis, position} export-coordinate plane, {point, normal}, or {face: point} for the flat face at a point.",
+                                "properties": {
+                                    "axis": {
+                                        "type": "string",
+                                        "enum": [
+                                            "x",
+                                            "y",
+                                            "z"
+                                        ]
+                                    },
+                                    "position": {
+                                        "type": "number"
+                                    },
+                                    "point": {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        }
+                                    },
+                                    "normal": {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": {
+                                            "type": "number"
+                                        }
+                                    },
+                                    "face": {
+                                        "anyOf": [
+                                            {
+                                                "type": "array",
+                                                "minItems": 3,
+                                                "maxItems": 3,
+                                                "items": {
+                                                    "type": "number"
+                                                },
+                                                "description": "Exact [x, y, z] in mm, no snapping."
+                                            },
+                                            {
+                                                "type": "object",
+                                                "additionalProperties": false,
+                                                "required": [
+                                                    "at"
+                                                ],
+                                                "properties": {
+                                                    "at": {
+                                                        "type": "array",
+                                                        "minItems": 3,
+                                                        "maxItems": 3,
+                                                        "items": {
+                                                            "type": "number"
+                                                        },
+                                                        "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                                    },
+                                                    "snap": {
+                                                        "type": "string",
+                                                        "enum": [
+                                                            "face",
+                                                            "vertex",
+                                                            "edge",
+                                                            "centroid",
+                                                            "auto",
+                                                            "none"
+                                                        ],
+                                                        "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                                    },
+                                                    "layer": {
+                                                        "type": "string",
+                                                        "minLength": 1,
+                                                        "description": "Layer label or id; default: the visible layers."
+                                                    },
+                                                    "toleranceMm": {
+                                                        "type": "number",
+                                                        "exclusiveMinimum": 0
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                "anyOf": [
+                                    {
+                                        "required": [
+                                            "axis",
+                                            "position"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "point",
+                                            "normal"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "face"
+                                        ]
+                                    }
+                                ]
+                            },
+                            "a": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "layer": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "description": "Layer label or id; default: the visible layers."
+                                    },
+                                    "shell": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Shell index within the layer (see extents)."
+                                    }
+                                }
+                            },
+                            "b": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "properties": {
+                                    "layer": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "description": "Layer label or id; default: the visible layers."
+                                    },
+                                    "shell": {
+                                        "type": "integer",
+                                        "minimum": 0,
+                                        "description": "Shell index within the layer (see extents)."
+                                    }
+                                }
+                            },
+                            "points": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                    "anyOf": [
+                                        {
+                                            "type": "array",
+                                            "minItems": 3,
+                                            "maxItems": 3,
+                                            "items": {
+                                                "type": "number"
+                                            },
+                                            "description": "Exact [x, y, z] in mm, no snapping."
+                                        },
+                                        {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                                "at"
+                                            ],
+                                            "properties": {
+                                                "at": {
+                                                    "type": "array",
+                                                    "minItems": 3,
+                                                    "maxItems": 3,
+                                                    "items": {
+                                                        "type": "number"
+                                                    },
+                                                    "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                                },
+                                                "snap": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "face",
+                                                        "vertex",
+                                                        "edge",
+                                                        "centroid",
+                                                        "auto",
+                                                        "none"
+                                                    ],
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                                },
+                                                "layer": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "Layer label or id; default: the visible layers."
+                                                },
+                                                "toleranceMm": {
+                                                    "type": "number",
+                                                    "exclusiveMinimum": 0
+                                                }
+                                            }
+                                        }
+                                    ]
+                                },
+                                "description": "Angle at the middle point."
+                            },
+                            "faces": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {
+                                    "anyOf": [
+                                        {
+                                            "type": "array",
+                                            "minItems": 3,
+                                            "maxItems": 3,
+                                            "items": {
+                                                "type": "number"
+                                            },
+                                            "description": "Exact [x, y, z] in mm, no snapping."
+                                        },
+                                        {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                                "at"
+                                            ],
+                                            "properties": {
+                                                "at": {
+                                                    "type": "array",
+                                                    "minItems": 3,
+                                                    "maxItems": 3,
+                                                    "items": {
+                                                        "type": "number"
+                                                    },
+                                                    "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                                },
+                                                "snap": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "face",
+                                                        "vertex",
+                                                        "edge",
+                                                        "centroid",
+                                                        "auto",
+                                                        "none"
+                                                    ],
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                                },
+                                                "layer": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "Layer label or id; default: the visible layers."
+                                                },
+                                                "toleranceMm": {
+                                                    "type": "number",
+                                                    "exclusiveMinimum": 0
+                                                }
+                                            }
+                                        }
+                                    ]
+                                },
+                                "description": "Angle between the flat faces at two points."
+                            },
+                            "edges": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {
+                                    "anyOf": [
+                                        {
+                                            "type": "array",
+                                            "minItems": 3,
+                                            "maxItems": 3,
+                                            "items": {
+                                                "type": "number"
+                                            },
+                                            "description": "Exact [x, y, z] in mm, no snapping."
+                                        },
+                                        {
+                                            "type": "object",
+                                            "additionalProperties": false,
+                                            "required": [
+                                                "at"
+                                            ],
+                                            "properties": {
+                                                "at": {
+                                                    "type": "array",
+                                                    "minItems": 3,
+                                                    "maxItems": 3,
+                                                    "items": {
+                                                        "type": "number"
+                                                    },
+                                                    "description": "Approximate [x, y, z] in mm, snapped to the mesh."
+                                                },
+                                                "snap": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "face",
+                                                        "vertex",
+                                                        "edge",
+                                                        "centroid",
+                                                        "auto",
+                                                        "none"
+                                                    ],
+                                                    "description": "face (default): closest surface point; vertex; edge: nearest sharp edge; centroid: centre of the flat face; auto: vertex or edge within toleranceMm (default 0.5), else face."
+                                                },
+                                                "layer": {
+                                                    "type": "string",
+                                                    "minLength": 1,
+                                                    "description": "Layer label or id; default: the visible layers."
+                                                },
+                                                "toleranceMm": {
+                                                    "type": "number",
+                                                    "exclusiveMinimum": 0
+                                                }
+                                            }
+                                        }
+                                    ]
+                                },
+                                "description": "Angle between the sharp edges nearest two points."
+                            },
+                            "section": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "For circle: fit the section loop nearest at, in this plane (default: z through at).",
+                                "properties": {
+                                    "axis": {
+                                        "type": "string",
+                                        "enum": [
+                                            "x",
+                                            "y",
+                                            "z"
+                                        ]
+                                    },
+                                    "position": {
+                                        "type": "number"
+                                    },
+                                    "height": {
+                                        "type": "number",
+                                        "description": "mm above the lowest loaded point."
+                                    }
+                                },
+                                "not": {
+                                    "required": [
+                                        "position",
+                                        "height"
+                                    ]
+                                }
+                            },
+                            "layer": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Layer label or id; default: the visible layers."
+                            },
+                            "material": {
+                                "type": "string",
+                                "enum": [
+                                    "pla",
+                                    "petg",
+                                    "abs",
+                                    "asa",
+                                    "tpu",
+                                    "pc",
+                                    "pa",
+                                    "pa-cf"
+                                ],
+                                "description": "For extents mass (solid body)."
+                            },
+                            "densityGcm3": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 25
+                            },
+                            "method": {
+                                "type": "string",
+                                "enum": [
+                                    "ray",
+                                    "sections"
+                                ],
+                                "description": "min_wall: ray (default) casts from every face along the inward normal; sections measures in-plane width on stacked section planes (what a slicer sees per layer)."
+                            },
+                            "axis": {
+                                "type": "string",
+                                "enum": [
+                                    "x",
+                                    "y",
+                                    "z"
+                                ],
+                                "description": "min_wall sections axis (default z)."
+                            },
+                            "stepMm": {
+                                "type": "number",
+                                "minimum": 0.01,
+                                "maximum": 50,
+                                "description": "min_wall: section spacing in mm (default 0.2), for the sections method and the taper sweep. With the ray method the sweep coarsens to stay within 600 planes and says so in taperWarnings[].scope."
+                            },
+                            "heightRangeMm": {
+                                "type": "array",
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "items": {
+                                    "type": "number"
+                                },
+                                "description": "min_wall: [low, high] in mm above the lowest point; limits the walls reported and the taper sweep for both methods."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 50,
+                                "description": "min_wall: how many separated low spots to list (default 5)."
+                            },
+                            "maxOpposingAngleDeg": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 89,
+                                "description": "min_wall: opposite wall must face back within this angle (default 30); sharper wedges, chamfers and tapers are excluded (counted in scope.excludedSamples), not walls."
+                            },
+                            "taperMaxAngleDeg": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 89,
+                                "description": "min_wall: also list taperWarnings, section widths thinner than the reported minimum whose walls are parallel in the plane but tilt between maxOpposingAngleDeg and this angle (default 60; 0 turns them off). Sampled, not a proven minimum."
+                            },
+                            "featureAngleDeg": {
+                                "type": "number",
+                                "minimum": 1,
+                                "maximum": 179,
+                                "description": "Dihedral angle that counts as a sharp edge (default 30)."
+                            },
+                            "ids": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "For clear: only these measurement ids (default all)."
+                            },
+                            "label": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 120
+                            },
+                            "show": {
+                                "type": "boolean",
+                                "description": "Draw it in the view and screenshots (default true)."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "annotate",
+                    "description": "Add, update or remove a note or finding pinned at a point (or attached to a measurement). Findings carry severity and status and are saved in the review file. Give text (+ at or measurementId) to add; id to update; remove to delete an annotation or measurement.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "text": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 2000
+                            },
+                            "at": {
+                                "type": "array",
+                                "minItems": 3,
+                                "maxItems": 3,
+                                "items": {
+                                    "type": "number"
+                                },
+                                "description": "Pin position [x, y, z] in mm."
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "note",
+                                    "finding"
+                                ],
+                                "description": "Default: finding when severity is given, else note."
+                            },
+                            "severity": {
+                                "type": "string",
+                                "enum": [
+                                    "info",
+                                    "low",
+                                    "medium",
+                                    "high"
+                                ]
+                            },
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "open",
+                                    "resolved",
+                                    "wontfix"
+                                ]
+                            },
+                            "measurementId": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Update this annotation."
+                            },
+                            "remove": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Delete this annotation or measurement id."
+                            }
+                        },
+                        "not": {
+                            "anyOf": [
+                                {
+                                    "required": [
+                                        "id",
+                                        "remove"
+                                    ]
+                                }
+                            ]
+                        }
+                    }
+                },
+                {
+                    "name": "list_findings",
+                    "description": "Read the review: annotations (highest severity first) with optional filters, and a summary of saved measurements.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "status": {
+                                "type": "string",
+                                "enum": [
+                                    "open",
+                                    "resolved",
+                                    "wontfix"
+                                ]
+                            },
+                            "severity": {
+                                "type": "string",
+                                "enum": [
+                                    "info",
+                                    "low",
+                                    "medium",
+                                    "high"
+                                ],
+                                "description": "Minimum severity."
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "note",
+                                    "finding"
+                                ]
+                            },
+                            "includeMeasurements": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "save_review",
+                    "description": "Save the review file (measurements and annotations as JSON). It already autosaves to the session workspace; to: checkout writes it into the repository working tree (default .print-review/<title>-<key>.json) and never commits.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "to": {
+                                "type": "string",
+                                "enum": [
+                                    "session",
+                                    "checkout"
+                                ],
+                                "description": "Default session."
+                            },
+                            "path": {
+                                "type": "string",
+                                "minLength": 1,
+                                "pattern": "\\.json$",
+                                "description": "Checkout-relative path for to: checkout."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Absolute git checkout path for this call."
                             }
                         }
                     }
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary of loaded layers, bounds, section, diff report and attached views.",
+                    "description": "Read-only summary of loaded layers, bounds, section, diff report, review counts and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

@@ -15,11 +15,15 @@ com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
   extension.mjs                             # wiring only: spreads the manifest and adds handlers
   lib/stl.mjs                               # binary and ASCII STL parser, bounds, section stats
+  lib/mesh.mjs                              # welded mesh index, BVH, closest point, raycasts
+  lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
+  lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/scene.mjs                             # per-panel scene state and action logic
   lib/server.mjs                            # token-gated loopback server, SSE, screenshot round trip
   web/                                      # panel page, styled with the app theme tokens
   vendor/three/                             # three.js r185 (MIT), with its licence and checksums
+fixtures/                                   # analytic STLs and their generator (node fixtures/analytic.mjs)
 scripts/check-manifests.mjs                 # zero-dependency manifest and hygiene checks
 test/                                       # node --test suites; test/support stubs the SDK
 .github/workflows/ci.yml                    # CI
@@ -36,10 +40,10 @@ node --import ./test/support/register.mjs --test "test/**/*.test.mjs"
 node scripts/check-manifests.mjs
 ```
 
-Run the tests with exactly this command, which CI also uses. A plain `node --test` fails because
-nothing maps the SDK import outside the app.
+Run the tests with this command, which CI also uses.
 
-`test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. This lets the
+`test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. Test files that
+load SDK-dependent modules also register it themselves, so a plain `node --test` passes too. This lets the
 library modules and `extension.mjs` load outside the app. The wiring test imports `extension.mjs` and
 asserts that the registered canvas equals the `extension.json` entry plus handlers, which is what the runtime
 enforces on first open.
@@ -66,8 +70,17 @@ project-scoped extension shadows the installed one.
 - **Section:** a clipping plane with a filled cap and cut outline on X, Y or Z. Z is reported both
   in export coordinates and as height above the lowest loaded point, which is the print height for
   print-oriented STLs.
-- **Agent actions:** `load`, `diff`, `section`, `screenshot` and `status`. The panel's own controls
-  stay in sync with them. Actions on one panel run in the order they arrive.
+- **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
+  hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
+  model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. The panel
+  has Distance, Angle, Circle, Thickness and Note tools, a snap selector and Min wall/Extents buttons.
+  Clicks on a cut face pick on the section plane.
+- **Annotations:** notes and findings (severity, status) pinned at a point or a measurement.
+  Measurements and pins are drawn over the model and in screenshots. Those anchored in the part a
+  section removes are hidden with it, and overlapping labels are stacked.
+- **Agent actions:** `load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
+  `save_review`, `screenshot` and `status`. The panel's own controls stay in sync with them.
+  Actions on one panel run in the order they arrive.
 
 Camera presets (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) are slicer-style views in
 export coordinates with Z up. `top` looks down −Z, `front` looks along +Y and `right` looks along −X.
@@ -99,12 +112,61 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 
 With only `candidate` and no `diffDir`, the overlay is visual-only and labelled as not a verdict.
 
+### Measurement accuracy
+
+Measurements run on the exact STL triangles (vertices welded at 1e-5 mm). Wall thickness casts from
+the surface along the inward normal and follows signed crossings over all shells, so cavities count
+and overlapping shells don't. Hits on a wall tilted more than `maxOpposingAngleDeg` (default 30°) from
+opposing are knife edges, not walls, and are counted separately. Chamfers and tapers fall in the same
+bucket, so `min_wall` is the thinnest sampled roughly parallel wall, not a proven global minimum. Every
+wall result (`min_wall` and `section` `minWallWidth`) carries a `scope` object: `estimate: "sampled"`,
+`provenGlobalMinimum: false`, the sampling, `maxOpposingAngleDeg`, `excludedSamples` and what is
+excluded. Labels and summaries say "sampled min wall", "sampled min section width" or "section width"
+(one plane) with the angle filter.
+Thin tapers are flagged separately so they are not lost: `min_wall` (both methods) and the `section`
+action add `taperWarnings`, section widths thinner than the reported minimum whose walls are parallel
+in the plane but whose faces tilt between `maxOpposingAngleDeg` and `taperMaxAngleDeg` (default 60°;
+0 turns them off). They come only from section planes (default 0.2 mm apart for `min_wall`, set by
+`stepMm` and limited by `heightRangeMm` for both methods), never
+from ray samples, and in-plane corners stay excluded. Each warning gives `widthMm`, `midMm`,
+`printHeightMm`, `opposingAngleDeg` and a `scope` with `minOpposingAngleDeg`. A taper that runs out
+to a feather edge reads close to zero near its tip, which is the sliver a slicer sees there. The
+reported minimum is unchanged, and the sweep adds a few seconds on large meshes. With the ray method
+the sweep never fails on tall parts: past 600 planes it coarsens the step to fit and records `planes`,
+`stepMm` and `requestedStepMm` in `taperScope` on the result, so a sweep that found nothing still says
+how coarse it was. Each warning's `scope` repeats it, and its `sampling` text says so too. The
+`sections` method still refuses more than 600 planes. A reversed `heightRangeMm` is an error.
+`snap: "auto"` takes a vertex or sharp edge only within `toleranceMm` (default 0.5 mm), else the face.
+An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
+Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
+cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
+faceted hole reads between its inscribed and circumscribed radius.
+
+`test/measure.test.mjs` checks these against committed analytic fixtures within 0.01 mm:
+
+| Fixture | Geometry |
+|---|---|
+| `hollow-cube.stl` | 20 mm cube with a sealed 16 × 16 × 14 mm cavity: 2 mm side walls, 3 mm floor and roof |
+| `tube.stl` | Tube, outer R 10, bore r 3, 10 mm tall (96 segments) |
+| `pin.stl` | Pin r 2.5 coaxial with the tube, for clearance |
+| `wall-ladder.stl` | 2 mm base with walls 0.2 to 2.0 mm thick |
+| `chamfer-wall.stl` | 2 mm wall whose top chamfer (54.5° from the opposite face) narrows it to 0.6 mm: the default filter reports 2 mm, a 60° single section measures the taper |
+
+The fixtures are generated by `fixtures/analytic.mjs`, and the test checks they match it byte for byte.
+
 ### State
 
 Scene state is in memory, per panel. Re-opening an instance keeps its scene. After an extension reload
-the runtime re-invokes `open` with the original input, so files loaded later are lost. Durable review
-files arrive in a later milestone. They default to the session workspace and are written into the
-repository only when someone saves them there explicitly.
+the runtime re-invokes `open` with the most recent open input, so files loaded later are lost.
+
+Measurements and annotations live in a review file (`print-review/review@1`). It is keyed by the sha256
+of the loaded models, autosaved to `files/print-review/<key>.json` in the session workspace, and
+restored whenever the same models are loaded. `save_review` with `to: "checkout"` writes a copy into
+the repository working tree (default `.print-review/<title>-<key>.json`; relative paths only, must stay
+inside the checkout). Nothing is ever committed. Absolute source paths are stored as file names only.
+A canvas reopened while the extension is still joining its session has no workspace yet. Its panel
+edits report `saved: false`, and when the workspace becomes known the saved review is read and merged
+in (entries made in the meantime win) before anything is written, so earlier work is never replaced.
 
 ### Security model
 
@@ -113,12 +175,17 @@ repository only when someone saves them there explicitly.
 - A wrong token gets 404. A foreign `Host` gets 403. A POST with a foreign `Origin` gets 403.
 - Only the page, its vendored scripts and meshes registered by `open` or an action are served.
   Meshes are addressed by opaque random IDs. There is no file-path or listing endpoint.
+- `POST /ui` returns the action result as JSON. Errors carry a message only when they are coded
+  canvas errors, otherwise "Bad request".
 - Responses carry a strict Content-Security-Policy: `default-src 'none'`, with scripts from self
   plus one hashed import map. They also carry `no-store` and `nosniff`.
 - Git is only read. Refs are validated, and paths must stay inside the checkout.
-- Relative write targets (`screenshot` `saveTo`) go through `resolveWriteTarget` in `lib/sources.mjs`: the
+- Relative write targets (`screenshot` `saveTo` and `save_review` into the checkout) go through `resolveWriteTarget` in `lib/sources.mjs`: the
   nearest existing parent folder, and the target itself if it is a symlink, must resolve inside the
   checkout's realpath, so `..` and symlinked folders can't escape. Absolute `saveTo` paths stay allowed.
+- Review files are written through a random, exclusively created temp file and renamed into place, and panel
+  edits are queued with agent actions, so concurrent saves can't interleave. An unreadable saved review is
+  kept aside (`.unreadable-<time>`) and reported as `restoreWarning`, not silently replaced.
 
 ## Practices applied
 
@@ -194,3 +261,19 @@ Run on CLI 1.0.119 with Node 22. The fixtures are small synthetic STLs and a han
 | 18 | Reserved verb `canvas.open` is rejected | Pass |
 | 19 | `extensions_reload` re-runs `open` with the stored input (rehydrate) | Pass. Later `load`/`diff` state is not kept, as documented. |
 | 20 | Both installs present: an unqualified `canvasId` is ambiguous | Expected. Pass `extensionId`, or keep only one install. |
+
+### M1 measurement checklist
+
+Run on CLI 1.0.119 against the installed plugin, with the acceptance model (a two-fan front plate,
+29,404 triangles, ASCII, 178 × 263 × 84.7 mm; not committed).
+
+| # | Check | Result |
+|---|---|---|
+| 1 | `list_canvas_capabilities` lists 9 actions including `measure`, `annotate`, `list_findings`, `save_review` | Pass, after the process restarted on the new install |
+| 2 | `measure` `min_wall` (ray) | Pass. 1.534 mm at [-0.529, 4.0008, 0.5], 0.5 mm print height: the bridge between the two fan openings. 62,917 rays, under a second. The exact bridge width from the section polygons is 1.500 mm from 0 to 3 mm height. A chamfer then narrows it to about 0.63 mm just below 4 mm, which the default 30° filter excludes. `method: "sections"` with `maxOpposingAngleDeg: 60` finds it (0.671 mm at 3.95 mm). The default run's `taperWarnings` list it at 0.716 mm (z 3.9, 41°), and the `section` action at 3.95 mm lists it at 0.671 mm. They also list feather-edge slivers where a shallow ramp meets a wall near y -100.5 (0.011 to 0.96 mm, z 10.1 to 10.7, 54.5°). With the warnings sweep, the default run takes about 5 seconds. |
+| 3 | `section` at 0.5 mm height with measurements | Pass. 1 outer loop and 6 holes; fan openings ⌀100.49 and ⌀96.49, four ⌀5.70 screw holes; minimum in-plane wall 1.5075 mm at the same bridge, which agrees with check 2. |
+| 4 | `annotate` a finding on the measurement | Pass. The pin is placed at the measurement anchor. |
+| 5 | `screenshot` from `top` with overlays | Pass. At 0.5 mm the view shows the sampled min-wall marker, the direct 1.500 mm width and the finding, with stacked labels. At 3.95 mm the view shows the 60° section width (0.671 mm); the default 30° section there reports 18.86 mm and excludes 675 samples. |
+| 6 | Panel Extents button and Distance tool (two clicks on the cut face) | Pass. Recorded with `createdBy: maintainer`; picks on the cut face land on the section plane. |
+| 7 | Extension reload, then `load` of the same model | Pass. The review is restored from the session workspace (2 measurements, 1 annotation). |
+| 8 | `measure` `clear` with `ids` | Pass. Removed only the listed measurements. |

@@ -35,7 +35,7 @@ body {
 .muted { color: var(--text-color-muted, #59636e); }
 .group { display: inline-flex; gap: 2px; flex-wrap: wrap; }
 
-button, select, input[type="number"] {
+button, select, input[type="number"], input[type="text"] {
     font: inherit;
     color: inherit;
     background: transparent;
@@ -131,6 +131,32 @@ ul { list-style: none; padding: 0; margin: 0; }
 .field input { width: 100%; }
 #section-slider { width: 100%; }
 #section-panel p { margin: 4px 0 0; }
+
+button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-focus-outline, #0969da) 20%, transparent); }
+#viewport.picking #gl { cursor: crosshair; }
+#labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.label {
+    position: absolute;
+    transform: translate(-50%, -130%);
+    padding: 1px 5px;
+    border-radius: 4px;
+    white-space: nowrap;
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+    font-size: 11px;
+    background: var(--background-color-default, #ffffff);
+    border: 1px solid #d4580a;
+}
+.label.pin { transform: translate(-50%, 40%); border-color: var(--true-color-blue, #0969da); max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+.label.high, .label.medium { border-color: var(--true-color-red, #cf222e); }
+#measure-panel .tools button { padding: 2px 6px; }
+#note-text { flex: 1; min-width: 120px; }
+#measure-panel p { margin: 4px 0; }
+#measurements li, #annotations li { display: flex; gap: 6px; align-items: flex-start; padding: 3px 0; border-bottom: 1px solid var(--border-color-default, #d1d9e0); }
+#measurements li span, #annotations li span { flex: 1; word-break: break-word; font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace); }
+#measurements li button, #annotations li button { padding: 0 6px; }
+#measure-result { font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace); word-break: break-word; }
+#measure-result.error { color: var(--true-color-red, #cf222e); }
+.sev { font-weight: var(--font-weight-semibold, 600); }
 
 #probe { position: absolute; width: 0; height: 0; overflow: hidden; }
 

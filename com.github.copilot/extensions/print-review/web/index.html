@@ -27,6 +27,7 @@
   <div id="viewport">
     <canvas id="gl"></canvas>
     <canvas id="triad" width="88" height="88"></canvas>
+    <div id="labels" aria-hidden="true"></div>
     <div id="message" hidden></div>
   </div>
   <aside id="side">
@@ -53,6 +54,32 @@
         <label class="field"><span>Above lowest point (mm)</span><input type="number" id="section-height" step="0.1"></label>
       </div>
       <p class="muted">Export coordinates. For print-oriented STLs, height above the lowest point is print height.</p>
+    </section>
+    <section id="measure-panel">
+      <h2>Measure</h2>
+      <div class="group tools" role="group" aria-label="Measure tool">
+        <button type="button" data-tool="distance" title="Click two points">Distance</button>
+        <button type="button" data-tool="angle" title="Click three points; the angle is at the middle one">Angle</button>
+        <button type="button" data-tool="circle" title="Click a hole or boss rim (uses the section plane when cut)">Circle</button>
+        <button type="button" data-tool="thickness" title="Click a surface to measure the wall behind it">Thickness</button>
+        <button type="button" data-tool="note" title="Click to pin the note text below">Note</button>
+      </div>
+      <div class="row">
+        <label class="field"><span>Snap</span>
+          <select id="measure-snap"><option value="auto">auto</option><option value="vertex">vertex</option><option value="edge">edge</option><option value="face">face</option><option value="centroid">face centroid</option><option value="none">none</option></select>
+        </label>
+        <button type="button" id="measure-minwall" title="Find the thinnest wall of the visible mesh">Min wall</button>
+        <button type="button" id="measure-extents" title="Bounds, volume, area and mass of the visible layers">Extents</button>
+      </div>
+      <div class="row">
+        <input type="text" id="note-text" placeholder="Note or finding text" aria-label="Note text">
+        <select id="note-severity" aria-label="Severity"><option value="">note</option><option value="info">info</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option></select>
+      </div>
+      <p id="measure-hint" class="muted">Pick a tool, then click the model. Esc cancels. Values are in mm, export coordinates.</p>
+      <p id="measure-result" role="status"></p>
+      <ul id="measurements"></ul>
+      <ul id="annotations"></ul>
+      <button type="button" id="measure-clear" hidden>Clear measurements</button>
     </section>
   </aside>
 </main>

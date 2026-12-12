@@ -53,9 +53,15 @@ controls.addEventListener("change", () => requestRender());
 
 const content = new THREE.Group();
 scene.add(content);
+// Measurement overlays draw on top of the model so they stay readable through walls.
+const overlayGroup = new THREE.Group();
+const pendingGroup = new THREE.Group();
+scene.add(overlayGroup, pendingGroup);
+let labelItems = []; // { position: Vector3, text, cls, node }
 let grid = null;
 
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+let sectionCutting = false;
 const layers = new Map(); // layer id -> render objects
 let state = null;
 let appliedVersion = -1;
@@ -100,6 +106,7 @@ function render() {
     resize();
     renderer.render(scene, camera);
     drawTriad();
+    placeLabels();
 }
 
 function resize() {
@@ -348,6 +355,9 @@ function effectiveSection() {
 function applySection() {
     const section = effectiveSection();
     const enabled = Boolean(section?.enabled && section.position !== null && state?.layers.length);
+    const wasCutting = sectionCutting;
+    const before = clipPlane.constant;
+    sectionCutting = enabled;
     const box = visibleBounds();
     const size = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() * 2;
     const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
@@ -357,6 +367,7 @@ function applySection() {
         clipPlane.normal.copy(AXIS_VECTORS[k]).multiplyScalar(sign);
         clipPlane.constant = -sign * section.position;
     }
+    if (enabled !== wasCutting || (enabled && before !== clipPlane.constant)) renderOverlays();
     for (const entry of layers.values()) {
         const { layer } = entry;
         entry.group.visible = layer.visible;
@@ -440,6 +451,7 @@ async function applyState(next) {
     }
     if (added || !previous || previous.bounds?.min.join() !== next.bounds?.min.join()) updateGrid();
     applySection();
+    renderOverlays();
     if (next.layers.length && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
         setView(next.view.preset);
@@ -497,6 +509,7 @@ function renderPanels() {
     }
     renderDiff();
     renderSectionControls();
+    renderMeasurePanel();
 }
 
 function renderDiff() {
@@ -607,7 +620,281 @@ for (const button of document.querySelectorAll("[data-camera]")) {
     });
 }
 
+// ---------- Measurement ----------
+
+const MEASURE_COLOR = 0xd4580a;
+const SEVERITY_COLORS = { info: 0x0969da, low: 0x0969da, medium: 0xcf222e, high: 0xcf222e };
+const TOOL_PICKS = { distance: 2, angle: 3, circle: 1, thickness: 1, note: 1 };
+const raycaster = new THREE.Raycaster();
+let tool = null;
+let picks = [];
+let busy = false;
+
+function clearGroup(group) {
+    for (const child of [...group.children]) {
+        group.remove(child);
+        child.geometry.dispose();
+        child.material.dispose();
+    }
+}
+
+function pointsObject(points, color, size = 7) {
+    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(points.flat(), 3));
+    const object = new THREE.Points(geometry, new THREE.PointsMaterial({ color, size, sizeAttenuation: false, depthTest: false, transparent: true }));
+    object.renderOrder = 1000;
+    return object;
+}
+
+function segmentsObject(points, segments, color) {
+    const flat = segments.flatMap(([a, b]) => [...points[a], ...points[b]]);
+    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(flat, 3));
+    const object = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color, depthTest: false, transparent: true }));
+    object.renderOrder = 1000;
+    return object;
+}
+
+// Overlays anchored in the part the section removes are hidden with it, so a view shows only what is
+// measured at or below (or above) the cut.
+const cutAway = (position) => sectionCutting && clipPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
+
+function renderOverlays() {
+    clearGroup(overlayGroup);
+    const items = [];
+    for (const m of state?.measurements ?? []) {
+        if (!m.visible || !m.overlay) continue;
+        const { points, segments, anchor, text, labels = [] } = m.overlay;
+        const shownLabels = labels.filter((l) => !cutAway(l.anchor));
+        if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
+        if (segments?.length) overlayGroup.add(segmentsObject(points, segments, MEASURE_COLOR));
+        // Endpoints only for short polylines; long loops would be a cloud of dots.
+        if (points.length <= 8) overlayGroup.add(pointsObject(points, MEASURE_COLOR));
+        if (anchor && !cutAway(anchor)) items.push({ position: new THREE.Vector3(...anchor), text: `${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`, cls: "label" });
+        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: l.text, cls: "label" });
+    }
+    for (const a of state?.annotations ?? []) {
+        if (!a.position || a.status !== "open" || cutAway(a.position)) continue;
+        overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, 11));
+        const tag = a.kind === "finding" ? `${a.severity}: ` : "";
+        items.push({ position: new THREE.Vector3(...a.position), text: `${tag}${a.text}`, cls: `label pin ${a.kind === "finding" ? a.severity : ""}` });
+    }
+    const host = $("labels");
+    labelItems = items.map((item) => ({ ...item, node: el("div", { class: item.cls, text: item.text }) }));
+    host.replaceChildren(...labelItems.map((item) => item.node));
+    requestRender();
+}
+
+function project(position, cam, width, height) {
+    const v = position.clone().project(cam);
+    if (v.z < -1 || v.z > 1) return null;
+    return [(v.x + 1) / 2 * width, (1 - v.y) / 2 * height];
+}
+
+// Moves a label box away from boxes already placed: pins downwards, measurement labels upwards.
+function unstack(box, placed, down) {
+    const hits = (b) => placed.some((p) => b.x < p.x + p.w && p.x < b.x + b.w && b.y < p.y + p.h && p.y < b.y + b.h);
+    let dy = 0;
+    for (let i = 0; hits({ ...box, y: box.y + dy }) && i < 20; i++) dy += (down ? 1 : -1) * (box.h + 2);
+    placed.push({ ...box, y: box.y + dy });
+    return dy;
+}
+
+function placeLabels() {
+    const { clientWidth: w, clientHeight: h } = glCanvas;
+    const placed = [];
+    for (const item of labelItems) {
+        const xy = overlayGroup.visible ? project(item.position, camera, w, h) : null;
+        item.node.hidden = !xy;
+        if (xy) {
+            const { offsetWidth: bw, offsetHeight: bh } = item.node;
+            const pin = item.cls.includes("pin");
+            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin);
+            item.node.style.left = `${xy[0]}px`;
+            item.node.style.top = `${xy[1] + dy}px`;
+        }
+    }
+}
+
+function setTool(next) {
+    tool = tool === next ? null : next;
+    picks = [];
+    clearGroup(pendingGroup);
+    for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
+    $("viewport").classList.toggle("picking", Boolean(tool));
+    $("measure-hint").textContent = tool
+        ? `${tool}: click ${TOOL_PICKS[tool]} point${TOOL_PICKS[tool] === 1 ? "" : "s"} on the model. Esc cancels.`
+        : "Pick a tool, then click the model. Esc cancels. Values are in mm, export coordinates.";
+    requestRender();
+}
+
+// First visible surface under the pointer, ignoring material removed by the section cut.
+function pickSurface(event) {
+    const rect = glCanvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+    const targets = [...layers.values()].filter((entry) => entry.layer.visible).map((entry) => entry.mesh);
+    const section = effectiveSection();
+    for (const hit of raycaster.intersectObjects(targets, false)) {
+        if (section?.enabled && clipPlane.distanceToPoint(hit.point) < -1e-6) continue;
+        const entry = [...layers.values()].find((e) => e.mesh === hit.object);
+        let point = hit.point;
+        // Hitting a face from inside means the ray entered material through the cut: the visible
+        // surface is the section cap, so pick on the cut plane.
+        if (section?.enabled && hit.face && hit.face.normal.dot(raycaster.ray.direction) > 0) {
+            const onPlane = raycaster.ray.intersectPlane(clipPlane, new THREE.Vector3());
+            if (onPlane) point = onPlane;
+        }
+        return { at: point.toArray().map((v) => Number(v.toFixed(4))), layer: entry.id };
+    }
+    return null;
+}
+
+function pointSpec(pick, snap = $("measure-snap").value) {
+    return snap === "none" ? pick.at : { at: pick.at, snap, layer: pick.layer };
+}
+
+async function postAction(message) {
+    const response = await postJson("ui", message);
+    const body = response.status === 204 ? null : await response.json().catch(() => null);
+    if (!response.ok) throw new Error(body?.error ?? `Request failed (${response.status})`);
+    return body;
+}
+
+async function submit(message, done) {
+    if (busy) return;
+    busy = true;
+    const out = $("measure-result");
+    out.classList.remove("error");
+    out.textContent = message.kind === "measure" ? `Measuring ${message.input.kind}...` : "";
+    try {
+        const result = await postAction(message);
+        out.textContent = result?.summary ?? "";
+        done?.();
+    } catch (error) {
+        out.textContent = String(error.message ?? error);
+        out.classList.add("error");
+    } finally {
+        busy = false;
+    }
+}
+
+function finishPicks() {
+    const current = tool;
+    const snap = $("measure-snap").value;
+    let message;
+    if (current === "distance") message = { kind: "measure", input: { kind: "distance", from: pointSpec(picks[0]), to: pointSpec(picks[1]) } };
+    else if (current === "angle") message = { kind: "measure", input: { kind: "angle", points: picks.map((p) => pointSpec(p)) } };
+    else if (current === "thickness") message = { kind: "measure", input: { kind: "thickness", at: pointSpec(picks[0], snap === "auto" || snap === "none" ? "face" : snap) } };
+    else if (current === "circle") {
+        const section = effectiveSection();
+        const input = { kind: "circle", at: { at: picks[0].at, layer: picks[0].layer } };
+        if (section?.enabled) input.section = { axis: section.axis, position: section.position };
+        message = { kind: "measure", input };
+    } else if (current === "note") {
+        const text = $("note-text").value.trim();
+        if (!text) {
+            $("measure-result").textContent = "Type the note text first";
+            $("measure-result").classList.add("error");
+            picks = [];
+            clearGroup(pendingGroup);
+            return;
+        }
+        const severity = $("note-severity").value;
+        message = { kind: "annotate", input: { text, at: picks[0].at, ...(severity ? { severity } : {}) } };
+    }
+    picks = [];
+    submit(message, () => {
+        clearGroup(pendingGroup);
+        if (current === "note") $("note-text").value = "";
+        requestRender();
+    });
+}
+
+let pointerDown = null;
+glCanvas.addEventListener("pointerdown", (event) => {
+    pointerDown = { x: event.clientX, y: event.clientY };
+});
+glCanvas.addEventListener("pointerup", (event) => {
+    // A click, not an orbit drag.
+    if (!tool || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
+    const pick = pickSurface(event);
+    if (!pick) return;
+    picks.push(pick);
+    clearGroup(pendingGroup);
+    pendingGroup.add(pointsObject(picks.map((p) => p.at), MEASURE_COLOR, 9));
+    if (picks.length > 1) pendingGroup.add(segmentsObject(picks.map((p) => p.at), picks.slice(1).map((_, i) => [i, i + 1]), MEASURE_COLOR));
+    requestRender();
+    if (picks.length >= TOOL_PICKS[tool]) finishPicks();
+});
+window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && tool) setTool(null);
+});
+for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => setTool(button.dataset.tool));
+$("measure-minwall").addEventListener("click", () => {
+    const visible = state?.layers.filter((l) => l.visible) ?? [];
+    if (visible.length !== 1) {
+        $("measure-result").textContent = "Min wall needs exactly one visible layer";
+        $("measure-result").classList.add("error");
+        return;
+    }
+    submit({ kind: "measure", input: { kind: "min_wall", layer: visible[0].id } });
+});
+$("measure-extents").addEventListener("click", () => submit({ kind: "measure", input: { kind: "extents" } }));
+$("measure-clear").addEventListener("click", () => submit({ kind: "clear_measurements" }));
+
+function renderMeasurePanel() {
+    const disabled = !state?.layers.length;
+    for (const node of document.querySelectorAll("#measure-panel button, #measure-panel select, #measure-panel input")) node.disabled = disabled;
+    if (disabled && tool) setTool(null);
+    $("measurements").replaceChildren(...(state?.measurements ?? []).map((m) => {
+        const box = el("input", { type: "checkbox", "aria-label": `Show ${m.id}` });
+        box.checked = m.visible;
+        box.addEventListener("change", () => submit({ kind: "measurement", id: m.id, visible: box.checked }));
+        const remove = el("button", { type: "button", title: "Delete", "aria-label": `Delete ${m.id}`, text: "x" });
+        remove.addEventListener("click", () => submit({ kind: "annotate", input: { remove: m.id } }));
+        return el("li", { title: `${m.id}, ${m.createdBy}` }, box, el("span", { text: `${m.label ? `${m.label}: ` : ""}${m.summary}` }), remove);
+    }));
+    $("annotations").replaceChildren(...(state?.annotations ?? []).map((a) => {
+        const tag = a.kind === "finding" ? `${a.severity}${a.status === "open" ? "" : `, ${a.status}`}` : "note";
+        const buttons = [];
+        if (a.kind === "finding" && a.status === "open") {
+            const resolve = el("button", { type: "button", title: "Mark resolved", text: "resolve" });
+            resolve.addEventListener("click", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } }));
+            buttons.push(resolve);
+        }
+        const remove = el("button", { type: "button", title: "Delete", "aria-label": `Delete ${a.id}`, text: "x" });
+        remove.addEventListener("click", () => submit({ kind: "annotate", input: { remove: a.id } }));
+        buttons.push(remove);
+        return el("li", { title: `${a.id}, ${a.createdBy}` }, el("span", {}, el("span", { class: "sev", text: `${tag}: ` }), a.text), ...buttons);
+    }));
+    $("measure-clear").hidden = !state?.measurements?.length;
+}
+
 // ---------- Screenshots ----------
+
+function drawLabels(ctx, cam, width, height) {
+    const fontSize = Math.max(11, Math.round(width / 100));
+    ctx.font = `${fontSize}px ${cssVar("--font-mono", "ui-monospace, SFMono-Regular, monospace")}`;
+    ctx.textBaseline = "middle";
+    const placed = [];
+    for (const item of labelItems) {
+        const xy = project(item.position, cam, width, height);
+        if (!xy) continue;
+        const text = item.text.length > 60 ? `${item.text.slice(0, 57)}...` : item.text;
+        const w = ctx.measureText(text).width + 10;
+        const h = fontSize + 6;
+        const x = Math.min(width - w - 2, Math.max(2, xy[0] - w / 2));
+        // Pins label below their point, measurements above, so a finding on a measurement doesn't hide it.
+        const pin = item.cls.includes("pin");
+        const y0 = pin ? Math.min(height - h - 2, xy[1] + 8) : Math.max(2, xy[1] - h - 6);
+        const y = y0 + unstack({ x, y: y0, w, h }, placed, pin);
+        ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeStyle = item.cls.includes("pin") ? "#0969da" : "#d4580a";
+        ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
+        ctx.fillStyle = themeColor("--text-color-default", "#1f2328");
+        ctx.fillText(text, x + 5, y + h / 2);
+    }
+}
 
 function wrap(ctx, text, width) {
     const lines = [];
@@ -653,16 +940,22 @@ async function screenshot(request) {
     const ctx = output.getContext("2d");
     ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
     ctx.fillRect(0, 0, width, height);
+    const overlays = request.overlays !== false;
     try {
+        overlayGroup.visible = overlays;
+        pendingGroup.visible = false;
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
         renderer.render(scene, shotCamera);
         ctx.drawImage(glCanvas, 0, 0, width, height);
     } finally {
+        overlayGroup.visible = true;
+        pendingGroup.visible = true;
         renderer.setPixelRatio(savedRatio);
         renderer.setSize(savedSize.x, savedSize.y, false);
         render();
     }
+    if (overlays) drawLabels(ctx, shotCamera, width, height);
 
     if (request.caption?.length) {
         const fontSize = Math.max(12, Math.round(width / 85));

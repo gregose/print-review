@@ -56,6 +56,7 @@ export class InstanceServer {
         this.meshes = new Map();
         this.clients = new Set();
         this.pending = new Map();
+        this.connectedAt = new WeakMap();
         this.clientReport = null;
         // What the host's view has done so far, to tell "never navigated" from "loaded but failed".
         this.page = { requests: 0, lastRequestAt: null, viewerScriptRequests: 0, bootAt: null, boot: null, readyAt: null,
@@ -151,12 +152,16 @@ export class InstanceServer {
         };
     }
 
+    // Exactly one view renders a screenshot: the most recently connected one. Other views get nothing,
+    // so a capture can't touch what they show. Resolves to { png, view } describing the view used.
     requestScreenshot(request, timeoutMs) {
         if (this.clients.size === 0) {
             const { state, diagnosis } = this.renderer();
             return Promise.reject(new CanvasError("view_not_attached",
                 `No canvas view is attached (${state}), so nothing can be rendered. ${diagnosis}`));
         }
+        const res = [...this.clients].at(-1);
+        const view = { rendered: "most recently connected view", connectedAt: this.connectedAt.get(res) ?? null, attachedViews: this.clients.size };
         const id = newId();
         const result = new Promise((resolve, reject) => {
             const timer = setTimeout(() => {
@@ -164,9 +169,9 @@ export class InstanceServer {
                 reject(new CanvasError("screenshot_timeout",
                     `The view did not return a screenshot within ${timeoutMs} ms (it may be hidden or still loading meshes).`));
             }, timeoutMs);
-            this.pending.set(id, { resolve, reject, timer });
+            this.pending.set(id, { resolve: (png) => resolve({ png, view }), reject, timer, res });
         });
-        this.broadcast({ type: "screenshot", id, ...request });
+        res.write(`data: ${JSON.stringify({ type: "screenshot", id, ...request })}\n\n`);
         return result;
     }
 
@@ -243,9 +248,16 @@ export class InstanceServer {
             this.page.streamsOpened++;
             this.page.lastStreamOpenedAt = new Date().toISOString();
             this.page.readyAt = this.page.lastStreamOpenedAt;
+            this.connectedAt.set(res, this.page.lastStreamOpenedAt);
             req.on("close", () => {
                 this.clients.delete(res);
                 this.page.lastStreamClosedAt = new Date().toISOString();
+                for (const [id, entry] of this.pending) {
+                    if (entry.res !== res) continue;
+                    this.pending.delete(id);
+                    clearTimeout(entry.timer);
+                    entry.reject(new CanvasError("view_detached", "The view rendering the screenshot disconnected before returning it."));
+                }
             });
             return undefined;
         }

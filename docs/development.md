@@ -199,7 +199,12 @@ in (entries made in the meantime win) before anything is written, so earlier wor
 `web/boot.js` is a small classic script that loads before the viewer module. It reports that the
 page started, whether WebGL2 is available, script load failures and uncaught errors (at most 20
 reports per page, no page content), and flags a viewer that has not connected after 15 s. A
-`screenshot` with no attached view fails with `view_not_attached` and the same diagnosis.
+`screenshot` with no attached view fails with `view_not_attached` and the same diagnosis. With several
+views attached, only the most recently connected one is asked to render, so other views never see the
+request; if it disconnects first the call fails with `view_detached`. A `camera` preset on
+`screenshot` frames a camera private to that capture: the shared view, other views and the saved
+scene record keep their camera. Deliberate moves (toolbar presets, `camera` on `load`/`diff`) still
+update and persist the shared view.
 
 ### Security model
 

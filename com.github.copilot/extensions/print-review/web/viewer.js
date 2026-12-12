@@ -919,9 +919,10 @@ async function screenshot(request) {
     const viewAspect = camera.aspect || 1;
     const aspect = width / height;
     shotCamera.aspect = aspect;
-    if (request.fit) {
-        // An explicit preset is framed for the screenshot's own aspect ratio.
-        frame(shotCamera, camera.position.clone().sub(controls.target), visibleBounds(), aspect);
+    if (request.preset && Object.hasOwn(PRESETS, request.preset)) {
+        // A preset capture uses its own camera, framed for the screenshot's aspect ratio; the view the
+        // maintainer sees is not moved.
+        frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), aspect);
     } else if (aspect < viewAspect) {
         // Keep the horizontal extent the maintainer sees by backing away from the target.
         const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);

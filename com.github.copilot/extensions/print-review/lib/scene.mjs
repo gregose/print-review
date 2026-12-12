@@ -587,10 +587,6 @@ export class Review {
             note: "Written into the working tree only; nothing was committed." };
     }
 
-    setCamera(preset) {
-        if (preset) this.changed({ camera: preset });
-    }
-
     captionLines() {
         const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || "(empty)"];
         const bounds = this.sceneBounds();
@@ -629,10 +625,11 @@ export class Review {
                 throw new CanvasError("path_invalid", `saveTo folder does not exist: ${path.dirname(saveTo)}`);
             }
         }
-        if (camera) this.setCamera(camera);
-        const png = await this.server.requestScreenshot({
+        if (camera && !CAMERAS.includes(camera)) throw new CanvasError("input_invalid", `Unknown camera preset: ${camera}`);
+        // A preset is used for this capture only; the shared view and the saved scene keep their camera.
+        const { png, view } = await this.server.requestScreenshot({
             version: this.version,
-            fit: Boolean(camera),
+            preset: camera ?? null,
             width,
             height,
             caption: caption ? this.captionLines() : null,
@@ -646,7 +643,10 @@ export class Review {
         if (root) target = await resolveWriteTarget(root, saveTo);
         if (target) await writeFile(target, png);
         const lines = [
-            `Rendered ${width}x${height} PNG (${png.length} bytes), camera ${this.view.preset}.`,
+            camera
+                ? `Rendered ${width}x${height} PNG (${png.length} bytes) from the ${camera} preset; the shared view was not moved.`
+                : `Rendered ${width}x${height} PNG (${png.length} bytes) from the current view.`,
+            `View used: the most recently connected of ${view.attachedViews} attached view${view.attachedViews === 1 ? "" : "s"}.`,
             ...this.captionLines(),
         ];
         if (this.diff && !lines.includes(this.diff.notice)) lines.push(this.diff.notice);

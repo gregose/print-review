@@ -90,6 +90,58 @@ test("screenshot needs an attached view", async (t) => {
     await assert.rejects(server.requestScreenshot({}, 1000), { code: "view_not_attached" });
 });
 
+function stream(server) {
+    return new Promise((resolve, reject) => {
+        const messages = [];
+        const req = request({ host: "127.0.0.1", port: server.port, path: `/${server.token}/events` }, (res) => {
+            let buffer = "";
+            res.on("data", (chunk) => {
+                buffer += chunk;
+                let end;
+                while ((end = buffer.indexOf("\n\n")) >= 0) {
+                    const line = buffer.slice(0, end);
+                    buffer = buffer.slice(end + 2);
+                    if (line.startsWith("data: ")) messages.push(JSON.parse(line.slice(6)));
+                }
+            });
+            resolve({ messages, close: () => req.destroy() });
+        });
+        req.on("error", (error) => (error.code === "ECONNRESET" ? undefined : reject(error)));
+        req.end();
+    });
+}
+
+const until = async (check) => {
+    for (let i = 0; i < 200 && !check(); i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(check());
+};
+
+test("only the most recently connected view renders a screenshot", async (t) => {
+    const server = await started(t);
+    const first = await stream(server);
+    const second = await stream(server);
+    t.after(() => {
+        first.close();
+        second.close();
+    });
+    await until(() => server.attachedViews === 2);
+    const pending = server.requestScreenshot({ preset: "top" }, 5000);
+    await until(() => second.messages.some((m) => m.type === "screenshot"));
+    const shot = second.messages.find((m) => m.type === "screenshot");
+    assert.equal(shot.preset, "top");
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    await call(server, { method: "POST", path: `/${server.token}/shot/${shot.id}`, headers: { "Content-Type": "image/png" }, body: png });
+    const result = await pending;
+    assert.deepEqual(result.png, png);
+    assert.equal(result.view.attachedViews, 2);
+    assert.equal(first.messages.filter((m) => m.type === "screenshot").length, 0, "other views get no request");
+
+    const detached = server.requestScreenshot({}, 5000);
+    await until(() => second.messages.filter((m) => m.type === "screenshot").length === 2);
+    second.close();
+    await assert.rejects(detached, { code: "view_detached" });
+});
+
 test("a listen failure rejects start with a CanvasError instead of crashing", async () => {
     const server = new InstanceServer(() => ({ layers: [] }), () => {});
     server.server.listen = function () {

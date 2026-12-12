@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
@@ -9,6 +9,43 @@ import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
 const { Review } = await import("../com.github.copilot/extensions/print-review/lib/scene.mjs");
+
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+test("a preset screenshot renders from that preset without moving the shared or saved camera", async (t) => {
+    const dir = tempDir(t);
+    writeFileSync(path.join(dir, "part.stl"), binaryStl(boxTriangles()));
+    const review = await new Review({ workspacePath: dir, instanceId: "shot" }).start();
+    t.after(() => review.close());
+    await review.load({ files: [path.join(dir, "part.stl")] }, dir);
+    await review.handleUi({ kind: "camera", preset: "left" });
+    await review.sceneWrite;
+    const record = path.join(dir, "files", "print-review", "canvases", "shot.json");
+    const savedBefore = readFileSync(record, "utf8");
+    const viewBefore = { ...review.view };
+    const versionBefore = review.version;
+    const requests = [];
+    review.server.requestScreenshot = async (request) => {
+        requests.push(request);
+        return { png: PNG, view: { attachedViews: 2 } };
+    };
+    const result = await review.screenshot({ camera: "top" });
+    assert.equal(requests[0].preset, "top");
+    assert.match(result.textResultForLlm, /from the top preset; the shared view was not moved/);
+    assert.match(result.textResultForLlm, /most recently connected of 2 attached views/);
+    assert.deepEqual(review.view, viewBefore, "the shared camera is unchanged");
+    assert.equal(review.version, versionBefore, "no state change is broadcast to other views");
+    await review.sceneWrite;
+    assert.equal(readFileSync(record, "utf8"), savedBefore, "the saved camera is unchanged");
+    assert.equal(JSON.parse(savedBefore).camera, "left");
+
+    await review.screenshot({});
+    assert.equal(requests[1].preset, null, "no preset renders the current view");
+
+    // Deliberate camera moves still persist.
+    await review.load({ files: [path.join(dir, "part.stl")], camera: "front" }, dir);
+    assert.equal(JSON.parse(readFileSync(record, "utf8")).camera, "front");
+});
 
 test("screenshot refuses a relative saveTo that leaves the checkout", async (t) => {
     const parent = tempDir(t);
@@ -37,7 +74,7 @@ test("screenshot re-checks a relative saveTo after waiting for the view", async 
     review.server.requestScreenshot = async () => {
         renameSync(path.join(dir, "shots"), path.join(dir, "shots-old"));
         symlinkSync(outside, path.join(dir, "shots"));
-        return Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        return { png: PNG, view: { attachedViews: 1 } };
     };
     await assert.rejects(review.screenshot({ saveTo: "shots/view.png" }, dir), { code: "path_invalid" });
     assert.equal(existsSync(path.join(outside, "view.png")), false);

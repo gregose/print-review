@@ -391,10 +391,9 @@ export class Review {
         const root = await this.checkout(checkout, workingDirectory);
         if (!root) throw new CanvasError("checkout_required", "Saving into the repository needs a git checkout");
         const relative = rel ?? path.posix.join(".print-review", `${slug(this.title)}-${this.doc.key}.json`);
-        if (path.isAbsolute(relative)) throw new CanvasError("path_invalid", "path must be relative to the checkout");
-        const target = path.resolve(root, relative);
-        if (path.relative(root, target).startsWith("..")) throw new CanvasError("path_invalid", "path must stay inside the checkout");
-        if (!target.endsWith(".json")) throw new CanvasError("path_invalid", "path must end in .json");
+        if (!relative.endsWith(".json")) throw new CanvasError("path_invalid", "path must end in .json");
+        // Realpath-checked, so a symlinked folder or file in the checkout can't redirect the write outside it.
+        const target = await resolveWriteTarget(root, relative);
         this.doc.updatedAt = new Date().toISOString();
         await writeJson(target, this.doc.toJSON());
         return { saved: "checkout", path: path.relative(root, target).split(path.sep).join("/"), key: this.doc.key,

@@ -4,8 +4,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { Review } from "../com.github.copilot/extensions/print-review/lib/scene.mjs";
 import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
+
+// Registered here too so a plain `node --test` resolves the app-provided SDK import.
+await import("./support/register.mjs");
+const { Review } = await import("../com.github.copilot/extensions/print-review/lib/scene.mjs");
 
 test("screenshot refuses a relative saveTo that leaves the checkout", async (t) => {
     const parent = tempDir(t);

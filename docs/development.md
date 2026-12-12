@@ -176,9 +176,12 @@ inside the checkout). Nothing is ever committed. Absolute source paths are store
 - Responses carry a strict Content-Security-Policy: `default-src 'none'`, with scripts from self
   plus one hashed import map. They also carry `no-store` and `nosniff`.
 - Git is only read. Refs are validated, and paths must stay inside the checkout.
-- Relative write targets (`screenshot` `saveTo`) go through `resolveWriteTarget` in `lib/sources.mjs`: the
+- Relative write targets (`screenshot` `saveTo` and `save_review` into the checkout) go through `resolveWriteTarget` in `lib/sources.mjs`: the
   nearest existing parent folder, and the target itself if it is a symlink, must resolve inside the
   checkout's realpath, so `..` and symlinked folders can't escape. Absolute `saveTo` paths stay allowed.
+- Review files are written through a random, exclusively created temp file and renamed into place, and panel
+  edits are queued with agent actions, so concurrent saves can't interleave. An unreadable saved review is
+  kept aside (`.unreadable-<time>`) and reported as `restoreWarning`, not silently replaced.
 
 ## Practices applied
 

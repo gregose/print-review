@@ -3,7 +3,7 @@
 // session workspace, restore on reload, and explicit save into a checkout.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -71,6 +71,22 @@ test("save_review writes into the checkout only inside it", async (t) => {
     assert.equal(JSON.parse(readFileSync(path.join(checkout, result.path), "utf8")).measurements.length, 1);
     await assert.rejects(review.saveReview({ to: "checkout", checkout, path: "../out.json" }), { code: "path_invalid" });
     await assert.rejects(review.saveReview({ to: "checkout", checkout, path: "/tmp/out.json" }), { code: "path_invalid" });
+});
+
+test("save_review refuses symlinks that lead out of the checkout", async (t) => {
+    const checkout = tempDir(t);
+    const outside = tempDir(t);
+    execFileSync("git", ["init", "-q", checkout]);
+    const review = await open(t, tempDir(t));
+    await review.measure({ kind: "extents" });
+    symlinkSync(outside, path.join(checkout, ".print-review"));
+    await assert.rejects(review.saveReview({ to: "checkout", checkout }), { code: "path_invalid" });
+    mkdirSync(path.join(checkout, "reviews"));
+    symlinkSync(path.join(outside, "planted.json"), path.join(checkout, "reviews", "r.json"));
+    await assert.rejects(review.saveReview({ to: "checkout", checkout, path: "reviews/r.json" }), { code: "path_invalid" });
+    assert.deepEqual(readdirSync(outside), [], "nothing was written outside the checkout");
+    const inside = await review.saveReview({ to: "checkout", checkout, path: "reviews/ok.json" });
+    assert.ok(existsSync(path.join(checkout, inside.path)));
 });
 
 test("panel edits and agent actions save in turn without corrupting the review", async (t) => {

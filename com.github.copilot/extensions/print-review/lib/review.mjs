@@ -194,12 +194,17 @@ export class ReviewDocument {
         if (this.workspacePath || !workspacePath) return false;
         this.workspacePath = workspacePath;
         const saved = await this.readSaved();
-        if (!saved) return false;
+        const unsaved = this.measurements.length + this.annotations.length;
+        if (!saved) {
+            // Nothing to merge. Write the entries made so far when there was no saved copy or it was moved
+            // aside; on other read errors leave the file alone rather than risk replacing it.
+            if (unsaved && (this.savedStatus === "missing" || this.savedStatus === "moved")) await this.persist();
+            return false;
+        }
         const merge = (older, newer) => {
             const ids = new Set(newer.map((entry) => entry.id));
             return [...older.filter((entry) => !ids.has(entry.id)), ...newer];
         };
-        const unsaved = this.measurements.length + this.annotations.length;
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
         this.createdAt = saved.createdAt ?? this.createdAt;
@@ -209,13 +214,16 @@ export class ReviewDocument {
     }
 
     // The saved session copy for this key, or null. An unreadable copy is kept aside, never overwritten.
+    // savedStatus says why: "loaded", "missing", "moved" (invalid JSON kept aside), "error" or "foreign".
     async readSaved() {
+        this.savedStatus = null;
         const file = this.sessionFile;
         if (!file) return null;
         let text;
         try {
             text = await readFile(file, "utf8");
         } catch (error) {
+            this.savedStatus = error.code === "ENOENT" ? "missing" : "error";
             if (error.code !== "ENOENT") this.restoreWarning = `Could not read the saved review: ${error.message}`;
             return null;
         }
@@ -224,11 +232,16 @@ export class ReviewDocument {
             saved = JSON.parse(text);
         } catch (error) {
             const backup = `${file}.unreadable-${Date.now()}`;
-            await rename(file, backup).catch(() => undefined);
+            const moved = await rename(file, backup).then(() => true, () => false);
+            this.savedStatus = moved ? "moved" : "error";
             this.restoreWarning = `The saved review was not valid JSON (${error.message}); it was kept as ${path.basename(backup)} and a new review was started`;
             return null;
         }
-        if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) return null;
+        if (saved?.schema !== REVIEW_SCHEMA || saved.key !== this.key) {
+            this.savedStatus = "foreign";
+            return null;
+        }
+        this.savedStatus = "loaded";
         return {
             measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations : [],

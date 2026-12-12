@@ -59,6 +59,22 @@ test("Bambu header totals and M73 per-layer estimates are read", async () => {
     assert.equal(tp.layerStats(0).slicerSecondsFromM73, 60);
 });
 
+test("the load summary's layer count, filament and slicer time match the header in both dialects", async () => {
+    for (const [name, headerLayers] of [["square-bambu.gcode", true], ["square-prusa.gcode", false]]) {
+        const layer = await ToolpathLayer.parse(read(name), { label: name, source: {}, frame: "bed" });
+        const s = layer.summary();
+        assert.equal(s.layers, SQUARE.layers, name);
+        // Prusa-style headers carry no layer count, so there is nothing to check against.
+        if (headerLayers) assert.equal(s.checks.layers.match, true, name);
+        else assert.equal(s.checks.layers, null, name);
+        assert.equal(s.checks.filamentMm.match, true, name);
+        assert.equal(s.slicerTimeSeconds.total, 90, name);
+    }
+    const slice = await readSliceFolder(path.join(fixtures, "slice-square"));
+    const layer = await ToolpathLayer.parse(slice.buffer, { label: "square", source: {}, transform: slice.transform, frame: "model" });
+    assert.deepEqual(layer.summary().slicerTimeSeconds, { model: 60, total: 90 });
+});
+
 test("a .gcode.3mf plate parses the same as the plain G-code", async () => {
     const picked = gcodeFrom3mf(read("square-bambu.gcode.3mf"));
     assert.equal(picked.plate, 1);

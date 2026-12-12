@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -307,4 +308,22 @@ test("log summary keeps error lines, or else the last lines, with job paths repl
 test("gcode header scan reads layer count and max Z", () => {
     assert.deepEqual(gcodeHeader(Buffer.from("; total layer number: 423\n; max_z_height: 84.60\n")), { layers: 423, maxZ: 84.6 });
     assert.deepEqual(gcodeHeader(Buffer.from("G28\n")), {});
+});
+
+test("the committed real-slice fixture matches the slice@1 contract", () => {
+    const dir = path.join(import.meta.dirname, "..", "fixtures", "slices", "mk4s-cube-10mm");
+    const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
+    const gcode = readFileSync(path.join(dir, job.gcode.file));
+    const sha = (b) => createHash("sha256").update(b).digest("hex");
+    assert.equal(job.schema, "print-review/slice@1");
+    assert.deepEqual([job.gcode.bytes, job.gcode.sha256], [gcode.length, sha(gcode)]);
+    assert.equal(job.inputs[0].sha256, sha(readFileSync(path.join(dir, "cube-10mm.stl"))));
+    assert.deepEqual(gcodeHeader(gcode), { layers: 50, maxZ: 10 });
+    const product = multiply(job.placement.bedToModel, job.placement.modelToBed);
+    product.forEach((v, i) => assert.ok(Math.abs(v - (i % 5 === 0 ? 1 : 0)) < 1e-12));
+    // The cube's centre (5, 5) sits at the requested bed position.
+    apply(job.placement.modelToBed, [5, 5, 0]).forEach((v, i) => assert.ok(Math.abs(v - [100, 90, 0][i]) < 1e-9));
+    const stats = JSON.parse(readFileSync(path.join(dir, "statistics.json"), "utf8"));
+    assert.equal(stats.summary.layer_count, 50);
+    assert.equal(stats.layers.length, 50);
 });

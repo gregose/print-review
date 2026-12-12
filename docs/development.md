@@ -30,7 +30,8 @@ com.github.copilot/extensions/print-review/
   lib/orca/runner.mjs                       # sandboxed CLI run and the slice artifact
   web/                                      # panel page, styled with the app theme tokens
   vendor/three/                             # three.js r185 (MIT), with its licence and checksums
-fixtures/                                   # analytic STLs and their generator (node fixtures/analytic.mjs)
+fixtures/                                   # analytic STLs and their generator (node fixtures/analytic.mjs);
+                                            # slices/: a real OrcaSlicer slice artifact for viewer tests
 scripts/check-manifests.mjs                 # zero-dependency manifest and hygiene checks
 scripts/check-orca.mjs                      # opt-in checks against the installed OrcaSlicer
 test/                                       # node --test suites; test/support stubs the SDK
@@ -270,10 +271,24 @@ kept as `orca.log`. The temp folder is deleted afterwards.
   `sha256`, `bytes`), `durationMs`, `exitCode`, and on failure `error` and `log` (a file name in the
   folder; `gcode` is then null).
 
-Placement matrices are 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
+`statistics.json` (OrcaSlicer's own format, `version` 1) has `generator`, `units` (`s`, `mm`, `mm3`, `g`),
+`summary` (`time`, `prepare_time`, `travel_time`, `travel_distance`, `layer_count`, `volume`, `weight`,
+`filament_cost`, `filament_changes`, `filaments[]` with `id`, `length`, `volume`, `weight`, `cost` and
+`model`/`support`/`prime_tower`/`flush` splits, and `features` keyed by feature name with `time`,
+`volume`, `weight`), `layers[]` (`z`, `time`, `travel_time`, `volume`, `weight`, `features`) and
+`objects[]` (`name`, `instance`, `volume`, `weight`, `support_volume`, `support_weight`). Feature names
+match the G-code `;TYPE:` / `; FEATURE:` tags.
+
+`fixtures/slices/mk4s-cube-10mm/` is a real slice in this layout (a 10 mm cube on a Prusa MK4S 0.4,
+`0.20mm SPEED @MK4S 0.4`, `Generic PETG @Prusa MK4S`, rotated 30° at (100, 90)), for viewer and parser
+tests. Its G-code timestamp line and `job.json` `sliceId`, `createdAt` and input path are replaced
+with fixed values, and the hashes in `job.json` match the committed files.
+
+Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
 coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
 centre is rotated about Z by `rotateZDeg`, moved to `center` (default the bed centre from the
-printer's `printable_area`) and dropped so its lowest point is at Z 0.
+printer's `printable_area`) and dropped so its lowest point is at Z 0. The transform is rigid and
+`bedToModel · modelToBed` is the identity (to floating-point rounding).
 
 ### Security model
 

@@ -1,0 +1,99 @@
+{
+  "schema": "print-review/slice@1",
+  "sliceId": "fixture-mk4s-cube-10mm",
+  "createdAt": "2000-01-01T00:00:00.000Z",
+  "engine": {
+    "name": "OrcaSlicer",
+    "version": "2.5.3",
+    "path": "/Applications/OrcaSlicer.app",
+    "teamId": "XQK7C38HH5"
+  },
+  "inputs": [
+    {
+      "path": "fixtures/slices/mk4s-cube-10mm/cube-10mm.stl",
+      "sha256": "fcd6743c2b086de91b2c52de50cacd33f52d5fbe9812eaedd23e304ba2478b8d",
+      "label": "cube-10mm.stl",
+      "role": "model"
+    }
+  ],
+  "profiles": {
+    "machine": {
+      "name": "print-review machine",
+      "inherits": "Prusa MK4S 0.4 nozzle",
+      "vendor": "Prusa"
+    },
+    "process": {
+      "name": "print-review process",
+      "inherits": "0.20mm SPEED @MK4S 0.4",
+      "vendor": "Prusa"
+    },
+    "filaments": [
+      {
+        "name": "print-review filament 1",
+        "inherits": "Generic PETG @Prusa MK4S",
+        "vendor": "Prusa"
+      }
+    ]
+  },
+  "overrides": {},
+  "placement": {
+    "modelToBed": [
+      0.8660254037844387,
+      -0.49999999999999994,
+      0,
+      98.1698729810778,
+      0.49999999999999994,
+      0.8660254037844387,
+      0,
+      83.1698729810778,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "bedToModel": [
+      0.8660254037844387,
+      0.49999999999999994,
+      0,
+      -126.60254037844386,
+      -0.49999999999999994,
+      0.8660254037844387,
+      0,
+      -22.942286340599495,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "rotateZDeg": 30,
+    "center": [
+      100,
+      90
+    ],
+    "bed": {
+      "min": [
+        0,
+        0
+      ],
+      "max": [
+        250,
+        210
+      ]
+    }
+  },
+  "gcode": {
+    "file": "plate_1.gcode",
+    "sha256": "062da60b82e6ecbf3ecf1460607856ea4ec0cbdc94b5343bac4c0853ec80e0e9",
+    "bytes": 105343
+  },
+  "durationMs": 207,
+  "exitCode": 0
+}

@@ -24,6 +24,14 @@ copilot plugin install print-review@gregose
 copilot plugin list        # print-review should be listed and enabled
 ```
 
+Slicing (the `slice` and `list_profiles` actions) also needs OrcaSlicer on a Mac: install it from
+[its releases](https://github.com/OrcaSlicer/OrcaSlicer/releases). There is no version to match:
+print-review finds the app, checks its signature and checks that its command line and profile format
+have what slicing needs. It looks in `/Applications` and then `~/Applications`; for another location,
+set `PRINT_REVIEW_ORCASLICER` to the `.app` path or pass `orcaslicer` to the action. Slicing has been
+tested with OrcaSlicer 2.5.3 on Apple silicon. Everything else works without OrcaSlicer, and slicing
+is macOS only for now.
+
 The Copilot app uses the same installed plugins. Keep one print-review install enabled: two
 providers for the same canvas make every open ambiguous.
 

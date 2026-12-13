@@ -8,6 +8,7 @@ import manifest from "./extension.json" with { type: "json" };
 import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/extension";
 import { Review, canvasRecordPath, readCanvasRecord } from "./lib/scene.mjs";
 import { isDeepStrictEqual } from "node:util";
+import { listProfiles, slice } from "./lib/slicing.mjs";
 
 // instanceId -> promise of a started Review. The promise is stored before the first await so
 // overlapping opens share one server and an early onClose can still find it.
@@ -87,6 +88,13 @@ const actionHandlers = {
     layer_stats: async (ctx) => (await review(ctx)).run((r) => r.layerStats(ctx.input)),
     inspect_path: async (ctx) => (await review(ctx)).run((r) => r.inspectPath(ctx.input)),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
+    // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
+    slice: async (ctx) => {
+        const entry = await review(ctx);
+        const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
+        return slice(ctx.input, { workspace: workspaceOf(ctx), checkout });
+    },
+    list_profiles: async (ctx) => listProfiles(ctx.input),
 };
 
 const [declaration] = manifest.canvases;

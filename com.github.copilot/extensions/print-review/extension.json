@@ -1728,6 +1728,101 @@
                             }
                         }
                     }
+                },
+                {
+                    "name": "inspect_settings",
+                    "description": "Effective slicer settings of a slice, read from the config block in its own G-code, against what job.json requested. Returns the presets used (requested vs observed), important settings by group (printer/nozzle, material, plate and bed temperature, temperatures, layers and skins, speed/flow limits, support assignment) with raw and typed values and whether each came from an override or the preset, override mismatches, fields the G-code lacks, and the slicer's estimated print time (no physical print time is ever claimed). keys returns any other config keys. The full config is saved as a report in the session workspace, bound to the job.json and G-code hashes.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "sliceId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "description": "Slice ID in the session workspace."
+                            },
+                            "sliceDir": {
+                                "type": "string",
+                                "description": "A slice folder instead of sliceId (absolute, or relative to the checkout)."
+                            },
+                            "keys": {
+                                "type": "array",
+                                "maxItems": 50,
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Extra config keys to return."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "description": "Checkout that relative sliceDir paths resolve against."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "compare_slices",
+                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "baseline",
+                            "candidate"
+                        ],
+                        "properties": {
+                            "baseline": {
+                                "oneOf": [
+                                    {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                        "description": "Slice ID in the session workspace (files/print-review/slices/<sliceId>/)."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "sliceId": {
+                                                "type": "string",
+                                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+                                            },
+                                            "sliceDir": {
+                                                "type": "string",
+                                                "description": "A slice folder (absolute, or relative to the checkout)."
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "candidate": {
+                                "oneOf": [
+                                    {
+                                        "type": "string",
+                                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                        "description": "Slice ID in the session workspace (files/print-review/slices/<sliceId>/)."
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "sliceId": {
+                                                "type": "string",
+                                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+                                            },
+                                            "sliceDir": {
+                                                "type": "string",
+                                                "description": "A slice folder (absolute, or relative to the checkout)."
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "description": "Checkout that relative sliceDir paths resolve against."
+                            }
+                        }
+                    }
                 }
             ]
         }

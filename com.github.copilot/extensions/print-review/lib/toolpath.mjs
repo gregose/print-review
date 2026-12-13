@@ -73,7 +73,8 @@ function zPreserving(m) {
     return Math.abs(m[2]) < 1e-9 && Math.abs(m[6]) < 1e-9 && Math.abs(m[8]) < 1e-9 && Math.abs(m[9]) < 1e-9 && Math.abs(m[10] - 1) < 1e-9;
 }
 
-async function readJsonFile(file, what) {
+/** Reads a regular (non-symlink) JSON file of the slice folder; returns its value, bytes and sha256. */
+export async function readJsonBytes(file, what) {
     let info;
     try {
         info = await lstat(file);
@@ -82,11 +83,16 @@ async function readJsonFile(file, what) {
     }
     if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${what} is a symlink; slice files must be regular files in the folder`);
     if (!info.isFile() || info.size > MAX_JSON_BYTES) throw new CanvasError("slice_invalid", `${what} is not a readable JSON file under 4 MB`);
+    const bytes = await readFile(file);
     try {
-        return JSON.parse(await readFile(file, "utf8"));
+        return { value: JSON.parse(bytes.toString("utf8")), bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
     } catch (error) {
         throw new CanvasError("slice_invalid", `${what} is not valid JSON (${error.message})`);
     }
+}
+
+async function readJsonFile(file, what) {
+    return (await readJsonBytes(file, what)).value;
 }
 
 // statistics.json is passed back to the agent as data. Bound it so a hostile file can't flood the result.
@@ -149,7 +155,7 @@ async function firstLogLine(file) {
  * statistics.json). The G-code must be a plain file name inside the folder and match job.json's sha256.
  */
 export async function readSliceFolder(dir) {
-    const job = await readJsonFile(path.join(dir, "job.json"), "job.json");
+    const { value: job, sha256: jobSha256 } = await readJsonBytes(path.join(dir, "job.json"), "job.json");
     if (!job || typeof job !== "object" || (job.schema !== undefined && job.schema !== SLICE_SCHEMA)) {
         throw new CanvasError("slice_invalid", `job.json has schema ${JSON.stringify(job?.schema ?? null)}, not ${SLICE_SCHEMA}`);
     }
@@ -200,7 +206,7 @@ export async function readSliceFolder(dir) {
     } catch (error) {
         if (error.code !== "file_not_found") statistics = { error: error.message };
     }
-    return { job, file, buffer, sha256, transform, placementCheck, statistics };
+    return { job, jobSha256, file, buffer, sha256, transform, placementCheck, statistics };
 }
 
 let nextId = 0;

@@ -210,3 +210,54 @@ test("hostile archives and slice folders are refused: zip bombs, symlinks, huge 
     assert.equal(statistics.note.length, 201);
     assert.equal(statistics.list.length, 101);
 });
+
+test("a real OrcaSlicer slice (10 mm cube on an MK4S, rotated 30°) matches its header and lines up with the cube", async () => {
+    const { parseStl } = await import("../com.github.copilot/extensions/print-review/lib/stl.mjs");
+    const dir = path.join(fixtures, "slices", "mk4s-cube-10mm");
+    const cube = parseStl(read("slices/mk4s-cube-10mm/cube-10mm.stl")).bounds;
+    const slice = await readSliceFolder(dir);
+    assert.equal(slice.placementCheck, "bedToModel and modelToBed are inverses");
+    const layer = await ToolpathLayer.parse(slice.buffer, { label: "cube", source: { sha256: slice.sha256 }, transform: slice.transform, frame: "model" });
+    const s = layer.summary();
+    // Header: 50 layers, max Z 10, 240.33 mm of filament, 10m 43s; statistics.json agrees.
+    assert.deepEqual([s.layers, s.checks.layers.match, s.checks.maxZ.match, s.checks.filamentMm.match], [50, true, true, true]);
+    near(s.totals.filamentMm, 240.33, 0.01);
+    assert.equal(s.slicerTimeSeconds.total, 643);
+    assert.equal(slice.statistics.summary.layer_count, 50);
+    near(slice.statistics.summary.time, s.slicerTimeSeconds.total, 1);
+    near(slice.statistics.summary.filaments[0].length, s.totals.filamentMm, 0.01);
+    // Every retract but the last (0.8 mm at the end of the print) is refilled before printing resumes;
+    // neither side counts as filament.
+    near(layer.tp.totals.retractedMm - layer.tp.totals.unretractedMm, 0.8, 0.01);
+
+    // Through bedToModel, every extrusion lands inside the cube, at least half a line width in.
+    const half = 0.45 / 2;
+    for (let i = 0; i < s.layers; i++) {
+        const packed = layer.pack(i);
+        for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
+            if (Math.floor(packed[o + 7] / 32) !== 1) continue;
+            for (const k of [0, 1, 3, 4]) {
+                const axis = k % 3;
+                assert.ok(packed[o + k] >= cube.min[axis] + half - 1e-3 && packed[o + k] <= cube.max[axis] - half + 1e-3,
+                    `layer ${i}: extrusion at ${packed[o + k]} is outside the cube`);
+            }
+        }
+    }
+    const b = s.boundsMm;
+    for (const k of [0, 1]) {
+        near(b.min[k], cube.min[k] + half, 0.01);
+        near(b.max[k], cube.max[k] - half, 0.01);
+    }
+    near(b.max[2], cube.max[2], 1e-6);
+    // A mid-height outer wall is a square loop on the cube's faces; the nearest move to a face point is that wall.
+    const mid = layer.layerAt({ height: 5 });
+    near(layer.layerStats(mid).roles.outer_wall.pathMm, 4 * (10 - 0.45), 0.1);
+    const hit = layer.nearest([half, 5, layer.layerZ(mid).topZ], mid);
+    near(hit.distanceMm, 0, 0.01);
+    assert.equal(layer.describeMove(hit.move).role, "outer_wall");
+
+    // Without the placement the same G-code sits where the slicer put it on the bed, centred on (100, 90).
+    const bed = (await ToolpathLayer.parse(slice.buffer, { label: "cube", source: {}, frame: "bed" })).summary().boundsMm;
+    near((bed.min[0] + bed.max[0]) / 2, 100, 0.01);
+    near((bed.min[1] + bed.max[1]) / 2, 90, 0.01);
+});

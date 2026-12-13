@@ -332,13 +332,18 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.deepEqual(readdirSync(dir).sort(), ["job.json", "plate_1.gcode", "statistics.json"]);
     const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
     assert.equal(job.schema, "print-review/slice@1");
-    // The slice artifact contract shared with the viewer: exactly these keys.
-    assert.deepEqual(Object.keys(job).sort(), ["createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
+    // The slice artifact contract shared with the viewer and settings reader: exactly these keys (artifacts,
+    // engine.id, profile vendor/source and the placement rotation/centre are the additive fields).
+    assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
         "placement", "profiles", "schema", "sliceId"]);
-    assert.deepEqual(Object.keys(job.placement).sort(), ["bedToModel", "modelToBed"]);
-    for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name"]);
+    assert.deepEqual(Object.keys(job.placement).sort(), ["bedToModel", "center", "modelToBed", "rotateZDeg"]);
+    assert.deepEqual([job.placement.rotateZDeg, job.placement.center], [90, [100, 90]]);
+    for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name", "vendor"]);
+    assert.deepEqual(job.profiles.source, { format: "orca-opc", vendor: "Acme", version: job.profiles.source.version });
+    const stats = readFileSync(path.join(dir, "statistics.json"));
+    assert.deepEqual(job.artifacts, [{ kind: "orca-statistics", file: "statistics.json", sha256: createHash("sha256").update(stats).digest("hex"), bytes: stats.length }]);
     assert.equal(job.sliceId, result.sliceId);
-    assert.deepEqual(job.engine, { name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
+    assert.deepEqual(job.engine, { id: "orca", name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
     assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256"]);
     assert.equal(job.inputs[0].role, "model");
     assert.equal(job.profiles.machine.inherits, "Acme One 0.4 nozzle");

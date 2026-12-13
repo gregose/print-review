@@ -1,0 +1,143 @@
+{
+  "schema": "print-review/slice@1",
+  "sliceId": "fixture-h2d-cube-10mm-bambu",
+  "createdAt": "2000-01-01T00:00:00.000Z",
+  "engine": {
+    "id": "bambu",
+    "name": "Bambu Studio",
+    "version": "02.09.02.62",
+    "path": "/Applications/BambuStudio.app",
+    "teamId": "T3UBR9Y3B2"
+  },
+  "inputs": [
+    {
+      "path": "fixtures/slices/h2d-cube-10mm-bambu/cube-10mm.stl",
+      "sha256": "fcd6743c2b086de91b2c52de50cacd33f52d5fbe9812eaedd23e304ba2478b8d",
+      "label": "cube-10mm.stl",
+      "role": "model"
+    }
+  ],
+  "profiles": {
+    "machine": {
+      "name": "Bambu Lab H2D 0.4 nozzle",
+      "inherits": "Bambu Lab H2D 0.4 nozzle",
+      "vendor": "BBL",
+      "settingId": "GM033",
+      "chain": [
+        "Bambu Lab H2D 0.4 nozzle",
+        "fdm_bbl_3dp_002_common",
+        "fdm_machine_common"
+      ],
+      "include": [
+        "Bambu Lab H2D 0.4 nozzle template machine_start_gcode",
+        "Bambu Lab H2D 0.4 nozzle template machine_end_gcode",
+        "Bambu Lab H2D 0.4 nozzle template layer_change_gcode",
+        "Bambu Lab H2D 0.4 nozzle template time_lapse_gcode",
+        "Bambu Lab H2D 0.4 nozzle template wrapping_detection_gcode",
+        "Bambu Lab H2D 0.4 nozzle template change_filament_gcode"
+      ],
+      "sha256": "f1eda22f82cbdd4aa2ccb78e53a32f9087ff25de5d802cb96efbfb6be3b17b1d"
+    },
+    "process": {
+      "name": "0.20mm Standard @BBL H2D",
+      "inherits": "0.20mm Standard @BBL H2D",
+      "vendor": "BBL",
+      "settingId": "GP124",
+      "chain": [
+        "0.20mm Standard @BBL H2D",
+        "fdm_process_dual_0.20_nozzle_0.4",
+        "fdm_process_dual_common",
+        "fdm_process_common"
+      ],
+      "include": [],
+      "sha256": "d32a33124bb434e45aef6a14eb7bfcd0f58cd7d3046c36252ae0179ca0b93db3"
+    },
+    "filaments": [
+      {
+        "name": "Bambu PETG HF @BBL H2D 0.4 nozzle",
+        "inherits": "Bambu PETG HF @BBL H2D 0.4 nozzle",
+        "vendor": "BBL",
+        "settingId": "GFSG02_09",
+        "chain": [
+          "Bambu PETG HF @BBL H2D 0.4 nozzle",
+          "Bambu PETG HF @base",
+          "fdm_filament_pet",
+          "fdm_filament_common"
+        ],
+        "include": [
+          "fdm_filament_template_direct_dual_e3d"
+        ],
+        "sha256": "24947ecb9c01fb75e6d925401a68776aaf72ff0ecd53b315c5e6634dd74cb83d"
+      }
+    ],
+    "source": {
+      "format": "bambu-json",
+      "vendor": "BBL",
+      "version": "02.09.00.89"
+    }
+  },
+  "overrides": {
+    "curr_bed_type": "High Temp Plate",
+    "filament_map": "2",
+    "filament_map_mode": "Manual",
+    "wall_loops": "3"
+  },
+  "placement": {
+    "modelToBed": [
+      0.8660254037844387,
+      -0.49999999999999994,
+      0,
+      158.16987298107782,
+      0.49999999999999994,
+      0.8660254037844387,
+      0,
+      153.16987298107782,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "bedToModel": [
+      0.8660254037844387,
+      0.49999999999999994,
+      0,
+      -213.5640646055102,
+      -0.49999999999999994,
+      0.8660254037844387,
+      0,
+      -53.5640646055102,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "rotateZDeg": 30,
+    "center": [
+      160,
+      160
+    ]
+  },
+  "gcode": {
+    "file": "plate_1.gcode",
+    "sha256": "6043117bcf00aa363c8b0f91006c4a65c8421a9747122b9e81a09c3f385803cc",
+    "bytes": 168793
+  },
+  "durationMs": 0,
+  "exitCode": 0,
+  "artifacts": [
+    {
+      "kind": "bambu-result",
+      "file": "result.json",
+      "sha256": "d00ed9b883a82e60240faaa55f1c4c65e85953a48e4ead103c1f3499cd59074f",
+      "bytes": 2727
+    }
+  ]
+}

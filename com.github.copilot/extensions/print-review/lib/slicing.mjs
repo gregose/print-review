@@ -1,23 +1,44 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The slice and list_profiles canvas actions: profile catalog of the installed OrcaSlicer, and one-model slices
-// written to files/print-review/slices/<sliceId>/ in the session workspace (contract in docs/development.md).
+// The slice and list_profiles canvas actions: profile catalog of the installed OrcaSlicer (default) or Bambu
+// Studio (`engine: "bambu"`), and one-model slices written to files/print-review/slices/<sliceId>/ in the session
+// workspace (contract in docs/development.md).
 
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
+import { detectBambu } from "./bambu/app.mjs";
+import { buildBambuCatalog } from "./bambu/profiles.mjs";
+import { runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
 import { runSlice } from "./orca/runner.mjs";
 import { readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 
+// Each engine: its detector, catalog builder, runner and the action input that names a non-standard app location.
+export const ENGINES = {
+    orca: { detect: detectOrca, build: buildCatalog, run: runSlice, location: "orcaslicer" },
+    bambu: { detect: detectBambu, build: buildBambuCatalog, run: runBambuSlice, location: "bambustudio" },
+};
+
+/** The engine an action input selects ("orca" when omitted), refusing an app location meant for the other one. */
+export function selectEngine(input) {
+    const id = input.engine ?? "orca";
+    const engine = ENGINES[id];
+    if (!engine) throw new CanvasError("invalid_input", `engine must be one of ${Object.keys(ENGINES).join(", ")}`);
+    for (const [other, { location }] of Object.entries(ENGINES)) {
+        if (other !== id && input[location] !== undefined) throw new CanvasError("invalid_input", `${location} applies to engine ${other}, not ${id}`);
+    }
+    return { id, ...engine };
+}
+
 const catalogs = new Map();
 
-/** The catalog for a detected engine, built once per app state (path, binary and preset caches) from its signed caches. */
+/** The catalog for a detected engine, built once per app state (path, binary and profiles) from its signed profiles. */
 export function catalogFor(engine) {
     const key = engine.stamp ?? `${engine.path}|${engine.version}`;
     let pending = catalogs.get(key);
     if (!pending) {
-        pending = buildCatalog(engine.profilesDir);
+        pending = (engine.id === "bambu" ? buildBambuCatalog : buildCatalog)(engine.profilesDir);
         catalogs.set(key, pending);
         pending.catch(() => catalogs.delete(key));
     }
@@ -25,6 +46,7 @@ export function catalogFor(engine) {
 }
 
 const engineInfo = (engine) => ({
+    id: engine.id,
     name: engine.name,
     version: engine.version,
     label: `${engine.name} ${engine.version}`,
@@ -35,11 +57,12 @@ const engineInfo = (engine) => ({
     candidates: engine.candidates,
 });
 
-export async function listProfiles(input, { detect = detectOrca } = {}) {
-    const engine = await detect({ location: input.orcaslicer });
+export async function listProfiles(input, { detect } = {}) {
+    const selected = selectEngine(input);
+    const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
     const catalog = await catalogFor(engine);
     try {
-        const { orcaslicer, ...query } = input;
+        const { orcaslicer, bambustudio, engine: _engine, ...query } = input;
         const result = queryCatalog(catalog, query);
         return { engine: engineInfo(engine), type: input.type, ...result };
     } catch (error) {
@@ -90,15 +113,53 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
     };
 }
 
+const BAMBU_NOTE = (label) => `Sliced by ${label} from the command line (no GUI). Do the final preview and the printer send in Bambu Studio.`;
+
 /**
- * Slices one STL. `input`: { files: [source], machine, process?, filaments?, overrides?, placement?, checkout? };
- * a source is anything `load` takes.
+ * The action result for a Bambu Studio slice, from its result.json: time is Bambu's estimate, filament is in grams
+ * only (result.json has no lengths) and features carry times only. Anything result.json lacks is null.
  */
-export async function slice(input, { workspace, checkout, detect = detectOrca, spawn, timeoutMs } = {}) {
+export function bambuSummary({ record, artifactDir, gcode, result, warnings }, { workspace }) {
+    const header = gcodeHeader(gcode);
+    const plate = result?.sliced_plates?.[0] ?? null;
+    const perFilament = (plate?.filaments ?? []).map((f) => ({ id: f.id, filamentId: f.filament_id ?? null, lengthMm: null, weightG: round(f.total_used_g, 3), volumeMm3: null }));
+    const features = Object.fromEntries(Object.entries(plate?.feature_type_times ?? {}).map(([name, t]) => [name, { timeS: round(t, 1), weightG: null }]));
+    const label = `${record.engine.name} ${record.engine.version}`;
+    return {
+        sliceId: record.sliceId,
+        engine: label,
+        note: BAMBU_NOTE(label),
+        estimated: true,
+        profiles: record.profiles,
+        overrides: record.overrides,
+        layers: header.layers ?? null,
+        maxZ: header.maxZ ?? null,
+        timeS: round(plate?.total_predication, 1),
+        filament: { lengthMm: null, weightG: plate ? round(perFilament.reduce((n, f) => n + (f.weightG ?? 0), 0), 3) : null, perFilament },
+        features,
+        durationMs: record.durationMs,
+        placement: record.placement,
+        warnings,
+        artifact: {
+            folder: path.relative(workspace, artifactDir).split(path.sep).join("/"),
+            path: artifactDir,
+            files: ["job.json", "plate_1.gcode", ...record.artifacts.map((a) => a.file)],
+            gcodeBytes: record.gcode.bytes,
+        },
+        raw: record.artifacts,
+    };
+}
+
+/**
+ * Slices one STL. `input`: { files: [source], engine?, machine, process?, filaments?, overrides?, placement?,
+ * orcaslicer? | bambustudio? }; a source is anything `load` takes.
+ */
+export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
-    const engine = await detect({ location: input.orcaslicer });
+    const selected = selectEngine(input);
+    const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
     const catalog = await catalogFor(engine);
     const { buffer, label, origin } = await readSource(source, checkout);
     let mesh;
@@ -107,7 +168,7 @@ export async function slice(input, { workspace, checkout, detect = detectOrca, s
     } catch (error) {
         throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
     }
-    const result = await runSlice({
+    const result = await selected.run({
         engine,
         catalog,
         model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256 },
@@ -119,6 +180,8 @@ export async function slice(input, { workspace, checkout, detect = detectOrca, s
         artifactRoot: path.join(workspace, "files", "print-review", "slices"),
         spawn,
         timeoutMs,
+        verify,
     });
+    if (selected.id === "bambu") return { ...bambuSummary(result, { workspace }), slicer: engineInfo(engine) };
     return { ...sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor }), slicer: engineInfo(engine) };
 }

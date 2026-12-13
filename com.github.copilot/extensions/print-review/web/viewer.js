@@ -132,9 +132,22 @@ function resize() {
 
 new ResizeObserver(() => requestRender()).observe($("viewport"));
 
+let triadFailureReported = false;
+
 function drawTriad() {
     const canvas = $("triad");
     const ctx = canvas.getContext("2d");
+    if (!ctx) {
+        // The browser gave this canvas no 2D context. Hide the triad and report it once, rather than
+        // throwing from every frame, which also left measurement labels unplaced.
+        canvas.style.visibility = "hidden";
+        if (!triadFailureReported) {
+            triadFailureReported = true;
+            window.printReviewReport?.({ kind: "error", fatal: false, message: `Axis triad not drawn: the browser returned no 2D context for its canvas (${canvas.width}x${canvas.height}, in document: ${canvas.isConnected}). The 3D view still renders.` });
+        }
+        return;
+    }
+    canvas.style.visibility = "";
     const ratio = window.devicePixelRatio || 1;
     if (canvas.width !== 88 * ratio) {
         canvas.width = 88 * ratio;
@@ -1200,6 +1213,7 @@ async function screenshot(request) {
     output.width = width;
     output.height = height;
     const ctx = output.getContext("2d");
+    if (!ctx) throw new Error(`This view could not create a 2D canvas (${width}x${height}) to compose the capture`);
     ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
     ctx.fillRect(0, 0, width, height);
     const overlays = request.overlays !== false;

@@ -241,6 +241,17 @@ test("status separates provider, scene and renderer readiness and explains a mis
     status = await api.act(ctx, "status");
     assert.equal(status.renderer.state, "attached");
     assert.equal(status.renderer.ready, true);
+    assert.equal(status.renderer.diagnosis, "A view is connected and can render.");
+    // A connected view that later reports an error (for example no 2D context for an overlay canvas) is
+    // shown as degraded, not as a clean attachment.
+    const post = (body) => fetch(`${url}client`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    await post({ kind: "ready" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await post({ kind: "error", fatal: false, message: "Axis triad not drawn: the browser returned no 2D context for its canvas" });
+    status = await api.act(ctx, "status");
+    assert.equal(status.renderer.state, "attached");
+    assert.match(status.renderer.diagnosis, /can render\. A view reported an error since it started: Axis triad not drawn/);
+    assert.equal(status.renderer.page.errors.at(-1).fatal, false);
     controller.abort();
     await new Promise((resolve) => setTimeout(resolve, 50));
     status = await api.act(ctx, "status");

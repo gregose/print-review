@@ -250,7 +250,10 @@ in (entries made in the meantime win) before anything is written, so earlier wor
 - `renderer`: whether a view is attached now. Only an open event stream counts; `lastClientReport`
   is history. `renderer.state` is one of `attached`, `never_loaded` (the host has not requested the
   page, so the panel is not mounted), `loaded_not_connected`, `failed` (the page reported an error,
-  quoted in `diagnosis`) or `detached`.
+  quoted in `diagnosis`) or `detached`. An `attached` view that has reported an error since it
+  started says so in `diagnosis`. Non-fatal reports (`fatal: false`, for example the axis triad
+  getting no 2D canvas context, which hides the triad while the 3D view keeps rendering) never turn
+  the state into `failed`.
 
 `web/boot.js` is a small classic script that loads before the viewer module. It reports that the
 page started, whether WebGL2 is available, script load failures and uncaught errors (at most 20

@@ -9,8 +9,10 @@ const MAX_BLOCK_BYTES = 16 * 1024 * 1024;
 const MAX_KEYS = 20000;
 const MAX_RAW_CHARS = 64 * 1024;
 const LINE = /^; ([A-Za-z0-9_][A-Za-z0-9_.\-[\]]{0,127}) = ?(.*)$/;
-const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
-const PERCENT = /^([+-]?(?:\d+\.?\d*|\.\d+))%$/;
+const NUMBER = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/;
+// Longer values are text: no setting's number or enum is this long, and it keeps the regexes cheap.
+const MAX_SCALAR_CHARS = 256;
 
 const BLOCKS = [
     { format: "config-block", start: "; CONFIG_BLOCK_START", end: "; CONFIG_BLOCK_END" },
@@ -158,6 +160,7 @@ function scalar(text, spec) {
     const t = text.trim();
     if (t === "") return { type: "empty", value: null };
     if (spec?.type === "text" || spec?.type === "enum") return { type: spec.type, value: t };
+    if (t.length > MAX_SCALAR_CHARS) return { type: "text", value: t };
     if (NUMBER.test(t)) {
         const n = Number(t);
         if (spec?.type === "bool" && (n === 0 || n === 1)) return { type: "bool", value: n === 1 };
@@ -184,7 +187,7 @@ export function normalizeValue(key, raw) {
         if (items && items.length > 1) parsed = { type: "list", itemType: "text", value: items };
         else if (items && items.length === 1) parsed = { type: spec?.type === "enum" ? "enum" : "text", value: items[0] };
     }
-    if (!parsed && spec?.type !== "text" && trimmed.includes(",")) {
+    if (!parsed && spec?.type !== "text" && trimmed.includes(",") && trimmed.length <= MAX_SCALAR_CHARS * 16) {
         const parts = trimmed.split(",").map((p) => scalar(p, spec));
         const types = new Set(parts.map((p) => p.type));
         if (types.size === 1 && (types.has("number") || types.has("percent") || types.has("bool") || (spec?.perTool && types.has("enum")))) {

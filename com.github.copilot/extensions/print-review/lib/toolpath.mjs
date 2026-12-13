@@ -75,15 +75,23 @@ function zPreserving(m) {
 
 /** Reads a regular (non-symlink) JSON file of the slice folder; returns its value, bytes and sha256. */
 export async function readJsonBytes(file, what) {
-    let info;
+    let handle;
     try {
-        info = await lstat(file);
-    } catch {
+        // O_NOFOLLOW and checks on the open handle, so the file can't be swapped for a symlink after a check.
+        handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    } catch (error) {
+        if (error.code === "ELOOP") throw new CanvasError("slice_invalid", `${what} is a symlink; slice files must be regular files in the folder`);
         throw new CanvasError("file_not_found", `${what} not found`);
     }
-    if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${what} is a symlink; slice files must be regular files in the folder`);
-    if (!info.isFile() || info.size > MAX_JSON_BYTES) throw new CanvasError("slice_invalid", `${what} is not a readable JSON file under 4 MB`);
-    const bytes = await readFile(file);
+    let bytes;
+    try {
+        const info = await handle.stat();
+        if (!info.isFile() || info.size > MAX_JSON_BYTES) throw new CanvasError("slice_invalid", `${what} is not a readable JSON file under 4 MB`);
+        bytes = await handle.readFile();
+    } finally {
+        await handle.close();
+    }
+    if (bytes.length > MAX_JSON_BYTES) throw new CanvasError("slice_invalid", `${what} is not a readable JSON file under 4 MB`);
     try {
         return { value: JSON.parse(bytes.toString("utf8")), bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
     } catch (error) {

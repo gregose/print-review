@@ -3,7 +3,7 @@
 // infill; 0.25 mm layers) plus edited copies for mismatches, changed inputs and missing evidence.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -48,6 +48,11 @@ test("config values keep their raw text and get types, units and per-tool lists"
     assert.ok(sameValue(normalizeValue("layer_height", "0.20"), normalizeValue("layer_height", "0.2")));
     assert.ok(sameValue(normalizeValue("nozzle_temperature", "255"), normalizeValue("nozzle_temperature", "255,255")));
     assert.ok(!sameValue(normalizeValue("sparse_infill_density", "15%"), normalizeValue("sparse_infill_density", "15")));
+    // A long digit run that fails to match must not backtrack quadratically.
+    const started = Date.now();
+    assert.equal(normalizeValue("x", `${"9".repeat(60000)}x`).type, "text");
+    assert.equal(normalizeValue("x", `${"1,".repeat(30000)}x`).type, "text");
+    assert.ok(Date.now() - started < 500);
     assert.deepEqual(inheritsGroup("\"P\";\"F1\";\"F2\";\"M\"", 2), { process: "P", filaments: ["F1", "F2"], machine: "M" });
 });
 
@@ -207,6 +212,11 @@ test("changed or malformed slice files are rejected", async (t) => {
     const broken = copy(WALLS, "broken-statistics");
     writeFileSync(path.join(broken, "statistics.json"), "{\"not\": \"statistics\"}");
     await assert.rejects(compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: broken } }, ctx), { code: "slice_invalid" });
+    const linked = copy(WALLS, "linked-statistics", (job, dir) => {
+        unlinkSync(path.join(dir, "statistics.json"));
+        symlinkSync(path.join(SLICES, "mk4s-cube-10mm-walls4-infill30", "statistics.json"), path.join(dir, "statistics.json"));
+    });
+    await assert.rejects(inspectSettings({ sliceDir: linked }, ctx), { code: "slice_invalid", message: /symlink/ });
     const failed = copy(WALLS, "failed", (job) => { job.gcode = null; job.exitCode = 239; });
     await assert.rejects(inspectSettings({ sliceDir: failed }, ctx), { code: "slice_failed" });
     await assert.rejects(inspectSettings({ sliceDir: BASE, sliceId: "x" }, ctx), { code: "input_invalid" });

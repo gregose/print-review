@@ -223,6 +223,29 @@ test("changed or malformed slice files are rejected", async (t) => {
     await assert.rejects(inspectSettings({ sliceId: "x" }, { workspace: null, checkout }), { code: "workspace_unavailable" });
 });
 
+test("the Bambu Studio volume header's unit is checked against filament length, not trusted from its cm^3 label", async (t) => {
+    const { root } = setup(t);
+    // Bambu Studio 02.09.02.62 writes 248.84 mm of 1.75 mm filament as "total filament volume [cm^3] : 598.52" (mm^3).
+    const volumeOf = async (name, written) => {
+        const dir = path.join(root, name);
+        cpSync(path.join(checkout, "fixtures", "slice-square"), dir, { recursive: true });
+        const gcode = Buffer.from(readFileSync(path.join(checkout, "fixtures", "square-bambu.gcode"), "utf8")
+            .replace("; total filament length [mm] : 54.05", `; total filament length [mm] : 248.84\n; total filament volume [cm^3] : ${written}`));
+        writeFileSync(path.join(dir, "plate_1.gcode"), gcode);
+        const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
+        job.gcode = { file: "plate_1.gcode", sha256: sha(gcode), bytes: gcode.length };
+        writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
+        return metricsOf(await readSliceArtifact(dir)).totals.filamentVolumeMm3;
+    };
+    const asWritten = await volumeOf("mm3", "598.52");
+    assert.equal(asWritten.value, 598.52, "not multiplied into 598520 mm^3 for a 10 mm cube");
+    assert.match(asWritten.source, /labelled cm\^3, but the value is mm\^3/);
+    assert.deepEqual(await volumeOf("cm3", "0.6"), { value: 600, source: "G-code header total filament volume" });
+    const neither = await volumeOf("neither", "42");
+    assert.equal(neither.value, null);
+    assert.match(neither.reason, /matches neither cm\^3 nor mm\^3/);
+});
+
 test("a Bambu Studio result.json is normalized without inventing length, flush or waste", async (t) => {
     const { root } = setup(t);
     const dir = path.join(root, "bambu");

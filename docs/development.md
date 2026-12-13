@@ -394,7 +394,9 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
   `statistics.json`, then `result.json`, then the G-code header, and extrusion and travel are counted
   from the G-code moves. OrcaSlicer's per-filament model/support/prime tower/flush splits are used as
   reported. Bambu's `main_used_g` and `total_used_g` are kept as reported, and their difference isn't
-  labelled waste. Anything no output reports, such as support interface or a waste total, is null with a
+  labelled waste. Bambu Studio's header labels its filament volume `[cm^3]` but writes mm³, so its unit
+  is taken only when it equals filament length × cross-section (within 2%); otherwise the volume is
+  unavailable. Anything no output reports, such as support interface or a waste total, is null with a
   reason. A comparison of values from different sources is unavailable, and a zero baseline has no
   percentage.
 - **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`

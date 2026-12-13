@@ -155,6 +155,28 @@ function identity(art, shown) {
 
 const bambuPlate = (result) => (result ? result.sliced_plates.find(isObject) ?? null : null);
 
+// 2% absorbs the header's two-decimal rounding on small prints without letting a 1000x unit error through.
+const VOLUME_TOLERANCE = 0.02;
+
+/**
+ * Bambu Studio's "total filament volume [cm^3]" value is mm^3 in the versions seen so far. Its unit is
+ * taken from whichever reading equals filament length x cross-section; otherwise it is unavailable.
+ */
+function labelledVolume(h, config) {
+    const raw = h.filamentVolumeLabelledCm3;
+    const where = "G-code header total filament volume";
+    const diameters = (config?.entries.get("filament_diameter") ?? "").split(/[;,]/).map((v) => Number(v.trim())).filter((v) => v > 0);
+    const length = num(h.filamentMm);
+    if (length === null || !diameters.length || diameters.some((d) => d !== diameters[0])) {
+        return unavailable(`${where} is labelled cm^3 but its unit can't be confirmed without the filament length and a single filament_diameter`);
+    }
+    const expected = length * Math.PI * (diameters[0] / 2) ** 2;
+    const near = (v) => Math.abs(v - expected) <= VOLUME_TOLERANCE * expected;
+    if (near(raw)) return { value: round(raw), source: `${where} (labelled cm^3, but the value is mm^3: it equals filament length x cross-section)` };
+    if (near(raw * 1000)) return { value: round(raw * 1000), source: where };
+    return unavailable(`${where} (${raw}) matches neither cm^3 nor mm^3 for ${round(length)} mm of ${diameters[0]} mm filament (${round(expected)} mm^3)`);
+}
+
 /**
  * Normalized output metrics. `estimate` values are the slicer's predictions; `counted` values are summed
  * from the G-code moves; nothing here is a physically measured print.
@@ -181,7 +203,9 @@ export function metricsOf(art) {
         filamentLengthMm: firstOf([h.filamentMm, "G-code header"],
             [Array.isArray(s?.filaments) && s.filaments.length && s.filaments.every((f) => num(f?.length) !== null)
                 ? s.filaments.reduce((n, f) => n + f.length, 0) : null, `${statsSrc} summary.filaments`]),
-        filamentVolumeMm3: firstOf([num(h.filamentCm3) === null ? null : h.filamentCm3 * 1000, "G-code header"], [s?.volume, `${statsSrc} summary.volume`]),
+        filamentVolumeMm3: num(h.filamentCm3) !== null || num(h.filamentVolumeLabelledCm3) === null
+            ? firstOf([num(h.filamentCm3) === null ? null : h.filamentCm3 * 1000, "G-code header"], [s?.volume, `${statsSrc} summary.volume`])
+            : labelledVolume(h, art.config),
         filamentWeightG: firstOf([h.filamentG, "G-code header"], [s?.weight, `${statsSrc} summary.weight`], [bambuTotalG, `${resultSrc} filaments total_used_g`]),
         extrudedFilamentMm: metric(tp.totals.filamentMm, "counted from G-code extrusion moves"),
         travelMm: metric(tp.totals.travelMm, "counted from G-code travel moves"),

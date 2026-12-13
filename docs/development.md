@@ -204,10 +204,28 @@ optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The c
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 
-The page fetches one layer at a time from `toolpath/<id>/<layer>` (8 floats per segment: two
-endpoints, width and a role/kind code) and builds GPU geometry only for the visible window (the
+The page fetches one layer at a time from `toolpath/<id>/<layer>` (9 floats per segment: two
+endpoints, width, height and a role/kind code) and builds GPU geometry only for the visible window (the
 current layer plus up to 200 below), with a bounded cache. Travel moves are drawn for the current
-layer only. The scene record stores the toolpath source, its sha256 and its view, so a restore
+layer only.
+
+Extrusions are drawn as nominal beads, as slicer previews do (`web/beads.js`, which is pure and
+unit-tested). Each move is a prism of the slicer's stated line width. Its top is at the nozzle and it
+hangs down by the bead height along the print-up direction (bed +Z mapped into model coordinates, so a
+tilted placement tilts the beads too). The cross-section is a hexagon approximating Slic3r's rounded
+rectangle: full width at mid-height, and a flat top and bottom of width minus height. Joined moves are
+extended by their mitre so corners close, and free ends are capped. This is the stated geometry, not a
+simulation of how the plastic flows.
+- **Height** is the move's `;HEIGHT` marker. Without one, it's the layer's Z step (the first layer's Z
+  above the bed). A step over 2 mm leaves it unknown.
+- **Unknown dimensions** aren't invented: a move with no stated width is a centre line, and one with
+  no height is a flat ribbon at the nozzle. The toolpath summary's `rendering` counts both, along with
+  the heights taken from the Z step.
+- **Cost** is about 330 bytes per segment. A window keeps beads for the current layer and the nearest
+  layers below up to 400,000 segments. Layers past that are drawn as centre lines, and the panel says
+  so.
+
+The scene record stores the toolpath source, its sha256 and its view, so a restore
 reloads it after the models and returns to the same layer.
 
 ### State

@@ -305,7 +305,7 @@ test("a toolpath, its current layer and the synced section are restored after a 
     // The restored provider serves the layer geometry to the viewer.
     const served = await fetch(`${url}toolpath/${status.toolpath.id}/3`);
     assert.equal(served.status, 200);
-    assert.equal((await served.arrayBuffer()).byteLength % 32, 0);
+    assert.equal((await served.arrayBuffer()).byteLength % (9 * 4), 0, "9 floats per segment");
     assert.equal((await fetch(`${url}toolpath/${status.toolpath.id}/99`)).status, 404);
 });
 

@@ -139,7 +139,7 @@ test("a slice folder applies its placement: toolpaths land in model coordinates"
     const packed = layer.pack(0);
     assert.equal(packed.length % SEGMENT_FLOATS, 0);
     for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
-        if (Math.floor(packed[o + 7] / 32) !== 1) continue;
+        if (Math.floor(packed[o + 8] / 32) !== 1) continue;
         for (const k of [0, 1, 3, 4]) assert.ok(packed[o + k] >= -1e-4 && packed[o + k] <= SQUARE.size + 1e-4, "extrusion outside the model square");
     }
     const z = layer.layerZ(0);
@@ -235,7 +235,7 @@ test("a real OrcaSlicer slice (10 mm cube on an MK4S, rotated 30°) matches its 
     for (let i = 0; i < s.layers; i++) {
         const packed = layer.pack(i);
         for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
-            if (Math.floor(packed[o + 7] / 32) !== 1) continue;
+            if (Math.floor(packed[o + 8] / 32) !== 1) continue;
             for (const k of [0, 1, 3, 4]) {
                 const axis = k % 3;
                 assert.ok(packed[o + k] >= cube.min[axis] + half - 1e-3 && packed[o + k] <= cube.max[axis] - half + 1e-3,

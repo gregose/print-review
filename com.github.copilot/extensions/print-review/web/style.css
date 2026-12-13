@@ -164,3 +164,6 @@ button[aria-pressed="true"] { background: color-mix(in srgb, var(--color-focus-o
     main { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) 40%; }
     #side { border-left: 0; border-top: 1px solid var(--border-color-default, #d1d9e0); }
 }
+#tp-slider { flex: 1; min-width: 80px; }
+#tp-roles { list-style: none; margin: 4px 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 2px 8px; }
+#tp-roles label { display: flex; align-items: center; gap: 6px; }

@@ -54,6 +54,7 @@ export class InstanceServer {
         this.onUi = onUi;
         this.token = newId(24);
         this.meshes = new Map();
+        this.toolpaths = new Map(); // id -> (layer index) => Float32Array | null
         this.clients = new Set();
         this.pending = new Map();
         this.connectedAt = new WeakMap();
@@ -115,6 +116,14 @@ export class InstanceServer {
         this.meshes.delete(id);
     }
 
+    registerToolpath(id, packLayer) {
+        this.toolpaths.set(id, packLayer);
+    }
+
+    unregisterToolpath(id) {
+        this.toolpaths.delete(id);
+    }
+
     broadcast(message) {
         const data = `data: ${JSON.stringify(message)}\n\n`;
         for (const res of this.clients) res.write(data);
@@ -127,17 +136,21 @@ export class InstanceServer {
     // Live renderer readiness. Only an open event stream counts as attached; earlier reports are history.
     renderer() {
         const p = this.page;
+        const fatal = p.errors.findLast((e) => e.fatal !== false);
         let state;
         let diagnosis;
         if (this.clients.size > 0) {
             state = "attached";
             diagnosis = "A view is connected and can render.";
+            // An error reported after the latest viewer start means a connected view is degraded.
+            const last = p.errors.at(-1);
+            if (last && p.readyAt && last.at >= p.readyAt) diagnosis += ` A view reported an error since it started: ${last.message}`;
         } else if (p.requests === 0) {
             state = "never_loaded";
             diagnosis = "The host has not requested this panel's page, so no view exists. The panel is registered but not mounted; open or focus it in the app.";
-        } else if (p.errors.length && (!p.readyAt || p.errors.at(-1).at >= p.readyAt)) {
+        } else if (fatal && (!p.readyAt || fatal.at >= p.readyAt)) {
             state = "failed";
-            diagnosis = `The page loaded but the viewer failed: ${p.errors.at(-1).message}`;
+            diagnosis = `The page loaded but the viewer failed: ${fatal.message}`;
         } else if (!p.streamsOpened) {
             state = "loaded_not_connected";
             diagnosis = p.bootAt
@@ -295,6 +308,13 @@ export class InstanceServer {
             const body = Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength);
             return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
         }
+        const toolpath = /^\/toolpath\/([A-Za-z0-9_-]+)\/(\d{1,7})$/.exec(route);
+        if (toolpath) {
+            const packed = this.toolpaths.get(toolpath[1])?.(Number(toolpath[2]));
+            if (!packed) return this.send(res, 404, "text/plain", "Not found");
+            const body = Buffer.from(packed.buffer, packed.byteOffset, packed.byteLength);
+            return this.send(res, 200, "application/octet-stream", body, { "Content-Length": body.length });
+        }
         const name = route.slice(1);
         if (name === "viewer.js") this.page.viewerScriptRequests++;
         if (Object.hasOwn(ASSETS, name)) return this.send(res, 200, ASSETS[name][1], asset(name));
@@ -349,7 +369,9 @@ export class InstanceServer {
                 else if (report?.kind === "ready") this.page.readyAt = at;
                 else if (report?.kind === "used") this.markUsed(report.view);
                 else if (report?.kind === "error") {
-                    this.page.errors.push({ at, message: String(report.message ?? "unknown error").slice(0, 300) });
+                    const entry = { at, message: String(report.message ?? "unknown error").slice(0, 300) };
+                    if (report.fatal === false) entry.fatal = false;
+                    this.page.errors.push(entry);
                     if (this.page.errors.length > MAX_CLIENT_ERRORS) this.page.errors.shift();
                 } else this.clientReport = { ...report, receivedAt: at };
             } catch {

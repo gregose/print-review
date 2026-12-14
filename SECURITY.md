@@ -1,16 +1,5 @@
 # Security
 
-## Reporting a vulnerability
-
-Please report vulnerabilities privately through GitHub's private vulnerability reporting: open the
-repository's **Security** tab and choose **Report a vulnerability**. Don't open a public issue,
-pull request or discussion for a suspected vulnerability.
-
-Include what you found, how to reproduce it, the print-review version (the canvas `status` action
-reports it), your OS, and the slicer version if slicing is involved. The maintainer will
-acknowledge the report, work on a fix privately and credit you in the release notes unless you
-prefer otherwise. Fixes go into the latest release only.
-
 ## What print-review protects
 
 print-review runs inside your Copilot session with your user's permissions. The protections below

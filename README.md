@@ -4,147 +4,130 @@
 
 # print-review
 
-**Review 3D models and how they will print, together with your Copilot agent, in a shared canvas.**
-
-print-review is a Copilot plugin with a side-panel 3D canvas that you and an agent both drive. It
-produces **evidence, not verdicts**: it never declares a model accepted or printable. Any pass or
-fail comes from a separate tool's report, which the canvas quotes verbatim.
+print-review is a Copilot plugin for reviewing 3D models and preparing prints in a shared canvas.
+You and your agent can inspect the same model, measure features, compare revisions and print
+settings, and export an editable Bambu Studio project.
 
 ## What it does
 
-**Review models**
-- Load STLs from paths, git refs or sha256-pinned baselines, and overlay a candidate on a baseline
-  with a diff report.
-- Step a section plane through print heights, with measured outlines.
-- Measure distance, point-to-plane, clearance, angle, hole and boss diameter, extents (volume,
-  area, mass), wall thickness at a point, and a sampled minimum wall.
-- Pin findings, save the review and capture screenshots as evidence.
-
-**Slice**
-- Slice with the Bambu Studio or OrcaSlicer you have installed, for any printer, process and
-  filament preset the app ships, plus explicit setting overrides.
-- Incompatible presets and unknown settings are refused before the slicer runs.
-
-**Inspect and compare**
-- `inspect_settings`: what the slicer actually used, read from its own G-code, against what was
-  requested. Anything the slicer doesn't report is shown as unavailable, never as zero.
-- `compare_slices`: whether two slices are a controlled comparison, which settings changed, and
-  the estimated time, filament, per-feature and per-layer differences.
-
-**View toolpaths**
-- Sliced G-code (Bambu, Orca and Prusa dialects, plain or `.gcode.3mf`) drawn as beads at the
-  slicer's line width and layer height, aligned with the model.
-- Step through layers with the section following, colour by feature role and hide roles, and get
-  per-layer statistics or details of a single move.
-
-**Export**
-- Turn a reviewed Bambu Studio slice into an editable Bambu Studio project (`.3mf`) with the same
-  presets, overrides and placement. Bambu Studio writes it; print-review then slices the project
-  again on its own and only calls it verified if the settings and toolpath match.
+| Task | What you can do |
+|---|---|
+| Review a model | Load an STL from a file or Git revision. Cut sections to inspect its interior; measure holes, wall thickness, distances, clearances, angles and overall dimensions. |
+| Compare revisions | Keep versions of the same model together and compare their geometry using Overlay, Flip or Side by side. |
+| Slice | Choose compatible printer, nozzle, process and filament presets from your installed Bambu Studio or OrcaSlicer, then adjust settings such as walls, infill and supports. Keep the saved slices with the model review. |
+| Inspect print settings | Check the settings actually used by the slicer against those requested. Compare slices to see which settings changed and how their estimated time, filament and toolpaths differ. |
+| View toolpaths | See extrusion paths as beads, navigate layers, filter by feature type and inspect individual moves. Compare two slices using Overlay, Flip or Side by side. |
+| Export a project | Export a reviewed Bambu Studio slice as an editable `.3mf`. Bambu Studio writes the project; print-review re-slices it and checks the settings, model placement and toolpath. |
 
 <!-- PLACEHOLDER (screenshot): add a screenshot of the canvas here after the panel redesign lands. -->
-> _Screenshot to come._
 
-<!-- PLACEHOLDER (GIF): add a short GIF of the slice → inspect → compare → view → export workflow here after the panel redesign lands. -->
-> _Workflow GIF to come._
+## Working with your agent
+
+Ask for what you want to inspect. The bundled skill gives the agent the tools to load models,
+measure and section them, slice, inspect settings, compare results, leave notes, capture screenshots
+and export projects. You don't need to memorize action names.
+
+You can explore the model yourself while the agent works in the same canvas. Measurements and
+notes have shared numbers, so "check finding 4" refers to the same item for both of you. Findings
+can belong to a particular comparison, keeping the explanation with the versions or slices it
+describes. Comparisons are labelled by their two versions or slices and can carry a short summary.
+
+Model sectioning and toolpath layer navigation are separate. Use **Follow layer** when you want
+the model's Z section to move with the selected print layer.
+
+The review saves to the session workspace, including measurements, notes, versions, loaded slices
+and comparisons, so you can return to it later.
 
 ## Quick start
 
-You need the GitHub Copilot app or the Copilot CLI with canvas support. This repository is its own
-plugin marketplace:
+Use the GitHub Copilot app or the Copilot CLI with canvas support:
 
 ```bash
 copilot plugin marketplace add gregose/print-review
 copilot plugin install print-review@gregose
-copilot plugin list        # print-review should be listed and enabled
 ```
 
 Then ask the agent, for example:
 
-> Open models/part.stl in print review and show me a section at 2 mm.
+> Open models/bracket.stl in print-review. Show a section through the mounting hole and measure its diameter.
 
-For slicing, also install [Bambu Studio](https://bambulab.com/en/download/studio) or
-[OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/releases) on a Mac. Keep a single
-print-review install enabled; the Copilot app and CLI share installed plugins.
+For automated slicing, also install [Bambu Studio](https://bambulab.com/en/download/studio) or
+[OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/releases) on a Mac. print-review discovers the
+installed app and its presets. Model review works without a slicer.
 
-**Updating.** Run `copilot plugin marketplace update gregose`, then
-`copilot plugin update print-review@gregose`. **Then reload extensions in every session that was
-already open, or resume it.** A running session keeps the copy of the canvas it started with; until
-it reloads, its first canvas call after the update fails with "did not register its advertised
-contribution … declaration withdrawn". Open panels come back from their saved scene after the
-reload, and the canvas `status` action reports the running version and build hash.
+To update:
 
-To try a local checkout without installing it, start Copilot with `--plugin-dir <checkout>`.
+```bash
+copilot plugin marketplace update gregose
+copilot plugin update print-review@gregose
+```
+
+Reload extensions in any open session, or resume the session, to use the updated plugin.
 
 ## Example prompts
 
-The bundled skill ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches the
-agent the actions and this loop:
+**Inspect a feature**
 
-1. **Slice:** "Slice models/bracket.stl in Bambu Studio for the H2D 0.4 nozzle with Bambu PETG HF on
-   the High Temp Plate, once as is and once with 4 walls and 30 % infill."
-2. **Inspect:** "Check the candidate slice used the settings I asked for."
-3. **Compare:** "Compare the two slices: what changed, and how do time and filament differ?"
-4. **View:** "Show the candidate's toolpaths at layer 40 and tell me what the outer wall is doing
-   near the hole."
-5. **Export:** "Export the candidate as a Bambu Studio project I can open and print."
+> Open models/bracket.stl. Measure the mounting hole and check the wall around it. Pin the measurements so I can inspect them.
 
-Other useful prompts:
-- "Diff models/part.stl against the version at main and show me where it changed."
-- "Measure the thinnest wall and the diameter of the mounting hole."
-- "Which OrcaSlicer processes fit the Prusa MK4S 0.4 nozzle?"
+**Compare a design change**
+
+> Compare models/bracket.stl with the same file at main. Show the two versions side by side, then overlay them around the mounting hole.
+
+**Leave a review for someone else**
+
+> Add a note to this comparison at the changed hole, explaining what to check. Save the review and capture a screenshot.
+
+### Example: choose print settings and export
+
+Start with the same model and placement in both slices so the comparison isolates the settings.
+These prompts form one conversation:
+
+1. **Slice:** "Slice models/bracket.stl with Bambu Studio for the H2D 0.4 nozzle, Bambu PETG HF and the 0.20 mm Standard process on the High Temp Plate. Make a baseline with 2 walls and 15% infill, and a candidate with 4 walls and 30% infill. Keep all other settings and placement the same."
+2. **Inspect:** "Check that both slices used the requested settings."
+3. **Compare:** "Compare the baseline and candidate. Show the changed settings and estimated filament and print time."
+4. **View:** "Show the two toolpaths side by side at 10 mm print height. Then overlay them and explain the difference around the mounting hole."
+5. **Export:** "Export the candidate as an editable Bambu Studio project for me to review before printing."
+
+<!-- PLACEHOLDER (GIF): add a recording of the slice → inspect → compare → view → export workflow after the panel redesign lands. -->
 
 ## Requirements and support
 
-Slicers are found in `/Applications` or `~/Applications`, or at a path given by
-`PRINT_REVIEW_BAMBUSTUDIO` / `PRINT_REVIEW_ORCASLICER` or the action's `bambustudio` /
-`orcaslicer` input. There is no version to match: each app is checked for what slicing needs.
+The plugin checks the installed slicer's identity, command-line capabilities and profile format
+rather than requiring a particular release. These are the versions tested so far:
 
-| | Required (checked when found) | Tested with |
+| Component | Required | Tested with |
 |---|---|---|
-| Bambu Studio | App signed by Bambu Studio's developer team (`T3UBR9Y3B2`); the command-line options print-review uses; JSON vendor profiles | 02.09.02.62 |
-| OrcaSlicer | App signed by OrcaSlicer's developer team (`XQK7C38HH5`); the command-line options print-review uses; preset caches in format 2 | 2.5.3 |
+| Bambu Studio | Signed app, supported CLI options and JSON vendor profiles | 02.09.02.62 |
+| OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3 |
 | Slicing host | macOS with `sandbox-exec` and `codesign` | macOS on Apple silicon |
-| Viewer, measurement, toolpath viewing | The Copilot canvas | Copilot app and CLI on macOS |
+| Model review and toolpaths | Copilot with canvas support | Copilot app and CLI on macOS |
 
-A missing app, a failed signature check or a missing capability is reported by name; print-review
-never falls back to an unchecked or unsandboxed run.
+Slicers are found in `/Applications` or `~/Applications`. For another location, set
+`PRINT_REVIEW_BAMBUSTUDIO` or `PRINT_REVIEW_ORCASLICER` to the app path, or give that path to the
+agent. See the [agent guide](skills/print-review/SKILL.md) for supported inputs and file formats.
 
 ## Limits
 
-- Slicing is macOS only. Model review and toolpath viewing work wherever the canvas runs.
 - Bambu Studio slicing and export handle one model, one plate and one filament.
-- Toolpaths are nominal: the G-code's line widths and layer heights, not a simulation of the
-  printed shape.
-- Times, filament and weights are slicer estimates, not measured print results.
-- The minimum-wall result is a sampled estimate, not a proven global minimum.
-- An exported project is checked by re-slicing it and by replaying how Bambu Studio loads project
-  settings. Open it in Bambu Studio for the final check before printing; print-review never sends
-  anything to a printer.
+- Beads show nominal G-code line widths and layer heights. Time and material figures are slicer
+  estimates, not measurements of a physical print.
+- Minimum-wall searches sample the mesh. Use a section and a local measurement to examine a
+  suspect area.
+- Review the exported project in Bambu Studio before printing. Sending it to the printer happens
+  there.
 
-## How it stays safe
+## More information
 
-- The panel is served from a loopback-only server behind a random per-panel token, with a restrictive
-  Content-Security-Policy. It has no file-listing or arbitrary-path endpoint.
-- Slicers run as the installed, signed apps under a macOS sandbox: no network, no window server,
-  writes only to a temporary job folder. Arguments are passed directly, never through a shell.
-- Slicer app identity is checked with `codesign`. Bambu Studio is checked again right before every
-  launch; OrcaSlicer is re-checked whenever its plist, binary or
-  bundled profiles change.
-- Your own slicer profiles and settings are never read or written. Each job gets a temporary
-  profile folder.
-- Reviews and slices are written to the session workspace; the repository is written to only when
-  you ask.
-
-See [SECURITY.md](SECURITY.md) for details and how to report a vulnerability.
+- [Agent guide](skills/print-review/SKILL.md): supported operations and examples.
+- [Security](SECURITY.md): input handling, slicer isolation and their limits.
+- [Development](docs/development.md): architecture and local development.
+- [Changelog](CHANGELOG.md): release history.
 
 ## License
 
-Copyright the print-review contributors. Licensed under the
-[GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`). Third-party
-code and its licences are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md); changes are
-in [CHANGELOG.md](CHANGELOG.md), and architecture and development notes in
-[docs/development.md](docs/development.md).
+[GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`).
+See [third-party notices](THIRD_PARTY_NOTICES.md) for bundled dependencies.
 
 print-review is an independent project. It is not affiliated with or endorsed by Bambu Lab,
 OrcaSlicer or GitHub. Bambu Studio and OrcaSlicer are installed by you and are not bundled.

@@ -10,7 +10,7 @@ client loads them from.
 plugin.json                                 # closed-schema manifest, no component paths
 LICENSE                                     # AGPL-3.0-or-later (whole repo)
 CHANGELOG.md                                # release history (Keep a Changelog)
-SECURITY.md                                 # vulnerability reporting and the protections in place
+SECURITY.md                                 # security architecture and its limits
 THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
 assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
 skills/print-review/SKILL.md                # how agents use the canvas

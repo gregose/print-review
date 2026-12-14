@@ -58,6 +58,7 @@ because each one changes the shared scene.
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
+| `export_project` | Export a reviewed Bambu Studio slice (`sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the slice's recorded path) and `bambustudio`. See below. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
@@ -129,9 +130,27 @@ maintainer would get in Bambu Studio, but from the command line. Differences to 
 - The folder has `result.json` (Bambu Studio's own summary, kept unchanged and listed in `job.json`
   `artifacts`) instead of `statistics.json`.
 - Overrides are Bambu Studio setting names (snake_case), checked against its presets.
-- There is no project export yet: to print, open the model in Bambu Studio and apply the same
-  presets and overrides there. Say that the final preview and the send to the printer belong in
-  Bambu Studio (the result's `note`).
+- To hand the reviewed settings to Bambu Studio, use `export_project` (below) rather than asking the
+  maintainer to copy presets and overrides by hand. Say that the final preview and the send to the
+  printer belong in Bambu Studio (the result's `note`).
+
+`export_project` takes a reviewed Bambu slice and has the installed Bambu Studio write an editable
+project with the same model, placement, presets and overrides, in the same sandbox as slicing. It then
+slices that project on its own, with no presets or settings on the command line, and compares it with
+the reviewed slice. `verified: true` means the settings block, toolpath and estimates match. The only
+tolerated differences are Bambu Studio's own project handling, each listed in `explained` with the
+reason: the object label number, the prime tower switched off for a single filament (none is printed),
+the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
+and the project is kept for inspection, not for printing. Tell the maintainer:
+
+- The project is under `files/print-review/projects/<exportId>/` with `export.json` (all checks) and
+  the round-trip G-code; open the `.3mf` in Bambu Studio to edit, re-slice or print.
+- It is saved sliced (Bambu Studio's command line only records the nozzle layout while slicing), so it
+  also contains its plate G-code; editing anything in Bambu Studio invalidates that, as usual.
+- The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
+- It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
+  Bambu Studio version or its presets changed since the slice: slice again, review, then export.
+- One model, one filament, macOS; not yet tested by opening it in the Bambu Studio app itself.
 
 print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
 or only the app named by the `orcaslicer` input (an absolute `.app` path) or the

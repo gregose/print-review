@@ -37,6 +37,9 @@ com.github.copilot/extensions/print-review/
   lib/bambu/app.mjs                         # find the installed Bambu Studio, check signature and capabilities
   lib/bambu/profiles.mjs                    # Bambu Studio's JSON profiles: inherits, include, blacklist
   lib/bambu/runner.mjs                      # sandboxed Bambu Studio slice-only run and its artifact
+  lib/bambu/export.mjs                      # export_project: sandboxed project export and its round trip
+  lib/bambu/project.mjs                     # the Bambu Studio project handed to the exporter, and its reader
+  lib/bambu/thumbnail.mjs                   # plate thumbnails (software rendered PNGs) for the exporter
   web/                                      # panel page, styled with the app theme tokens
   vendor/three/                             # three.js r185 (MIT), with its licence and checksums
 fixtures/                                   # analytic STLs and their generator (node fixtures/analytic.mjs);
@@ -403,8 +406,8 @@ OrcaSlicer, and passed as `--key=value`; filament keys such as `nozzle_temperatu
 too (checked in the G-code `CONFIG_BLOCK` by `scripts/check-bambu.mjs`). The run is slice only:
 `--arrange 0 --ensure-on-bed --slice 1 --outputdir … --debug 2`, under the same sandbox, timeout and
 serialisation as OrcaSlicer; the argument list must contain `--slice` and none of `--export-3mf`,
-`--export-settings`, `--min-save` or `--uptodate`. A project export needs graphics, which the sandbox
-denies, so there is none yet. Bambu Studio writes `result.json` (return code, error string, per plate
+`--export-settings`, `--min-save` or `--uptodate` (the project export below has its own argument
+check). Bambu Studio writes `result.json` (return code, error string, per plate
 estimated time, per-filament grams and per-feature times), on failure too; it is kept unchanged and
 listed in `artifacts`. Success needs exit code 0, a G-code file and `return_code` 0; otherwise the
 error is `slice_failed` with Bambu Studio's `error_string`, and the folder keeps `result.json` and
@@ -414,6 +417,40 @@ show which nozzle prints which part, so multi-material waits for that to be veri
 02.09.02.62 on macOS (Apple silicon), including a copy at a non-standard path
 (`scripts/check-bambu.mjs`); other versions only with a fake app in unit tests. As with OrcaSlicer,
 only discovery's checks are portable; running is macOS only.
+
+**Project export** (`export_project`, `lib/bambu/export.mjs`). Bambu Studio's command line renders
+plate thumbnails with OpenGL, which the sandbox denies, unless its first input is a Bambu Studio 3MF
+whose plate already names thumbnail, no-light, top and pick images and nothing is arranged or oriented;
+it then reuses them (`BambuStudio.cpp`, the `export_to_3mf` thumbnail stage). So `lib/bambu/project.mjs`
+builds that input: generator `BambuStudio-<installed version>`, `project_settings.config` from the
+same expanded system presets (`printer_settings_id`, `print_settings_id`, `filament_settings_id`;
+`filament_self_index` sized to `filament_extruder_variant`, which Bambu Studio checks), one plate with
+the four PNGs (`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`,
+and the mesh with its `modelToBed` build transform. The export runs `--load-settings`/`--load-filaments`
+with the presets, the overrides, `--arrange 0 --ensure-on-bed --slice 1 --export-3mf project.3mf`, in
+the slicing sandbox, after the signature recheck. `--slice 1` is needed: only the slicing pass stores
+`extruder_nozzle_stats`, and a project saved without it fails to slice ("No valid nozzle found"), so
+the project carries its plate G-code like one saved after slicing in Bambu Studio. Before launching,
+the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
+recorded `modelToBed` recomputed from `rotateZDeg` and `center`.
+
+Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
+`filament_maps` are read back (`readBambuProject`); then the project alone is sliced in fresh folders
+(`--datadir --arrange 0 --slice 1 --outputdir --debug 2 <project>`, nothing else allowed) and both the
+export's own G-code and the round trip's are compared with the reviewed slice. Required: identical
+G-code outside the header and config blocks except a consistent renumbering of `; OBJECT_ID:` labels,
+equal `result.json` predictions and per-filament usage, and no config-block difference except Bambu
+Studio's project handling, each matched on its exact values and reported in `explained`:
+`enable_prime_tower` 1 to 0 with `different_settings_to_system` gaining it (single filament,
+`disable_wipe_tower_after_mapping`), the `filament_dev_*` drying lists (a project keeps the preset's
+list per filament, a mesh slice its first value; `filament_dev_options` in `PrintConfig.cpp`), and
+`extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
+`files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
+`print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
+the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`. Repeat
+exports differ only in Bambu Studio's random part UUID and the creation date. Tested with Bambu Studio
+02.09.02.62 on macOS (Apple silicon) on a 20 mm cube for the H2D, baseline and an override candidate;
+opening the project in the Bambu Studio app is not yet tested.
 
 **Artifact.** `files/print-review/slices/<sliceId>/` in the session workspace:
 

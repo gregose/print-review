@@ -7,10 +7,13 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { detectBambu } from "./bambu/app.mjs";
 import { buildBambuCatalog } from "./bambu/profiles.mjs";
+import { exportBambuProject } from "./bambu/export.mjs";
 import { runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
-import { runSlice } from "./orca/runner.mjs";
+import { newSliceId, runSlice } from "./orca/runner.mjs";
+import { readArtifacts, resolveSliceDir } from "./evidence.mjs";
+import { readSliceFolder } from "./toolpath.mjs";
 import { readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 
@@ -184,4 +187,60 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     });
     if (selected.id === "bambu") return { ...bambuSummary(result, { workspace }), slicer: engineInfo(engine) };
     return { ...sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor }), slicer: engineInfo(engine) };
+}
+
+/** A file name for the project from the model's label: its base name, without .stl, in safe characters. */
+export function projectName(label) {
+    const base = path.posix.basename(String(label ?? "").replaceAll("\\", "/")).replace(/\.stl$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[.-]+|[.-]+$/g, "");
+    return base.slice(0, 64) || "model";
+}
+
+/**
+ * Exports a reviewed Bambu Studio slice as an editable Bambu Studio project and verifies it by slicing it again on
+ * its own. `input`: { sliceId | sliceDir, file?, bambustudio?, checkout? }; the model defaults to the slice's own
+ * input path. Writes files/print-review/projects/<exportId>/ in the session workspace.
+ */
+export async function exportProject(input, { workspace, checkout, detect, spawn, timeoutMs, verify } = {}) {
+    if (!workspace) throw new CanvasError("workspace_unavailable", "Project export writes into the session workspace, which is not available");
+    const { dir } = await resolveSliceDir(input.sliceDir !== undefined ? { sliceDir: input.sliceDir } : { sliceId: input.sliceId }, { workspace, checkout });
+    const art = await readSliceFolder(dir);
+    if (/\.3mf$/i.test(art.file)) throw new CanvasError("slice_invalid", "Project export starts from a slice with plain G-code (plate_1.gcode)");
+    if (typeof art.job.gcode?.sha256 !== "string") throw new CanvasError("slice_invalid", "job.json has no G-code sha256, so the reviewed G-code can't be bound to the export");
+    art.raw = await readArtifacts(dir, art.job);
+    if (art.job.engine?.id !== "bambu") throw new CanvasError("invalid_input", "Only a Bambu Studio slice (engine bambu) can be exported as a Bambu Studio project");
+    if (!art.raw.bambuResult) throw new CanvasError("slice_invalid", "The slice has no Bambu Studio result.json bound in job.json, so its estimates can't be checked");
+    const model = art.job.inputs?.find((i) => i.role === "model");
+    const source = input.file ?? model?.path;
+    if (!source) throw new CanvasError("invalid_input", "The slice records no model path; pass file");
+    const engine = await (detect ?? ENGINES.bambu.detect)({ location: input.bambustudio });
+    const catalog = await catalogFor(engine);
+    const { buffer, label, origin } = await readSource(source, checkout);
+    let mesh;
+    try {
+        mesh = parseStl(buffer);
+    } catch (error) {
+        throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
+    }
+    const exportId = newSliceId();
+    const outDir = path.join(workspace, "files", "print-review", "projects", exportId);
+    const { report } = await exportBambuProject({
+        engine, catalog,
+        slice: { job: art.job, jobSha256: art.jobSha256, gcode: art.buffer, result: art.raw.bambuResult },
+        model: { positions: mesh.positions, bounds: mesh.bounds, sha256: origin.sha256, triangles: mesh.positions.length / 9 },
+        name: projectName(model?.label ?? label), outDir, spawn, timeoutMs, verify,
+    });
+    const rel = (f) => path.relative(workspace, path.join(outDir, f)).split(path.sep).join("/");
+    return {
+        exportId,
+        sliceId: art.job.sliceId,
+        verified: report.verified,
+        project: rel(report.project.file),
+        report: rel("export.json"),
+        roundTripGcode: rel("roundtrip.gcode"),
+        checks: [...report.checks, ...report.roundTrip.checks],
+        explained: report.roundTrip.explained.map(({ key, why }) => ({ key, why })),
+        objectLabels: report.roundTrip.objectLabels,
+        engine: report.engine,
+        note: "Bambu Studio wrote this project (sliced, with its plate G-code) and sliced it again on its own; open it in Bambu Studio to edit or print. The thumbnails are print-review's top-down silhouettes.",
+    };
 }

@@ -8,7 +8,7 @@ import manifest from "./extension.json" with { type: "json" };
 import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/extension";
 import { Review, canvasRecordPath, readCanvasRecord } from "./lib/scene.mjs";
 import { isDeepStrictEqual } from "node:util";
-import { listProfiles, slice } from "./lib/slicing.mjs";
+import { exportProject, listProfiles, slice } from "./lib/slicing.mjs";
 import { compareSlices, inspectSettings } from "./lib/evidence.mjs";
 
 // instanceId -> promise of a started Review. The promise is stored before the first await so
@@ -96,6 +96,12 @@ const actionHandlers = {
         return slice(ctx.input, { workspace: workspaceOf(ctx), checkout });
     },
     list_profiles: async (ctx) => listProfiles(ctx.input),
+    // Runs Bambu Studio in its own process like slice; the runner serialises it with the slices.
+    export_project: async (ctx) => {
+        const entry = await review(ctx);
+        const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
+        return exportProject(ctx.input, { workspace: workspaceOf(ctx), checkout });
+    },
     // Read-only over slice artifacts; reports go to the session workspace. Not queued behind the scene.
     inspect_settings: async (ctx) => {
         const entry = await review(ctx);

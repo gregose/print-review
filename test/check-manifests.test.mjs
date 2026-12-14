@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,25 @@ const readJson = (dir, rel) => JSON.parse(readFileSync(path.join(dir, rel), "utf
 
 test("repository passes the manifest and hygiene checks", () => {
     assert.deepEqual(checkRepo(root), []);
+});
+
+test("canvas icons must be regular files at direct paths", (t) => {
+    const copy = tempDir(t);
+    for (const name of ["plugin.json", "LICENSE", "assets", "skills", "com.github.copilot"]) {
+        cpSync(path.join(root, name), path.join(copy, name), { recursive: true });
+    }
+    const dir = "com.github.copilot/extensions/print-review";
+    const rel = `${dir}/extension.json`;
+    const manifest = readJson(copy, rel);
+    const checkIcon = (icon) => {
+        manifest.canvases[0].icon = icon;
+        writeFileSync(path.join(copy, rel), JSON.stringify(manifest));
+        return checkRepo(copy, { files: [] }).join("\n");
+    };
+    symlinkSync("icon.png", path.join(copy, dir, "assets", "alias.png"));
+    assert.match(checkIcon("assets/alias.png"), /icon path must not use symlinks/);
+    assert.match(checkIcon("assets"), /icon must be a regular file/);
+    assert.equal(checkIcon("assets/icon.png"), "");
 });
 
 test("flags open plugin keys, deprecated version and leaked paths", (t) => {

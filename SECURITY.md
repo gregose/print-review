@@ -36,15 +36,19 @@ in the extension under `com.github.copilot/extensions/print-review/`.
 
 **Files**
 - STL, G-code, `.gcode.3mf` and slice files are treated as untrusted and their reads are
-  size-bounded. Files in a slice folder must be regular files, not symlinks, and the G-code and raw
-  slicer outputs are checked against the sha256 values recorded in its `job.json`. That catches a
-  slice folder changed after slicing; it isn't protection against someone who can rewrite the
-  whole folder.
+  size-bounded. Slice readers require regular files, not symlinks. Loading a saved slice checks
+  the G-code against its hash when recorded in `job.json`. Settings inspection and slice
+  comparison also check the hashes of the raw slicer outputs they read when those hashes are
+  recorded. Older jobs can lack those records. The quick estimates in the slice list are not
+  hash-checked. Recorded hashes detect changes to individual files, not changes that also
+  replace the recorded hashes.
 - Git is only read; refs are validated and paths must stay inside the checkout. Baselines can be
   pinned by sha256.
 - Reviews and slices are written to the session workspace. Writes into the repository happen only
-  when you ask; a relative target can't escape the checkout through `..` or symlinked folders. A
-  screenshot can also be saved to an absolute path you give.
+  when you ask; a relative target can't escape the checkout through `..` or symlinked folders.
+- When the agent requests a screenshot, the action returns the image and a text caption to
+  Copilot. Saving to a file adds a local copy; it does not stop that return. Hiding the caption
+  in the image does not remove it from the text result.
 - The vendored three.js files are checked against recorded sha256 values in CI
   (see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)).
 
@@ -56,4 +60,5 @@ in the extension under `com.github.copilot/extensions/print-review/`.
   the sandbox.
 - Slicing and its sandbox are macOS only. On other hosts, slicing is refused rather than run
   unsandboxed.
-- print-review doesn't connect to printers or cloud services and never sends a print.
+- print-review does not contact printers or submit print jobs. Canvas rendering is local;
+  results returned to Copilot are handled by Copilot.

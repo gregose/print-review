@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -19,6 +19,7 @@ const MANIFEST_KEYS = ["$schema", "schemaVersion", "version", "initialization", 
 const CANVAS_KEYS = ["id", "displayName", "description", "icon", "inputSchema", "actions"];
 const ACTION_KEYS = ["name", "description", "inputSchema"];
 const MAX_MANIFEST_BYTES = 256 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function readJson(file, errors) {
     try {
@@ -92,6 +93,32 @@ function checkMarketplace(root, errors) {
     if (entry.license !== plugin.license) errors.push("marketplace.json: license does not match plugin.json");
 }
 
+function checkCanvasIcon(dir, value, where, errors) {
+    const icon = typeof value === "string" ? path.resolve(dir, value) : "";
+    if (!icon || path.isAbsolute(value) || !icon.startsWith(dir + path.sep)) {
+        return errors.push(`${where}: icon must be a relative path inside the extension folder`);
+    }
+    try {
+        const resolved = realpathSync(icon);
+        if (resolved !== path.resolve(realpathSync(dir), value)) {
+            return errors.push(`${where}: icon path must not use symlinks`);
+        }
+        if (!lstatSync(resolved).isFile()) return errors.push(`${where}: icon must be a regular file`);
+        const fd = openSync(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            if (!fstatSync(fd).isFile()) return errors.push(`${where}: icon must be a regular file`);
+            const signature = Buffer.alloc(PNG_SIGNATURE.length);
+            if (readSync(fd, signature, 0, signature.length, 0) !== signature.length || !signature.equals(PNG_SIGNATURE)) {
+                errors.push(`${where}: icon ${value} is not a PNG`);
+            }
+        } finally {
+            closeSync(fd);
+        }
+    } catch (error) {
+        errors.push(`${where}: ${error.code === "ENOENT" ? "icon is missing" : `cannot read icon (${error.code ?? error.name})`}`);
+    }
+}
+
 function checkExtension(dir, errors) {
     const name = path.basename(dir);
     const where = `${EXTENSIONS_DIR}/${name}/extension.json`;
@@ -118,13 +145,7 @@ function checkExtension(dir, errors) {
         for (const key of ["id", "displayName", "description"]) {
             if (typeof canvas[key] !== "string" || !canvas[key]) errors.push(`${cw}: ${key} is required`);
         }
-        if (canvas.icon !== undefined) {
-            // The SDK resolves the icon relative to the extension entrypoint; keep it a PNG inside the extension folder.
-            const icon = typeof canvas.icon === "string" ? path.resolve(dir, canvas.icon) : "";
-            if (!icon || path.isAbsolute(canvas.icon) || !icon.startsWith(dir + path.sep)) errors.push(`${cw}: icon must be a relative path inside the extension folder`);
-            else if (!existsSync(icon)) errors.push(`${cw}: icon ${canvas.icon} is missing`);
-            else if (!readFileSync(icon).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) errors.push(`${cw}: icon ${canvas.icon} is not a PNG`);
-        }
+        if (canvas.icon !== undefined) checkCanvasIcon(dir, canvas.icon, cw, errors);
         const names = new Set();
         for (const action of canvas.actions ?? []) {
             unknownKeys(action, ACTION_KEYS, `${cw} action ${action.name}`, errors);

@@ -46,6 +46,9 @@ Shared model review, slicing and print-settings comparison.
   shown, opening on all layers up to the current one like a geometry overlay, so support that exists
   in one slice shows on each layer it occupies rather than only the current one. A different support or
   interface material is not part of this change.
+- **Raft and draft shield:** Filter these line types separately and compare their G-code material
+  in the panel, `inspect_settings` and `compare_slices`. Shared raft or support lines are shown
+  separately, not counted twice. Unsplit slicer estimates are not support-only figures.
 
 ### Security
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no

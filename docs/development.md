@@ -121,6 +121,15 @@ project-scoped extension shadows the installed one.
   `normal` dotted with the model point plus `offset` equals `bedZMm` (mid-layer). The section
   report names the `bed` frame for its position; outline bounds, picks and measured points
   remain in the STL frame. Use `goto_layer.height`, not model `z`, when placement changes +Z.
+- **Slice view:** while a placed slice is on screen, the view draws it as printed: the models,
+  measurements, pins, section and plane sit in one group whose matrix is the slice's model-to-bed
+  placement (`toBed` in the page state), so the bed is level at Z 0 and print Z is up. The matrix is
+  replaced, never multiplied, when the slice or side changes, and is the identity again when the
+  toolpath is hidden, which shows the model as modelled. Picks are converted back to STL coordinates
+  before they are stored or sent; the clipping plane is derived from the model-space section plane
+  for each render. Entering or leaving slice view refits the camera in its current direction; the
+  grid lies under everything loaded, as drawn. A plain G-code file has no placement: its toolpath
+  stays in bed coordinates and the models in STL coordinates, as before.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
@@ -150,7 +159,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
   is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
-  number to type one. A "Line types" legend at the bottom left (the slicers' term) hides or shows
+  number to type one. During a toolpath comparison the slider is the print-height rail: it steps the
+  taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
+  it has finished, and typing takes a height. A "Line types" legend at the bottom left (the slicers' term) hides or shows
   each line type and travel; hidden types are dimmed. Both hide with the toolpath. In Side by side
   the legend lists the line types of both halves, so a type only the other slice has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
@@ -213,15 +224,33 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   classify, so its key is the two sides as drawn (A faded under B). The floating legend hides for
   geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
-  again. One layer slider drives both toolpaths by print height. A toolpath overlay is a change map
+  again. Each slice is drawn as printed, through its own placement. When the two placements turn
+  the model differently (not only move it), a comparison opened without a mode starts Side by side,
+  each half as printed with one camera and scale; a restored comparison or a chosen mode is kept,
+  and same-pose pairs still open in Flip. Flip changes the slice, never the camera. The inspector
+  names the difference ("Same model, different orientation", or position on the bed, and any other
+  checks that differ) rather than the generic mismatch.
+  One print-height rail drives both (`railSide`, `followRail` and `nearestLayer` in `web/beads.js`,
+  shared with the extension): it runs through the taller print by top-layer print Z, A on a tie,
+  whatever the A/B order, and the other slice shows its layer nearest the rail's print Z. When the
+  bottom of the rail layer is at or above the other slice's top, that slice has finished: its window
+  ends at its last layer and is drawn as dimmed history with no current layer or travel, and the
+  rail tooltip, the compare bar, the inspector and the caption say so ("A finished at 18 mm"). A window
+  entirely above its top keeps only the top layer. The rail, its height and the finished side are in
+  `state.rail` and the open comparison's `rail`, and the rail's slice and layer are saved with the
+  scene. Height and step requests move the rail; a layer number on the shorter slice moves the rail
+  to that layer's print Z, so with different schedules the shown layer can be one off from the number
+  asked. A toolpath overlay is a change map
   of every layer shown (`changeMap` in `web/beads.js`), opening on all layers up to the current one
   like a geometry overlay (the lower handle narrows it): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
-  rest are only in A or only in B (the sides' colours). Distances are in the common print plane,
-  or in 3D when the two print directions differ. Each layer is compared with the other
-  slice's layers at its print height (`overlayLayerGroups`; several of the other slice's layers
-  share one when it has finer or extra layers, as support printed at its own layer height does),
-  so supports that exist in one slice show as only in B on every layer they occupy. Side by side
+  rest are only in A or only in B (the sides' colours). Both sides are matched on the bed as
+  printed: each is mapped through its model-to-bed placement, so distances are in bed XY and each
+  part keeps its rotation and position relative to the common bed origin. Each rail layer is
+  compared with the other slice's layers at its print height (`overlayLayerGroups`; several of the
+  other slice's layers share one when it has finer or extra layers, as support printed at its own
+  layer height does), so supports that exist in one slice show as only in B on every layer they
+  occupy, and the rail's layers above the other slice's top compare with nothing (only that side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
   colours. A geometry overlay draws A
   faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
@@ -402,7 +431,8 @@ log (the slicer's reason) and the log name. A `schema` field, if present, must b
 A slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the plate G-code,
 optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The canvas reads
 `gcode.file` (a plain file name in the folder), checks `gcode.sha256`, and applies
-`placement.bedToModel` so toolpaths are in model coordinates. Matrices are 4x4, row-major, acting on
+`placement.bedToModel` so toolpaths are in model coordinates; the view draws a placed slice back on
+the bed with the inverse (see Slice view). Matrices are 4x4, row-major, acting on
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 

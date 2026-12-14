@@ -28,17 +28,32 @@ export function slicePreset(job) {
 
 /**
  * A slice's name in the panel says what differs from its preset: the overrides, or "Default" when the
- * job records none. A slice whose job doesn't record overrides keeps its own id unless the id is
- * generated. The preset is listed separately (slicePreset).
+ * job records none, then how the placement turned the model, if it did. A slice whose job doesn't record
+ * overrides keeps its own id unless the id is generated. The preset is listed separately (slicePreset).
  */
 export function sliceLabel(job, name) {
     const id = typeof job?.sliceId === "string" ? job.sliceId : name;
     const recorded = job?.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides);
     if (!recorded && !GENERATED_ID.test(id)) return id;
     const overrides = recorded ? Object.entries(job.overrides) : [];
-    if (!overrides.length) return "Default";
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
-    return `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
+    const settings = overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
+    const pose = poseLabel(job?.placement);
+    return pose ? `${settings}; ${pose}` : settings;
+}
+
+/** How a slice's placement turned the model, for its name: "rotated X 30°", "face (0, 1, 0) down", or null. */
+export function poseLabel(placement) {
+    if (!placement || typeof placement !== "object") return null;
+    const n = (v) => Number(Number(v).toFixed(3));
+    const parts = [];
+    if (Array.isArray(placement.faceNormal) && placement.faceNormal.length === 3 && placement.faceNormal.every(Number.isFinite)) {
+        parts.push(`face (${placement.faceNormal.map(n).join(", ")}) down`);
+    }
+    const turns = [["X", placement.rotateXDeg], ["Y", placement.rotateYDeg], ["Z", placement.rotateZDeg]]
+        .filter(([, v]) => Number.isFinite(v) && n(v) !== 0).map(([axis, v]) => `${axis} ${n(v)}°`);
+    if (turns.length) parts.push(`${parts.length ? "turned" : "rotated"} ${turns.join(", ")}`);
+    return parts.length ? parts.join(", ") : null;
 }
 
 const GCODE_FILE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.gcode$/i;
@@ -202,11 +217,15 @@ function supportDetail(support) {
 /** What a toolpath comparison shows from a compare_slices result: estimates, settings that differ, comparability. */
 export function compareDetail(result) {
     const support = supportDetail(result?.support);
+    const checks = Array.isArray(result?.comparability?.checks) ? result.comparability.checks : [];
     const changes = tidyChanges((Array.isArray(result?.settings?.changes) ? result.settings.changes : []).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })));
     return boundedData({
         controlled: result?.comparability?.controlled === true,
         comparability: result?.comparability?.kind ?? null,
         meaning: result?.comparability?.meaning ?? null,
+        // Why it isn't controlled: the checks that differ or can't be verified, and how the pose differs.
+        differs: checks.filter((c) => c?.status === "different" || c?.status === "unavailable").map((c) => String(c.name)).slice(0, 12),
+        pose: checks.find((c) => c?.name === "placement" && c.status === "different")?.reason ?? null,
         settingCount: changes.length,
         changes: changes.slice(0, 12),
         totals: Object.fromEntries(TOTALS.filter((k) => result?.totals?.[k] && typeof result.totals[k] === "object").map((k) => {

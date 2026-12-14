@@ -1252,7 +1252,7 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Load sliced G-code as a toolpath beside the models and show it. Each G-code is a slice in the panel's Slices list (several per model; loading one again replaces its entry; one is shown at a time outside a comparison). The model section does not follow its layers unless syncSection is true. Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL; a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, the tool changes when the G-code selects tools (T<n>), commands it reads but does not apply (M221, M220, G10, G11, M600), and the slicer's time estimate.",
+                    "description": "Load sliced G-code as a toolpath beside the models and show it. Each G-code is a slice in the panel's Slices list (several per model; loading one again replaces its entry; one is shown at a time outside a comparison). The model section does not follow its layers unless syncSection is true. Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL and the view shows both as printed (bed level); a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, the tool changes when the G-code selects tools (T<n>), commands it reads but does not apply (M221, M220, G10, G11, M600), and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1376,7 +1376,7 @@
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, syncSection links the section to the mid-layer plane, including tilted planes. Returns layer statistics and the section report (measure true adds measurements).",
+                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. In a toolpath comparison, height and step move the shared print-height rail. Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, syncSection links the section to the mid-layer plane, including tilted planes. Returns layer statistics and the section report (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1558,7 +1558,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, one layer slider drives both toolpaths by print height, and one section applies to every version shown. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
+                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, and one section applies to every version shown. Slices are drawn as printed (bed level, print Z up); one print-height rail runs through the taller print and the other side shows its layer at that height, or says it has finished. Toolpath Overlay matches the two on the bed. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1660,7 +1660,7 @@
                                     "overlay",
                                     "side"
                                 ],
-                                "description": "op show. Default overlay for geometry, flip for toolpath."
+                                "description": "op show. Default overlay for geometry; for toolpaths, side when the two placements turn the model differently, else flip."
                             },
                             "showing": {
                                 "type": "string",
@@ -1693,7 +1693,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary: the base model and its versions, other models, slices (with which is shown), comparisons (with which is open), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
+                    "description": "Read-only summary: the base model and its versions, other models, slices (with which is shown), comparisons (with which is open and, for toolpaths, the rail's print height and any finished side), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

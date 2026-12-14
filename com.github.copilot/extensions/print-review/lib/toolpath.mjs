@@ -270,6 +270,12 @@ export class ToolpathLayer {
         return { bedZ: z, heightMm: h, topZ: top, slicePlaneZ: (top ?? z) - h / 2 };
     }
 
+    // [print Z, layer height] of every layer, for the comparison rail (see beads.js followRail).
+    railLayers() {
+        this.rail ??= this.tp.layers.map((layer) => [layer.z ?? 0, layer.height ?? 0]);
+        return this.rail;
+    }
+
     // Bead height of a move: its own ;HEIGHT marker, else the layer's Z step (the first layer's Z above
     // the bed), else 0 (unknown). A step over MAX_BEAD_HEIGHT is a gap or a hop, not a layer height.
     moveHeight(i, layer) {
@@ -303,6 +309,8 @@ export class ToolpathLayer {
             }
         }
         this.dimensions = dims;
+        const bedMin = [Infinity, Infinity, Infinity];
+        const bedMax = [-Infinity, -Infinity, -Infinity];
         for (let i = first; i < tp.moves; i++) {
             if (tp.kind[i] !== EXTRUDE) continue;
             for (const p of [tp.start(i), tp.end(i)]) {
@@ -310,9 +318,13 @@ export class ToolpathLayer {
                 for (let k = 0; k < 3; k++) {
                     if (q[k] < min[k]) min[k] = q[k];
                     if (q[k] > max[k]) max[k] = q[k];
+                    if (p[k] < bedMin[k]) bedMin[k] = p[k];
+                    if (p[k] > bedMax[k]) bedMax[k] = p[k];
                 }
             }
         }
+        // As written on the bed, for drawing a placed slice as printed.
+        this.bedBounds = { min: bedMin, max: bedMax };
         return { min, max };
     }
 
@@ -537,6 +549,8 @@ export class ToolpathLayer {
             frame: this.frame,
             alignedZ: this.alignedZ,
             up: this.up,
+            // Placed slices are drawn as printed: model-to-bed, row-major. Null in bed coordinates.
+            toBed: this.frame === "model" ? [...this.inverse] : null,
             layers: tp.layers.map((layer, i) => {
                 const z = this.layerZ(i);
                 return [round(z.bedZ, 4), round(z.heightMm, 4), round(z.topZ, 4), layer.extrusionMoves];
@@ -545,6 +559,7 @@ export class ToolpathLayer {
             roles: this.rolesPresent.map((role) => ({ role, index: ROLES.indexOf(role), color: ROLE_COLORS[role],
                 filamentMm: round(tp.totals.roles[role]?.filamentMm ?? 0, 3) })),
             bounds: this.bounds,
+            bedBounds: this.bedBounds,
             view: this.view,
             source: { kind: this.source?.kind ?? null, path: this.source?.path ?? null, sliceId: this.source?.sliceId ?? null, plate: this.source?.plate ?? null },
             moves: tp.moves,

@@ -79,7 +79,8 @@ The example below compares the original with `copilot-earpiece.stl`, a copy with
 
 You can also compare orientations: "Slice `bracket.stl` upright and again with its +X face on
 the bed. Keep the same presets and compare support material." Both slicers take a face normal
-or rotations around X, Y and Z. The viewer keeps the STL fixed and follows the tilted print layers.
+or rotations around X, Y and Z. The viewer shows each slice as printed, with the bed level, and opens two
+orientations side by side on one print-height rail through the taller print.
 
 Use the same model, placement and presets in both slices so the comparison isolates the settings:
 

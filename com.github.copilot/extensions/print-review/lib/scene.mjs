@@ -14,6 +14,7 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { followRail, nearestLayer, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -197,8 +198,10 @@ export class Review {
             return this.run(async () => {
                 if (!this.toolpath) throw new Error("no toolpath");
                 const { layer, below, hidden, travel, syncSection, visible } = message;
-                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible });
-                this.syncPartner();
+                // The panel's layer rail names the slice it runs through (in a comparison, the taller one).
+                const pair = this.comparePair();
+                const target = pair && typeof message.slice === "string" ? [pair.rail, pair.other].find((t) => t.key === message.slice) ?? null : null;
+                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible }, target);
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -755,8 +758,8 @@ export class Review {
         t.setView({ visible: true });
         if (before && before !== t) this.followHeight(before, t);
         this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(key).spec };
+        this.syncPartner(t, { moved: true });
         this.syncSectionToLayer();
-        this.syncPartner();
     }
 
     // Moves `to` to the layer printed at the height `from` is at (and the same depth below), so a switch
@@ -772,14 +775,46 @@ export class Review {
         to.setView({ layer, below: Math.max(0, Math.min(layer, layer - low)), hidden: from.view.hidden, travel: from.view.travel });
     }
 
-    // In an open toolpath comparison one layer slider drives both: the other side follows by print height.
-    syncPartner() {
+    // An open toolpath comparison's two toolpaths: the one the print-height rail runs through (the taller
+    // print, whatever the A/B order) and the other.
+    comparePair() {
         const c = this.openComparison();
-        if (c?.kind !== "toolpath") return;
-        const driver = this.toolpath;
-        const otherKey = this.shownSlice === c.a ? c.b : c.a;
-        const other = this.toolpaths.get(otherKey);
-        if (driver && other) this.followHeight(driver, other);
+        if (c?.kind !== "toolpath") return null;
+        const a = this.toolpaths.get(c.a);
+        const b = this.toolpaths.get(c.b);
+        if (!a || !b) return null;
+        return railSide(a.railLayers(), b.railLayers()) === "a"
+            ? { c, rail: a, other: b, railSide: "a", otherSide: "b" } : { c, rail: b, other: a, railSide: "b", otherSide: "a" };
+    }
+
+    // In an open toolpath comparison one rail drives both: the other side is at the rail's print height,
+    // and finished once the rail is above its top. Line types and travel follow `source`; moving the other
+    // side's own layer (`moved`) first moves the rail to its height.
+    syncPartner(source = this.toolpath, { moved = false } = {}) {
+        const pair = this.comparePair();
+        if (!pair) return;
+        const { rail, other } = pair;
+        for (const t of [rail, other]) if (source && t !== source) t.setView({ hidden: source.view.hidden, travel: source.view.travel });
+        if (moved && source === other) {
+            const rows = other.railLayers();
+            const layer = nearestLayer(rail.railLayers(), rows[other.view.layer][0]);
+            const low = nearestLayer(rail.railLayers(), rows[Math.max(0, other.view.layer - other.view.below)][0]);
+            rail.setView({ layer, below: Math.min(MAX_WINDOW_LAYERS, layer - low) });
+        }
+        const follow = followRail(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+        other.setView({ layer: follow.layer, below: follow.below });
+    }
+
+    // Where the rail is, and which side has finished printing below it.
+    railStatus() {
+        const pair = this.comparePair();
+        if (!pair) return null;
+        const { rail, other, railSide: side, otherSide } = pair;
+        const rows = rail.railLayers();
+        const follow = followRail(rows, rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+        const top = other.railLayers().at(-1)[0];
+        return { key: rail.key, side, layer: rail.view.layer, below: rail.view.below, heightMm: round(rows[rail.view.layer][0], 4),
+            finished: follow.finished ? { side: otherSide, topMm: round(top, 4), layers: other.railLayers().length } : null };
     }
 
     shasOf(ids) {
@@ -847,6 +882,8 @@ export class Review {
         if (out.open && c.kind === "toolpath") {
             const at = (key) => this.toolpaths.get(key)?.view.layer ?? null;
             out.layers = { a: at(c.a), b: at(c.b) };
+            const rail = this.railStatus();
+            if (rail) out.rail = { side: rail.side, heightMm: rail.heightMm, finished: rail.finished };
         }
         if (c.diff && this.diff) out.diffReport = this.diff;
         return out;
@@ -960,26 +997,38 @@ export class Review {
             shownBefore: this.compareView ? this.compareView.shownBefore : this.versions().filter((v) => v.visible).map((v) => v.id) };
         if (c.kind === "toolpath") {
             const before = this.toolpath;
-            await this.ensureSlice(c.a);
-            await this.ensureSlice(c.b);
+            const ta = await this.ensureSlice(c.a);
+            const tb = await this.ensureSlice(c.b);
+            // Each side is drawn as printed, so two orientations open side by side rather than flipping in place.
+            if (mode === undefined && !same && orientationDiffers(ta, tb)) view.mode = "side";
             // The layer slider drives the side on screen in Flip, and A otherwise.
             this.shownSlice = view.mode === "flip" ? c[view.showing] : c.a;
             const driver = this.toolpath;
             driver.setView({ visible: true });
             // The solid model would hide both toolpaths, so opening one hides it until the comparison closes.
             if (!same) for (const v of this.versions()) v.visible = false;
-            if (before && before !== driver) this.followHeight(before, driver);
-            // Like a geometry overlay, a toolpath overlay opens on everything up to the shown layer;
+            this.compareView = view;
+            if (same) {
+                // Switching the mode or the side on screen keeps the rail where it is.
+                this.syncPartner(null);
+            } else {
+                // Opening starts at the height that was on screen.
+                const inPair = before === ta || before === tb;
+                if (before && !inPair) this.followHeight(before, driver);
+                this.syncPartner(inPair ? before : driver, { moved: true });
+            }
+            // Like a geometry overlay, a toolpath overlay opens on everything up to the current height;
             // the lower handle narrows it, and a restored review keeps its saved window.
             if (view.mode === "overlay" && same?.mode !== "overlay" && !this.restoring) {
-                driver.setView({ below: Math.min(driver.view.layer, MAX_WINDOW_LAYERS) });
+                const { rail } = this.comparePair();
+                rail.setView({ below: Math.min(rail.view.layer, MAX_WINDOW_LAYERS) });
+                this.syncPartner(null);
             }
             this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(this.shownSlice).spec };
         } else {
             for (const v of this.versions()) if (v.info.source.sha256 === c.a || v.info.source.sha256 === c.b) v.visible = true;
         }
         this.compareView = view;
-        this.syncPartner();
         this.syncSectionToLayer();
         this.changed();
         await this.persistScene();
@@ -1161,10 +1210,16 @@ export class Review {
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
             // Version ids are made at load, so the versions to show again on exit are kept by content.
-            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore) } : null,
+            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore), rail: this.railRecord() } : null,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
         };
+    }
+
+    // The rail's position, which the shown side can't hold once it has finished printing below it.
+    railRecord() {
+        const rail = this.comparePair()?.rail;
+        return rail ? { key: rail.key, layer: rail.view.layer, below: rail.view.below } : undefined;
     }
 
     // The record's scene: the loads and diff that rebuild the models, and the shown slice's G-code.
@@ -1298,6 +1353,17 @@ export class Review {
             if (open) {
                 try {
                     await this.openCompare(open, { mode: record.compare.mode, showing: record.compare.showing });
+                    const saved = record.compare.rail;
+                    const rail = this.comparePair()?.rail;
+                    if (rail && saved?.key === rail.key) {
+                        try {
+                            rail.setView({ layer: saved.layer, below: saved.below });
+                        } catch {
+                            // A rail position the slice can't show any more keeps the one the comparison opened at.
+                        }
+                        this.syncPartner(null);
+                        this.syncSectionToLayer();
+                    }
                     const shas = Array.isArray(record.compare.shownBeforeSha) ? record.compare.shownBeforeSha : null;
                     if (shas && this.compareView) this.compareView.shownBefore = this.versions().filter((v) => shas.includes(v.info.source.sha256)).map((v) => v.id);
                 } catch {
@@ -1490,12 +1556,17 @@ export class Review {
             else lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
-        if (this.toolpath) lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
         const open = this.openComparison();
+        const rail = open?.kind === "toolpath" ? this.railStatus() : null;
+        // A toolpath comparison names each side's layer on the rail line below instead.
+        if (this.toolpath && !(rail && this.toolpath.view.visible)) {
+            lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
+        }
         if (open) {
             const c = this.publicComparison(open);
             const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay, B on top", side: "side by side" }[this.compareView.mode];
             lines.push(`${c.kind === "toolpath" ? "Toolpath" : "Geometry"} comparison: A ${c.labels.a} vs B ${c.labels.b} (${mode})`);
+            if (rail) lines.push(this.railCaption(c, rail));
         }
         const shown = this.doc.measurements.filter((m) => m.visible);
         for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
@@ -1652,6 +1723,7 @@ export class Review {
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent() } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
             partner: this.partnerState(),
+            rail: this.railStatus(),
             slices: this.sliceStatus(),
             comparisons: this.comparisons.map((c) => this.publicComparison(c)),
             compare: this.compareView,
@@ -1778,7 +1850,7 @@ export class Review {
         }
         this.evictToolpaths();
         const section = activate ? this.syncSectionToLayer() : { applied: false, reason: "the slice was loaded without being shown" };
-        if (activate) this.syncPartner();
+        if (activate) this.syncPartner(layer);
         this.changed({ fit: activate && !this.layers.length, camera: input.camera });
         await this.persistScene();
         return { ...layer.summary(), sliceKey: key, section, notice: TOOLPATH_NOTICE };
@@ -1832,11 +1904,17 @@ export class Review {
         return { applied: true, positionMm: round(this.section.position), plane: "mid-layer slicing plane" };
     }
 
-    applyToolpathView(input) {
+    // Applies a view to the shown toolpath, or the layers and window to `target` (the other side of an open
+    // comparison, such as the slice the rail runs through), then keeps the comparison's two sides together.
+    applyToolpathView(input, target = null) {
         const t = this.requireToolpath();
         const before = t.view.layer;
-        t.setView(input);
-        return t.view.layer !== before || input.syncSection === true ? this.syncSectionToLayer() : null;
+        const { syncSection, visible, ...rest } = input;
+        const moved = rest.layer !== undefined || rest.below !== undefined;
+        (target ?? t).setView(rest);
+        t.setView({ syncSection, visible });
+        this.syncPartner(target ?? t, { moved });
+        return t.view.layer !== before || syncSection === true ? this.syncSectionToLayer() : null;
     }
 
     async gotoLayer(input) {
@@ -1844,17 +1922,20 @@ export class Review {
         const picks = ["layer", "height", "z", "step"].filter((key) => input[key] !== undefined);
         if (picks.length > 1) throw new CanvasError("input_invalid", "Give one of layer, height, z or step");
         const view = { below: input.below, hidden: input.hidden, travel: input.travel, syncSection: input.syncSection };
+        // In a toolpath comparison a print height or a step moves the shared rail, which runs through the
+        // taller print, so heights above the shorter one's top are reachable whichever side is shown.
+        const pair = this.comparePair();
+        const target = pair && (input.height !== undefined || input.step !== undefined || (input.layer === undefined && input.below !== undefined)) ? pair.rail : t;
         if (input.layer !== undefined) view.layer = input.layer;
-        else if (input.height !== undefined) view.layer = t.layerAt({ height: input.height });
+        else if (input.height !== undefined) view.layer = target.layerAt({ height: input.height });
         else if (input.z !== undefined) {
             if (t.frame !== "model") throw new CanvasError("input_invalid", "z is a model coordinate; this toolpath has no placement, so use height");
             view.layer = t.layerAt({ z: input.z });
         } else if (input.step !== undefined) {
             if (!Number.isInteger(input.step)) throw new CanvasError("input_invalid", "step must be an integer");
-            view.layer = Math.max(0, Math.min(t.tp.layers.length - 1, t.view.layer + input.step));
+            view.layer = Math.max(0, Math.min(target.tp.layers.length - 1, target.view.layer + input.step));
         }
-        const section = this.applyToolpathView(view) ?? { applied: false, reason: "the layer did not change" };
-        this.syncPartner();
+        const section = this.applyToolpathView(view, target === t ? null : target) ?? { applied: false, reason: "the layer did not change" };
         this.changed({ camera: input.camera });
         await this.persistScene();
         return {
@@ -1862,6 +1943,7 @@ export class Review {
             layers: t.tp.layers.length,
             view: t.view,
             stats: t.layerStats(t.view.layer),
+            ...(pair ? { rail: this.railStatus() } : {}),
             section: { sync: section, ...(this.layers.length ? this.sectionReport(input.measure === true) : {}) },
             notice: TOOLPATH_NOTICE,
         };
@@ -1937,6 +2019,22 @@ export class Review {
         };
     }
 
+    // The rail line of an open toolpath comparison: one print height, each side's layer there or that it
+    // has finished, and the window, line types and travel the two sides share.
+    railCaption(c, rail) {
+        const sides = ["a", "b"].map((side) => {
+            const t = this.toolpaths.get(c[side]);
+            if (rail.finished?.side === side) return `${side.toUpperCase()} finished at ${round(rail.finished.topMm, 3)} mm`;
+            return `${side.toUpperCase()} layer ${t.view.layer + 1} of ${t.tp.layers.length}`;
+        });
+        const parts = [`Print Z ${round(rail.heightMm, 3)} mm, as printed: ${sides.join(", ")}`];
+        if (rail.below) parts.push(`${rail.below} layer${rail.below === 1 ? "" : "s"} below shown`);
+        const view = this.toolpath.view;
+        if (view.hidden.length) parts.push(`hidden: ${view.hidden.join(", ")}`);
+        if (view.travel) parts.push("travel shown");
+        return parts.join(", ");
+    }
+
     toolpathCaption() {
         const t = this.toolpath;
         const n = t.tp.layers.length;
@@ -1949,6 +2047,12 @@ export class Review {
         if (t.view.travel) parts.push("travel shown");
         return parts.join(", ");
     }
+}
+
+// Whether two placed toolpaths lie on the bed in different orientations (not only different positions).
+function orientationDiffers(a, b) {
+    if (a.frame !== "model" || b.frame !== "model") return false;
+    return [0, 1, 2, 4, 5, 6, 8, 9, 10].some((i) => Math.abs(a.inverse[i] - b.inverse[i]) > 1e-6);
 }
 
 function unionBounds(a, b) {

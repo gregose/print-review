@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, changeMap, overlayLayerGroups, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, overlayLayerGroups, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
@@ -60,18 +60,29 @@ controls.addEventListener("end", () => {
     postJson("client", { kind: "used", view: viewId }).catch(() => undefined);
 });
 
+// Models, the section, measurements and pins are in the STL's own coordinates. While a placed slice is on
+// screen they are drawn as printed, through its model-to-bed placement: the bed level at Z 0, print Z up.
+// Only the drawing moves; picks are mapped back, so everything recorded stays in model coordinates.
+const modelSpace = new THREE.Group();
+modelSpace.matrixAutoUpdate = false;
+scene.add(modelSpace);
 const content = new THREE.Group();
-scene.add(content);
+modelSpace.add(content);
 // Measurement overlays draw on top of the model so they stay readable through walls.
 const overlayGroup = new THREE.Group();
 const pendingGroup = new THREE.Group();
 // What the active tool would use under the pointer (snap target, candidate circle, wall ray).
 const hoverGroup = new THREE.Group();
-scene.add(overlayGroup, pendingGroup, hoverGroup);
-let labelItems = []; // { position: Vector3, text, cls, node }
+modelSpace.add(overlayGroup, pendingGroup, hoverGroup);
+let labelItems = []; // { position: Vector3 (model), text, cls, node }
 let grid = null;
 
+// The section in model coordinates, and as drawn (clipPlane, in the world the frame puts it in).
+const modelPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const IDENTITY = new THREE.Matrix4();
+const frameMatrix = new THREE.Matrix4(); // model to world for what modelSpace holds now
+const frameInverse = new THREE.Matrix4();
 let sectionCutting = false;
 const layers = new Map(); // layer id -> render objects
 let state = null;
@@ -141,6 +152,40 @@ function comparePlan() {
 }
 
 const splitView = () => comparePlan()?.mode === "side";
+
+// ---------- Frames: models as modelled, slices as printed ----------
+
+// A toolpath's model-to-bed placement (row-major from the extension), or null if it has none: a slice
+// without a placement stays in the bed coordinates it was written in, and the models stay as they are.
+function placementOf(tp) {
+    const m = tp?.toBed;
+    return Array.isArray(m) && m.length === 16 ? new THREE.Matrix4().set(...m) : null;
+}
+
+// Slice view: a placed slice is on screen, so models and toolpaths are drawn as printed.
+const sliceView = () => toolpathOnScreen() && Boolean(placementOf(state.toolpath));
+
+// What model coordinates are drawn through. In side by side each half shows its own slice as printed.
+function modelMatrix(half = null) {
+    if (!sliceView()) return IDENTITY;
+    const plan = comparePlan();
+    const tp = half === 1 && plan?.kind === "toolpath" && plan.mode === "side" && state.partner ? state.partner : state.toolpath;
+    return placementOf(tp) ?? IDENTITY;
+}
+
+// Sets modelSpace (and the clipping plane, which three.js takes in world coordinates) to a frame.
+// Each call replaces the frame, so switching views never compounds placements.
+function setFrame(m) {
+    frameMatrix.copy(m);
+    frameInverse.copy(m).invert();
+    modelSpace.matrix.copy(m);
+    modelSpace.matrixWorldNeedsUpdate = true;
+    modelSpace.updateMatrixWorld(true);
+    clipPlane.copy(modelPlane).applyMatrix4(m);
+}
+
+const toWorld = (p) => (p.isVector3 ? p.clone() : new THREE.Vector3(...p)).applyMatrix4(frameMatrix);
+const toModel = (v) => v.clone().applyMatrix4(frameInverse);
 
 // Whether a model layer is drawn; half is 0 (left, A) or 1 (right, B) in side by side.
 function layerShown(layer, half = null) {
@@ -221,6 +266,7 @@ function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanva
 function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
+        setFrame(modelMatrix());
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
         renderer.render(scene, cam);
@@ -234,6 +280,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     renderer.setScissorTest(true);
     for (const i of [0, 1]) {
         applyVisibility(i);
+        setFrame(modelMatrix(i));
         const x = i * hw;
         renderer.setViewport(x, 0, hw, height);
         renderer.setScissor(x, 0, hw, height);
@@ -242,6 +289,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, width, height);
     applyVisibility();
+    setFrame(modelMatrix());
 }
 
 let viewKey = "";
@@ -310,13 +358,55 @@ function drawTriad() {
 
 // ---------- Camera ----------
 
-function visibleBounds() {
+// A model's bounds as drawn through a frame, from its vertices (a rotated bounding box would be loose).
+function placedBox(entry, m) {
+    const key = m.elements.join();
+    if (entry.placedKey !== key) {
+        const box = new THREE.Box3();
+        if (m === IDENTITY || m.equals(IDENTITY)) {
+            box.set(new THREE.Vector3(...entry.layer.info.boundsMm.min), new THREE.Vector3(...entry.layer.info.boundsMm.max));
+        } else {
+            const p = entry.positions;
+            const v = new THREE.Vector3();
+            for (let i = 0; i < p.length; i += 3) box.expandByPoint(v.set(p[i], p[i + 1], p[i + 2]).applyMatrix4(m));
+        }
+        entry.placedKey = key;
+        entry.placedBox = box;
+    }
+    return entry.placedBox;
+}
+
+// Toolpath extrusion as drawn: on the bed in slice view; in model view a placed slice is over the STL
+// (its model coordinates) and a plain G-code file stays on the bed (its bounds are bed coordinates).
+const toolpathBox = (tp) => {
+    const b = sliceView() ? tp.bedBounds ?? tp.bounds : tp.bounds;
+    return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
+};
+
+// What is on screen, in world coordinates. `all` takes every model and slice, shown or not (the grid).
+function visibleBounds({ all = false } = {}) {
+    const box = new THREE.Box3();
+    const m = modelMatrix();
+    // A toolpath comparison hides the models, so its framing and grid are the two slices alone.
+    const models = all && comparePlan()?.kind !== "toolpath";
+    for (const entry of layers.values()) if (models || layerShown(entry.layer)) box.union(placedBox(entry, m));
+    if (toolpathOnScreen() || (all && state?.toolpath)) {
+        box.union(toolpathBox(state.toolpath));
+        // Both sides of a toolpath comparison, so a flip or a split keeps the same framing.
+        if (comparePlan()?.kind === "toolpath" && state.partner) box.union(toolpathBox(state.partner));
+    }
+    const fallback = state?.viewBounds ?? state?.bounds;
+    if (box.isEmpty() && fallback) box.set(new THREE.Vector3(...fallback.min), new THREE.Vector3(...fallback.max)).applyMatrix4(m);
+    return box;
+}
+
+// The shown models and toolpath in model coordinates (section caps and the plane are drawn there).
+function modelBounds() {
     const box = new THREE.Box3();
     for (const layer of state?.layers ?? []) {
         if (!layerShown(layer)) continue;
-        const { min, max } = layer.info.boundsMm;
-        box.expandByPoint(new THREE.Vector3(...min));
-        box.expandByPoint(new THREE.Vector3(...max));
+        box.expandByPoint(new THREE.Vector3(...layer.info.boundsMm.min));
+        box.expandByPoint(new THREE.Vector3(...layer.info.boundsMm.max));
     }
     if (toolpathOnScreen()) {
         box.expandByPoint(new THREE.Vector3(...state.toolpath.bounds.min));
@@ -524,19 +614,20 @@ function applySection() {
     const section = effectiveSection();
     const enabled = Boolean(section?.enabled && section.position !== null && state?.layers.length);
     const wasCutting = sectionCutting;
-    const before = clipPlane.clone();
+    const before = modelPlane.clone();
     const normal = enabled ? sectionNormal(section) : null;
     const distance = enabled ? section.position - (section.plane?.offset ?? 0) : null;
     sectionCutting = enabled;
-    const box = visibleBounds();
+    const box = modelBounds();
     const size = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() * 2;
     const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     if (enabled) {
         const sign = section.keep === "above" ? 1 : -1;
-        clipPlane.normal.copy(normal).multiplyScalar(sign);
-        clipPlane.constant = -sign * distance;
+        modelPlane.normal.copy(normal).multiplyScalar(sign);
+        modelPlane.constant = -sign * distance;
     }
-    if (enabled !== wasCutting || (enabled && !before.equals(clipPlane))) renderOverlays();
+    setFrame(modelMatrix());
+    if (enabled !== wasCutting || (enabled && !before.equals(modelPlane))) renderOverlays();
     for (const entry of layers.values()) {
         const { layer } = entry;
         const shown = layerShown(layer);
@@ -563,7 +654,7 @@ function applySection() {
         entry.stencil.visible = capped;
         entry.cap.visible = capped;
         if (capped) {
-            const position = clipPlane.projectPoint(center, new THREE.Vector3());
+            const position = modelPlane.projectPoint(center, new THREE.Vector3());
             entry.cap.position.copy(position);
             entry.cap.scale.set(size, size, 1);
             entry.cap.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
@@ -593,7 +684,7 @@ const planeGroup = new THREE.Group();
 planeGroup.add(planeMesh, planeEdge);
 planeGroup.renderOrder = 50;
 planeGroup.visible = false;
-scene.add(planeGroup);
+modelSpace.add(planeGroup);
 let planeHandleAt = null; // model-space point of the handle, or null
 
 function updatePlane(section) {
@@ -610,7 +701,7 @@ function updatePlane(section) {
     const center = min.clone().add(max).multiplyScalar(0.5);
     if (section.plane) {
         const normal = sectionNormal(section);
-        clipPlane.projectPoint(center, planeGroup.position);
+        modelPlane.projectPoint(center, planeGroup.position);
         planeGroup.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
         const size = max.clone().sub(min);
         const span = (axis) => {
@@ -619,7 +710,8 @@ function updatePlane(section) {
         };
         planeGroup.scale.set(span(AXIS_VECTORS[0]), span(AXIS_VECTORS[1]), 1);
         planeGroup.visible = true;
-        planeHandleAt = planeGroup.localToWorld(new THREE.Vector3(0.5, 0.5, 0));
+        planeGroup.updateMatrix();
+        planeHandleAt = new THREE.Vector3(0.5, 0.5, 0).applyMatrix4(planeGroup.matrix);
         return;
     }
     center.setComponent(k, section.position);
@@ -648,10 +740,11 @@ function updateGrid() {
         grid.material.dispose();
         grid = null;
     }
-    const bounds = state?.viewBounds ?? state?.bounds;
-    if (!bounds) return;
-    const [minX, minY, minZ] = bounds.min;
-    const [maxX, maxY] = bounds.max;
+    // Under everything loaded, as drawn: the bed itself while slices are shown as printed.
+    const box = visibleBounds({ all: true });
+    if (box.isEmpty()) return;
+    const [minX, minY, minZ] = box.min.toArray();
+    const [maxX, maxY] = box.max.toArray();
     const span = Math.max(maxX - minX, maxY - minY);
     const step = span > 400 ? 50 : 10;
     const size = Math.ceil((span * 1.4) / step) * step;
@@ -689,10 +782,17 @@ let localToolpathLayer = null;
 // The shown slice (main) and, in an open toolpath comparison, the other side (partner).
 function makeSlot() {
     const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
     scene.add(group);
     return { group, shown: new Map(), id: null, linesOnlyLayers: 0 };
 }
 const slots = { main: makeSlot(), partner: makeSlot() };
+
+// A slot draws its slice as printed: served segments are in model coordinates, placed on the bed here.
+function placeSlot(slot, tp) {
+    slot.group.matrix.copy(placementOf(tp) ?? IDENTITY);
+    slot.group.matrixWorldNeedsUpdate = true;
+}
 
 async function fetchToolpathLayer(tp, index) {
     const key = `${tp.id}:${index}`;
@@ -775,20 +875,42 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     return group;
 }
 
-// The partner's layer nearest the print height of a main layer (one slider drives both).
-function partnerLayerAt(mainLayer) {
-    const tp = state?.toolpath;
-    const other = state?.partner;
-    if (!tp || !other) return 0;
-    const z = tp.layers[Math.min(mainLayer, tp.layers.length - 1)][0];
-    let best = 0;
-    for (let i = 1; i < other.layers.length; i++) if (Math.abs(other.layers[i][0] - z) < Math.abs(other.layers[best][0] - z)) best = i;
-    return best;
+// ---------- The layer rail ----------
+// One rail drives what is shown. In a toolpath comparison it runs through the taller print by print
+// height, whatever the A/B order (the extension names it in state.rail), and the other side follows.
+
+const comparingToolpaths = () => comparePlan()?.kind === "toolpath" && Boolean(state?.toolpath && state.partner);
+
+function railTp() {
+    const key = comparingToolpaths() ? state.rail?.key : null;
+    return key && state.partner.key === key ? state.partner : state?.toolpath ?? null;
 }
+
+// A toolpath's layer and window at the rail's position: { layer, below, finished }.
+function windowOf(tp) {
+    const rail = railTp();
+    const layer = Math.min(shownLayer(), (rail?.layers.length ?? 1) - 1);
+    if (!tp || tp === rail) return { layer, below: shownBelow(), finished: false };
+    return followRail(rail.layers, layer, shownBelow(), tp.layers, MAX_BELOW);
+}
+
+// Each side of an open toolpath comparison at the rail: layer, print Z, and whether it has finished.
+function railSides() {
+    if (!comparingToolpaths()) return [];
+    const plan = comparePlan();
+    return ["a", "b"].map((side) => {
+        const tp = state.toolpath.key === plan[side] ? state.toolpath : state.partner;
+        const w = windowOf(tp);
+        return { side, tp, ...w, z: tp.layers[w.layer][0], top: tp.layers.at(-1)[0] };
+    });
+}
+
+const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 2)} mm`
+    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}`);
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
 // `changes` (layer index -> { key, data }) replaces each layer's data with its change map and names it for the cache.
-async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, changes = null }) {
+async function applySlot(slot, tp, { layer, below, finished = false, budget = WINDOW_BEAD_SEGMENTS, changes = null }) {
     if (!tp || tp.id !== slot.id) {
         for (const entry of slot.shown.values()) disposeToolpathLayer(slot, entry);
         slot.shown.clear();
@@ -818,8 +940,10 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
         const linesOnly = i !== layer && segments > budget;
         if (linesOnly) linesOnlyLayers++;
         const changed = changes ? changes.get(i).key : "";
+        // A finished print has no current layer: its window is history, dimmed and without travel.
+        const current = i === layer && !finished;
         // Travel only on the current layer, so a window stays readable; not in a change map.
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}`, linesOnly });
+        wanted.set(i, { key: `${current}|${view.hidden.join()}|${view.travel && current && !changed}|${linesOnly}|${changed}`, linesOnly, current });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -829,52 +953,53 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     }
     // Hidden line types are shared by both sides of a comparison.
     const hidden = new Set(tp.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    for (const [i, { key, linesOnly }] of wanted) {
+    for (const [i, { key, linesOnly, current }] of wanted) {
         if (slot.shown.has(i)) continue;
         const group = buildToolpathLayer(datas.get(i), tp, {
-            current: i === layer, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changes, linesOnly });
+            current, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && current && !changes, linesOnly });
         slot.group.add(group);
         slot.shown.set(i, { key, group });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
 }
 
-// The change map of every layer shown, for each side, cached for stepping back and forth. A layer of
-// this slice is compared with the other slice's layers at its print height (see overlayLayerGroups), so
-// the slices may have different layer schedules.
-async function overlayMaps(tp, layer, below, partner) {
-    const view = state.toolpath?.view ?? tp.view;
+// The change map of every layer shown, for each side, cached for stepping back and forth. The window is
+// on the rail (the taller print); each of its layers is compared with the other slice's layers at its
+// print height (see overlayLayerGroups), so the slices may have different layer schedules, and the rail's
+// layers above the other's top compare with nothing. Both are matched on the bed as printed.
+async function overlayMaps(rail, other, layer, below) {
+    const view = state.toolpath?.view ?? rail.view;
     const hiddenOf = (t) => new Set(t.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    const mainIsA = state.toolpath?.key === comparePlan()?.a;
+    const railIsA = rail.key === comparePlan()?.a;
     const from = Math.max(0, layer - below);
-    const groups = overlayLayerGroups(tp.layers.map((l) => l[0]), partner.layers.map((l) => l[0]), from, layer);
-    const main = new Map();
-    const other = new Map();
+    const groups = overlayLayerGroups(rail.layers.map((l) => l[0]), other.layers.map((l) => l[0]), from, layer);
+    const railMaps = new Map();
+    const otherMaps = new Map();
     for (let top = layer; top >= from; top -= 8) {
         const batch = [];
         for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
         await Promise.all(batch.map(async (i) => {
             const members = groups.get(i);
-            const key = `${tp.id}:${i}|${partner.id}:${members.join(",")}|${view.hidden.join()}|${mainIsA}`;
+            const key = `${rail.id}:${i}|${other.id}:${members.join(",")}|${view.hidden.join()}|${railIsA}`;
             let map = changeCache.get(key);
             if (map) {
                 changeCache.delete(key);
             } else {
-                const [dm, ...dp] = await Promise.all([fetchToolpathLayer(tp, i), ...members.map((p) => fetchToolpathLayer(partner, p))]);
+                const [dr, ...dp] = await Promise.all([fetchToolpathLayer(rail, i), ...members.map((p) => fetchToolpathLayer(other, p))]);
                 const dother = new Float32Array(dp.reduce((n, d) => n + d.length, 0));
                 let at = 0;
                 for (const d of dp) {
                     dother.set(d, at);
                     at += d.length;
                 }
-                map = mainIsA
-                    ? changeMap(dm, dother, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner), upA: tp.up, upB: partner.up })
-                    : changeMap(dother, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp), upA: partner.up, upB: tp.up });
+                map = railIsA
+                    ? changeMap(dr, dother, { hiddenA: hiddenOf(rail), hiddenB: hiddenOf(other), toBedA: rail.toBed, toBedB: other.toBed })
+                    : changeMap(dother, dr, { hiddenA: hiddenOf(other), hiddenB: hiddenOf(rail), toBedA: other.toBed, toBedB: rail.toBed });
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
-            main.set(i, { key, data: mainIsA ? map.a : map.b });
-            other.set(i, { key, data: mainIsA ? map.b : map.a });
+            railMaps.set(i, { key, data: railIsA ? map.a : map.b });
+            otherMaps.set(i, { key, data: railIsA ? map.b : map.a });
         }));
     }
     for (const [k, m] of changeCache) {
@@ -882,7 +1007,7 @@ async function overlayMaps(tp, layer, below, partner) {
         changeCache.delete(k);
         changeCacheFloats -= m.a.length + m.b.length;
     }
-    return { main, partner: other };
+    return { rail: railMaps, other: otherMaps };
 }
 
 async function applyToolpath() {
@@ -890,26 +1015,25 @@ async function applyToolpath() {
     const plan = comparePlan();
     const partner = plan?.kind === "toolpath" && plan.mode !== "flip" ? state.partner : null;
     dropToolpathCache([tp?.id, state?.partner?.id]);
-    const layer = localToolpathLayer ?? tp?.view.layer ?? 0;
-    const below = localBelow ?? tp?.view.below ?? 0;
     const before = slots.main.linesOnlyLayers;
+    placeSlot(slots.main, tp);
+    placeSlot(slots.partner, partner);
     // Side by side and Overlay draw two windows, so each gets half the bead budget.
     const budget = partner ? WINDOW_BEAD_SEGMENTS / 2 : WINDOW_BEAD_SEGMENTS;
-    const overlay = Boolean(partner) && plan.mode === "overlay";
-    const maps = overlay ? await overlayMaps(tp, layer, below, partner) : null;
-    if (tp && tp.id !== state?.toolpath?.id) return;
-    await applySlot(slots.main, tp, { layer, below, budget, changes: maps?.main ?? null });
-    if (partner) {
-        if (overlay) {
-            // The partner's layers are drawn with the layer of this slice they were compared with.
-            await applySlot(slots.partner, partner, { layer, below, budget, changes: maps.partner });
-        } else {
-            const pLayer = localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer);
-            const pBelow = Math.max(0, pLayer - partnerLayerAt(Math.max(0, layer - below)));
-            await applySlot(slots.partner, partner, { layer: pLayer, below: pBelow, budget });
-        }
+    if (partner && plan.mode === "overlay") {
+        // Both are drawn on the rail's window, each layer with the rail layer it was compared with.
+        const rail = railTp();
+        const other = rail === tp ? partner : tp;
+        const layer = Math.min(shownLayer(), rail.layers.length - 1);
+        const maps = await overlayMaps(rail, other, layer, shownBelow());
+        if (tp.id !== state?.toolpath?.id) return;
+        const changes = (t) => (t === rail ? maps.rail : maps.other);
+        await applySlot(slots.main, tp, { layer, below: shownBelow(), budget, changes: changes(tp) });
+        await applySlot(slots.partner, partner, { layer, below: shownBelow(), budget, changes: changes(partner) });
     } else {
-        await applySlot(slots.partner, null, { layer: 0, below: 0 });
+        await applySlot(slots.main, tp, { ...windowOf(tp), budget });
+        if (partner) await applySlot(slots.partner, partner, { ...windowOf(partner), budget });
+        else await applySlot(slots.partner, null, { layer: 0, below: 0 });
     }
     applyVisibility();
     if (slots.main.linesOnlyLayers !== before) renderToolpathPanel();
@@ -917,6 +1041,9 @@ async function applyToolpath() {
 }
 
 // ---------- State ----------
+
+let frameKind = null; // "modelled" or "printed", as last applied
+let gridKey = "";
 
 async function applyState(next) {
     const previous = state;
@@ -948,8 +1075,16 @@ async function applyState(next) {
     localToolpathLayer = null;
     localBelow = null;
     await applyToolpath();
-    const box = (s) => [...(s?.viewBounds?.min ?? []), ...(s?.viewBounds?.max ?? [])].join();
-    if (added || !previous || box(previous) !== box(next)) updateGrid();
+    // Entering or leaving slice view moves what is drawn (models as modelled, or slices as printed), so the
+    // camera keeps its direction and frames the scene again. Switching slices or sides on the bed doesn't.
+    const kind = sliceView() ? "printed" : "modelled";
+    const reframe = frameKind !== null && kind !== frameKind;
+    frameKind = kind;
+    setFrame(modelMatrix());
+    const box = visibleBounds({ all: true });
+    const key = box.isEmpty() ? "" : [...box.min.toArray(), ...box.max.toArray()].map((v) => v.toFixed(3)).join();
+    if (added || !previous || key !== gridKey) updateGrid();
+    gridKey = key;
     applySection();
     renderOverlays();
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
@@ -957,6 +1092,8 @@ async function applyState(next) {
         // A move made in this view was applied when it was clicked.
         if (next.view.origin !== viewId || appliedVersion < 0) setView(next.view.preset);
         else currentPreset = next.view.preset;
+    } else if (reframe) {
+        setView(currentPreset, { refitOnly: true });
     }
     appliedVersion = next.version;
     renderPanels();
@@ -1512,12 +1649,16 @@ function comparisonInspector(c) {
         }
         if (d.comparability) {
             out.push(el("p", { class: `status${d.controlled ? "" : " warn"}`, title: d.meaning ?? d.comparability,
-                text: d.controlled ? "✓ Only settings differ" : "Model, slicer, printer or filament differ" }));
+                text: d.controlled ? "✓ Only settings differ" : d.comparability === "pose comparison" ? poseLabel(d) : "Model, slicer, printer or filament differ" }));
         }
         if (c.layers && state.toolpath && state.partner) {
-            const z = (tp, i) => (tp && Number.isInteger(i) ? `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm` : "–");
             const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
-            out.push(heading("Current layer", "gcode"), facts([["A", z(ta, c.layers.a)], ["B", z(tb, c.layers.b)]]));
+            const z = (side, tp, i) => {
+                if (!tp || !Number.isInteger(i)) return "–";
+                if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
+                return `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm`;
+            };
+            out.push(heading("Current layer", "gcode"), facts([["A", z("a", ta, c.layers.a)], ["B", z("b", tb, c.layers.b)]]));
         }
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
@@ -1547,6 +1688,13 @@ function comparisonInspector(c) {
         out.push(heading("Diff report"), facts([["Added / removed", "No diff report", { cls: "na" }]]));
     }
     return out;
+}
+
+// A pose comparison: the same model placed differently, and anything else that differs too.
+function poseLabel(d) {
+    const what = /orientation/.test(d.pose ?? "") ? "orientation" : /position/.test(d.pose ?? "") ? "position on the bed" : "pose";
+    const also = (d.differs ?? []).filter((name) => name !== "placement");
+    return `Same model, different ${what}${also.length ? `; ${also.join(", ")} also differ` : ""}`;
 }
 
 // ---------- Toolpath inspector ----------
@@ -1644,7 +1792,9 @@ function renderCompareBar() {
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", exit);
+    const finished = el("span", { class: "finished-note muted", role: "status", title: "Past this print's top, nothing more of it is printed" });
+    bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
+    renderFinished();
     if (plan.mode === "side") sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
     else if (plan.mode === "flip") sides.replaceChildren(el("span", {}, sideLabel(c, plan.showing)));
 }
@@ -1890,12 +2040,13 @@ for (const tab of ["tab-scene", "tab-review"]) {
 
 const MAX_BELOW = 200;
 
+// The rail's current layer and how many below it are shown, in the rail slice's layers (see railTp).
 function shownLayer() {
-    return localToolpathLayer ?? state?.toolpath?.view.layer ?? 0;
+    return localToolpathLayer ?? railTp()?.view.layer ?? 0;
 }
 
 function shownBelow() {
-    return localBelow ?? state?.toolpath?.view.below ?? 0;
+    return localBelow ?? railTp()?.view.below ?? 0;
 }
 
 // Called when the bead budget changes how many window layers are lines.
@@ -1921,11 +2072,13 @@ function renderToolpathOverlays() {
     renderSectionCard();
 }
 
+// A comparison's rail is print height, shared by both sides; a single slice's is its layer and print Z.
 function railLabel(node, index) {
-    const tp = state.toolpath;
+    const tp = railTp();
     const [bedZ] = tp.layers[index];
     const link = node.id === "layer-top" && sectionLinked() ? el("span", { class: "rail-link", title: "The section follows this layer" }, icon("link")) : "";
-    node.replaceChildren(el("strong", {}, String(index + 1), link), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+    if (comparingToolpaths()) node.replaceChildren(el("strong", {}, fmt(bedZ, 2), link), el("span", { text: "mm" }));
+    else node.replaceChildren(el("strong", {}, String(index + 1), link), el("span", { text: `${fmt(bedZ, 2)} mm` }));
 }
 
 // A tilted section's position is in bed Z, not model Z.
@@ -1936,9 +2089,9 @@ function slicePlane(index) {
 }
 
 function renderRail() {
-    const tp = state.toolpath;
+    const tp = railTp();
     const n = tp.layers.length;
-    const layer = shownLayer();
+    const layer = Math.min(shownLayer(), n - 1);
     const low = Math.max(0, layer - shownBelow());
     const at = (i) => (n > 1 ? (1 - i / (n - 1)) * 100 : 50);
     const top = $("layer-handle-top");
@@ -1948,27 +2101,52 @@ function renderRail() {
     $("layer-fill").style.top = `${at(layer)}%`;
     $("layer-fill").style.bottom = `${100 - at(low)}%`;
     const z = (i) => fmt(tp.layers[i][0], 2);
-    top.setAttribute("aria-valuemin", "1");
-    top.setAttribute("aria-valuemax", String(n));
-    top.setAttribute("aria-valuenow", String(layer + 1));
-    top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
+    const sides = railSides();
+    if (sides.length) {
+        // Print height on both: each side's own layer there, or that it has finished below it.
+        const where = sides.map(sideText).join(", ");
+        top.setAttribute("aria-valuemin", "1");
+        top.setAttribute("aria-valuemax", String(n));
+        top.setAttribute("aria-valuenow", String(layer + 1));
+        top.setAttribute("aria-valuetext", `Print Z ${z(layer)} mm: ${where}`);
+        top.title = `Print Z ${z(layer)} mm on both: ${where}`;
+        $("layer-top").title = "Print Z on both. Click to type a height in mm.";
+        $("layer-top").setAttribute("aria-label", `Print Z ${z(layer)} mm. Type a height in mm`);
+        bottom.setAttribute("aria-valuetext", `Lowest shown print Z ${z(low)} mm`);
+        bottom.title = `Lowest shown print Z ${z(low)} mm`;
+    } else {
+        top.setAttribute("aria-valuemin", "1");
+        top.setAttribute("aria-valuemax", String(n));
+        top.setAttribute("aria-valuenow", String(layer + 1));
+        top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
+        top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
+        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number.`;
+        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number`);
+        bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
+        bottom.title = `Lowest shown layer ${low + 1}`;
+    }
     bottom.setAttribute("aria-valuemin", String(Math.max(1, layer + 1 - MAX_BELOW)));
     bottom.setAttribute("aria-valuemax", String(layer + 1));
     bottom.setAttribute("aria-valuenow", String(low + 1));
-    bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
-    top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
-    bottom.title = `Lowest shown layer ${low + 1}`;
     railLabel($("layer-top"), layer);
-    $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number.`;
-    $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number`);
     railLabel($("layer-bottom"), low);
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
+    renderFinished(sides);
+}
+
+// The compare bar says when a side has finished printing below the rail.
+function renderFinished(sides = railSides()) {
+    const note = $("compare-bar").querySelector(".finished-note");
+    if (!note) return;
+    const done = sides.filter((s) => s.finished);
+    note.textContent = done.map(sideText).join(", ");
+    note.hidden = !done.length;
 }
 
 // Moves the current layer (keeping the lowest shown layer where it is) or the lowest shown layer.
 function railMove(handle, index, { commit = true } = {}) {
-    const tp = state?.toolpath;
+    const tp = railTp();
     if (!tp) return;
     const n = tp.layers.length;
     let layer = shownLayer();
@@ -1984,7 +2162,7 @@ function railMove(handle, index, { commit = true } = {}) {
     if (handle === "top" && sectionLinked()) {
         const section = effectiveSection();
         const [lo, hi] = sectionRange("z", section?.plane);
-        localSection = { ...section, enabled: true, axis: "z", keep: "below", position: Math.min(hi, Math.max(lo, slicePlane(layer))) };
+        localSection = { ...section, enabled: true, axis: "z", keep: "below", position: Math.min(hi, Math.max(lo, slicePlane(windowOf(state.toolpath).layer))) };
         applySection();
         renderSectionCard();
     }
@@ -1998,13 +2176,13 @@ function commitRail() {
     clearTimeout(railTimer);
     railTimer = setTimeout(() => {
         if (!state?.toolpath) return;
-        postUi({ kind: "toolpath", layer: shownLayer(), below: shownBelow() });
+        postUi({ kind: "toolpath", layer: shownLayer(), below: shownBelow(), slice: railTp().key });
     }, 120);
 }
 
 function railKey(handle) {
     return (event) => {
-        const tp = state?.toolpath;
+        const tp = railTp();
         if (!tp) return;
         const current = handle === "top" ? shownLayer() : Math.max(0, shownLayer() - shownBelow());
         const steps = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
@@ -2025,7 +2203,7 @@ $("layer-down").addEventListener("click", () => railMove("top", shownLayer() - 1
 let railDrag = null;
 function railIndexAt(event) {
     const rect = $("layer-track").getBoundingClientRect();
-    const n = state.toolpath.layers.length;
+    const n = railTp().layers.length;
     const f = 1 - Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
     return Math.round(f * (n - 1));
 }
@@ -2141,7 +2319,7 @@ function renderSectionCard() {
     let where;
     if (linked) {
         where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${section.plane ? "Print Z " : ""}${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${shownLayer() + 1}` }));
+            el("strong", { text: `${section.plane ? "Print Z " : ""}${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${windowOf(state.toolpath).layer + 1}` }));
     } else {
         const [lo] = sectionRange(axis);
         const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
@@ -2178,8 +2356,8 @@ function renderSectionCard() {
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
 // along the plane normal as drawn on screen to millimetres.
 function axisOnScreen(cam, at, section, width, height) {
-    const a = project(at, cam, width, height);
-    const b = project(at.clone().add(sectionNormal(section)), cam, width, height);
+    const a = project(toWorld(at), cam, width, height);
+    const b = project(toWorld(at.clone().add(sectionNormal(section))), cam, width, height);
     if (!a || !b) return null;
     return { x: a[0], y: a[1], dx: b[0] - a[0], dy: b[1] - a[1] };
 }
@@ -2291,19 +2469,20 @@ function editValue(button, input, { value, apply, raw = false }) {
     });
     input.addEventListener("blur", close);
 }
-// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2").
+// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2"); a comparison's
+// rail takes print Z only.
 function layerFromText(text) {
-    const tp = state?.toolpath;
+    const tp = railTp();
     const t = text.trim().toLowerCase();
     const n = Number.parseFloat(t);
     if (!tp || !Number.isFinite(n)) return null;
-    if (!t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
+    if (!comparingToolpaths() && !t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
     let best = 0;
     for (let i = 1; i < tp.layers.length; i++) if (Math.abs(tp.layers[i][0] - n) < Math.abs(tp.layers[best][0] - n)) best = i;
     return best;
 }
 editValue($("layer-top"), $("layer-input"), {
-    value: () => String(shownLayer() + 1),
+    value: () => (comparingToolpaths() ? fmt(railTp().layers[shownLayer()][0], 2) : String(shownLayer() + 1)),
     apply: (text) => {
         const i = layerFromText(text);
         if (i !== null) railMove("top", i);
@@ -2401,7 +2580,7 @@ function segmentsObject(points, segments, color) {
 
 // Overlays anchored in the part the section removes are hidden with it, so a view shows only what is
 // measured at or below (or above) the cut.
-const cutAway = (position) => sectionCutting && clipPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
+const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
 
 function renderOverlays() {
     clearGroup(overlayGroup);
@@ -2478,7 +2657,7 @@ function placeLabels() {
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
         });
     for (const item of labelItems) {
-        const xy = overlayGroup.visible ? project(item.position, cam, w, h) : null;
+        const xy = overlayGroup.visible ? project(toWorld(item.position), cam, w, h) : null;
         item.node.hidden = !xy || Boolean(item.liveHidden);
         if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
@@ -2508,11 +2687,12 @@ function pickSurface(event) {
         let point = hit.point;
         // Hitting a face from inside means the ray entered material through the cut: the visible
         // surface is the section cap, so pick on the cut plane.
-        if (section?.enabled && hit.face && hit.face.normal.dot(raycaster.ray.direction) > 0) {
+        if (section?.enabled && hit.face && hit.face.normal.clone().transformDirection(frameMatrix).dot(raycaster.ray.direction) > 0) {
             const onPlane = raycaster.ray.intersectPlane(clipPlane, new THREE.Vector3());
             if (onPlane) point = onPlane;
         }
-        return { at: point.toArray().map((v) => Number(v.toFixed(4))), layer: entry.id, entry, tri: hit.faceIndex, onCut: point !== hit.point, hit: hit.point.clone() };
+        // Picks are recorded in model coordinates, whatever frame the model is drawn in.
+        return { at: toModel(point).toArray().map((v) => Number(v.toFixed(4))), layer: entry.id, entry, tri: hit.faceIndex, onCut: point !== hit.point, hit: toModel(hit.point) };
     }
     return null;
 }
@@ -2796,9 +2976,9 @@ function regionObject(entry, region) {
 // Where a thickness click's ray crosses the wall: the first surface behind the clicked face.
 function wallBehind(pick) {
     const normal = triNormal(pick.entry.positions, pick.tri);
-    const ray = new THREE.Raycaster(pick.hit.clone().addScaledVector(normal, -1e-3), normal.clone().negate());
+    const ray = new THREE.Raycaster(toWorld(pick.hit.clone().addScaledVector(normal, -1e-3)), normal.clone().negate().transformDirection(frameMatrix));
     const hit = ray.intersectObject(pick.entry.mesh, false).find((h) => h.distance > 1e-3);
-    return hit ? hit.point : null;
+    return hit ? toModel(hit.point) : null;
 }
 
 function showHover() {
@@ -2897,7 +3077,7 @@ function openComposer(target) {
     const view = $("viewport").getBoundingClientRect();
     let xy = target.screen;
     const anchor = measurement?.overlay?.anchor;
-    if (!xy && anchor) xy = project(new THREE.Vector3(...anchor), camera, glCanvas.clientWidth, glCanvas.clientHeight);
+    if (!xy && anchor) xy = project(toWorld(anchor), camera, glCanvas.clientWidth, glCanvas.clientHeight);
     if (!xy) xy = [view.width / 2, 60];
     const w = box.offsetWidth;
     const h = box.offsetHeight;
@@ -2990,7 +3170,7 @@ const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", cle
 function focusOn(points) {
     if (!points?.length) return;
     const box = new THREE.Box3();
-    for (const p of points) box.expandByPoint(new THREE.Vector3(...p));
+    for (const p of points) box.expandByPoint(toWorld(p));
     const size = box.getSize(new THREE.Vector3()).length();
     const scene = visibleBounds().getSize(new THREE.Vector3()).length() || 50;
     box.expandByScalar(Math.max(size * 0.6, scene * 0.08, 1));
@@ -3145,7 +3325,7 @@ function drawLabels(ctx, cam, width, height) {
     ctx.textBaseline = "middle";
     const placed = [];
     for (const item of labelItems) {
-        const xy = project(item.position, cam, width, height);
+        const xy = project(toWorld(item.position), cam, width, height);
         if (!xy) continue;
         const text = item.text.length > 60 ? `${item.text.slice(0, 57)}...` : item.text;
         const w = ctx.measureText(text).width + 10;

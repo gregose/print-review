@@ -680,9 +680,16 @@ list per filament, a mesh slice its first value; `filament_dev_options` in `Prin
 `extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
-the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`. Repeat
-exports differ only in Bambu Studio's random part UUID and the creation date. Tested with Bambu Studio
-02.09.02.62 on macOS (Apple silicon) on a 20 mm cube for the H2D, baseline and an override candidate.
+the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`.
+
+On macOS (Apple silicon) with Bambu Studio 02.09.02.62, repeat exports of a 20 mm cube for the H2D
+(baseline and an override candidate) differed only in the random part UUID and creation date.
+On the X1 Carbon 0.4 mm preset with supports enabled, the same Bambu Studio version
+intermittently produced a different re-slice of `fixtures/overhang-tee.stl` rotated 25° about X,
+20° about Y and 8° about Z. The placement check passed, but settings, toolpath and estimates
+differed on one run. Later runs verified. Each export must pass independently: `export_unverified`
+keeps the project for inspection only, even if another run matches.
+
 Opening a project in the app is confirmed only through the replayed reset above. The app's "reversed
 faces" warning on `fixtures/hollow-cube.stl` comes from the fixture: Bambu Studio's detector
 (`detect_visible_backfaces` in `MeshDiagnostics.cpp`) casts rays at the bounding-box centre, and

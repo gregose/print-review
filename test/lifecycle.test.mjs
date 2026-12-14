@@ -358,7 +358,8 @@ test("set_visibility shows and hides models, the toolpath and the cut, and a res
     await first.act(base, "load_gcode", { slice: "square", layer: 2 });
     let status = await first.act(base, "status");
     const tp = status.objects.find((o) => o.kind === "toolpath");
-    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", true], ["toolpath", true], ["section", true]]);
+    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", true], ["toolpath", true]]);
+    assert.equal(status.objects[1].parent, null, "the square fixture slice doesn't name the hollow cube as its input");
     assert.equal(status.layers[0].id, status.objects[0].id, "layer summaries carry the id set_visibility takes");
 
     const hidden = await first.act(base, "set_visibility", { objects: ["toolpath", "hollow-cube.stl"], visible: false });
@@ -382,7 +383,8 @@ test("set_visibility shows and hides models, the toolpath and the cut, and a res
     await second.open(restored);
     status = await second.act(restored, "status");
     assert.equal(status.scene.restore.status, "restored");
-    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", false], ["toolpath", true], ["section", false]]);
+    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", false], ["toolpath", true]]);
+    assert.equal(status.section.enabled, false);
     assert.equal(status.toolpath.view.syncSection, false, "an unlinked cut stays unlinked after a restart");
 });
 
@@ -407,6 +409,64 @@ test("moving the cut by hand unlinks it from the toolpath layer; goto_layer with
     assert.equal(relinked.section.sync.applied, true);
     // An agent section move with an explicit position also unlinks, and says so.
     const moved = await api.act(ctx, "section", { position: 2 });
-    assert.match(moved.layerLink, /unlinked/);
+    assert.equal(moved.layerLink.unlinked, true);
+    assert.equal(moved.layerLink.linked, false);
     assert.equal((await api.act(ctx, "status")).toolpath.view.syncSection, false);
+});
+
+test("the cut applies per model, a toolpath names the model it was sliced from, and both survive a restart", async (t) => {
+    const ws = sliceWorkspace(t);
+    // Name the hollow cube as the slice's input, as a real slice job does.
+    const jobPath = path.join(ws.slice, "job.json");
+    const job = JSON.parse(readFileSync(jobPath, "utf8"));
+    job.inputs = [{ label: "hollow-cube.stl", role: "model", sha256: "47a9211e3e24b9da8d7b43a129b953cfefef3a27b6878e26a96688de286c394e" }];
+    writeFileSync(jobPath, JSON.stringify(job));
+    const first = await provider(t);
+    const base = ctxFor(ws.dir, "percut", { files: [ws.cube, ws.ladder] });
+    const { url } = await first.open(base);
+    await first.act(base, "load_gcode", { slice: "square", layer: 2 });
+    let status = await first.act(base, "status");
+    const [cube, ladder] = status.layers;
+    assert.equal(status.toolpath.parent, cube.id);
+    assert.equal(status.objects.find((o) => o.kind === "toolpath").parent, cube.id);
+    assert.deepEqual(status.layers.map((l) => l.cut), [true, true]);
+
+    const cutOne = await first.act(base, "section", { height: 1, objects: ["wall-ladder.stl"] });
+    assert.deepEqual(cutOne.layers.map((l) => [l.label, l.cut]), [["hollow-cube.stl", false], ["wall-ladder.stl", true]]);
+    assert.equal(cutOne.layerLink.available, true);
+    await assert.rejects(first.act(base, "section", { objects: ["nope"] }), { code: "not_found" });
+    // The panel's per-model cut icon.
+    const posted = await fetch(`${url}ui`, { method: "POST", body: JSON.stringify({ kind: "cut", object: cube.id, cut: true }) });
+    assert.ok(posted.ok);
+    status = await first.act(base, "status");
+    assert.deepEqual(status.layers.map((l) => l.cut), [true, true]);
+    await first.act(base, "section", { objects: [ladder.id] });
+    const xCut = await first.act(base, "section", { axis: "x" });
+    assert.deepEqual(xCut.layerLink, { available: false, linked: false, reason: "only a Z cut can follow the layer" });
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "percut", {});
+    await second.open(restored);
+    status = await second.act(restored, "status");
+    assert.equal(status.scene.restore.status, "restored");
+    assert.deepEqual(status.layers.map((l) => [l.label, l.cut]), [["hollow-cube.stl", false], ["wall-ladder.stl", true]]);
+    assert.equal(status.toolpath.parent, status.layers[0].id);
+});
+
+test("a model's cut icon cuts only that model when the cut is off, and the last one off turns the cut off", async (t) => {
+    const ws = sliceWorkspace(t);
+    const p = await provider(t);
+    const ctx = ctxFor(ws.dir, "cuticon", { files: [ws.cube, ws.ladder] });
+    const { url } = await p.open(ctx);
+    let status = await p.act(ctx, "status");
+    const [, ladder] = status.layers;
+    const post = (body) => fetch(`${url}ui`, { method: "POST", body: JSON.stringify(body) });
+    assert.ok((await post({ kind: "cut", object: ladder.id, cut: true })).ok);
+    status = await p.act(ctx, "status");
+    assert.equal(status.section.enabled, true);
+    assert.deepEqual(status.layers.map((l) => l.cut), [false, true]);
+    assert.ok((await post({ kind: "cut", object: ladder.id, cut: false })).ok);
+    status = await p.act(ctx, "status");
+    assert.equal(status.section.enabled, false);
+    assert.deepEqual(status.layers.map((l) => l.cut), [true, true]);
 });

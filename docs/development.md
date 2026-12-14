@@ -122,30 +122,40 @@ project-scoped extension shadows the installed one.
 The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
 
 - **Top bar:** the title and a status chip (the slice's engine, printer and filament; the diff
-  report's status; or the object count), then Fit, a View menu with the camera presets, the pick
+  report's status; or the model count), then Fit, a View menu with the camera presets, the pick
   tools (Distance, Angle, Circle, Thickness), Cut and Note.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Cancel leaves the tool.
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
   is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
-  and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. A feature legend at
-  the bottom left hides or shows each feature and travel, with each feature's share of the filament
-  counted from the G-code. Both hide with the toolpath.
-- **Scene tab:** one list of every object (meshes, the toolpath, the section cut and a diff), each
-  with show/hide, and an inspector for the selected one.
+  and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
+  number to type one. A "Line types" legend at the bottom left (the slicers' term) hides or shows
+  each line type and travel; hidden types are dimmed. Both hide with the toolpath.
+- **Section cut:** Cut in the toolbar turns it on and off; the controls live on the view. A Z cut
+  gets a vertical slider beside the layer slider, with a link button between them: while linked,
+  moving either moves both, and the cut sits on the layer's slicing plane (mid-layer, where the
+  slicer cut the model), so the model section matches that layer's walls. An X or Y cut gets a
+  slider along the bottom edge and can't follow the layer. Each slider holds the axis and the kept
+  side. Its value is the print height for Z (the export coordinate shows beneath it when the lowest
+  point isn't at zero) and can be clicked to type. Moving the cut by hand, on the view or with
+  `section`, unlinks it.
+- **Scene tab:** "Models (n of 8)": each loaded model with show/hide and a cut icon, and the
+  toolpath nested under the model it was sliced from (matched by the slice job's input hashes; a
+  toolpath from an unknown source stays top level). The cut icon is the cut for that model: with
+  the cut off it cuts only that model; the last one turned off turns the cut off. An inspector shows
+  the selected object.
   - Mesh: size, source and hashes, plus Analyze: Thinnest wall and Size, volume and mass (with a
     material or a custom density). Both run on that mesh even when others are visible.
-  - Toolpath: travel, whether the cut follows the layer, and a read-only slice overview: engine,
+  - Toolpath: the model it was sliced from and a read-only slice overview: engine,
     presets used against those requested, key settings (overrides marked), overrides requested
-    against effective, the slicer's estimates and time by feature, and any compare reports in the
+    against effective, the slicer's estimates and time by line type, and any compare reports in the
     session workspace that include this slice. Unavailable values say so rather than showing zero;
     there's no measured value without a physical print.
-  - Cut: axis, kept side, position as print height and export coordinate, and the layer link.
-    Moving the cut by hand, in the panel or with `section`, unlinks it from the layer.
   - Diff: the report's figures and hash checks, quoted as reported.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
   and delete; notes attached to a measurement sit under it; loose notes and findings follow. Save
-  review to repo writes the default path in the checkout without committing.
+  review to repo writes the default path in the checkout without committing. Clear measurements
+  asks for a second click first.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
   Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar, the

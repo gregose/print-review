@@ -44,7 +44,7 @@ because each one changes the shared scene.
 |---|---|
 | `load` | Load `files` as plain layers (`replace` defaults to true) and fit the view. Returns bounds in mm. |
 | `diff` | Optional comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. |
-| `section` | Move the cut plane. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1). Returns the outline length and bounds and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
+| `section` | Move the cut plane. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1); `objects` (model ids or labels, or `all`) chooses which models are cut, the rest stay whole. Returns the outline length and bounds, each model's `cut`, `layerLink` (whether the cut follows the toolpath layer, or why it can't) and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`). Update with `id`, delete an annotation or measurement with `remove`. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
@@ -59,8 +59,8 @@ because each one changes the shared scene.
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
 | `export_project` | Export a reviewed Bambu Studio slice (`sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the slice's recorded path) and `bambustudio`. See below. |
-| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Scene list do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `all`) and `visible`. Hiding the section turns the cut off and unlinks it from the toolpath layer. Saved with the scene and restored. |
-| `status` | Read-only summary of layers, bounds, section, diff report and review counts, `objects` (every scene object with its `kind` and `visible`, including the toolpath and the cut), plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
+| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Scene list do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the cut, or `all`) and `visible`. Hiding the cut turns it off and unlinks it from the toolpath layer. Saved with the scene and restored. |
+| `status` | Read-only summary of layers, bounds, section, diff report and review counts, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
 

@@ -400,9 +400,10 @@ function applySection() {
     for (const entry of layers.values()) {
         const { layer } = entry;
         entry.group.visible = layer.visible;
-        entry.material.clippingPlanes = enabled ? [clipPlane] : [];
+        const cutting = enabled && layer.cut !== false;
+        entry.material.clippingPlanes = cutting ? [clipPlane] : [];
         entry.material.needsUpdate = true;
-        const capped = enabled && layer.visible && !layer.wireframe && layer.opacity >= 1;
+        const capped = cutting && layer.visible && !layer.wireframe && layer.opacity >= 1;
         entry.stencil.visible = capped;
         entry.cap.visible = capped;
         if (capped) {
@@ -413,15 +414,15 @@ function applySection() {
             entry.cap.scale.set(size, size, 1);
             entry.cap.lookAt(position.clone().add(AXIS_VECTORS[k]));
         }
-        const key = enabled ? `${section.axis}:${section.position}` : "";
+        const key = cutting ? `${section.axis}:${section.position}` : "";
         if (entry.outlineKey !== key) {
             entry.outlineKey = key;
             entry.outline.geometry.dispose();
             const geometry = new THREE.BufferGeometry();
-            if (enabled) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, AXIS_INDEX[section.axis], section.position), 3));
+            if (cutting) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, AXIS_INDEX[section.axis], section.position), 3));
             entry.outline.geometry = geometry;
         }
-        entry.outline.visible = enabled && layer.visible;
+        entry.outline.visible = cutting && layer.visible;
     }
     requestRender();
 }
@@ -682,6 +683,12 @@ const ICONS = {
     trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
+    link: "M6.5 9.5l3-3M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5",
+    unlink: "M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5M2 2l12 12",
+    keepBelow: "M2.5 3.5h11M8 6v7M5 10l3 3 3-3",
+    keepAbove: "M2.5 12.5h11M8 10V3M5 6l3-3 3 3",
+    keepMinus: "M12.5 2.5v11M10 8H3M6 5L3 8l3 3",
+    keepPlus: "M3.5 2.5v11M6 8h7M10 5l3 3-3 3",
 };
 
 function icon(name) {
@@ -726,7 +733,8 @@ let localBelow = null;
 
 const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const roleName = (role) => titleCase(role.replaceAll("_", " "));
-const KIND_NAMES = { mesh: "Mesh", baseline: "Baseline", candidate: "Candidate", toolpath: "Toolpath", section: "Cut", diff: "Diff" };
+const KIND_NAMES = { mesh: "Mesh", baseline: "Baseline", candidate: "Candidate", toolpath: "Toolpath", diff: "Diff" };
+const MAX_MODELS = 8;
 
 function colorCss(color) {
     return `#${srgb(color).getHexString(THREE.SRGBColorSpace)}`;
@@ -783,8 +791,8 @@ function renderChip() {
     const chip = $("chip");
     chip.classList.remove("warn");
     const overview = state.toolpath?.overview;
-    const count = sceneObjects().filter((o) => o.kind !== "diff").length;
-    const objects = `${count} object${count === 1 ? "" : "s"}`;
+    const count = state.layers.length + (state.toolpath ? 1 : 0);
+    const objects = [state.layers.length ? `${state.layers.length} model${state.layers.length === 1 ? "" : "s"}` : "", state.toolpath ? "toolpath" : ""].filter(Boolean).join(" + ");
     if (state.diff?.mode === "report") {
         const status = state.diff.report.status ?? "(none)";
         chip.textContent = `Diff report: ${status}`;
@@ -829,38 +837,61 @@ function renderToolbar() {
     for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.setAttribute("aria-current", String(item.dataset.camera === currentPreset));
 }
 
+// Models first, each followed by the toolpath sliced from it; a toolpath with an unknown source last.
+function orderedObjects() {
+    const objects = sceneObjects();
+    const toolpath = objects.find((o) => o.kind === "toolpath");
+    const out = [];
+    for (const object of objects) {
+        if (object.kind === "toolpath") continue;
+        out.push({ object, depth: 0 });
+        if (toolpath && toolpath.parent === object.id) out.push({ object: toolpath, depth: 1 });
+    }
+    if (toolpath && !out.some((o) => o.object === toolpath)) out.push({ object: toolpath, depth: 0 });
+    return out;
+}
+
+function cutButton(layer) {
+    const section = effectiveSection();
+    const on = Boolean(section?.enabled && layer.cut !== false);
+    const label = on ? `Don't cut ${layer.label}` : `Cut ${layer.label}`;
+    const button = iconButton("cut", label, (event) => {
+        event.stopPropagation();
+        postUi({ kind: "cut", object: layer.id, cut: !on });
+    }, { class: "icon cut-icon", "aria-pressed": String(on) });
+    return button;
+}
+
 function renderObjects() {
     const list = $("objects");
-    const objects = sceneObjects();
-    list.replaceChildren(...objects.map((object) => {
+    const n = state?.layers.length ?? 0;
+    $("models-head").textContent = n ? `Models (${n} of ${MAX_MODELS})` : "Models";
+    list.replaceChildren(...orderedObjects().map(({ object, depth }) => {
         const selected = object.id === selectedId;
         const swatch = el("span", { class: "swatch" });
+        const layer = state.layers.find((l) => l.id === object.id);
         if (object.kind === "toolpath") {
             const colors = (state.toolpath?.roles ?? []).slice(0, 3).map((r) => colorCss(r.color));
             swatch.style.background = colors.length > 1 ? `linear-gradient(135deg, ${colors.join(", ")})` : (colors[0] ?? "transparent");
-        } else if (object.kind === "section") {
-            swatch.style.background = "transparent";
-            swatch.style.borderStyle = "dashed";
         } else if (object.kind === "diff") {
             swatch.style.background = "transparent";
-        } else {
-            const layer = state.layers.find((l) => l.id === object.id);
-            if (layer) {
-                swatch.style.background = colorCss(layer.color);
-                if (layer.opacity < 1 || layer.wireframe) swatch.style.opacity = "0.5";
-            }
+        } else if (layer) {
+            swatch.style.background = colorCss(layer.color);
+            if (layer.opacity < 1 || layer.wireframe) swatch.style.opacity = "0.5";
         }
-        const kindText = object.kind === "toolpath" ? `Toolpath · ${state.toolpath.layers.length} layers` : (KIND_NAMES[object.kind] ?? titleCase(object.kind));
-        const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: object.label },
+        const kindText = KIND_NAMES[object.kind] ?? titleCase(object.kind);
+        const title = object.kind === "toolpath" ? `${object.label} · ${state.toolpath.layers.length} layers` : object.label;
+        const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title },
             swatch, el("span", { class: "name", text: object.label }), el("span", { class: "kind", text: kindText }));
         select.addEventListener("click", () => selectObject(object.id));
-        const row = el("li", { class: `object${object.visible ? "" : " hidden-object"}`, "aria-selected": String(selected) });
-        if (object.kind === "diff") row.append(el("span", { class: "icon-space", style: "width:26px;flex:none" }));
+        const row = el("li", { class: `object${object.visible ? "" : " hidden-object"}${depth ? " child" : ""}` });
+        if (object.kind === "diff") row.append(el("span", { class: "icon-space" }));
         else {
             row.append(iconButton(object.visible ? "eye" : "eyeOff", `${object.visible ? "Hide" : "Show"} ${object.label}`,
                 () => setObjectVisible(object, !object.visible), { class: "icon" }));
         }
         row.append(select);
+        if (layer) row.append(cutButton(layer));
         row.addEventListener("click", () => selectObject(object.id));
         return row;
     }));
@@ -872,11 +903,10 @@ function renderInspector() {
     if (!object) {
         host.replaceChildren(el("div", { class: "empty" },
             el("h2", { text: "Nothing loaded" }),
-            el("p", { text: "Ask the agent to load an STL (load), a diff (diff) or a slice (load_gcode). Everything loaded appears in this list, where you can show, hide and inspect it." })));
+            el("p", { text: "Ask the agent to open an STL, compare two STLs or show a slice. Up to 8 models can load; each appears in this list with its toolpath under it, where you can show, hide, cut and inspect it." })));
         return;
     }
     if (object.kind === "toolpath") host.replaceChildren(...toolpathInspector());
-    else if (object.kind === "section") host.replaceChildren(...cutInspector());
     else if (object.kind === "diff") host.replaceChildren(...diffInspector());
     else host.replaceChildren(...meshInspector(state.layers.find((l) => l.id === object.id)));
 }
@@ -951,24 +981,14 @@ async function analyze(layer, input) {
 
 // ---------- Toolpath inspector ----------
 
-function check(label, checked, onChange, props = {}) {
-    const box = el("input", { type: "checkbox", ...props });
-    box.checked = checked;
-    box.addEventListener("change", () => onChange(box.checked));
-    return el("label", { class: "check" }, box, el("span", { text: label }));
-}
-
 function toolpathInspector() {
     const tp = state.toolpath;
     const ov = tp.overview ?? {};
     const out = [
         el("h2", { text: tp.label }),
-        el("p", { class: "sub", text: tp.frame === "model" ? "Placed on the model" : "Bed coordinates; no placement" }),
-        check("Show travel moves", tp.view.travel, (v) => postUi({ kind: "toolpath", travel: v })),
+        el("p", { class: "sub", text: [tp.frame === "model" ? "Placed on the model" : "Bed coordinates; no placement",
+            tp.parent ? `sliced from ${state.layers.find((l) => l.id === tp.parent)?.label ?? "a loaded model"}` : ""].filter(Boolean).join(", ") }),
     ];
-    const linkable = tp.frame === "model" && state.layers.length;
-    out.push(check("Cut follows the layer", Boolean(tp.view.syncSection && linkable), (v) => postUi({ kind: "toolpath", syncSection: v }), linkable ? {} : { disabled: "" }));
-    if (!linkable) out.push(el("p", { class: "hint", text: tp.frame === "model" ? "Load the model to link the cut to the layer." : "Needs a placed slice to link the cut to the layer." }));
 
     out.push(el("h3", { text: "Slice" }));
     if (ov.error) out.push(el("p", { class: "result error", text: `Slice details unavailable: ${ov.error}` }));
@@ -980,7 +1000,7 @@ function toolpathInspector() {
         ov.sliceId ? ["Slice", ov.sliceId, { cls: "mono" }] : null,
     ]));
     if (ov.settings?.length) {
-        out.push(facts(ov.settings.map((s) => [s.label, `${s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
+        out.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
     } else if (ov.settingsUnavailable) {
         out.push(el("p", { class: "hint", text: ov.settingsUnavailable }));
     }
@@ -1008,7 +1028,7 @@ function toolpathInspector() {
     ]));
     out.push(el("p", { class: "hint", text: "Slicer estimates, not measurements of a print." }));
     if (ov.featureTimes?.length) {
-        out.push(el("h3", { text: "Time by feature" }));
+        out.push(el("h3", { text: "Time by line type" }));
         out.push(facts(ov.featureTimes.slice(0, 8).map((f) => [f.name, formatSeconds(f.seconds)])));
     }
 
@@ -1036,73 +1056,6 @@ function compareCard(c) {
         totals.length ? facts(totals) : "",
         el("p", { class: "hint", text: "Baseline → candidate, slicer estimates." }),
         el("p", { class: "hint mono", text: c.report }));
-}
-
-// ---------- Cut inspector ----------
-
-function sectionRange(axis) {
-    const k = AXIS_INDEX[axis];
-    return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
-}
-
-function cutInspector() {
-    const section = effectiveSection() ?? { enabled: false, axis: "z", keep: "below", position: null };
-    const [lo, hi] = sectionRange(section.axis);
-    const position = section.position ?? (lo + hi) / 2;
-    const axisSelect = el("select", { "aria-label": "Axis" });
-    for (const a of ["z", "y", "x"]) axisSelect.append(el("option", { value: a, text: a.toUpperCase() }));
-    axisSelect.value = section.axis;
-    const keepSelect = el("select", { "aria-label": "Keep" });
-    keepSelect.append(el("option", { value: "below", text: "Below the cut" }), el("option", { value: "above", text: "Above the cut" }));
-    keepSelect.value = section.keep;
-    const slider = el("input", { type: "range", id: "section-slider", min: String(lo), max: String(hi), step: String(Math.max((hi - lo) / 2000, 0.001)), "aria-label": "Cut position",
-        "aria-valuetext": `${fmt(position - lo, 2)} mm above the lowest point` });
-    slider.value = String(position);
-    const height = el("input", { type: "number", id: "section-height", step: "0.1" });
-    height.value = fmt(position - lo, 3);
-    const exported = el("input", { type: "number", id: "section-position", step: "0.1" });
-    exported.value = fmt(position, 3);
-    const message = (overrides = {}) => {
-        const axis = overrides.axis ?? axisSelect.value;
-        const [a, b] = sectionRange(axis);
-        let p = overrides.position ?? Number(slider.value);
-        if (!Number.isFinite(p)) p = (a + b) / 2;
-        return { kind: "section", enabled: overrides.enabled ?? Boolean(section.enabled), axis, keep: keepSelect.value, position: Math.min(b, Math.max(a, p)) };
-    };
-    slider.addEventListener("input", () => {
-        const m = message({ enabled: true });
-        localSection = { enabled: true, axis: m.axis, keep: m.keep, position: m.position };
-        applySection();
-        height.value = fmt(m.position - lo, 3);
-        exported.value = fmt(m.position, 3);
-        slider.setAttribute("aria-valuetext", `${fmt(m.position - lo, 2)} mm above the lowest point`);
-    });
-    slider.addEventListener("change", () => postUi(message({ enabled: true })));
-    axisSelect.addEventListener("change", () => {
-        const [a, b] = sectionRange(axisSelect.value);
-        postUi(message({ axis: axisSelect.value, position: (a + b) / 2 }));
-    });
-    keepSelect.addEventListener("change", () => postUi(message()));
-    height.addEventListener("change", () => postUi(message({ enabled: true, position: lo + Number(height.value) })));
-    exported.addEventListener("change", () => postUi(message({ enabled: true, position: Number(exported.value) })));
-    const out = [
-        el("h2", { text: "Section cut" }),
-        el("p", { class: "sub", text: section.enabled ? "Cutting the meshes" : "Off. Turn it on with Cut in the toolbar or the eye in the list." }),
-        el("div", { class: "field-row" },
-            el("label", { class: "field" }, el("span", { text: "Axis" }), axisSelect),
-            el("label", { class: "field" }, el("span", { text: "Keep" }), keepSelect)),
-        slider,
-        el("div", { class: "field-row" },
-            el("label", { class: "field" }, el("span", { text: section.axis === "z" ? "Print height (mm)" : "From the lowest point (mm)" }), height),
-            el("label", { class: "field" }, el("span", { text: `${section.axis.toUpperCase()} export (mm)` }), exported)),
-        el("p", { class: "hint", text: section.axis === "z" ? "Print height is measured from the lowest point of the loaded meshes; export is the STL's own coordinate." : "Export is the STL's own coordinate." }),
-    ];
-    const tp = state.toolpath;
-    if (tp && tp.frame === "model") {
-        out.push(check("Follows the toolpath layer", Boolean(tp.view.syncSection), (v) => postUi({ kind: "toolpath", syncSection: v })));
-        out.push(el("p", { class: "hint", text: "Moving the cut by hand unlinks it from the layer." }));
-    }
-    return out;
 }
 
 // ---------- Diff inspector ----------
@@ -1186,10 +1139,6 @@ for (const button of document.querySelectorAll("#view-menu [data-camera]")) {
 $("cut-toggle").addEventListener("click", () => {
     const on = $("cut-toggle").getAttribute("aria-pressed") !== "true";
     postUi({ kind: "visibility", object: "section", visible: on });
-    if (on) {
-        selectedId = "section";
-        showTab("scene");
-    }
 });
 
 // ---------- Drawer and tabs ----------
@@ -1248,15 +1197,24 @@ function renderToolpathOverlays() {
     $("viewport").classList.toggle("has-toolpath", shown);
     $("layer-rail").hidden = !shown;
     $("legend").hidden = !shown;
-    if (!shown) return;
-    renderRail();
-    renderLegend();
+    if (shown) {
+        renderRail();
+        renderLegend();
+    }
+    renderCut();
 }
 
 function railLabel(node, index) {
     const tp = state.toolpath;
     const [bedZ] = tp.layers[index];
     node.replaceChildren(el("strong", { text: String(index + 1) }), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+}
+
+// The model-coordinate plane the slicer cut a layer at: mid-layer when the placement keeps Z vertical.
+function slicePlane(index) {
+    const tp = state.toolpath;
+    const [, height, top] = tp.layers[index];
+    return top - (tp.alignedZ ? height / 2 : 0);
 }
 
 function renderRail() {
@@ -1283,6 +1241,8 @@ function renderRail() {
     top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
     bottom.title = `Lowest shown layer ${low + 1}`;
     railLabel($("layer-top"), layer);
+    $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number.`;
+    $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number`);
     railLabel($("layer-bottom"), low);
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
@@ -1303,6 +1263,14 @@ function railMove(handle, index, { commit = true } = {}) {
     }
     localToolpathLayer = layer;
     localBelow = layer - low;
+    if (handle === "top" && cutLinked()) {
+        const section = effectiveSection();
+        const k = AXIS_INDEX.z;
+        const [lo, hi] = [state.bounds.min[k], state.bounds.max[k]];
+        localSection = { enabled: true, axis: "z", keep: section?.keep ?? "below", position: Math.min(hi, Math.max(lo, slicePlane(layer))) };
+        applySection();
+        renderCut();
+    }
     renderRail();
     enqueue(() => applyToolpath(state.toolpath));
     if (commit) commitRail();
@@ -1374,6 +1342,229 @@ $("layer-rail").addEventListener("wheel", (event) => {
     railMove("top", shownLayer() + (event.deltaY < 0 ? 1 : -1));
 }, { passive: false });
 
+// ---------- Section cut control ----------
+// A Z cut gets a vertical rail beside the layer rail, joined by a link toggle; an X or Y cut gets a
+// bar along the bottom edge. The value reads as print height (above the lowest loaded point) for Z.
+
+const KEEP_LABELS = { z: ["Keep below the cut", "Keep above the cut"], x: ["Keep the −X side", "Keep the +X side"], y: ["Keep the −Y side", "Keep the +Y side"] };
+
+function cutRange(axis) {
+    const k = AXIS_INDEX[axis];
+    return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
+}
+
+function cutLinked() {
+    const link = state?.layerLink;
+    return Boolean(link?.available && link.linked && state.toolpath?.view.visible);
+}
+
+function cutValueText(axis, position) {
+    const [lo] = cutRange(axis);
+    if (axis === "z") return { main: `${fmt(position - lo, 2)} mm`, export: Math.abs(lo) > 1e-6 ? `Z ${fmt(position, 2)} in the STL` : "" };
+    return { main: `${axis.toUpperCase()} ${fmt(position, 2)} mm`, export: "" };
+}
+
+function renderCut() {
+    const box = $("cut-control");
+    const section = effectiveSection();
+    const on = Boolean(section?.enabled && section.position !== null && state?.layers.length);
+    const viewport = $("viewport");
+    box.hidden = !on;
+    viewport.classList.toggle("cut-z", on && section.axis === "z");
+    viewport.classList.toggle("cut-xy", on && section.axis !== "z");
+    const link = state?.layerLink;
+    const showLink = on && section.axis === "z" && Boolean(state?.toolpath?.view.visible);
+    $("cut-link").hidden = !showLink;
+    if (!on) return;
+    const { axis, keep, position } = section;
+    const vertical = axis === "z";
+    box.classList.toggle("vertical", vertical);
+    box.classList.toggle("horizontal", !vertical);
+    $("cut-axis").value = axis;
+    const keepIndex = keep === "above" ? 1 : 0;
+    const keepButton = $("cut-keep");
+    const keepIcon = vertical ? (keepIndex ? "keepAbove" : "keepBelow") : (keepIndex ? "keepPlus" : "keepMinus");
+    keepButton.replaceChildren(icon(keepIcon));
+    keepButton.setAttribute("aria-label", `${KEEP_LABELS[axis][keepIndex]}. Switch side`);
+    keepButton.title = `${KEEP_LABELS[axis][keepIndex]} (click to switch)`;
+    const [lo, hi] = cutRange(axis);
+    const f = hi > lo ? (position - lo) / (hi - lo) : 0.5;
+    const handle = $("cut-handle");
+    const fill = $("cut-fill");
+    for (const prop of ["top", "bottom", "left", "right"]) {
+        handle.style[prop] = "";
+        fill.style[prop] = "";
+    }
+    if (vertical) {
+        handle.style.top = `${(1 - f) * 100}%`;
+        if (keepIndex) [fill.style.top, fill.style.bottom] = ["0%", `${f * 100}%`];
+        else [fill.style.top, fill.style.bottom] = [`${(1 - f) * 100}%`, "0%"];
+    } else {
+        handle.style.left = `${f * 100}%`;
+        if (keepIndex) [fill.style.left, fill.style.right] = [`${f * 100}%`, "0%"];
+        else [fill.style.left, fill.style.right] = ["0%", `${(1 - f) * 100}%`];
+    }
+    const text = cutValueText(axis, position);
+    const value = $("cut-value");
+    value.replaceChildren(el("strong", { text: text.main }), text.export ? el("span", { text: text.export }) : "");
+    value.title = `${vertical ? "Print height of the cut" : "Cut position"}${text.export ? ` (${text.export})` : ""}. Click to type a value.`;
+    value.setAttribute("aria-label", `${vertical ? "Cut print height" : "Cut position"} ${text.main}. Type a value`);
+    handle.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
+    handle.setAttribute("aria-label", `Section cut, ${axis.toUpperCase()} axis`);
+    handle.setAttribute("aria-valuemin", fmt(vertical ? 0 : lo, 2));
+    handle.setAttribute("aria-valuemax", fmt(vertical ? hi - lo : hi, 2));
+    handle.setAttribute("aria-valuenow", fmt(vertical ? position - lo : position, 2));
+    handle.setAttribute("aria-valuetext", vertical ? `${fmt(position - lo, 2)} mm print height` : `${axis.toUpperCase()} ${fmt(position, 2)} mm`);
+    const note = $("cut-note");
+    note.textContent = !vertical && state.toolpath?.view.visible ? "Only a Z cut can follow the layer" : "";
+    note.hidden = !note.textContent;
+    if (showLink) {
+        const linkButton = $("cut-link");
+        const linked = Boolean(link?.available && link.linked);
+        linkButton.disabled = !link?.available;
+        linkButton.setAttribute("aria-pressed", String(linked));
+        linkButton.replaceChildren(icon(linked ? "link" : "unlink"));
+        const label = !link?.available ? `Can't link the cut to the layer: ${link?.reason ?? "unavailable"}`
+            : linked ? "Cut follows the layer. Click to unlink" : "Cut moves on its own. Click to link it to the layer";
+        linkButton.setAttribute("aria-label", label);
+        linkButton.title = label;
+    }
+}
+
+function cutMessage(overrides = {}) {
+    const section = effectiveSection();
+    return { kind: "section", enabled: true, axis: section.axis, keep: section.keep, position: section.position, ...overrides };
+}
+
+// Moves the cut: while linked, by moving the layer whose slicing plane is nearest, so both stay together.
+function cutMove(position, { commit = true } = {}) {
+    const section = effectiveSection();
+    if (!section) return;
+    const [lo, hi] = cutRange(section.axis);
+    const p = Math.min(hi, Math.max(lo, position));
+    if (section.axis === "z" && cutLinked()) {
+        const tp = state.toolpath;
+        let best = 0;
+        for (let i = 1; i < tp.layers.length; i++) if (Math.abs(slicePlane(i) - p) < Math.abs(slicePlane(best) - p)) best = i;
+        railMove("top", best, { commit });
+        return;
+    }
+    localSection = { ...section, enabled: true, position: p };
+    applySection();
+    renderCut();
+    if (commit) postUi(cutMessage({ position: p }));
+}
+
+let cutDrag = false;
+function cutPositionAt(event) {
+    const rect = $("cut-track").getBoundingClientRect();
+    const section = effectiveSection();
+    const [lo, hi] = cutRange(section.axis);
+    const f = section.axis === "z" ? 1 - (event.clientY - rect.top) / rect.height : (event.clientX - rect.left) / rect.width;
+    return lo + Math.min(1, Math.max(0, f)) * (hi - lo);
+}
+$("cut-track").addEventListener("pointerdown", (event) => {
+    if (!effectiveSection()?.enabled) return;
+    event.preventDefault();
+    cutDrag = true;
+    $("cut-track").setPointerCapture(event.pointerId);
+    $("cut-handle").focus();
+    cutMove(cutPositionAt(event), { commit: false });
+});
+$("cut-track").addEventListener("pointermove", (event) => {
+    if (cutDrag) cutMove(cutPositionAt(event), { commit: false });
+});
+for (const type of ["pointerup", "pointercancel"]) {
+    $("cut-track").addEventListener(type, () => {
+        if (!cutDrag) return;
+        cutDrag = false;
+        const section = effectiveSection();
+        if (section.axis === "z" && cutLinked()) commitRail();
+        else postUi(cutMessage());
+    });
+}
+$("cut-handle").addEventListener("keydown", (event) => {
+    const section = effectiveSection();
+    if (!section?.enabled) return;
+    const [lo, hi] = cutRange(section.axis);
+    if (section.axis === "z" && cutLinked() && !["Home", "End"].includes(event.key)) {
+        const steps = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
+        if (!(event.key in steps)) return;
+        event.preventDefault();
+        railMove("top", shownLayer() + steps[event.key]);
+        return;
+    }
+    const step = event.shiftKey ? 1 : Math.max((hi - lo) / 200, 0.01);
+    const moves = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: step * 10, PageDown: -step * 10 };
+    let next;
+    if (event.key in moves) next = section.position + moves[event.key];
+    else if (event.key === "Home") next = lo;
+    else if (event.key === "End") next = hi;
+    else return;
+    event.preventDefault();
+    cutMove(next);
+});
+$("cut-axis").addEventListener("change", () => {
+    const axis = $("cut-axis").value;
+    const [lo, hi] = cutRange(axis);
+    postUi(cutMessage({ axis, position: (lo + hi) / 2 }));
+});
+$("cut-keep").addEventListener("click", () => {
+    const section = effectiveSection();
+    postUi(cutMessage({ keep: section.keep === "above" ? "below" : "above" }));
+});
+$("cut-link").addEventListener("click", () => {
+    const linked = $("cut-link").getAttribute("aria-pressed") === "true";
+    postUi({ kind: "toolpath", syncSection: !linked });
+});
+
+// A rail value turns into a number field on click; Enter applies, Esc or leaving the field cancels.
+function editValue(button, input, { value, apply }) {
+    button.addEventListener("click", () => {
+        if (!state) return;
+        input.value = value();
+        button.hidden = true;
+        input.hidden = false;
+        input.focus();
+        input.select();
+    });
+    const close = () => {
+        input.hidden = true;
+        button.hidden = false;
+    };
+    input.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            const n = Number(input.value);
+            close();
+            button.focus();
+            if (input.value.trim() !== "" && Number.isFinite(n)) apply(n);
+        } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+            button.focus();
+        }
+    });
+    input.addEventListener("blur", close);
+}
+editValue($("cut-value"), $("cut-input"), {
+    value: () => {
+        const section = effectiveSection();
+        const [lo] = cutRange(section.axis);
+        return fmt(section.axis === "z" ? section.position - lo : section.position, 3);
+    },
+    apply: (n) => {
+        const section = effectiveSection();
+        const [lo] = cutRange(section.axis);
+        cutMove(section.axis === "z" ? lo + n : n);
+    },
+});
+editValue($("layer-top"), $("layer-input"), {
+    value: () => String(shownLayer() + 1),
+    apply: (n) => railMove("top", Math.round(n) - 1),
+});
+
 // The legend starts folded where it would cover much of a small view.
 let legendOpen = !window.matchMedia("(max-width: 720px), (max-height: 560px)").matches;
 $("legend-toggle").prepend(icon("down"));
@@ -1386,15 +1577,12 @@ function renderLegend() {
     $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
     $("legend-body").hidden = !legendOpen;
     const tp = state.toolpath;
-    const total = tp.roles.reduce((sum, r) => sum + (r.filamentMm ?? 0), 0);
     const rows = tp.roles.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
         const swatch = el("span", { class: "swatch" });
         swatch.style.background = colorCss(r.color);
-        const pct = total > 0 ? (100 * (r.filamentMm ?? 0)) / total : 0;
-        const share = !pct ? "" : pct < 0.1 ? "<0.1%" : `${fmt(pct, pct < 1 ? 1 : 0)}%`;
         const button = el("button", { type: "button", "aria-pressed": String(on), title: `${on ? "Hide" : "Show"} ${roleName(r.role)}` },
-            swatch, el("span", { text: roleName(r.role) }), el("span", { class: "share", text: share }));
+            swatch, el("span", { text: roleName(r.role) }));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
             if (on) hidden.add(r.role);
@@ -1407,11 +1595,10 @@ function renderLegend() {
     travelSwatch.style.background = `#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`;
     travelSwatch.style.height = "3px";
     const travel = el("button", { type: "button", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, el("span", { text: "Travel" }), el("span", { class: "share", text: "" }));
+        travelSwatch, el("span", { text: "Travel" }));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
     $("legend-list").replaceChildren(...rows, el("li", {}, travel));
     const notes = [];
-    if (total > 0) notes.push("Share of filament, counted from the G-code.");
     if (toolpathLinesOnlyLayers) notes.push(`Lowest ${toolpathLinesOnlyLayers} layer${toolpathLinesOnlyLayers === 1 ? "" : "s"} drawn as lines to bound memory.`);
     $("legend-note").textContent = notes.join(" ");
     $("legend-note").hidden = !notes.length;
@@ -1818,7 +2005,27 @@ function renderReview() {
     $("measure-clear").hidden = !measurements.length;
 }
 
-$("measure-clear").addEventListener("click", () => submit({ kind: "clear_measurements" }));
+// Clearing removes every measurement, so the first click asks and a second click within a few seconds clears.
+let clearTimer;
+function disarmClear() {
+    clearTimeout(clearTimer);
+    const button = $("measure-clear");
+    button.classList.remove("armed");
+    button.textContent = "Clear measurements…";
+}
+$("measure-clear").addEventListener("click", () => {
+    const button = $("measure-clear");
+    if (!button.classList.contains("armed")) {
+        const n = state?.measurements?.length ?? 0;
+        button.classList.add("armed");
+        button.textContent = `Clear all ${n} measurement${n === 1 ? "" : "s"}?`;
+        clearTimer = setTimeout(disarmClear, 4000);
+        return;
+    }
+    disarmClear();
+    submit({ kind: "clear_measurements" });
+});
+$("measure-clear").addEventListener("blur", disarmClear);
 $("save-review").addEventListener("click", async () => {
     const out = $("save-result");
     out.classList.remove("error");

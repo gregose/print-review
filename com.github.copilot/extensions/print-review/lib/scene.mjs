@@ -123,6 +123,25 @@ export class Review {
         if (message.kind === "save_review") {
             return this.run((r) => r.saveReview({ to: "checkout" }));
         }
+        if (message.kind === "cut") {
+            return this.run(async () => {
+                const layer = this.layers.find((l) => l.id === message.object);
+                if (!layer || typeof message.cut !== "boolean") throw new Error("bad cut update");
+                layer.cut = message.cut;
+                // A model's cut icon is the cut for that model: turning it on with the cut off cuts only
+                // this model; turning off the last cut model turns the cut off and resets the choice.
+                if (message.cut && !this.section.enabled) {
+                    for (const other of this.layers) other.cut = other === layer;
+                    this.setCutEnabled(true);
+                } else if (!message.cut && this.section.enabled && !this.layers.some((l) => l.cut)) {
+                    this.setCutEnabled(false);
+                    for (const other of this.layers) other.cut = true;
+                }
+                this.changed();
+                await this.persistScene();
+                return undefined;
+            });
+        }
         if (message.kind === "visibility") {
             return this.run(async () => {
                 if (typeof message.object !== "string" || typeof message.visible !== "boolean") throw new Error("bad visibility update");
@@ -208,6 +227,8 @@ export class Review {
             label,
             role,
             visible: true,
+            // Whether the section cut applies to this model (the cut itself is on or off for the scene).
+            cut: true,
             wireframe: false,
             opacity: 1,
             ...style,
@@ -340,6 +361,7 @@ export class Review {
             throw new CanvasError("section_out_of_range",
                 `${axis} = ${round(position)} mm is outside the loaded range ${round(lo)} to ${round(hi)} mm`);
         }
+        const cutModels = input.objects === undefined ? null : this.resolveModels(input.objects);
         const next = {
             enabled: input.enabled ?? true,
             axis,
@@ -348,10 +370,12 @@ export class Review {
         };
         const unlinked = this.unlinkSectionIfMoved(next);
         this.section = next;
+        if (cutModels) for (const layer of this.layers) layer.cut = cutModels.has(layer.id);
         this.changed();
         await this.persistScene();
         const report = this.sectionReport(input.measure ?? true);
-        return unlinked ? { ...report, layerLink: "unlinked: the cut no longer follows the toolpath layer; goto_layer with syncSection: true links it again" } : report;
+        return unlinked ? { ...report, layerLink: { ...report.layerLink, unlinked: true,
+            note: "The cut no longer follows the toolpath layer; goto_layer with syncSection: true links it again" } } : report;
     }
 
     // A cut moved or turned off by hand no longer follows the toolpath layer, so the link is cleared
@@ -369,12 +393,57 @@ export class Review {
 
     // ---------- Scene objects ----------
 
-    // Every object the panel lists, with whether it is shown: models (by role), the toolpath and the cut.
+    // Model ids for a list of model ids or labels ("all" for every model).
+    resolveModels(names) {
+        if (!Array.isArray(names) || !names.length || !names.every((n) => typeof n === "string" && n.length)) {
+            throw new CanvasError("input_invalid", "objects must list model ids or labels");
+        }
+        const ids = new Set();
+        for (const name of names) {
+            const found = name === "all" ? this.layers : this.layers.filter((l) => l.id === name || l.label === name);
+            if (!found.length) {
+                throw new CanvasError("not_found", `No model ${JSON.stringify(name)}. Models: ${this.layers.map((l) => `${l.label} (id ${l.id})`).join("; ") || "none loaded"}`);
+            }
+            if (found.length > 1 && name !== "all") throw new CanvasError("ambiguous", `${JSON.stringify(name)} names ${found.length} models; use an id`);
+            for (const l of found) ids.add(l.id);
+        }
+        return ids;
+    }
+
+    // The loaded model a placed toolpath was sliced from, matched by the slice job's input hashes.
+    toolpathParent() {
+        const inputs = this.toolpath?.slice?.inputs ?? [];
+        const hashes = new Set(inputs.map((i) => i?.sha256).filter(Boolean));
+        return this.layers.find((l) => hashes.has(l.info.source.sha256))?.id ?? null;
+    }
+
+    // Whether the cut follows the toolpath layer, and if it can't, why.
+    layerLink() {
+        const t = this.toolpath;
+        if (!t) return { available: false, linked: false, reason: "no toolpath loaded" };
+        if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement on the model" };
+        if (!this.layers.length) return { available: false, linked: false, reason: "no model loaded" };
+        if (!t.alignedZ) return { available: false, linked: false, reason: "the placement tilts Z, so no horizontal cut matches a layer" };
+        if (this.section.axis !== "z") return { available: false, linked: false, reason: "only a Z cut can follow the layer" };
+        return { available: true, linked: Boolean(t.view.syncSection) };
+    }
+
+    // Every object the panel lists: models (by role, with whether the cut applies) and the toolpath (with its source model).
     sceneObjects() {
-        const objects = this.layers.map((layer) => ({ id: layer.id, kind: layer.role, label: layer.label, visible: layer.visible }));
-        if (this.toolpath) objects.push({ id: this.toolpath.id, kind: "toolpath", label: this.toolpath.label, visible: this.toolpath.view.visible });
-        if (this.layers.length) objects.push({ id: "section", kind: "section", label: "Section cut", visible: Boolean(this.section.enabled && this.section.position !== null) });
+        const objects = this.layers.map((layer) => ({ id: layer.id, kind: layer.role, label: layer.label, visible: layer.visible, cut: layer.cut }));
+        if (this.toolpath) objects.push({ id: this.toolpath.id, kind: "toolpath", label: this.toolpath.label, visible: this.toolpath.view.visible, parent: this.toolpathParent() });
         return objects;
+    }
+
+    // Turns the cut on (mid-range if it has no position yet) or off; off unlinks it from the layer.
+    setCutEnabled(on) {
+        if (on && this.section.position === null) {
+            const bounds = this.sceneBounds();
+            const k = AXES[this.section.axis];
+            this.section.position = (bounds.min[k] + bounds.max[k]) / 2;
+        }
+        if (!on) this.unlinkSectionIfMoved({ ...this.section, enabled: false });
+        this.section.enabled = on;
     }
 
     // Shows or hides objects by id or label; "toolpath" and "section" name those objects, "all" every one.
@@ -383,11 +452,14 @@ export class Review {
             throw new CanvasError("input_invalid", "objects must list object ids or labels");
         }
         if (typeof visible !== "boolean") throw new CanvasError("input_invalid", "visible must be true or false");
-        const all = this.sceneObjects();
+        const listed = this.sceneObjects();
+        // The cut is a modifier on the models, not a listed object, but "section" (or "cut") still toggles it.
+        const cutObject = { id: "section", kind: "section", label: "Section cut" };
+        const all = this.layers.length ? [...listed, cutObject] : listed;
         const picked = new Map();
         for (const name of objects) {
             const matches = name === "all" ? all
-                : all.filter((o) => o.id === name || o.label === name || (name === "toolpath" && o.kind === "toolpath"));
+                : all.filter((o) => o.id === name || o.label === name || (name === "toolpath" && o.kind === "toolpath") || (name === "cut" && o.kind === "section"));
             if (!matches.length) {
                 throw new CanvasError("not_found", `No scene object ${JSON.stringify(name)}. Objects: ${all.map((o) => `${o.label} (${o.kind}, id ${o.id})`).join("; ") || "none loaded"}`);
             }
@@ -398,19 +470,12 @@ export class Review {
         }
         for (const o of picked.values()) {
             if (o.kind === "toolpath") this.toolpath.setView({ visible });
-            else if (o.kind === "section") {
-                if (visible && this.section.position === null) {
-                    const bounds = this.sceneBounds();
-                    const k = AXES[this.section.axis];
-                    this.section.position = (bounds.min[k] + bounds.max[k]) / 2;
-                }
-                if (!visible) this.unlinkSectionIfMoved({ ...this.section, enabled: false });
-                this.section.enabled = visible;
-            } else this.layers.find((l) => l.id === o.id).visible = visible;
+            else if (o.kind === "section") this.setCutEnabled(visible);
+            else this.layers.find((l) => l.id === o.id).visible = visible;
         }
         this.changed();
         await this.persistScene();
-        return { changed: [...picked.values()].map((o) => ({ id: o.id, label: o.label, kind: o.kind, visible })), objects: this.sceneObjects() };
+        return { changed: [...picked.values()].map((o) => ({ id: o.id, label: o.label, kind: o.kind, visible })), objects: this.sceneObjects(), section: { enabled: this.section.enabled } };
     }
 
     sectionReport(detail = false) {
@@ -427,10 +492,12 @@ export class Review {
             heightAboveLowestPointMm: round(position - bounds.min[k]),
             fraction: round((position - bounds.min[k]) / (bounds.max[k] - bounds.min[k] || 1), 4),
             loadedRangeMm: [round(bounds.min[k]), round(bounds.max[k])],
+            layerLink: this.layerLink(),
             layers: this.layers.map((layer) => ({
                 label: layer.label,
                 role: layer.role,
                 visible: layer.visible,
+                cut: layer.cut,
                 ...sectionStats(this.positions.get(layer.id), axis, position),
                 ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
             })),
@@ -450,7 +517,7 @@ export class Review {
             scene: this.sceneSpec,
             section: this.section,
             camera: this.view.preset,
-            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, visible: layer.visible, sha256: layer.info.source.sha256 })),
+            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, visible: layer.visible, cut: layer.cut, sha256: layer.info.source.sha256 })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
@@ -530,6 +597,7 @@ export class Review {
             const before = saved.get(`${layer.role}:${layer.label}`);
             if (!before) continue;
             if (typeof before.visible === "boolean") layer.visible = before.visible;
+            if (typeof before.cut === "boolean") layer.cut = before.cut;
             if (before.sha256 && before.sha256 !== layer.info.source.sha256) changedModels.push(layer.label);
         }
         const bounds = this.sceneBounds();
@@ -833,6 +901,7 @@ export class Review {
                 color: layer.color,
                 opacity: layer.opacity,
                 visible: layer.visible,
+                cut: layer.cut,
                 wireframe: layer.wireframe,
                 meshUrl: `mesh/${layer.meshId}`,
                 info: { ...layer.info, source: { kind: layer.info.source.kind, path: layer.info.source.path,
@@ -846,7 +915,8 @@ export class Review {
             measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy, result }) => ({
                 id, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
-            toolpath: this.toolpath ? this.toolpath.publicState() : null,
+            toolpath: this.toolpath ? { ...this.toolpath.publicState(), parent: this.toolpathParent() } : null,
+            layerLink: this.layerLink(),
             objects: this.sceneObjects(),
             // Models plus toolpath extrusion, for framing and the grid; bounds stays the models' (sections).
             viewBounds: unionBounds(bounds, this.toolpath?.bounds),
@@ -1070,7 +1140,7 @@ export class Review {
         const summary = t.summary();
         return {
             id: t.id, label: summary.label, source: summary.source, frame: summary.frame, layers: summary.layers,
-            extrusionMoves: summary.extrusionMoves, visible: t.view.visible, view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
+            extrusionMoves: summary.extrusionMoves, visible: t.view.visible, parent: this.toolpathParent(), view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
             checks: summary.checks, sectionAlignment: summary.sectionAlignment,
         };
     }
@@ -1111,6 +1181,7 @@ function summarizeLayer(layer) {
         label: layer.label,
         role: layer.role,
         visible: layer.visible,
+        cut: layer.cut,
         format: layer.info.format,
         triangles: layer.info.triangles,
         boundsMm: layer.info.boundsMm,

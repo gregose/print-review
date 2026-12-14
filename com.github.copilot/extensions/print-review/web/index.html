@@ -65,11 +65,26 @@
         <button type="submit" id="composer-save" class="primary">Add note</button>
       </div>
     </form>
+    <div id="cut-control" class="overlay" role="group" aria-label="Section cut" hidden>
+      <div class="cut-head">
+        <select id="cut-axis" aria-label="Cut axis" title="Cut axis"><option value="z">Z</option><option value="y">Y</option><option value="x">X</option></select>
+        <button type="button" id="cut-keep" class="icon"></button>
+      </div>
+      <button type="button" id="cut-value" class="rail-label value-button"></button>
+      <input type="number" id="cut-input" class="value-input" step="0.1" hidden>
+      <div id="cut-track" class="track">
+        <div id="cut-fill" class="fill"></div>
+        <div id="cut-handle" class="handle cut" role="slider" tabindex="0"></div>
+      </div>
+      <p id="cut-note" class="muted"></p>
+    </div>
+    <button type="button" id="cut-link" class="overlay icon" aria-pressed="false" hidden></button>
     <div id="layer-rail" class="overlay" hidden>
       <button type="button" id="layer-up" class="icon" aria-label="Layer up" title="Layer up (↑)"></button>
-      <div id="layer-top" class="rail-label"></div>
-      <div id="layer-track">
-        <div id="layer-fill"></div>
+      <button type="button" id="layer-top" class="rail-label value-button"></button>
+      <input type="number" id="layer-input" class="value-input" step="1" min="1" hidden aria-label="Go to layer">
+      <div id="layer-track" class="track">
+        <div id="layer-fill" class="fill"></div>
         <div id="layer-handle-top" class="handle" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Current layer"></div>
         <div id="layer-handle-bottom" class="handle low" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Lowest shown layer"></div>
       </div>
@@ -77,9 +92,9 @@
       <button type="button" id="layer-down" class="icon" aria-label="Layer down" title="Layer down (↓)"></button>
     </div>
     <div id="legend" class="overlay" hidden>
-      <button type="button" id="legend-toggle" aria-expanded="true" aria-controls="legend-body">Features</button>
+      <button type="button" id="legend-toggle" aria-expanded="true" aria-controls="legend-body">Line types</button>
       <div id="legend-body">
-      <ul id="legend-list" aria-label="Toolpath features"></ul>
+      <ul id="legend-list" aria-label="Toolpath line types"></ul>
       <p id="legend-note" class="muted"></p>
       </div>
     </div>
@@ -92,15 +107,16 @@
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>
     </div>
     <section id="panel-scene" role="tabpanel" aria-labelledby="tab-scene">
-      <ul id="objects" aria-label="Scene objects"></ul>
+      <h2 id="models-head" class="list-head"></h2>
+      <ul id="objects" aria-labelledby="models-head"></ul>
       <div id="inspector"></div>
     </section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
       <div id="review-empty" class="empty"></div>
       <ul id="review-list" aria-label="Measurements and notes"></ul>
       <div id="review-actions">
-        <button type="button" id="save-review" title="Write the review JSON into the repository working tree (not committed)">Save review to repo</button>
-        <button type="button" id="measure-clear">Clear measurements</button>
+        <button type="button" id="save-review" class="primary" title="Write the review JSON into the repository working tree (not committed)">Save review to repo</button>
+        <button type="button" id="measure-clear">Clear measurements…</button>
       </div>
       <p id="save-result" class="muted" role="status"></p>
     </section>

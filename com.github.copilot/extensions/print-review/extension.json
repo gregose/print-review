@@ -291,7 +291,7 @@
                 },
                 {
                     "name": "section",
-                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location.",
+                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location. Reports which models are cut and whether the cut follows the toolpath layer (layerLink). Reports which models are cut and whether the cut follows the toolpath layer (layerLink).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -329,6 +329,17 @@
                             "measure": {
                                 "type": "boolean",
                                 "description": "Include section measurements (default true)."
+                            },
+                            "objects": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                },
+                                "description": "Models (ids or labels, or \"all\") the cut applies to; other models stay whole. Omit to keep the current choice."
                             }
                         },
                         "not": {
@@ -1492,7 +1503,7 @@
                 },
                 {
                     "name": "set_visibility",
-                    "description": "Show or hide scene objects, as the eye buttons in the panel's Scene list do. objects names each by id or label (status lists them under objects); \"toolpath\" names the loaded toolpath, \"section\" the section cut and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
+                    "description": "Show or hide scene objects, as the eye buttons in the panel's Scene list do. objects names each by id or label (status lists them under objects); \"toolpath\" names the loaded toolpath, \"section\" (or \"cut\") the section cut, which is a modifier on the models rather than a listed object, and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

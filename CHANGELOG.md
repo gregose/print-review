@@ -35,7 +35,8 @@ Slicing and print-settings review.
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no
   network or window-server access, writing only to a temporary job folder, with arguments passed
   without a shell and a timeout (#6, #8, #10).
-- G-code and slice inputs are size-bounded and read without following symlinks (#5, #6, #7).
+- G-code and slice inputs are size-bounded; files in a slice folder are refused if they are symlinks
+  (#5, #6, #7).
 
 ### Changed
 - Slicer discovery is based on capabilities, not a version pin: `/Applications`, then

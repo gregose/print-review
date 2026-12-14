@@ -21,12 +21,13 @@ in the extension under `com.github.copilot/extensions/print-review/`.
 - Each panel gets its own HTTP server bound to `127.0.0.1` on an ephemeral port. Every path starts
   with a random per-panel token, compared in constant time; a wrong token gets 404.
 - Requests with a foreign `Host` header get 403, and so do POSTs with a foreign `Origin`.
-- Only the page, its vendored scripts and the meshes and toolpath layers registered for that panel
-  are served, by opaque IDs. There is no file-path or directory-listing endpoint. Request bodies are
+- Only the page, its vendored scripts, the meshes and toolpath layers registered for that panel (by
+  opaque IDs), and the panel's own scene-state, event and UI endpoints are served. There is no file-path or directory-listing endpoint. Request bodies are
   size-limited.
-- The page has a strict Content-Security-Policy: `default-src 'none'`, scripts only from the server
-  plus one hashed import map, `connect-src 'self'`, `base-uri 'none'`, `form-action 'none'`.
-  Responses carry `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and
+- The page has a Content-Security-Policy of `default-src 'none'`, scripts only from the server plus
+  one hashed import map, `connect-src 'self'`, `base-uri 'none'` and `form-action 'none'`; styles
+  may be inline, and images may also come from `data:` and `blob:` URLs. Responses carry
+  `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`, and most also carry
   `Referrer-Policy: no-referrer`.
 
 **Slicer runs** (`lib/orca/sandbox.mjs`, `lib/slicer/discovery.mjs`, `lib/*/runner.mjs`,
@@ -45,9 +46,11 @@ in the extension under `com.github.copilot/extensions/print-review/`.
   that could run commands or rename outputs (such as `post_process`) are refused.
 
 **Files**
-- STL, G-code, `.gcode.3mf` and slice files are treated as untrusted: reads are size-bounded, slice
-  files are opened without following symlinks, and slice artifacts are checked against the sha256
-  values recorded when they were made.
+- STL, G-code, `.gcode.3mf` and slice files are treated as untrusted and their reads are
+  size-bounded. Files in a slice folder must be regular files, not symlinks, and the G-code and raw
+  slicer outputs are checked against the sha256 values recorded in its `job.json`. That catches a
+  slice folder changed after slicing; it isn't protection against someone who can rewrite the
+  whole folder.
 - Git is only read; refs are validated and paths must stay inside the checkout. Baselines can be
   pinned by sha256.
 - Reviews and slices are written to the session workspace. Writes into the repository happen only

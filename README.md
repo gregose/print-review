@@ -120,12 +120,13 @@ never falls back to an unchecked or unsandboxed run.
 
 ## How it stays safe
 
-- The panel is served from a loopback-only server behind a random per-panel token, with a strict
+- The panel is served from a loopback-only server behind a random per-panel token, with a restrictive
   Content-Security-Policy. It has no file-listing or arbitrary-path endpoint.
 - Slicers run as the installed, signed apps under a macOS sandbox: no network, no window server,
   writes only to a temporary job folder. Arguments are passed directly, never through a shell.
 - Slicer app identity is checked with `codesign`. Bambu Studio is checked again right before every
-  launch; OrcaSlicer is re-checked whenever its app files change.
+  launch; OrcaSlicer is re-checked whenever its plist, binary or
+  bundled profiles change.
 - Your own slicer profiles and settings are never read or written. Each job gets a temporary
   profile folder.
 - Reviews and slices are written to the session workspace; the repository is written to only when

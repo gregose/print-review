@@ -5,8 +5,12 @@ A shared space where agents and humans review 3D models and how they will print.
 print-review is a Copilot plugin that contains a **canvas**, a side-panel 3D viewer. You and an
 agent both drive it. You can load STLs, compare them with a baseline, step a section plane
 through print heights, measure walls, holes, gaps, distances and angles, pin findings and
-capture screenshots as evidence. The project is building toward slicer-level inspection of
-layers and artifacts. See the roadmap below.
+capture screenshots as evidence.
+
+It also slices: with the OrcaSlicer or Bambu Studio you have installed, an agent can slice a model
+for any printer, process and filament preset, read back the settings the slicer actually used,
+compare a baseline and a candidate slice, inspect the toolpaths layer by layer as beads over the
+model, and, for Bambu Studio, hand the reviewed settings back as an editable project.
 
 The canvas produces **evidence, not verdicts**. It never declares a model accepted or
 printable. Any pass or fail comes from a separate tool's report, which the canvas quotes
@@ -70,6 +74,45 @@ input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_find
 layers, move the section slider, measure and add notes directly in the panel. Reviews
 autosave to the session workspace; they're written into the repository only when you ask.
 
+### Print-settings review
+
+For a question like "should this part have 4 walls and 30 % infill?", the agent runs the whole loop
+in the canvas:
+
+1. **Slice** a baseline and a candidate that differs only in the settings under review
+   (`list_profiles`, `slice`; `engine: "bambu"` for Bambu Studio's own presets).
+2. **Inspect** what the slicer actually used (`inspect_settings`): requested overrides against the
+   G-code's effective settings, with anything missing reported as unavailable.
+3. **Compare** the two (`compare_slices`): whether the comparison is controlled, which settings
+   changed, and the estimated time, filament and per-feature deltas.
+4. **View** the toolpaths over the model (`load_gcode`, `goto_layer`, `layer_stats`,
+   `inspect_path`), drawn as beads of the slicer's line width and layer height, with the section
+   following the layer.
+5. **Export** the chosen Bambu Studio slice as an editable project (`export_project`). Bambu Studio
+   writes it; print-review slices it again on its own and checks the settings and toolpath match
+   before calling it verified. Open it in Bambu Studio for the final preview and to print.
+
+### Support
+
+Requirements are checked when a slicer is found; there's no version to match. The versions listed
+are the ones tested, not a requirement.
+
+| | Needs | Tested |
+|---|---|---|
+| OrcaSlicer | Signed app, the command-line options print-review uses, preset caches in format 2 | 2.5.3 |
+| Bambu Studio | Signed app, the command-line options print-review uses, JSON vendor profiles | 02.09.02.62 |
+| Host | macOS (slicing runs under `sandbox-exec`) | macOS on Apple silicon |
+
+Limits:
+
+- Slicing is macOS only. The viewer and measurements work anywhere the canvas runs.
+- Bambu Studio slicing and export handle one model, one plate and one filament.
+- Toolpaths are nominal: the G-code's line widths and layer heights, not a simulation of the
+  printed shape.
+- Times, filament and weights are slicer estimates, not measured print results.
+- An exported project is checked by replaying Bambu Studio's project-load rule and by slicing it
+  again; open it in Bambu Studio before printing.
+
 ## Layout
 
 | Path | Contents |
@@ -83,15 +126,18 @@ autosave to the session workspace; they're written into the repository only when
 
 ## Roadmap
 
-- **M0, bootstrap:** viewer, optional baseline diff, section, screenshots, plugin layout and CI.
-- **M1, measurement:** distances, angles, holes, clearance, volume and mass, minimum wall,
-  section measurements, annotations, review files and screenshot overlays.
-- **S2, toolpath viewer:** G-code toolpath layers (Bambu/Orca and Prusa dialects,
-  `.gcode.3mf`) over the model section, with feature colours, layer stepping, per-layer
-  statistics and move inspection.
-- **Later milestones:** mesh analyses (thickness heatmaps, mesh health) and in-canvas
-  slicing with layer inspection. The first target printer is a Bambu Lab H2D, single
-  nozzle, with PETG.
+Shipped:
+
+- **0.1 and 0.2, viewer and measurement:** viewer, optional baseline diff, section,
+  screenshots, distances, angles, holes, clearance, volume and mass, minimum wall, annotations,
+  review files, and scenes restored across reloads.
+- **0.3, slicing and print-settings review:** G-code toolpaths (Bambu/Orca and Prusa dialects,
+  `.gcode.3mf`) drawn as beads over the model section, slicing with the installed OrcaSlicer or
+  Bambu Studio, settings inspection and slice comparison, and verified editable Bambu Studio
+  project export.
+
+Later: mesh analyses (thickness heatmaps, mesh health), multi-material and multi-plate Bambu
+Studio jobs, and hosts other than macOS for slicing.
 
 ## Licence
 

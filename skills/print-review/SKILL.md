@@ -115,9 +115,9 @@ maintainer's own slicer profiles. It takes a few seconds for a large part. Pass 
 An incompatible process or filament is refused before slicing. The model is placed at the bed centre
 unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
-`plate_1.gcode`, `statistics.json`); `job.json` holds the placement matrices that map the G-code back
-onto the STL. Always say the numbers come from the OrcaSlicer version in the result's `engine` (for example
-"OrcaSlicer 2.5.3"), and for Bambu printers that the final
+`plate_1.gcode`, and `statistics.json` for OrcaSlicer or `result.json` for Bambu Studio); `job.json` holds the placement matrices that map the G-code back
+onto the STL. Always say the numbers come from the slicer and version in the result's `engine` (for example
+"OrcaSlicer 2.5.3" or "Bambu Studio 02.09.02.62"), and for Bambu printers that the final
 check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
 If the slice fails, quote the error, which includes the slicer's reason when it logged one.
 
@@ -171,7 +171,9 @@ print-review needs; the message names it).
 
 Toolpath layers are evidence about the slice, not a verdict on it. Typical loop:
 
-1. Load the model, then `load_gcode` with the slice ID. Check `checks` (layer count and filament
+1. Load the model first, then `load_gcode` with the slice ID (`load` replaces every layer, the
+   toolpath included, so loading a model afterwards drops it). `slice.inputs[].loadedAs` names the
+   loaded mesh that matches the sliced model; `null` means the view shows a different model. Check `checks` (layer count and filament
    against the G-code header) and `frame` (`model` means it is placed over the STL).
 2. `goto_layer` to a height of interest with `measure: true`. Compare the section's walls with the
    toolpath widths in `layer_stats`, and take a `screenshot` (the toolpath layer is drawn with
@@ -212,6 +214,48 @@ A typical settings test: slice the baseline, slice a candidate with one override
 `compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing
 unexpected, then quote the totals and per-role deltas. Physical results (mass, fit, time) are recorded
 separately from these estimates, and the choice stays with the maintainer.
+
+## Slicing workflow
+
+The complete loop for a print-settings review, with the canvas's own actions:
+
+1. **Pick profiles:** `list_profiles` for the machine, then process and filament with that `machine`
+   (and `engine: "bambu"` for Bambu Studio presets).
+2. **Slice a baseline**, then **a candidate** that changes only what is under review (same model,
+   placement, presets; different `overrides`).
+3. **Inspect:** `inspect_settings` on the candidate. Every override should be `match`; report
+   `mismatches` and the important `unavailable` settings.
+4. **Compare:** `compare_slices` baseline against candidate. Quote `comparability.kind` first, check
+   `settings.changes` holds only the intended keys, then the totals and per-role deltas, with
+   unavailable metrics named as unavailable.
+5. **View:** `load` the model, `load_gcode` the candidate, then `goto_layer` (the section follows the
+   layer), `layer_stats` and `inspect_path` where it matters; `screenshot` when a view is attached,
+   otherwise report `status.renderer.diagnosis`.
+6. **Record:** `annotate` the findings and `save_review`.
+7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Give the maintainer the
+   `.3mf` path and say the final preview and the send to the printer happen in Bambu Studio.
+
+The maintainer decides; the loop gives evidence and estimates, not a print result.
+
+## Support and limits
+
+What print-review needs from a slicer is checked when it is found, not a version number:
+
+| | Required (checked at discovery) | Tested with |
+|---|---|---|
+| OrcaSlicer | Signed app (bundle id, team), the command-line options the runner passes, preset caches in format 2 with `OrcaFilamentLibrary` | 2.5.3 |
+| Bambu Studio | Signed app (bundle id, team), the command-line options the runner passes, JSON vendor profiles (`<Vendor>.json` index and preset folders) | 02.09.02.62 |
+| Host | macOS with `sandbox-exec` and `codesign` | macOS on Apple silicon; real-app runs on Node 22, unit tests on Node 22 and 24 |
+
+Limits to state when they matter:
+
+- macOS only. Other hosts get `engine_unavailable`; nothing runs unsandboxed.
+- Bambu Studio slicing and export: one model, one plate, one filament.
+- Toolpaths are nominal beads from the G-code's widths and layer heights, not a simulation of the
+  printed shape.
+- Times, filament and weights are the slicer's estimates, not measured results.
+- An exported project's GUI load is checked by replaying Bambu Studio's load rule; opening it in the
+  app is the maintainer's check.
 
 ## Review workflow
 

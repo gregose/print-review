@@ -1165,9 +1165,11 @@ function renderObjects() {
     if (slices.length) {
         rows.push(listHead("Slices"));
         for (const sl of slices) {
-            const meta = sl.loaded && Number.isFinite(sl.printTimeS)
-                ? [sl.engine, formatSeconds(sl.printTimeS).replace(/ \d+ s$/, ""), Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ")
-                : sl.engine ?? "";
+            // A slice of another version says which; slices of the base version don't repeat it.
+            const of = sl.parent && base && sl.parent !== base.id ? versionsOf().find((v) => v.id === sl.parent) : null;
+            const meta = [of ? versionName(of) : "", sl.engine ?? "",
+                ...(sl.loaded && Number.isFinite(sl.printTimeS) ? [formatSeconds(sl.printTimeS).replace(/ \d+ s$/, ""), Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""] : [])]
+                .filter(Boolean).join(" · ");
             rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown,
                 lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => postUi({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
                 swatch: sliceSwatch(), name: sl.label, meta,

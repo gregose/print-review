@@ -15,6 +15,22 @@ const SETTING_LABELS = new Map(KEY_SETTINGS);
 const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inherits_group", "print_settings_id",
     "printer_settings_id", "filament_settings_id", "compatible_printers", "compatible_prints", "setting_id", "name", "version"]);
 
+// Slice ids the canvas generates (time and a hash) aren't readable; those slices are named by what was asked for.
+const GENERATED_ID = /^\d{8}-\d{6}Z-[0-9a-f]{6}$/;
+
+/** A slice's name in the panel: its own id, or for a generated id the process preset and overrides. */
+export function sliceLabel(job, name) {
+    const id = typeof job?.sliceId === "string" ? job.sliceId : name;
+    if (!GENERATED_ID.test(id)) return id;
+    const proc = job.profiles?.process;
+    const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
+    const base = preset ? preset.replace(/\s*@.*$/, "").trim() || preset : "Slice";
+    const overrides = job.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides) ? Object.entries(job.overrides) : [];
+    if (!overrides.length) return base;
+    const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
+    return `${base} · ${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
+}
+
 /** A readable name for a slicer setting key: the overview's label, else the key in words. */
 export function settingLabel(key) {
     if (SETTING_LABELS.has(key)) return SETTING_LABELS.get(key);
@@ -71,7 +87,7 @@ export async function findSlices(workspace, hashes) {
         out.push(boundedData({
             key: `slice:${name}`,
             sliceId: name,
-            label: typeof job.sliceId === "string" ? job.sliceId : name,
+            label: sliceLabel(job, name),
             parentSha: parent,
             createdAt: typeof job.createdAt === "string" ? job.createdAt : null,
             engine: job.engine ? [job.engine.name, job.engine.version].filter((v) => typeof v === "string").join(" ") : null,

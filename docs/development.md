@@ -147,7 +147,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
     geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
-    input hashes), with engine, time and filament once loaded; A/B tags during a toolpath comparison.
+    input hashes), with engine, time and filament once loaded, and the version it was sliced from
+    when that isn't the base; A/B tags during a toolpath comparison. A slice the canvas made is named
+    by its process preset and overrides ("0.20mm SPEED · Walls 4, Infill 30%"), since its id is a
+    timestamp.
   - **Comparisons** (+ to add), last because they're made from two versions or two slices. Each row
     has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
     name that says what differs (the first settings that differ, or "A vs B"), its kind and who made

@@ -4,6 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
+import { buildBeads, SEGMENT_FLOATS } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -451,9 +452,7 @@ function updateGrid() {
 
 // ---------- Toolpaths ----------
 
-// Served per layer: x0 y0 z0 x1 y1 z1 (model coordinates), width, role + 32 * kind.
-const SEGMENT_FLOATS = 8;
-const EXTRUDE = 1;
+// Served per layer: see beads.js for the packing and how beads are built.
 const TRAVEL_COLOR = 0x3b6fd8;
 // Layer data kept for quick stepping back and forth; older layers are dropped first.
 const TOOLPATH_CACHE_FLOATS = 32e6;
@@ -462,6 +461,10 @@ scene.add(toolpathGroup);
 const toolpathData = new Map(); // `${id}:${layer}` -> Float32Array, least recently used first
 let toolpathCacheFloats = 0;
 const toolpathShown = new Map(); // layer index -> { key, group }
+// Beads cost about 220 bytes per segment, so a deep window keeps beads for the current layer and the
+// nearest layers below up to this many segments; layers past it are drawn as centre lines.
+const WINDOW_BEAD_SEGMENTS = 400e3;
+let toolpathLinesOnlyLayers = 0;
 let toolpathId = null;
 let localToolpathLayer = null;
 
@@ -503,75 +506,41 @@ function disposeToolpathLayer(entry) {
     }
 }
 
-// Extrusions are flat ribbons of the line width at the nozzle height (top of the bead), plus a centre
-// line so they stay visible edge-on. Layers below the current one are dimmed. Travel is a thin line.
-function buildToolpathLayer(data, tp, { current, hidden, travel }) {
+// Extrusions are nominal 3D beads (see beads.js), lit with smooth normals so they read as rounded
+// tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
+// Travel is a thin line.
+function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
-    const fallback = srgb([0.6, 0.6, 0.6]);
-    let quads = 0;
-    let travels = 0;
-    for (let o = 0; o < data.length; o += SEGMENT_FLOATS) {
-        const code = data[o + 7];
-        const kind = Math.floor(code / 32);
-        if (kind === EXTRUDE) {
-            if (!hidden.has(code % 32)) quads++;
-        } else if (travel) travels++;
-    }
-    const pos = new Float32Array(quads * 12);
-    const col = new Float32Array(quads * 12);
-    const index = new Uint32Array(quads * 6);
-    const linePos = new Float32Array(quads * 6);
-    const lineCol = new Float32Array(quads * 6);
-    const travelPos = new Float32Array(travels * 6);
-    let q = 0;
-    let t = 0;
-    for (let o = 0; o < data.length; o += SEGMENT_FLOATS) {
-        const code = data[o + 7];
-        const kind = Math.floor(code / 32);
-        const role = code % 32;
-        const x0 = data[o], y0 = data[o + 1], z0 = data[o + 2], x1 = data[o + 3], y1 = data[o + 4], z1 = data[o + 5];
-        if (kind !== EXTRUDE) {
-            if (travel) {
-                travelPos.set([x0, y0, z0, x1, y1, z1], t * 6);
-                t++;
-            }
-            continue;
-        }
-        if (hidden.has(role)) continue;
-        const w = (data[o + 6] || 0.4) / 2;
-        const dx = x1 - x0, dy = y1 - y0;
-        const len = Math.hypot(dx, dy) || 1;
-        const nx = (-dy / len) * w, ny = (dx / len) * w;
-        const v = q * 12;
-        pos.set([x0 + nx, y0 + ny, z0, x0 - nx, y0 - ny, z0, x1 - nx, y1 - ny, z1, x1 + nx, y1 + ny, z1], v);
-        const c = colors.get(role) ?? fallback;
-        for (let k = 0; k < 4; k++) col.set([c.r, c.g, c.b], v + k * 3);
-        const base = q * 4;
-        index.set([base, base + 1, base + 2, base, base + 2, base + 3], q * 6);
-        linePos.set([x0, y0, z0, x1, y1, z1], q * 6);
-        lineCol.set([c.r, c.g, c.b, c.r, c.g, c.b], q * 6);
-        q++;
-    }
+    const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
+    const built = buildBeads(data, {
+        up: tp.up ?? [0, 0, 1], hidden, travel, linesOnly,
+        colorOf: (role) => (colors.get(role) ?? fallback).toArray(),
+    });
     const group = new THREE.Group();
-    if (quads) {
+    if (built.mesh.index.length) {
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-        geometry.setAttribute("color", new THREE.BufferAttribute(col, 3));
-        geometry.setIndex(new THREE.BufferAttribute(index, 1));
-        const ribbons = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
-            vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+        geometry.setAttribute("position", new THREE.BufferAttribute(built.mesh.position, 3));
+        geometry.setAttribute("normal", new THREE.BufferAttribute(built.mesh.normal, 3, true));
+        geometry.setAttribute("color", new THREE.BufferAttribute(built.mesh.color, 3, true));
+        geometry.setIndex(new THREE.BufferAttribute(built.mesh.index, 1));
+        const beads = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
+            vertexColors: true, side: THREE.DoubleSide,
+            polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
-        ribbons.renderOrder = 30;
-        const lineGeometry = new THREE.BufferGeometry();
-        lineGeometry.setAttribute("position", new THREE.BufferAttribute(linePos, 3));
-        lineGeometry.setAttribute("color", new THREE.BufferAttribute(lineCol, 3));
-        const lines = new THREE.LineSegments(lineGeometry, new THREE.LineBasicMaterial({ vertexColors: true }));
-        lines.renderOrder = 31;
-        group.add(ribbons, lines);
+        beads.renderOrder = 30;
+        group.add(beads);
     }
-    if (travels) {
+    if (built.line.position.length) {
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute("position", new THREE.BufferAttribute(travelPos, 3));
+        geometry.setAttribute("position", new THREE.BufferAttribute(built.line.position, 3));
+        geometry.setAttribute("color", new THREE.BufferAttribute(built.line.color, 3, true));
+        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        lines.renderOrder = 31;
+        group.add(lines);
+    }
+    if (built.travel.length) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.BufferAttribute(built.travel, 3));
         const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: TRAVEL_COLOR, transparent: true, opacity: 0.7 }));
         lines.renderOrder = 32;
         group.add(lines);
@@ -594,25 +563,40 @@ async function applyToolpath(tp) {
     const layer = localToolpathLayer ?? tp.view.layer;
     const hidden = new Set(tp.roles.filter((r) => tp.view.hidden.includes(r.role)).map((r) => r.index));
     const from = Math.max(0, layer - tp.view.below);
+    // Segment counts decide which layers fit the bead budget, nearest the current layer first.
+    const datas = new Map();
+    for (let top = layer; top >= from; top -= 8) {
+        const batch = [];
+        for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
+        const fetched = await Promise.all(batch.map((i) => fetchToolpathLayer(tp, i)));
+        if (tp.id !== toolpathId) return;
+        batch.forEach((i, n) => datas.set(i, fetched[n]));
+    }
     const wanted = new Map();
-    // Travel only on the current layer, so a window stays readable.
-    for (let i = from; i <= layer; i++) wanted.set(i, `${i === layer}|${tp.view.hidden.join()}|${tp.view.travel && i === layer}`);
+    let segments = 0;
+    let linesOnlyLayers = 0;
+    for (let i = layer; i >= from; i--) {
+        segments += datas.get(i).length / SEGMENT_FLOATS;
+        const linesOnly = i !== layer && segments > WINDOW_BEAD_SEGMENTS;
+        if (linesOnly) linesOnlyLayers++;
+        // Travel only on the current layer, so a window stays readable.
+        wanted.set(i, { key: `${i === layer}|${tp.view.hidden.join()}|${tp.view.travel && i === layer}|${linesOnly}`, linesOnly });
+    }
     for (const [i, entry] of toolpathShown) {
-        if (wanted.get(i) !== entry.key) {
+        if (wanted.get(i)?.key !== entry.key) {
             disposeToolpathLayer(entry);
             toolpathShown.delete(i);
         }
     }
-    const missing = [...wanted.keys()].filter((i) => !toolpathShown.has(i));
-    for (let b = 0; b < missing.length; b += 8) {
-        const batch = missing.slice(b, b + 8);
-        const datas = await Promise.all(batch.map((i) => fetchToolpathLayer(tp, i)));
-        if (tp.id !== toolpathId) return;
-        batch.forEach((i, n) => {
-            const group = buildToolpathLayer(datas[n], tp, { current: i === layer, hidden, travel: tp.view.travel && i === layer });
-            toolpathGroup.add(group);
-            toolpathShown.set(i, { key: wanted.get(i), group });
-        });
+    for (const [i, { key, linesOnly }] of wanted) {
+        if (toolpathShown.has(i)) continue;
+        const group = buildToolpathLayer(datas.get(i), tp, { current: i === layer, hidden, travel: tp.view.travel && i === layer, linesOnly });
+        toolpathGroup.add(group);
+        toolpathShown.set(i, { key, group });
+    }
+    if (linesOnlyLayers !== toolpathLinesOnlyLayers) {
+        toolpathLinesOnlyLayers = linesOnlyLayers;
+        renderToolpathPanel();
     }
     requestRender();
 }
@@ -847,7 +831,8 @@ function renderToolpathPanel() {
     $("tp-travel").checked = tp.view.travel;
     $("tp-sync").checked = tp.view.syncSection;
     $("tp-info").textContent = `Layer ${layer + 1} of ${n}, print Z ${fmt(bedZ, 3)} mm, height ${fmt(height, 3)} mm`
-        + `${tp.frame === "model" && Math.abs(topZ - bedZ) > 1e-6 ? `, model z ${fmt(topZ, 3)} mm` : ""}, ${moves.toLocaleString()} extrusion moves`;
+        + `${tp.frame === "model" && Math.abs(topZ - bedZ) > 1e-6 ? `, model z ${fmt(topZ, 3)} mm` : ""}, ${moves.toLocaleString()} extrusion moves`
+        + (toolpathLinesOnlyLayers ? `; the lowest ${toolpathLinesOnlyLayers} layers of the window are drawn as lines to bound memory` : "");
     $("tp-roles").replaceChildren(...tp.roles.map((r) => {
         const box = el("input", { type: "checkbox" });
         box.checked = !tp.view.hidden.includes(r.role);

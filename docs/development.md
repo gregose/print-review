@@ -213,10 +213,37 @@ optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The c
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 
-The page fetches one layer at a time from `toolpath/<id>/<layer>` (8 floats per segment: two
-endpoints, width and a role/kind code) and builds GPU geometry only for the visible window (the
+The page fetches one layer at a time from `toolpath/<id>/<layer>` (9 floats per segment: two
+endpoints, width, height and a role/kind code) and builds GPU geometry only for the visible window (the
 current layer plus up to 200 below), with a bounded cache. Travel moves are drawn for the current
-layer only. The scene record stores the toolpath source, its sha256 and its view, so a restore
+layer only.
+
+Extrusions are drawn as nominal beads, the way Bambu Studio's and PrusaSlicer's G-code previews draw
+them (`web/beads.js`, which is pure and unit-tested; our own implementation of that approach). Each
+path is a continuous tube whose cross-section is a diamond of the slicer's stated line width and bead
+height. Its top is at the nozzle and its centre is half the height below, along the print-up direction
+(bed +Z mapped into model coordinates, so a tilted placement tilts the beads too). Every vertex carries
+a normal pointing out from the bead centre, so smooth shading reads as a rounded tube and neighbouring
+lines stay distinct from above.
+- **Joins** are shared, not overlapping: moves that continue one another form a path, and gentle turns
+  share one mitred ring. Sharper turns and reversals sweep the outer side round the corner point, so the
+  corner is filled without spikes or interpenetration. A change of width or height closes with a step.
+- **Loops** close: a path whose end meets the start of a same-role path (for example a perimeter whose
+  seam is split by a wipe or travel) is joined to it, so a closed loop has no end caps.
+- **Free ends** get rounded caps reaching half a width past the endpoint, as previews show them.
+  Slicers often stop a perimeter just short of its start, and the caps cover that seam gap.
+
+This is the stated geometry, not a simulation of how the plastic flows.
+- **Height** is the move's `;HEIGHT` marker. Without one, it's the layer's Z step (the first layer's Z
+  above the bed). A step over 2 mm leaves it unknown.
+- **Unknown dimensions** aren't invented: a move with no stated width is a centre line, and one with
+  no height is a flat ribbon at the nozzle. The toolpath summary's `rendering` counts both, along with
+  the heights taken from the Z step.
+- **Cost** is about 220 bytes per segment. A window keeps beads for the current layer and the nearest
+  layers below up to 400,000 segments. Layers past that are drawn as centre lines, and the panel says
+  so.
+
+The scene record stores the toolpath source, its sha256 and its view, so a restore
 reloads it after the models and returns to the same layer.
 
 ### State

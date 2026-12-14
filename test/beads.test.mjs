@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Nominal extrusion beads: the geometry the viewer draws for each move, checked numerically.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import "./support/register.mjs";
+
+const { ToolpathLayer, SEGMENT_FLOATS } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
+const beads = await import("../com.github.copilot/extensions/print-review/web/beads.js");
+
+const near = (a, b, tol = 1e-4, what = "") => assert.ok(Math.abs(a - b) <= tol, `${what} ${a} is not within ${tol} of ${b}`);
+const grey = () => [0.5, 0.5, 0.5];
+const W = 0.45;
+const H = 0.2;
+const TOL = 1e-3;
+
+// Orca-style G-code: one entry per layer of [z, heightMarker | null, moves], moves as [x, y] extruding.
+function gcode(layers, { width = W } = {}) {
+    const out = ["M83", "G90", "G1 X0 Y0 F3000"];
+    for (const [z, height, moves] of layers) {
+        out.push(";LAYER_CHANGE", `;Z:${z}`);
+        if (height !== null) out.push(`;HEIGHT:${height}`);
+        out.push(`G1 Z${z}`, ";TYPE:Outer wall");
+        if (width !== null) out.push(`;WIDTH:${width}`);
+        const [first, ...rest] = moves;
+        out.push(`G1 X${first[0]} Y${first[1]}`);
+        for (const [x, y] of rest) out.push(`G1 X${x} Y${y} E0.5`);
+    }
+    return Buffer.from(out.join("\n") + "\n");
+}
+
+async function layerOf(layers, options = {}) {
+    return ToolpathLayer.parse(gcode(layers, options), { label: "t", source: {}, transform: options.transform, frame: options.transform ? "model" : "bed" });
+}
+
+// Packed segments built directly: each [x0, y0, x1, y1, { w, h, z, role, kind }].
+function packed(segments) {
+    const out = new Float32Array(segments.length * SEGMENT_FLOATS);
+    segments.forEach(([x0, y0, x1, y1, o = {}], i) => {
+        const z = o.z ?? 1;
+        out.set([x0, y0, z, x1, y1, z, o.w ?? W, o.h ?? H, (o.role ?? 1) + 32 * (o.kind ?? beads.EXTRUDE)], i * SEGMENT_FLOATS);
+    });
+    return out;
+}
+
+const path = (points, o) => points.slice(1).map((p, i) => [points[i][0], points[i][1], p[0], p[1], o]);
+
+function extent(position, axis) {
+    let lo = Infinity, hi = -Infinity;
+    for (let i = axis; i < position.length; i += 3) {
+        lo = Math.min(lo, position[i]);
+        hi = Math.max(hi, position[i]);
+    }
+    return [lo, hi];
+}
+
+const vertexAt = (mesh, i) => [mesh.position[i * 3], mesh.position[i * 3 + 1], mesh.position[i * 3 + 2]];
+
+// Non-degenerate triangles of a mesh.
+function* triangles(mesh) {
+    for (let t = 0; t < mesh.index.length; t += 3) {
+        const ids = [mesh.index[t], mesh.index[t + 1], mesh.index[t + 2]];
+        const [a, b, c] = ids.map((i) => vertexAt(mesh, i));
+        const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        if (Math.hypot(...n) < 1e-9) continue;
+        yield { ids, points: [a, b, c], n };
+    }
+}
+
+// Every face points outward: its winding agrees with the normals its vertices carry.
+function assertOutward(mesh) {
+    for (const { ids, n } of triangles(mesh)) {
+        const vn = [0, 0, 0];
+        for (const i of ids) for (let k = 0; k < 3; k++) vn[k] += mesh.normal[i * 3 + k];
+        // Faces in the plane of a join (half-faces at the turning point, inside the neighbouring bead)
+        // carry side normals across them; only faces their normals actually describe are checked.
+        const along = (n[0] * vn[0] + n[1] * vn[1] + n[2] * vn[2]) / (Math.hypot(...n) * (Math.hypot(...vn) || 1));
+        if (Math.abs(along) < 0.2) continue;
+        assert.ok(along > 0, "a face is wound against its normals");
+    }
+}
+
+// Closed surface: every edge (by position) is used an even number of times, so nothing is left open.
+function assertClosed(mesh) {
+    const key = (p) => p.map((v) => Math.round(v / 1e-5)).join(",");
+    const edges = new Map();
+    for (let t = 0; t < mesh.index.length; t += 3) {
+        const points = [0, 1, 2].map((k) => vertexAt(mesh, mesh.index[t + k]));
+        for (let k = 0; k < 3; k++) {
+            const a = key(points[k]), b = key(points[(k + 1) % 3]);
+            if (a === b) continue;
+            const e = a < b ? `${a}|${b}` : `${b}|${a}`;
+            edges.set(e, (edges.get(e) ?? 0) + 1);
+        }
+    }
+    const open = [...edges.values()].filter((n) => n % 2).length;
+    assert.equal(open, 0, `${open} open edges`);
+}
+
+// Every vertex lies in the region the stated beads could cover: within half the width of the centre
+// path (horizontally) and between the nozzle and one height below it.
+function assertContained(mesh, points, { w = W, h = H, z = 1 } = {}) {
+    for (let i = 0; i < mesh.position.length / 3; i++) {
+        const [x, y, vz] = vertexAt(mesh, i);
+        let best = Infinity;
+        for (let k = 1; k < points.length; k++) {
+            const [ax, ay] = points[k - 1], [bx, by] = points[k];
+            const dx = bx - ax, dy = by - ay;
+            const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+            best = Math.min(best, Math.hypot(x - ax - dx * t, y - ay - dy * t));
+        }
+        assert.ok(best <= w / 2 + TOL, `vertex ${[x, y, vz].map((v) => v.toFixed(4))} is ${best.toFixed(4)} mm from the path, past half the width`);
+        assert.ok(vz <= z + TOL && vz >= z - h - TOL, `vertex z ${vz} is outside the bead's height`);
+    }
+}
+
+function reachAlong(mesh, origin, dir) {
+    let best = -Infinity;
+    for (let i = 0; i < mesh.position.length / 3; i++) {
+        const v = vertexAt(mesh, i);
+        best = Math.max(best, (v[0] - origin[0]) * dir[0] + (v[1] - origin[1]) * dir[1]);
+    }
+    return best;
+}
+
+const build = (segments, extra = {}) => beads.buildBeads(packed(segments), { colorOf: grey, ...extra });
+// The round join is a polygon with a vertex every SWEEP_STEP_RAD, so its outer edge sits at least this far out.
+const ROUND_MIN = (W / 2) * Math.cos(beads.SWEEP_STEP_RAD / 2);
+
+test("the viewer and the server agree on the packed segment layout", () => {
+    assert.equal(beads.SEGMENT_FLOATS, SEGMENT_FLOATS);
+});
+
+test("the cross-section is a width x height diamond hanging from the nozzle, with radial normals", () => {
+    const { points, normals } = beads.beadProfile(W, H);
+    assert.deepEqual(points, [[0, 0], [W / 2, -H / 2], [0, -H], [-W / 2, -H / 2]]);
+    assert.deepEqual(normals, [[0, 1], [1, 0], [0, -1], [-1, 0]]);
+});
+
+test("beads hang below the nozzle by their own layer height, so unequal layers stack without gaps or overlap", async () => {
+    // A 0.3 mm first layer under a 0.2 mm layer: tops at 0.3 and 0.5.
+    const tp = await layerOf([[0.3, 0.3, [[0, 0], [10, 0]]], [0.5, 0.2, [[0, 0], [10, 0]]]]);
+    const first = beads.buildBeads(tp.pack(0), { up: tp.up, colorOf: grey });
+    const second = beads.buildBeads(tp.pack(1), { up: tp.up, colorOf: grey });
+    const [lo0, hi0] = extent(first.mesh.position, 2);
+    const [lo1, hi1] = extent(second.mesh.position, 2);
+    near(lo0, 0, 1e-6, "first layer bottom");
+    near(hi0, 0.3, 1e-6, "first layer top");
+    near(lo1, hi0, 1e-6, "second layer bottom meets the first layer's top");
+    near(hi1, 0.5, 1e-6, "second layer top");
+});
+
+test("a single move keeps its stated width, with rounded ends half a width past its endpoints", () => {
+    const one = build([[0, 0, 10, 0]]);
+    const [xlo, xhi] = extent(one.mesh.position, 0);
+    near(xlo, -W / 2, 1e-6, "rounded start");
+    near(xhi, 10 + W / 2, 1e-6, "rounded end");
+    assertContained(one.mesh, [[0, 0], [10, 0]]);
+    const [ylo, yhi] = extent(one.mesh.position, 1);
+    near(ylo, -W / 2, 1e-6, "half width");
+    near(yhi, W / 2, 1e-6, "half width");
+    assert.equal(one.caps, 2);
+    assertOutward(one.mesh);
+    assertClosed(one.mesh);
+});
+
+test("a 90 degree corner joins as one tube: nothing pokes out, and the outer corner is filled", () => {
+    const pts = [[0, 0], [10, 0], [10, 10]];
+    const corner = build(path(pts));
+    assert.equal(corner.caps, 2, "only the free ends are capped");
+    assert.equal(corner.swept, 1);
+    assertContained(corner.mesh, pts);
+    assert.ok(reachAlong(corner.mesh, [10, 0], [Math.SQRT1_2, -Math.SQRT1_2]) >= ROUND_MIN - TOL, "outer corner left open");
+    assertOutward(corner.mesh);
+    assertClosed(corner.mesh);
+});
+
+test("an acute corner and a reversal stay within the bead and fill their outside", () => {
+    const a = (150 * Math.PI) / 180;
+    const pts = [[0, 0], [10, 0], [10 + 5 * Math.cos(a), 5 * Math.sin(a)]];
+    const acute = build(path(pts));
+    assertContained(acute.mesh, pts);
+    // Outward at the corner: away from both legs.
+    const ox = 1 - Math.cos(a), oy = -Math.sin(a), ol = Math.hypot(ox, oy);
+    assert.ok(reachAlong(acute.mesh, [10, 0], [ox / ol, oy / ol]) >= ROUND_MIN - TOL, "acute outer corner left open");
+    assertOutward(acute.mesh);
+    assertClosed(acute.mesh);
+
+    const back = [[0, 0], [10, 0], [0, 0]];
+    const reversal = build(path(back));
+    assertContained(reversal.mesh, back);
+    const reach = reachAlong(reversal.mesh, [10, 0], [1, 0]);
+    assert.ok(reach >= ROUND_MIN - TOL && reach <= W / 2 + TOL, `the reversal's rounded end reaches ${reach} mm`);
+    assertOutward(reversal.mesh);
+    assertClosed(reversal.mesh);
+});
+
+test("gentle turns share one mitred cross-section", () => {
+    const a = (10 * Math.PI) / 180;
+    const pts = [[0, 0], [10, 0], [10 + 10 * Math.cos(a), 10 * Math.sin(a)]];
+    const gentle = build(path(pts));
+    assert.equal(gentle.mitred, 1);
+    assert.equal(gentle.swept, 0);
+    // The mitre point is at most 1 / cos(turn / 2) of half a width from the path.
+    for (let i = 0; i < gentle.mesh.position.length / 3; i++) {
+        const v = vertexAt(gentle.mesh, i);
+        if (Math.abs(v[0] - 10) < 0.3 && Math.abs(v[1]) < 0.3) assert.ok(Math.hypot(v[0] - 10, v[1]) <= W / 2 / Math.cos(a / 2) + 1e-5);
+    }
+    assertOutward(gentle.mesh);
+    assertClosed(gentle.mesh);
+});
+
+test("a closed loop has no caps, even when its seam is split by a travel", () => {
+    const square = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]];
+    const loop = build(path(square));
+    assert.equal(loop.caps, 0);
+    assert.equal(loop.closedLoops, 1);
+    assert.equal(loop.swept, 4);
+    assertContained(loop.mesh, square);
+    assertOutward(loop.mesh);
+    assertClosed(loop.mesh);
+
+    // The loop printed from its third side, with a travel before the first two sides.
+    const segs = path(square);
+    const split = build([segs[2], segs[3], [3, 3, 0, 0, { kind: 0 }], segs[0], segs[1]]);
+    assert.equal(split.caps, 0);
+    assert.equal(split.closedLoops, 1);
+    assertClosed(split.mesh);
+
+    // A different role at the meeting point is not a seam: both ends keep their caps.
+    const other = build([segs[0], segs[1], segs[2], [0, 10, 0, 0, { role: 2 }]]);
+    assert.equal(other.closedLoops, 0);
+});
+
+test("moves of different widths join with a closed step", () => {
+    const joined = build([[0, 0, 10, 0, { w: 0.45 }], [10, 0, 20, 0, { w: 0.6 }], [20, 0, 20, 10, { w: 0.6, h: 0.3 }]]);
+    assert.equal(joined.caps, 2);
+    assertOutward(joined.mesh);
+    assertClosed(joined.mesh);
+    const [ylo] = extent(joined.mesh.position, 1);
+    near(ylo, -0.3, 1e-6, "the wider move keeps its own width");
+});
+
+test("beads follow the placement, including a tilt, with height along the print-up direction", async () => {
+    // Bed to model: rotate 90 degrees about X (bed +Z becomes model -Y), then translate.
+    const transform = [1, 0, 0, 5, 0, 0, -1, 7, 0, 1, 0, 0, 0, 0, 0, 1];
+    const tp = await layerOf([[0.2, 0.2, [[0, 0], [10, 0]]]], { transform });
+    assert.deepEqual(tp.up.map((v) => Math.round(v * 1e9) / 1e9 + 0), [0, -1, 0]);
+    assert.deepEqual(tp.publicState().up, tp.up);
+    const b = beads.buildBeads(tp.pack(0), { up: tp.up, colorOf: grey });
+    // Nozzle runs at model y = 7 - 0.2; the bead hangs to y = 7 (toward the bed, against print-up).
+    const [ylo, yhi] = extent(b.mesh.position, 1);
+    near(ylo, 6.8, 1e-5, "top along up");
+    near(yhi, 7, 1e-5, "bottom on the bed");
+    const [zlo, zhi] = extent(b.mesh.position, 2);
+    near(zlo, -W / 2, 1e-5);
+    near(zhi, W / 2, 1e-5);
+    const [xlo, xhi] = extent(b.mesh.position, 0);
+    near(xlo, 5 - W / 2, 1e-5, "rounded start");
+    near(xhi, 15 + W / 2, 1e-5, "rounded end");
+    assertOutward(b.mesh);
+    assertClosed(b.mesh);
+});
+
+test("unknown dimensions are not drawn as confident beads", async () => {
+    const noWidth = await layerOf([[0.2, 0.2, [[0, 0], [10, 0]]]], { width: null });
+    const lines = beads.buildBeads(noWidth.pack(0), { colorOf: grey });
+    assert.equal(lines.beads, 0);
+    assert.equal(lines.lines, 1);
+    assert.equal(noWidth.summary().rendering.linesOnlyWidthUnknown, 1);
+
+    // No ;HEIGHT marker: the layer's Z step is used, and counted as such.
+    const fromStep = await layerOf([[0.25, null, [[0, 0], [10, 0]]], [0.45, null, [[0, 0], [10, 0]]]]);
+    const step = beads.buildBeads(fromStep.pack(1), { colorOf: grey });
+    assert.equal(step.beads, 1);
+    near(extent(step.mesh.position, 2)[0], 0.25, 1e-6, "Z step height");
+    assert.equal(fromStep.summary().rendering.heightFromLayer, 2);
+
+    // A Z jump too large to be a layer height leaves the height unknown: a flat ribbon at the nozzle.
+    const jump = await layerOf([[5, null, [[0, 0], [10, 0]]]]);
+    const flat = beads.buildBeads(jump.pack(0), { colorOf: grey });
+    assert.equal(flat.beads, 0);
+    assert.equal(flat.ribbons, 1);
+    assert.deepEqual(extent(flat.mesh.position, 2), [5, 5]);
+    assertOutward(flat.mesh);
+    assert.equal(jump.summary().rendering.flatHeightUnknown, 1);
+});
+
+test("hidden roles, travel and the lines-only fallback follow the viewer's filters", () => {
+    const data = packed([[5, 5, 0, 0, { kind: 0 }], [0, 0, 10, 0], [10, 0, 10, 10]]);
+    const hidden = beads.buildBeads(data, { colorOf: grey, hidden: new Set([1]), travel: true });
+    assert.equal(hidden.beads, 0);
+    assert.equal(hidden.mesh.index.length, 0);
+    assert.ok(hidden.travel.length > 0, "travel lines are still drawn");
+    assert.equal(beads.buildBeads(data, { colorOf: grey }).travel.length, 0);
+    const lines = beads.buildBeads(data, { colorOf: grey, linesOnly: true });
+    assert.equal(lines.beads, 0);
+    assert.equal(lines.lines, 2);
+});

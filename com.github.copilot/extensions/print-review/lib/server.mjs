@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const ASSETS = {
     "boot.js": ["web/boot.js", "text/javascript; charset=utf-8"],
     "viewer.js": ["web/viewer.js", "text/javascript; charset=utf-8"],
+    "beads.js": ["web/beads.js", "text/javascript; charset=utf-8"],
     "style.css": ["web/style.css", "text/css; charset=utf-8"],
     "vendor/three/three.core.min.js": ["vendor/three/three.core.min.js", "text/javascript; charset=utf-8"],
     "vendor/three/three.module.min.js": ["vendor/three/three.module.min.js", "text/javascript; charset=utf-8"],

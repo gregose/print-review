@@ -15,8 +15,10 @@ const MAX_JSON_BYTES = 4 * 1024 * 1024;
 const MAX_GCODE_BYTES = 1024 * 1024 * 1024;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const MAX_WINDOW_LAYERS = 200;
-// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, role + 32 * kind.
-export const SEGMENT_FLOATS = 8;
+const MAX_BEAD_HEIGHT = 2;
+// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, height, role + 32 * kind.
+// Width and height are the slicer's nominal bead size in mm; 0 means the G-code doesn't state it.
+export const SEGMENT_FLOATS = 9;
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const round = (v, d = 3) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
@@ -229,6 +231,10 @@ export class ToolpathLayer {
         this.inverse = invertAffine(this.transform);
         this.frame = frame; // "model" or "bed"
         this.alignedZ = zPreserving(this.transform);
+        // Print-up direction (bed +Z) in model coordinates: beads hang below the nozzle along it.
+        const up = [this.transform[2], this.transform[6], this.transform[10]];
+        const upLength = Math.hypot(...up);
+        this.up = up.map((v) => v / upLength);
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
         this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: true };
@@ -258,11 +264,39 @@ export class ToolpathLayer {
         return { bedZ: z, heightMm: h, topZ: top, slicePlaneZ: top - (this.alignedZ ? h / 2 : 0) };
     }
 
+    // Bead height of a move: its own ;HEIGHT marker, else the layer's Z step (the first layer's Z above
+    // the bed), else 0 (unknown). A step over MAX_BEAD_HEIGHT is a gap or a hop, not a layer height.
+    moveHeight(i, layer) {
+        const h = this.tp.heights[i];
+        if (h > 0 && Number.isFinite(h)) return h;
+        const lh = layer.height;
+        if (lh > 0 && Number.isFinite(lh)) return lh;
+        const layers = this.tp.layers;
+        if (layers[layer.index] !== layer || !Number.isFinite(layer.z)) return 0;
+        const below = layer.index > 0 ? layers[layer.index - 1].z : 0;
+        const step = Number.isFinite(below) ? layer.z - below : 0;
+        return step > 0 && step <= MAX_BEAD_HEIGHT ? step : 0;
+    }
+
     extrusionBounds() {
         const min = [Infinity, Infinity, Infinity];
         const max = [-Infinity, -Infinity, -Infinity];
         const { tp } = this;
         const first = tp.layers[0].firstMove;
+        const dims = { beads: 0, heightFromLayer: 0, widthUnknown: 0, heightUnknown: 0 };
+        for (const layer of tp.layers) {
+            for (let i = layer.firstMove; i < layer.endMove; i++) {
+                if (tp.kind[i] !== EXTRUDE) continue;
+                const w = tp.widths[i], h = tp.heights[i];
+                const wOk = w > 0 && Number.isFinite(w);
+                const hOk = h > 0 && Number.isFinite(h);
+                if (!wOk) dims.widthUnknown++;
+                if (!hOk && this.moveHeight(i, layer) > 0) dims.heightFromLayer++;
+                else if (!hOk) dims.heightUnknown++;
+                if (wOk && this.moveHeight(i, layer) > 0) dims.beads++;
+            }
+        }
+        this.dimensions = dims;
         for (let i = first; i < tp.moves; i++) {
             if (tp.kind[i] !== EXTRUDE) continue;
             for (const p of [tp.start(i), tp.end(i)]) {
@@ -314,7 +348,9 @@ export class ToolpathLayer {
                 out[o++] = m[4] * x + m[5] * y + m[6] * z + m[7];
                 out[o++] = m[8] * x + m[9] * y + m[10] * z + m[11];
             }
-            out[o++] = tp.widths[i];
+            const w = tp.widths[i];
+            out[o++] = w > 0 && Number.isFinite(w) ? w : 0;
+            out[o++] = this.moveHeight(i, layer);
             out[o++] = tp.roles[i] + 32 * kind;
         }
         return out;
@@ -464,7 +500,20 @@ export class ToolpathLayer {
             slicerTimeSeconds: { model: h.modelTimeSeconds, total: h.totalTimeSeconds },
             boundsMm: { min: this.bounds.min.map((v) => round(v, 3)), max: this.bounds.max.map((v) => round(v, 3)), frame: this.frame },
             slice: this.slice ?? undefined,
+            rendering: this.renderingNote(),
             view: this.view,
+        };
+    }
+
+    // How extrusions are drawn: nominal beads where the G-code states width and height, lines elsewhere.
+    renderingNote() {
+        const d = this.dimensions;
+        return {
+            extrusions: "nominal beads: the slicer's stated line width, and its layer height hanging below the nozzle; not a simulation of the printed shape",
+            beads: d.beads,
+            heightFromLayer: d.heightFromLayer,
+            linesOnlyWidthUnknown: d.widthUnknown,
+            flatHeightUnknown: d.heightUnknown,
         };
     }
 
@@ -475,6 +524,7 @@ export class ToolpathLayer {
             label: this.label,
             frame: this.frame,
             alignedZ: this.alignedZ,
+            up: this.up,
             layers: tp.layers.map((layer, i) => {
                 const z = this.layerZ(i);
                 return [round(z.bedZ, 4), round(z.heightMm, 4), round(z.topZ, 4), layer.extrusionMoves];

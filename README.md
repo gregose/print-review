@@ -64,7 +64,7 @@ me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
 `save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
-`status`) and the review workflow. You can also orbit, toggle
+`status`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`) and the review workflow. You can also orbit, toggle
 layers, move the section slider, measure and add notes directly in the panel. Reviews
 autosave to the session workspace; they're written into the repository only when you ask.
 

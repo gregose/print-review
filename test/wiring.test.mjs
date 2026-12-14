@@ -50,3 +50,32 @@ test("onClose during start-up closes the server once it has started", async () =
     const status = actions.find((a) => a.name === "status");
     await assert.rejects(status.handler(ctx), { code: "instance_unknown" });
 });
+
+test("inspect_settings and compare_slices run through the registered handlers", async () => {
+    const { mkdtempSync, rmSync, existsSync } = await import("node:fs");
+    const os = await import("node:os");
+    const path = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const { open, onClose, actions } = await registered();
+    const workspace = mkdtempSync(path.join(os.tmpdir(), "wiring-evidence-"));
+    const checkout = fileURLToPath(new URL("..", import.meta.url));
+    const ctx = (input) => ({ instanceId: "evidence", input, session: { workspacePath: workspace }, workingDirectory: checkout });
+    try {
+        await open(ctx({}));
+        const handler = (name) => actions.find((a) => a.name === name).handler;
+        const settings = await handler("inspect_settings")(ctx({ sliceDir: "fixtures/slices/mk4s-cube-10mm-walls4-infill30" }));
+        assert.equal(settings.effective.groups.layers.wall_loops.source, "override");
+        assert.ok(existsSync(path.join(workspace, settings.report.path)));
+        const compared = await handler("compare_slices")(ctx({
+            baseline: { sliceDir: "fixtures/slices/mk4s-cube-10mm" },
+            candidate: { sliceDir: "fixtures/slices/mk4s-cube-10mm-walls4-infill30" },
+        }));
+        assert.equal(compared.comparability.kind, "controlled settings comparison");
+        assert.ok(JSON.stringify(compared).length < 64 * 1024, "the returned result stays bounded");
+        const status = await handler("status")(ctx({}));
+        assert.equal(status.layers.length, 0, "reading slices does not change the scene");
+    } finally {
+        await onClose(ctx({}));
+        rmSync(workspace, { recursive: true, force: true });
+    }
+});

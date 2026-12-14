@@ -94,7 +94,7 @@ class Grow {
 function header() {
     return {
         generator: null, layers: null, maxZ: null, modelTimeSeconds: null, totalTimeSeconds: null,
-        filamentMm: null, filamentCm3: null, filamentG: null,
+        filamentMm: null, filamentCm3: null, filamentVolumeLabelledCm3: null, filamentG: null,
     };
 }
 
@@ -112,7 +112,9 @@ function headerField(h, text) {
     else if ((m = /^filament used \[mm\] = (.+)$/.exec(text))) h.filamentMm = sumList(m[1]);
     else if ((m = /^total filament length \[mm\] : (.+)$/.exec(text))) h.filamentMm ??= sumList(m[1]);
     else if ((m = /^filament used \[cm3\] = (.+)$/.exec(text))) h.filamentCm3 = sumList(m[1]);
-    else if ((m = /^total filament volume \[cm\^3\] : (.+)$/.exec(text))) h.filamentCm3 ??= sumList(m[1]);
+    // Bambu Studio labels this cm^3 but writes mm^3 (02.09: 248.84 mm of 1.75 mm filament is "598.52"), so it is
+    // kept as written; readers confirm the unit against length and filament diameter before using it.
+    else if ((m = /^total filament volume \[cm\^3\] : (.+)$/.exec(text))) h.filamentVolumeLabelledCm3 = sumList(m[1]);
     else if ((m = /^filament used \[g\] = (.+)$/.exec(text))) h.filamentG = sumList(m[1]);
     else if ((m = /^total filament (?:used|weight) \[g\] [:=] (.+)$/.exec(text))) h.filamentG ??= sumList(m[1]);
     else return false;

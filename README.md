@@ -41,8 +41,11 @@ fail comes from a separate tool's report, which the canvas quotes verbatim.
   presets, overrides and placement. Bambu Studio writes it; print-review then slices the project
   again on its own and only calls it verified if the settings and toolpath match.
 
-<!-- PLACEHOLDER (screenshot/GIF): add a screenshot or short GIF of the canvas here after the panel redesign lands. -->
+<!-- PLACEHOLDER (screenshot): add a screenshot of the canvas here after the panel redesign lands. -->
 > _Screenshot to come._
+
+<!-- PLACEHOLDER (GIF): add a short GIF of the slice → inspect → compare → view → export workflow here after the panel redesign lands. -->
+> _Workflow GIF to come._
 
 ## Quick start
 

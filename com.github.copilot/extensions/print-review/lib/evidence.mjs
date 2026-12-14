@@ -107,21 +107,23 @@ function requireBambuResult(value, file) {
 }
 
 /** A slice folder with its G-code, config block, raw outputs and parsed toolpath. */
-export async function readSliceArtifact(dir) {
+export async function readSliceArtifact(dir, { compareCommands = false } = {}) {
     const read = await readSliceFolder(dir);
     let gcode = read.buffer;
     let plate = null;
     if (/\.3mf$/i.test(read.file)) ({ buffer: gcode, plate } = gcodeFrom3mf(read.buffer));
     const raw = await readArtifacts(dir, read.job);
     let tp;
+    const commands = compareCommands ? createHash("sha256") : null;
     try {
-        tp = await parseGcode(gcode);
+        tp = await parseGcode(gcode, { onCommand: commands ? (line) => commands.update(`${line}\n`) : undefined });
     } catch (error) {
         throw new CanvasError("gcode_invalid", `Could not parse the G-code: ${error.message}`);
     }
     return {
         job: read.job, jobSha256: read.jobSha256, file: read.file, sha256: read.sha256, plate, transform: read.transform,
         verified: typeof read.job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp,
+        commandHash: commands?.digest("hex"),
     };
 }
 
@@ -630,7 +632,7 @@ function compareFields(a, b, fields, sourceA, sourceB) {
 function settingsChanges(va, vb, a, b) {
     if (!va || !vb) {
         const which = [!va ? "baseline" : null, !vb ? "candidate" : null].filter(Boolean).join(" and ");
-        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [] };
+        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [], requestedChanges: [] };
     }
     const ea = a.config.entries, eb = b.config.entries;
     const oa = overridesOf(a.job), ob = overridesOf(b.job);
@@ -653,6 +655,23 @@ function settingsChanges(va, vb, a, b) {
         .filter((k) => JSON.stringify(oa[k] ?? null) !== JSON.stringify(ob[k] ?? null))
         .map((k) => ({ key: k, baseline: oa[k] ?? null, candidate: ob[k] ?? null }));
     return { status: "compared", count: changes.length, changes, requestedChanges: requestedOnly };
+}
+
+// Compare all commands (including fan, temperature and speed), not just movement totals. A
+// group of overrides can only be assessed together; don't attribute an effect to each key.
+function settingEffect(a, b, va, vb, comp, settings) {
+    if (!comp.controlled || comp.reasons.length) return { status: "unavailable", reason: "Requires the same verified inputs and presets" };
+    if (![a, b].every((art) => art.config?.closed && !art.config.truncated && art.commandHash && art.tp.moves)) {
+        return { status: "unavailable", reason: "Requires complete config blocks and toolpaths" };
+    }
+    if (!settings.requestedChanges.length) return { status: "unavailable", reason: "No override changed" };
+    if ([va, vb].some((v) => v.overrideChecks.some((o) => o.status !== "match"))) {
+        return { status: "unavailable", reason: "Not all overrides matched the effective settings" };
+    }
+    return {
+        status: a.commandHash === b.commandHash ? "commands unchanged" : "commands changed",
+        note: "Combined effect on this model only: compared G-code command lines excluding comments and blank lines, not estimates or physical print results.",
+    };
 }
 
 const SUPPORT_OBSERVED = ["pathMm", "filamentMm", "volumeMm3", "weightG"];
@@ -715,12 +734,13 @@ export async function compareSlices(input, { workspace, checkout }) {
     if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate slices");
     const ra = await resolveSliceDir(input.baseline, { workspace, checkout }, "baseline");
     const rb = await resolveSliceDir(input.candidate, { workspace, checkout }, "candidate");
-    const a = await readSliceArtifact(ra.dir);
-    const b = await readSliceArtifact(rb.dir);
+    const a = await readSliceArtifact(ra.dir, { compareCommands: true });
+    const b = await readSliceArtifact(rb.dir, { compareCommands: true });
     const va = settingsView(a), vb = settingsView(b);
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
     const settings = settingsChanges(va, vb, a, b);
+    settings.effect = settingEffect(a, b, va, vb, comp, settings);
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
     const support = supportComparison(ma.support, mb.support);

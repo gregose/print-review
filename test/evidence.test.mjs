@@ -49,6 +49,7 @@ test("config values keep their raw text and get types, units and per-tool lists"
     assert.ok(sameValue(normalizeValue("layer_height", "0.20"), normalizeValue("layer_height", "0.2")));
     assert.ok(sameValue(normalizeValue("nozzle_temperature", "255"), normalizeValue("nozzle_temperature", "255,255")));
     assert.ok(!sameValue(normalizeValue("sparse_infill_density", "15%"), normalizeValue("sparse_infill_density", "15")));
+    assert.ok(!sameValue(normalizeValue("small_perimeter_speed", "30%"), normalizeValue("small_perimeter_speed", "30,30")));
     // A long digit run that fails to match must not backtrack quadratically.
     const started = Date.now();
     assert.equal(normalizeValue("x", `${"9".repeat(60000)}x`).type, "text");
@@ -112,6 +113,7 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     const { ctx } = setup(t);
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: BASE } }, ctx);
     assert.equal(r.comparability.kind, "identical output");
+    assert.equal(r.settings.effect.status, "unavailable");
     assert.equal(r.settings.count, 0);
     for (const [name, m] of Object.entries(r.totals)) assert.equal(m.delta, 0, name);
     assert.equal(r.totals.filamentChanges.percent, null, "a zero baseline has no percentage change");
@@ -120,11 +122,31 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     assert.equal(r.layers.changedLayers, 0);
 });
 
+test("an accepted override can leave commands unchanged; a fan command still counts even with identical moves", async (t) => {
+    const { copy, ctx } = setup(t);
+    const compare = (name, command, request = "3") => {
+        const dir = copy(BASE, name, (job, folder) => {
+            job.overrides = { wall_loops: request };
+            const file = path.join(folder, "plate_1.gcode");
+            const gcode = readFileSync(file, "utf8").replace("; wall_loops = 2", "; wall_loops = 3") + `\n${command} ; comment\n`;
+            writeFileSync(file, gcode);
+            job.gcode.sha256 = sha(gcode);
+            job.gcode.bytes = Buffer.byteLength(gcode);
+        });
+        return compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: dir } }, ctx);
+    };
+    const unchanged = await compare("comment", "");
+    assert.equal(unchanged.settings.effect.status, "commands unchanged");
+    assert.equal((await compare("fan", "M106 S140")).settings.effect.status, "commands changed");
+    assert.equal((await compare("mismatch", "", "4")).settings.effect.status, "unavailable");
+});
+
 test("compare_slices shows a wall and infill change as setting and output deltas", async (t) => {
     const { ctx, workspace } = setup(t);
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: WALLS } }, ctx);
     assert.equal(r.comparability.kind, "controlled settings comparison");
     assert.deepEqual(r.comparability.reasons, []);
+    assert.equal(r.settings.effect.status, "commands changed");
     const change = (key) => r.settings.changes.find((c) => c.key === key);
     assert.deepEqual([change("wall_loops").baseline, change("wall_loops").candidate, change("wall_loops").delta], ["2", "4", 2]);
     assert.deepEqual(change("wall_loops").requested, { baseline: null, candidate: "4" });
@@ -171,6 +193,7 @@ test("compare_slices does not call a different placement or unknown model a cont
     });
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: moved } }, ctx);
     assert.equal(r.comparability.kind, "uncontrolled");
+    assert.equal(r.settings.effect.status, "unavailable");
     assert.equal(r.comparability.controlled, false);
     assert.equal(r.comparability.checks.find((c) => c.name === "placement").status, "different");
 

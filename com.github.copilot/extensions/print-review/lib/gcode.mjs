@@ -172,7 +172,8 @@ function word(line, letter, from) {
 const ARC_SEGMENT_MM = 0.5;
 
 export class GcodeParser {
-    constructor() {
+    constructor(onCommand) {
+        this.onCommand = onCommand;
         this.decoder = new StringDecoder("utf8");
         this.rest = "";
         this.lineNo = 0;
@@ -308,6 +309,10 @@ export class GcodeParser {
         let s = 0;
         while (s < raw.length && (raw[s] === " " || raw[s] === "\t")) s++;
         const c = raw[s];
+        if (this.onCommand && c && c !== ";") {
+            const comment = raw.indexOf(";", s);
+            this.onCommand(raw.slice(s, comment < 0 ? raw.length : comment).trimEnd());
+        }
         if (c === "G" || c === "g") {
             let j = s + 1;
             while (j < raw.length && raw.charCodeAt(j) >= 48 && raw.charCodeAt(j) <= 57) j++;
@@ -456,8 +461,8 @@ function after(body, key) {
 }
 
 /** Parses G-code from a Buffer, string or (async) iterable of chunks. */
-export async function parseGcode(source, { chunkBytes = 1 << 20 } = {}) {
-    const parser = new GcodeParser();
+export async function parseGcode(source, { chunkBytes = 1 << 20, onCommand } = {}) {
+    const parser = new GcodeParser(onCommand);
     if (typeof source === "string" || Buffer.isBuffer(source) || source instanceof Uint8Array) {
         const buf = typeof source === "string" ? Buffer.from(source) : Buffer.from(source.buffer, source.byteOffset, source.byteLength);
         for (let i = 0; i < buf.length; i += chunkBytes) parser.push(buf.subarray(i, i + chunkBytes));

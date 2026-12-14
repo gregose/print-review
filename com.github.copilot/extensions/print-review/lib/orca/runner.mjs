@@ -19,7 +19,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
 import { apply, bedFromPrintableArea, build3mf, computePlacement } from "./project.mjs";
-import { checkFilamentIndexes, checkTypedSetting, engineIdOf } from "../typed-settings.mjs";
+import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 
 export { SANDBOX_PROFILE };
@@ -29,8 +29,10 @@ export const DEFAULT_TIMEOUT_MS = 180_000;
 
 // Project-level keys that are not in any preset but that the CLI accepts as overrides.
 export const PROJECT_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
-// Keys that would run programs or rename the output the runner collects.
-export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "inherits", "from", "name", "version"]);
+// Preset membership never authorizes templates, scripts, profile selection or CLI actions.
+export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "output_filename_format", "inherits", "inherits_group",
+    "include", "includes", "from", "name", "version", "different_settings_to_system", "datadir", "outputdir", "slice", "arrange", "orient"]);
+const RESERVED = /(?:^|_)(?:gcodes?|scripts?|commands?|plugins?|profiles?|settings_id)(?:_|$)|^(?:load|export|import)_/;
 const MAX_OVERRIDES = 200;
 const MAX_VALUE_LENGTH = 8192;
 
@@ -54,8 +56,7 @@ function scalar(key, value) {
         return String(value);
     }
     if (typeof value === "string") {
-        // Control characters are refused; multi-line G-code is written with the "\n" escape OrcaSlicer uses.
-        if (/[\u0000-\u001f\u007f]/.test(value)) throw new CanvasError("invalid_input", `overrides.${key} must not contain control characters (write a newline as \\n)`);
+        if (/[\u0000-\u001f\u007f]/.test(value)) throw new CanvasError("invalid_input", `overrides.${key} must not contain control characters`);
         return value;
     }
     throw new CanvasError("invalid_input", `overrides.${key} must be a string, number, boolean or an array of those`);
@@ -63,23 +64,24 @@ function scalar(key, value) {
 
 /**
  * Normalises overrides to snake_case keys and string values, refusing unknown or blocked keys. `knownKeys` is the
- * set of configuration keys in the installed app's preset caches.
+ * set of configuration keys in the installed app's presets plus verified tuning keys.
  */
-export function normalizeOverrides(overrides, knownKeys, engineName = "OrcaSlicer") {
+export function normalizeOverrides(overrides, knownKeys, engineName = "OrcaSlicer", machine) {
     if (overrides === undefined || overrides === null) return {};
     if (typeof overrides !== "object" || Array.isArray(overrides)) throw new CanvasError("invalid_input", "overrides must be an object of setting: value");
     const entries = Object.entries(overrides);
     if (entries.length > MAX_OVERRIDES) throw new CanvasError("invalid_input", `at most ${MAX_OVERRIDES} overrides`);
+    const nozzle = nozzleDiameter(machine, overrides);
     const out = {};
     for (const [raw, value] of entries) {
         const key = raw.replace(/-/g, "_");
         if (!/^[a-z][a-z0-9_]*$/.test(key)) throw new CanvasError("invalid_input", `override key ${JSON.stringify(raw)} is not a setting name`);
-        if (BLOCKED_KEYS.has(key)) throw new CanvasError("invalid_input", `override ${key} is not allowed`);
+        if (BLOCKED_KEYS.has(key) || RESERVED.test(key)) throw new CanvasError("invalid_input", `override ${key} is not allowed`);
         if (!knownKeys.has(key) && !PROJECT_KEYS.has(key)) throw new CanvasError("invalid_input", `unknown ${engineName} setting: ${key}`);
         if (key in out) throw new CanvasError("invalid_input", `override ${key} is given twice`);
         const text = Array.isArray(value) ? value.map((v) => scalar(key, v)).join(",") : scalar(key, value);
         if (text.length > MAX_VALUE_LENGTH) throw new CanvasError("invalid_input", `overrides.${key} is longer than ${MAX_VALUE_LENGTH} characters`);
-        out[key] = checkTypedSetting(key, text, engineIdOf(engineName), engineName);
+        out[key] = checkTypedSetting(key, text, engineIdOf(engineName), engineName, { raw: value, nozzle });
     }
     return out;
 }
@@ -229,7 +231,7 @@ export function serialized(fn) {
 export function runSlice(job) {
     // Validation happens before queueing so bad requests fail immediately and never spawn.
     const presets = resolvePresets(job.catalog, job);
-    const overrides = normalizeOverrides(job.overrides, job.catalog.keys);
+    const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "OrcaSlicer", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));

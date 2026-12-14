@@ -82,7 +82,7 @@ export function runBambuSlice(job) {
     if (Array.isArray(job.filaments) && job.filaments.length > 1) throw singleMaterial();
     const presets = resolvePresets(job.catalog, job);
     if (presets.filaments.length !== 1) throw singleMaterial();
-    const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio");
+    const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));

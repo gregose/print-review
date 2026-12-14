@@ -31,8 +31,10 @@ in the extension under `com.github.copilot/extensions/print-review/`.
   LaunchServices, reads limited to the app, the job's input and its temporary folders, and writes
   limited to the job's temporary output and profile folders.
 - Each job uses a fresh temporary profile folder, so your own slicer profiles and settings are
-  never read or written. Overrides are checked against the slicer's known settings, and settings
-  that could run commands or rename outputs (such as `post_process`) are refused.
+  never read or written. Overrides are checked against the slicer's known settings. A tuning key
+  missing from bundled presets must be explicitly typed and round-trip a changed value in a sandboxed
+  probe. Imported G-code never grants write access. Scripts, G-code templates, profile inputs and
+  settings that rename outputs are refused.
 
 **Files**
 - STL, G-code, `.gcode.3mf` and slice files are treated as untrusted and their reads are

@@ -36,7 +36,8 @@ export const BAMBU_PROFILES = {
         { ...common, type: "filament", name: "fdm_filament_common", nozzle_temperature: ["220"], filament_type: ["PLA"], filament_flow_ratio: ["0.98"] },
         { ...common, type: "filament", name: "fdm_filament_template_direct_dual", filament_extruder_variant: ["Direct Drive Standard", "Direct Drive High Flow"],
             nozzle_temperature: ["240", "245"] },
-        { ...common, type: "filament", name: "Acme PETG @base", inherits: "fdm_filament_common", filament_type: ["PETG"], filament_id: "GFG90" },
+        { ...common, type: "filament", name: "Acme PETG @base", inherits: "fdm_filament_common", filament_type: ["PETG"], filament_id: "GFG90",
+            cool_plate_temp: ["0"], textured_plate_temp: ["70"], fan_max_speed: ["80"] },
         { type: "filament", from: "system", instantiation: "true", name: "Acme PETG @BBL A1 0.4 nozzle", inherits: "Acme PETG @base",
             include: ["fdm_filament_template_direct_dual"], setting_id: "GFSG90_01", compatible_printers: ["Acme A1 0.4 nozzle"], filament_flow_ratio: ["0.95"] },
         { type: "filament", from: "system", instantiation: "true", name: "Acme PLA @BBL B2", inherits: "fdm_filament_common", setting_id: "GFSA90",
@@ -111,7 +112,15 @@ export function fakeBambuEngine(mode = "ok") {
                 child.emit("close", 239, null);
                 return;
             }
-            writeFileSync(path.join(out, "plate_1.gcode"), "; HEADER_BLOCK_START\n; total layer number: 100\n; max_z_height: 20.00\n; HEADER_BLOCK_END\n; FEATURE: Outer wall\nG1 X1 Y1 E1\n");
+            const config = mode === "settings" ? `; CONFIG_BLOCK_START
+; support_angle = ${argv.find((a) => a.startsWith("--support-angle="))?.split("=")[1] ?? 0}
+; enforce_support_layers = 0
+; machine_start_gcode = example
+; post_process = example
+; unverified_option = 1
+; CONFIG_BLOCK_END
+` : "";
+            writeFileSync(path.join(out, "plate_1.gcode"), `; HEADER_BLOCK_START\n; total layer number: 100\n; max_z_height: 20.00\n; HEADER_BLOCK_END\n${config}; FEATURE: Outer wall\nG1 X1 Y1 E1\n`);
             if (mode !== "noresult") writeFileSync(path.join(out, "result.json"), JSON.stringify(BAMBU_RESULT));
             child.emit("close", 0, null);
         });

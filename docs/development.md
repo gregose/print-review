@@ -9,6 +9,9 @@ client loads them from.
 ```
 plugin.json                                 # closed-schema manifest, no component paths
 LICENSE                                     # AGPL-3.0-or-later (whole repo)
+CHANGELOG.md                                # release history (Keep a Changelog)
+SECURITY.md                                 # vulnerability reporting and the protections in place
+THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
 assets/preview.png                          # plugin logo and preview (1280x720 canvas render)
 skills/print-review/SKILL.md                # how agents use the canvas
 com.github.copilot/extensions/print-review/

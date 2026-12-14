@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: MIT
+// Helpers for the panel's lists: slice folders in the session workspace that were sliced from a loaded
+// model version, the enclosed volume of a mesh, and the short form of a compare_slices result that a
+// toolpath comparison keeps.
+
+import { lstat, open, readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { boundedData } from "./toolpath.mjs";
+import { KEY_SETTINGS } from "./evidence.mjs";
+import { specOf } from "./settings.mjs";
+import { headerTotals } from "./gcode.mjs";
+
+const SETTING_LABELS = new Map(KEY_SETTINGS);
+// Preset names and the slicer's own record of which settings differ from the system preset: they
+// change whenever a setting does, so they say nothing on their own.
+const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inherits_group", "print_settings_id",
+    "printer_settings_id", "filament_settings_id", "compatible_printers", "compatible_prints", "setting_id", "name", "version"]);
+
+// Slice ids the canvas generates (time and a hash) aren't readable; those slices are named by what was asked for.
+const GENERATED_ID = /^\d{8}-\d{6}Z-[0-9a-f]{6}$/;
+
+/** The process preset a slice was made with, without its printer suffix, or null. */
+export function slicePreset(job) {
+    const proc = job?.profiles?.process;
+    const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
+    return preset ? preset.replace(/@.*$/, "").trim() || preset : null;
+}
+
+/**
+ * A slice's name in the panel says what differs from its preset: the overrides, or "Default" when the
+ * job records none. A slice whose job doesn't record overrides keeps its own id unless the id is
+ * generated. The preset is listed separately (slicePreset).
+ */
+export function sliceLabel(job, name) {
+    const id = typeof job?.sliceId === "string" ? job.sliceId : name;
+    const recorded = job?.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides);
+    if (!recorded && !GENERATED_ID.test(id)) return id;
+    const overrides = recorded ? Object.entries(job.overrides) : [];
+    if (!overrides.length) return "Default";
+    const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
+    return `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
+}
+
+const GCODE_FILE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.gcode$/i;
+const HEAD_BYTES = 16 * 1024;
+// Prusa-style slicers write the totals before a trailing config block of tens of KB.
+const TAIL_BYTES = 256 * 1024;
+// Folder and G-code hash to estimates, so listing slices again doesn't re-read them.
+const estimateCache = new Map();
+const MAX_CACHED = 500;
+const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/**
+ * Print time and filament weight for a listed slice without parsing its toolpath: statistics.json's
+ * summary when the folder has one, else the G-code's own header and footer comments. Null when neither
+ * says; a parsed slice's overview replaces these.
+ */
+export async function sliceEstimates(dir, job) {
+    const key = typeof job?.gcode?.sha256 === "string" ? `${dir}\n${job.gcode.sha256}` : null;
+    if (key && estimateCache.has(key)) return estimateCache.get(key);
+    const out = await readEstimates(dir, job);
+    if (key) {
+        if (estimateCache.size >= MAX_CACHED) estimateCache.delete(estimateCache.keys().next().value);
+        estimateCache.set(key, out);
+    }
+    return out;
+}
+
+async function readEstimates(dir, job) {
+    let stats = null;
+    try {
+        const file = path.join(dir, "statistics.json");
+        const info = await lstat(file);
+        if (info.isFile() && info.size <= MAX_JOB_BYTES) stats = JSON.parse(await readFile(file, "utf8"))?.summary ?? null;
+    } catch {
+        stats = null;
+    }
+    let h = null;
+    const name = job?.gcode?.file;
+    if (typeof name === "string" && GCODE_FILE.test(name)) {
+        let handle;
+        try {
+            const file = path.join(dir, name);
+            const info = await lstat(file);
+            if (info.isFile()) {
+                handle = await open(file, "r");
+                const head = Buffer.alloc(Math.min(HEAD_BYTES, info.size));
+                await handle.read(head, 0, head.length, 0);
+                const tail = Buffer.alloc(Math.min(TAIL_BYTES, Math.max(0, info.size - head.length)));
+                await handle.read(tail, 0, tail.length, info.size - tail.length);
+                h = headerTotals(`${head.toString("utf8")}\n${tail.toString("utf8")}`);
+            }
+        } catch {
+            h = null;
+        } finally {
+            await handle?.close().catch(() => undefined);
+        }
+    }
+    return {
+        printTimeS: finite(stats?.time) ?? finite(h?.totalTimeSeconds),
+        filamentWeightG: finite(h?.filamentG) ?? finite(stats?.weight),
+    };
+}
+
+/** A readable name for a slicer setting key: the overview's label, else the key in words. */
+export function settingLabel(key) {
+    if (SETTING_LABELS.has(key)) return SETTING_LABELS.get(key);
+    const words = String(key).replace(/_/g, " ").trim();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// Units that read as noise after a value ("2 count").
+const UNITLESS = new Set(["count", "ratio", "tool"]);
+
+const isBookkeeping = (key) => BOOKKEEPING.has(key) || specOf(key)?.group === "presets";
+
+/** The settings that differ, readable and without bookkeeping keys. Safe to run on an already tidied list. */
+export function tidyChanges(changes) {
+    return (Array.isArray(changes) ? changes : []).filter((c) => c && typeof c.key === "string" && !isBookkeeping(c.key))
+        .map(({ unit: _saved, label: _label, ...c }) => {
+            const unit = specOf(c.key)?.unit;
+            return { ...c, label: settingLabel(c.key), ...(unit && !UNITLESS.has(unit) ? { unit } : {}) };
+        });
+}
+
+const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const MAX_FOLDERS = 200;
+const MAX_JOB_BYTES = 1 << 20;
+
+/**
+ * Slice folders under files/print-review/slices whose job.json lists an input with one of `hashes`.
+ * Metadata only: the G-code is read when the slice is shown. Unreadable folders are skipped.
+ */
+export async function findSlices(workspace, hashes) {
+    if (!workspace || !hashes.size) return [];
+    const dir = path.join(workspace, "files", "print-review", "slices");
+    let names;
+    try {
+        if ((await lstat(dir)).isSymbolicLink()) return [];
+        names = (await readdir(dir)).filter((n) => SLICE_ID.test(n)).sort().slice(0, MAX_FOLDERS);
+    } catch {
+        return [];
+    }
+    const out = [];
+    for (const name of names) {
+        const file = path.join(dir, name, "job.json");
+        let job;
+        try {
+            const info = await lstat(file);
+            if (!info.isFile() || info.size > MAX_JOB_BYTES) continue;
+            job = JSON.parse(await readFile(file, "utf8"));
+        } catch {
+            continue;
+        }
+        const inputs = Array.isArray(job?.inputs) ? job.inputs : [];
+        const parent = inputs.map((i) => i?.sha256).find((sha) => typeof sha === "string" && hashes.has(sha));
+        if (!parent) continue;
+        out.push(boundedData({
+            key: `slice:${name}`,
+            sliceId: name,
+            label: sliceLabel(job, name),
+            preset: slicePreset(job),
+            estimates: await sliceEstimates(path.join(dir, name), job),
+            parentSha: parent,
+            createdAt: typeof job.createdAt === "string" ? job.createdAt : null,
+            engine: job.engine ? [job.engine.name, job.engine.version].filter((v) => typeof v === "string").join(" ") : null,
+            dir: path.join(dir, name),
+            spec: { slice: name },
+        }));
+    }
+    return out;
+}
+
+/** Enclosed volume of a closed triangle soup in mm³ (divergence theorem); open meshes give an estimate. */
+export function meshVolume(positions) {
+    let v = 0;
+    for (let i = 0; i < positions.length; i += 9) {
+        const [ax, ay, az, bx, by, bz, cx, cy, cz] = positions.subarray(i, i + 9);
+        v += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    }
+    return Math.abs(v / 6);
+}
+
+const TOTALS = ["estimatedPrintS", "filamentWeightG", "filamentLengthMm"];
+
+/** What a toolpath comparison shows from a compare_slices result: estimates, settings that differ, comparability. */
+export function compareDetail(result) {
+    const changes = tidyChanges((Array.isArray(result?.settings?.changes) ? result.settings.changes : []).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })));
+    return boundedData({
+        controlled: result?.comparability?.controlled === true,
+        comparability: result?.comparability?.kind ?? null,
+        meaning: result?.comparability?.meaning ?? null,
+        settingCount: changes.length,
+        changes: changes.slice(0, 12),
+        totals: Object.fromEntries(TOTALS.filter((k) => result?.totals?.[k] && typeof result.totals[k] === "object").map((k) => {
+            const t = result.totals[k];
+            return [k, { a: t.baseline ?? null, b: t.candidate ?? null, delta: t.delta ?? null, percent: t.percent ?? null, reason: t.reason ?? null }];
+        })),
+    });
+}

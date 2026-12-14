@@ -121,6 +121,16 @@ function headerField(h, text) {
     return true;
 }
 
+/** Header fields from the comment lines of a G-code excerpt (its first and last few KB hold them). */
+export function headerTotals(text) {
+    const h = header();
+    for (const line of String(text).split(/\r?\n/)) {
+        const i = line.indexOf(";");
+        if (i >= 0 && !line.slice(0, i).trim()) headerField(h, line.slice(i + 1).trim());
+    }
+    return h;
+}
+
 // Value of a G-code word (letter followed by a number) or NaN. `line` is uppercase-insensitive.
 function word(line, letter, from) {
     const lower = letter.toLowerCase();

@@ -297,3 +297,21 @@ test("hidden roles, travel and the lines-only fallback follow the viewer's filte
     assert.equal(lines.beads, 0);
     assert.equal(lines.lines, 2);
 });
+
+test("changeMap marks paths in both slices, only in A and only in B", () => {
+    const seg = (x0, y0, x1, y1, role = 2) => [x0, y0, 0.2, x1, y1, 0.2, 0.45, 0.2, role + 32 * beads.EXTRUDE];
+    // A: a 10 mm square perimeter plus one infill line; B: the same perimeter nudged 0.05 mm and a
+    // different infill line.
+    const a = new Float32Array([...seg(0, 0, 10, 0), ...seg(10, 0, 10, 10), ...seg(10, 10, 0, 10), ...seg(0, 10, 0, 0), ...seg(1, 1, 9, 9, 4)]);
+    const b = new Float32Array([...seg(0.05, 0, 10.05, 0), ...seg(10.05, 0, 10.05, 10), ...seg(10.05, 10, 0.05, 10), ...seg(0.05, 10, 0.05, 0), ...seg(1, 9, 9, 1, 4)]);
+    const map = beads.changeMap(a, b);
+    const roles = (data) => Array.from({ length: data.length / beads.SEGMENT_FLOATS }, (_, j) => data[j * beads.SEGMENT_FLOATS + 8] % 32);
+    assert.deepEqual(roles(map.a), [beads.CHANGE_HIDDEN, beads.CHANGE_HIDDEN, beads.CHANGE_HIDDEN, beads.CHANGE_HIDDEN, beads.CHANGE_ONLY_A]);
+    assert.deepEqual(roles(map.b), [beads.CHANGE_BOTH, beads.CHANGE_BOTH, beads.CHANGE_BOTH, beads.CHANGE_BOTH, beads.CHANGE_ONLY_B]);
+    assert.equal(map.shared, 4);
+    assert.equal(map.onlyA, 1);
+    assert.equal(map.onlyB, 1);
+    // A hidden line type stays hidden on both sides.
+    const hidden = beads.changeMap(a, b, { hidden: new Set([4]) });
+    assert.equal(roles(hidden.b)[4], beads.CHANGE_HIDDEN);
+});

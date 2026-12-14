@@ -8,6 +8,7 @@ import { box, CHAMFER, generate, LADDER, SEGMENTS } from "../fixtures/analytic.m
 import * as M from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
 import { runMeasurement } from "../com.github.copilot/extensions/print-review/lib/review.mjs";
 import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
+import { boxTriangles } from "./support/fixtures.mjs";
 
 const TOL = 0.01;
 const near = (actual, expected, message) => assert.ok(Math.abs(actual - expected) <= TOL, `${message ?? ""} expected ${expected}, got ${actual}`);
@@ -89,6 +90,41 @@ test("hole and boss diameters from edge loops and sections", () => {
     assert.equal(section.type, "hole");
     near(section.diameterMm, 6);
     nearVec(section.centerMm, [0, 0, 5]);
+});
+
+// A solid of revolution about z from an (r, z) profile listed counter-clockwise; sx stretches x to make it oval.
+const revolve = (profile, { segments = 48, sx = 1 } = {}) => {
+    const out = [];
+    const pt = ([r, z], a) => [r * Math.cos(a) * sx, r * Math.sin(a), z];
+    for (let s = 0; s < segments; s++) {
+        const a0 = (2 * Math.PI * s) / segments;
+        const a1 = (2 * Math.PI * (s + 1)) / segments;
+        profile.forEach((p0, i) => {
+            const p1 = profile[(i + 1) % profile.length];
+            const [A, B, C, D] = [pt(p0, a0), pt(p1, a0), pt(p1, a1), pt(p0, a1)];
+            if (p1[0] > 0) out.push(...A, ...C, ...B);
+            if (p0[0] > 0) out.push(...A, ...D, ...C);
+        });
+    }
+    return { id: "revolved", label: "revolved", sha256: "revolved", visible: true, position: 5, index: M.buildIndex(new Float32Array(out)) };
+};
+
+test("the edge at the top of a 45° chamfer still tells a boss from a hole", () => {
+    const boss = M.circleFromEdges([revolve([[0, 0], [5, 0], [5, 8], [4, 9], [0, 9]])], { at: [4, 0.05, 9] }, frame);
+    assert.equal(boss.type, "boss");
+    near(boss.diameterMm, 8);
+    const countersink = M.circleFromEdges([revolve([[3, 0], [10, 0], [10, 9], [4, 9], [3, 8]])], { at: [4, 0.05, 9] }, frame);
+    assert.equal(countersink.type, "hole");
+    near(countersink.diameterMm, 8);
+});
+
+test("a circle measure on something that is not round fails with not_a_circle", () => {
+    const notCircle = { code: "not_a_circle", message: "Not a circle" };
+    assert.throws(() => M.circleFromEdges([revolve([[0, 0], [5, 0], [5, 8], [0, 8]], { sx: 2 })], { at: [10, 0.05, 8] }, frame), notCircle);
+    const oval = revolve([[0, 0], [5, 0], [5, 8], [0, 8]], { sx: 2 });
+    assert.throws(() => M.circleFromSection([oval], { axis: "z", position: 4, at: [10, 0, 4] }, frame), notCircle);
+    const flange = { ...cube, id: "flange", index: M.buildIndex(new Float32Array(boxTriangles([0, 0, 0], [20, 3, 10]).flat(2))) };
+    assert.throws(() => M.circleFromSection([flange], { axis: "y", position: 1.5, at: [10, 1.5, 5] }, frame), notCircle);
 });
 
 test("section loops, perimeters and minimum wall width", () => {

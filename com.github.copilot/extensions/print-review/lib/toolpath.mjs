@@ -237,7 +237,10 @@ export class ToolpathLayer {
         this.up = up.map((v) => v / upLength);
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
-        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: true };
+        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: false, visible: true };
+        // Read-only slice summary and matching compare reports for the inspector (set by the scene).
+        this.overview = null;
+        this.compares = [];
         const present = new Set(Object.keys(tp.totals.roles));
         this.rolesPresent = ROLES.filter((role) => present.has(role));
         this.bounds = this.extrusionBounds();
@@ -385,6 +388,10 @@ export class ToolpathLayer {
             if (typeof input.syncSection !== "boolean") throw new CanvasError("input_invalid", "syncSection must be true or false");
             view.syncSection = input.syncSection;
         }
+        if (input.visible !== undefined) {
+            if (typeof input.visible !== "boolean") throw new CanvasError("input_invalid", "visible must be true or false");
+            view.visible = input.visible;
+        }
         this.view = view;
     }
 
@@ -529,9 +536,15 @@ export class ToolpathLayer {
                 const z = this.layerZ(i);
                 return [round(z.bedZ, 4), round(z.heightMm, 4), round(z.topZ, 4), layer.extrusionMoves];
             }),
-            roles: this.rolesPresent.map((role) => ({ role, index: ROLES.indexOf(role), color: ROLE_COLORS[role] })),
+            // filamentMm is counted from the G-code extrusion moves, for the legend's share of each feature.
+            roles: this.rolesPresent.map((role) => ({ role, index: ROLES.indexOf(role), color: ROLE_COLORS[role],
+                filamentMm: round(tp.totals.roles[role]?.filamentMm ?? 0, 3) })),
             bounds: this.bounds,
             view: this.view,
+            source: { kind: this.source?.kind ?? null, path: this.source?.path ?? null, sliceId: this.source?.sliceId ?? null, plate: this.source?.plate ?? null },
+            moves: tp.moves,
+            overview: this.overview,
+            compares: this.compares,
         };
     }
 }

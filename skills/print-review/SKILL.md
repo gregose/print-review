@@ -5,7 +5,7 @@ description: Review 3D-printable STL models in the print-review canvas. Load mes
 
 # Print review
 
-The `print-review` canvas is a shared 3D review space. You and the maintainer look
+The `print-review` canvas is a shared 3D review space. You and the user look
 at the same scene. It produces **evidence, not verdicts**. Report what you saw and
 measured, and do not call a model "accepted" or "printable" from the canvas alone.
 A diff is an acceptance result only when a diff report says so, and even then quote
@@ -19,7 +19,7 @@ optional input:
 | Field | Meaning |
 |---|---|
 | `checkout` | Absolute path of a git checkout. Relative paths and git refs resolve against it. Defaults to the session working directory. |
-| `files` | Up to 8 STLs to load on open, in the same forms as `load`. |
+| `files` | The model to review, in the same forms as `load`. The first file is the model; more files of the same path become versions, and unrelated files go under "Other models" with a warning. Open an unrelated model in its own canvas (a new `instanceId`). |
 | `title` | Panel title. Defaults to "Print review". |
 
 Re-opening the same `instanceId` focuses the panel and keeps its scene.
@@ -42,24 +42,27 @@ because each one changes the shared scene.
 
 | Action | Use |
 |---|---|
-| `load` | Load `files` as plain layers (`replace` defaults to true) and fit the view. Returns bounds in mm. |
-| `diff` | Optional comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. |
-| `section` | Move the cut plane. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1). Returns the outline length and bounds and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
+| `load` | Load `files` (`replace` defaults to true) and fit the view. The first file is the model. With `version: true`, add the files as versions of the loaded model instead (another git ref or file of the same part); a version whose centre is far from the model's gets a frame warning. Returns bounds in mm and any `warnings`. |
+| `diff` | A geometry comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. Optional `summary` (one line for the user). It is added to the Comparisons list, opened as an overlay, and its id returned as `comparisonId`. |
+| `compare` | The Comparisons list the user sees. `op: "add"` with `kind` (`toolpath`: two slice keys from `status.slices`, or `geometry`: two version ids from `status.versions`), `a`, `b`, optional `show` and `summary`; an existing pair is returned with `existing: true`. A toolpath comparison runs `compare_slices` on the two slice folders and returns its `detail` (settings that differ, totals with deltas). `op: "show"` with `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b`, for flip); `op: "exit"` closes it; `op: "remove"` removes it. Opening a toolpath comparison hides the model and loads both toolpaths; one layer drives both. A is drawn in blue and B in amber in every mode. A toolpath Overlay is a change map of the current layer (grey in both, blue only in A, amber only in B), so screenshot it to show what moved; a geometry Overlay draws A faded under B, or with a diff report the same Only A / Only B / Both map. While a comparison is open the user's measuring tools are off and only that comparison's notes pin (annotate with its `comparisonId`); your `measure` still works. The open comparison and its mode survive a restart. |
+| `remove` | Remove a version, an other model, a slice (by key or toolpath id) or a comparison by `id`. Comparisons that use a removed item go with it; findings on a removed comparison move to the model. The user can undo it in the panel. |
+| `section` | Move the section plane. It cuts models, never a toolpath. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1); `objects` (model ids or labels, or `all`) chooses which models are cut, the rest stay whole. Returns the outline length and bounds, each model's `cut`, `layerLink` (whether the section follows the toolpath layer, or why it can't; off by default, `layerLink: true` turns it on for a Z section) and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
-| `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`). Update with `id`, delete an annotation or measurement with `remove`. |
-| `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. |
+| `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
+| `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
-| `load_gcode` | Load sliced G-code as a toolpath beside the models. Give one of `slice` (a slice ID under the session workspace's `files/print-review/slices/`), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). A slice's placement puts toolpaths in model coordinates over the STL; a plain file stays in bed coordinates unless you pass `transform`. Returns layers, filament and path per feature role, and `checks` against the G-code header. |
-| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. With a placed toolpath and a model, the section moves to the layer's mid-layer slicing plane so walls and section line up; `measure: true` adds section measurements. |
+| `load_gcode` | Load sliced G-code as a toolpath beside the model and show it; other loaded slices stay listed in `status.slices`. Returns its `sliceKey`. Give one of `slice` (a slice ID under the session workspace's `files/print-review/slices/`), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). A slice's placement puts toolpaths in model coordinates over the STL; a plain file stays in bed coordinates unless you pass `transform`. Returns layers, filament and path per feature role, and `checks` against the G-code header. |
+| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. With a placed toolpath, a linked Z section (`section` with `layerLink: true`, or `syncSection: true` here) moves to the layer's mid-layer slicing plane so walls and section line up; during a toolpath comparison the other side follows by print height; `measure: true` adds section measurements. |
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
 | `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
-| `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
+| `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the user sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
 | `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
-| `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
+| `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. It also adds a toolpath comparison to the Comparisons list and returns its `comparisonId`; `show: true` opens it, `summary` sets its one line. See below. |
 | `export_project` | Export a reviewed Bambu Studio slice (`sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the slice's recorded path) and `bambustudio`. See below. |
-| `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
+| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns it off and unlinks it from the toolpath layer. Saved with the scene and restored. |
+| `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `slices`, `comparisons` (with `by`: `agent` or `user`, `open` and `detail`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
 
@@ -77,9 +80,14 @@ else the face.
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
 | `clearance` | `a`, `b` (`{layer, shell}`; default the two visible layers) | Smallest gap and the two closest points |
 | `angle` | `points` (3, vertex in the middle), `faces` (2) or `edges` (2) | Angle in degrees |
-| `circle` | `at` near a hole or boss rim, optional `section` | Diameter, centre, axis, hole or boss, fit deviation |
-| `extents` | `layer`, `material` or `densityGcm3` | Bounds, size, volume, area, shells and mass |
+| `circle` | `at` near a hole or boss rim, optional `section` | Diameter, centre, axis, hole or boss, fit deviation. Without `section` it fits the sharp-edge loop nearest `at`; with `section` (`{axis, position}` or `{axis, height}`) it fits the section outline nearest `at` instead. A loop that isn't round (fewer than 6 points, or off a circle by more than 2% of the radius) fails with `not_a_circle` and nothing is recorded. |
+| `extents` | `layer`, `material` or `densityGcm3` | Bounds, size, volume, area, shells and solid mass (volume × density, which ignores infill; the slice estimate is the real filament figure). The panel shows size and volume only. |
 | `clear` | `ids` (default all) | Removes drawn measurements |
+
+Every measurement and annotation gets a permanent number, `no`, when it is made (returned by
+`measure` and `annotate`, and listed by `list_findings` and `status`). Measurements and annotations
+share one counter and a number is never reused after a deletion, so "finding 4" stays finding 4.
+Angles in labels and summaries are written with ° (`90.0°`).
 
 `min_wall` counts signed crossings over all shells, so cavities count as walls and
 overlapping shells don't create false thin spots. Knife edges and sharp corners, where
@@ -99,7 +107,7 @@ a millimetre. Every result carries a "not an acceptance result" notice.
 
 `slice` runs the installed OrcaSlicer, or Bambu Studio with `engine: "bambu"` (macOS only), as a
 sandboxed background process: no network, no window, nothing read from or written to the
-maintainer's own slicer profiles. It takes a few seconds for a large part. Pass the same `engine` to
+user's own slicer profiles. It takes a few seconds for a large part. Pass the same `engine` to
 `list_profiles` and `slice`; preset names differ between the two slicers. Use preset names exactly as
 `list_profiles` returns them:
 
@@ -122,7 +130,7 @@ check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an
 If the slice fails, quote the error, which includes the slicer's reason when it logged one.
 
 With `engine: "bambu"`, Bambu Studio slices with its own system presets and machine G-code, as the
-maintainer would get in Bambu Studio, but from the command line. Differences to say plainly:
+user would get in Bambu Studio, but from the command line. Differences to say plainly:
 
 - One filament only for now (single material). On the H2D, choose the nozzle with `filament_map`.
 - Time and filament weight are Bambu Studio's estimates (`estimated: true`); filament length and
@@ -131,7 +139,7 @@ maintainer would get in Bambu Studio, but from the command line. Differences to 
   `artifacts`) instead of `statistics.json`.
 - Overrides are Bambu Studio setting names (snake_case), checked against its presets.
 - To hand the reviewed settings to Bambu Studio, use `export_project` (below) rather than asking the
-  maintainer to copy presets and overrides by hand. Say that the final preview and the send to the
+  user to copy presets and overrides by hand. Say that the final preview and the send to the
   printer belong in Bambu Studio (the result's `note`).
 
 `export_project` takes a reviewed Bambu slice and has the installed Bambu Studio write an editable
@@ -144,7 +152,7 @@ the reviewed slice. `verified: true` means the settings block, toolpath and esti
 tolerated differences are Bambu Studio's own project handling, each listed in `explained` with the
 reason: the object label number, the overrides listed as preset edits, the prime tower switched off for a single filament (none is printed),
 the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
-and the project is kept for inspection, not for printing. Tell the maintainer:
+and the project is kept for inspection, not for printing. Tell the user:
 
 - The project is under `files/print-review/projects/<exportId>/` with `export.json` (all checks) and
   the round-trip G-code; open the `.3mf` in Bambu Studio to edit, re-slice or print.
@@ -163,7 +171,7 @@ or only the app named by the `orcaslicer` input (an absolute `.app` path) or the
 `PRINT_REVIEW_ORCASLICER` environment variable. Bambu Studio likewise: `/Applications/BambuStudio.app`,
 then `~/Applications/BambuStudio.app`, or the `bambustudio` input or `PRINT_REVIEW_BAMBUSTUDIO`. The result's `slicer` says which app and version ran
 and every location looked at. Errors to quote as they are: `engine_unavailable` (the slicer is not
-installed, or not macOS: ask the maintainer to install it), `engine_untrusted` (not the slicer maker's
+installed, or not macOS: ask the user to install it), `engine_untrusted` (not the slicer maker's
 signed app, checked again before every Bambu Studio run), `engine_incompatible` (the installed version lacks a command-line option or profile format
 print-review needs; the message names it).
 
@@ -213,7 +221,17 @@ the view.
 A typical settings test: slice the baseline, slice a candidate with one override changed, then
 `compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing
 unexpected, then quote the totals and per-role deltas. Physical results (mass, fit, time) are recorded
-separately from these estimates, and the choice stays with the maintainer.
+separately from these estimates, and the choice stays with the user.
+
+## Comparisons the user sees
+
+A canvas reviews one model. Its versions and its slices are two lists, and any two items of one list
+make a comparison: two slices a toolpath comparison, two versions a geometry comparison. The user
+adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
+one the user removed unless asked. To hand over a review, add the comparison that matters with
+`show: true` and a one-line `summary`, and file findings on it with `annotate` `comparisonId`: the
+canvas opens on that comparison with its findings listed first. A geometry comparison without a
+`diffDir` shows volumes only; added and removed regions need a diff report.
 
 ## Slicing workflow
 
@@ -268,16 +286,18 @@ Limits to state when they matter:
    starts, thin features and the top. Read each section's minimum wall width and hole
    fits. A sudden change can mean an island, a gap or a feature thinner than expected.
 5. If you have a baseline, run `diff` and check where material was added or removed.
+   Use `set_visibility` to hide what's in the way (a model over its toolpath, or the section)
+   rather than reloading.
 6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),
    then screenshot so the overlays and pins show the location.
 7. Report your findings with the screenshots, section heights and numbers. State any
-   uncertainty, and leave the acceptance decision to the maintainer or the slicer evidence.
+   uncertainty, and leave the acceptance decision to the user or the slicer evidence.
 
 ## Where to save files
 
 Session artifacts, such as screenshots taken while working, go in the session
 workspace. Write into the repository (for example `saveTo: "docs/review/part-iso.png"`)
-only when the maintainer asks for the file to be kept with the project. The same applies to
+only when the user asks for the file to be kept with the project. The same applies to
 the review file: it autosaves to the session workspace and is restored when the same models
 are loaded again; use `save_review` with `to: "checkout"` only when asked.
 
@@ -285,11 +305,11 @@ A panel keeps a scene record in the session workspace, so focusing it, reloading
 resuming the session brings back its models, section and camera. Reopen an existing panel with the
 same `instanceId` and no input rather than reconstructing the scene. If `status.scene.recordKept` is
 set, the saved scene could not be restored and is being kept; report it, and only `load` the models
-again when that is what the maintainer wants. Before a screenshot, check
+again when that is what the user wants. Before a screenshot, check
 `status.renderer.ready`; if it is false, report `renderer.diagnosis` instead of retrying blindly.
 
 If a canvas call fails with `did not register its advertised contribution print-review with matching
 metadata; declaration withdrawn`, the plugin was updated while this session's copy was running. Tell
-the maintainer that extensions need a reload in this session (or reload them yourself if you're
+the user that extensions need a reload in this session (or reload them yourself if you're
 allowed to), then check `status.provider.build`. The panel comes back from its scene record.
 Retrying without a reload reaches the old build.

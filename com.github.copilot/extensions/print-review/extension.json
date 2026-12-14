@@ -75,7 +75,7 @@
             "actions": [
                 {
                     "name": "load",
-                    "description": "Load STL files (binary or ASCII) as plain layers and fit the view. Each file is a path (checkout-relative or absolute), {path, ref} for a read-only git ref, or {path, pinned: true, manifest?} for a baseline pinned in a pin manifest (default stl-baseline.json, hash-checked).",
+                    "description": "Load STL files (binary or ASCII) and fit the view. Each file is a path (checkout-relative or absolute), {path, ref} for a read-only git ref, or {path, pinned: true, manifest?} for a baseline pinned in a pin manifest (default stl-baseline.json, hash-checked). A canvas reviews one model: the first file is the base model, the same file at other refs or pins becomes a version of it, and any other file is listed under Other models with a warning (open an unrelated model in its own canvas). With version: true the files are added as versions of the loaded base model instead (same part, same origin; a version centred far from the base gets a warning).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -152,13 +152,17 @@
                                     "right"
                                 ],
                                 "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                            },
+                            "version": {
+                                "type": "boolean",
+                                "description": "Add the files as versions of the loaded base model rather than replacing the scene. status lists them under versions; compare { op: \"add\", kind: \"geometry\" } compares two."
                             }
                         }
                     }
                 },
                 {
                     "name": "diff",
-                    "description": "Optional baseline-vs-new comparison. With diffDir (a diff report folder: report.json plus added/removed STLs) it shows added (green) and removed (red) material and quotes the report's status, reason and volumes verbatim; with only candidate it is a visual-only overlay. Never an acceptance result.",
+                    "description": "Optional baseline-vs-new comparison. With diffDir (a diff report folder: report.json plus added/removed STLs) it shows added (green) and removed (red) material and quotes the report's status, reason and volumes verbatim; with only candidate it is a visual-only overlay. Adds a geometry comparison (baseline A, candidate B) to the panel's Comparisons list, opens it as an overlay and returns its comparisonId. Never an acceptance result.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -286,13 +290,18 @@
                                     "right"
                                 ],
                                 "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                            },
+                            "summary": {
+                                "type": "string",
+                                "maxLength": 500,
+                                "description": "One line for the user, shown first on the comparison this adds."
                             }
                         }
                     }
                 },
                 {
                     "name": "section",
-                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location.",
+                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location. Reports which models are cut and whether the section follows the toolpath layer (layerLink, off by default; pass layerLink true to link a Z section).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -330,6 +339,21 @@
                             "measure": {
                                 "type": "boolean",
                                 "description": "Include section measurements (default true)."
+                            },
+                            "objects": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                },
+                                "description": "Models (ids or labels, or \"all\") the cut applies to; other models stay whole. Omit to keep the current choice."
+                            },
+                            "layerLink": {
+                                "type": "boolean",
+                                "description": "Z only: true makes the section follow the shown slice's layer (its mid-layer plane) as the layer moves; false stops it. Off by default."
                             }
                         },
                         "not": {
@@ -953,7 +977,7 @@
                             "section": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "description": "For circle: fit the section loop nearest at, in this plane (default: z through at).",
+                                "description": "For circle: fit the section loop nearest at, in this plane (default: z through at). Without section the feature-edge loop nearest at is fitted. A loop that is not round (fewer than 6 points, or a point more than 2% of the radius off the fit) is a not_a_circle error and nothing is recorded.",
                                 "properties": {
                                     "axis": {
                                         "type": "string",
@@ -1136,6 +1160,15 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "description": "Delete this annotation or measurement id."
+                            },
+                            "comparisonId": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Attach the note or finding to a comparison (status lists them under comparisons); it is listed with that comparison's findings."
+                            },
+                            "show": {
+                                "type": "boolean",
+                                "description": "Show (default) or hide the pin in the view. On an update (id), shows or hides that annotation."
                             }
                         },
                         "not": {
@@ -1219,7 +1252,7 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Load sliced G-code as a toolpath layer beside the models (it replaces any loaded toolpath; models stay). Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL; a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, and the slicer's time estimate.",
+                    "description": "Load sliced G-code as a toolpath beside the models and show it. Each G-code is a slice in the panel's Slices list (several per model; loading one again replaces its entry; one is shown at a time outside a comparison). The model section does not follow its layers unless syncSection is true. Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL; a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1333,6 +1366,10 @@
                                     "right"
                                 ],
                                 "description": "Also move the shared view to this camera preset."
+                            },
+                            "syncSection": {
+                                "type": "boolean",
+                                "description": "Make the Z section follow this toolpath's layer (mid-layer plane). Default false."
                             }
                         }
                     }
@@ -1492,8 +1529,171 @@
                     }
                 },
                 {
+                    "name": "set_visibility",
+                    "description": "Show or hide scene objects, as the eye buttons in the panel's Model tab do. objects names each by id or label (status lists them under objects); \"toolpath\" names the shown slice's toolpath, \"section\" (or \"cut\") the model section, which is a modifier on the models rather than a listed object, and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "objects",
+                            "visible"
+                        ],
+                        "properties": {
+                            "objects": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                },
+                                "description": "Object ids or labels, or toolpath, section, all."
+                            },
+                            "visible": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "compare",
+                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, one layer slider drives both toolpaths by print height, and one section applies to every version shown. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "op"
+                        ],
+                        "properties": {
+                            "op": {
+                                "type": "string",
+                                "enum": [
+                                    "add",
+                                    "show",
+                                    "exit",
+                                    "remove"
+                                ]
+                            },
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "toolpath",
+                                    "geometry"
+                                ],
+                                "description": "op add."
+                            },
+                            "a": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 300
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "sliceId": {
+                                                "type": "string",
+                                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+                                            },
+                                            "sliceDir": {
+                                                "type": "string",
+                                                "minLength": 1
+                                            },
+                                            "checkout": {
+                                                "type": "string",
+                                                "minLength": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "description": "op add: side A (the reference)."
+                            },
+                            "b": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 300
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "sliceId": {
+                                                "type": "string",
+                                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+                                            },
+                                            "sliceDir": {
+                                                "type": "string",
+                                                "minLength": 1
+                                            },
+                                            "checkout": {
+                                                "type": "string",
+                                                "minLength": 1
+                                            }
+                                        }
+                                    }
+                                ],
+                                "description": "op add: side B (the change)."
+                            },
+                            "show": {
+                                "type": "boolean",
+                                "description": "op add: also open it. Default false."
+                            },
+                            "summary": {
+                                "type": "string",
+                                "maxLength": 500,
+                                "description": "op add: one line for the user, shown first on the comparison."
+                            },
+                            "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "op show or remove: the comparison id."
+                            },
+                            "mode": {
+                                "type": "string",
+                                "enum": [
+                                    "flip",
+                                    "overlay",
+                                    "side"
+                                ],
+                                "description": "op show. Default overlay for geometry, flip for toolpath."
+                            },
+                            "showing": {
+                                "type": "string",
+                                "enum": [
+                                    "a",
+                                    "b"
+                                ],
+                                "description": "op show, flip mode: the side on screen. Default b."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "remove",
+                    "description": "Remove a version (not the only one), an other model, a slice or a comparison by id (status lists them). Comparisons that use a removed version or slice are removed with it; findings on a removed comparison move to the model. Files on disk are not touched. Returns removed ids.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "id"
+                        ],
+                        "properties": {
+                            "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 300
+                            }
+                        }
+                    }
+                },
+                {
                     "name": "status",
-                    "description": "Read-only summary of loaded layers, bounds, section, diff report, review counts and attached views.",
+                    "description": "Read-only summary: the base model and its versions, other models, slices (with which is shown), comparisons (with which is open), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1793,7 +1993,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes.",
+                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1851,6 +2051,15 @@
                             "checkout": {
                                 "type": "string",
                                 "description": "Checkout that relative sliceDir paths resolve against."
+                            },
+                            "show": {
+                                "type": "boolean",
+                                "description": "Also open the comparison in the panel (both toolpaths drawn). Default false."
+                            },
+                            "summary": {
+                                "type": "string",
+                                "maxLength": 500,
+                                "description": "One line for the user, shown first on the comparison."
                             }
                         }
                     }

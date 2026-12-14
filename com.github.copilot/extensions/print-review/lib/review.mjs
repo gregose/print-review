@@ -3,7 +3,7 @@
 // The review file is plain JSON keyed by the loaded models' sha256s. It autosaves into the session
 // workspace; writing it into a checkout only happens through an explicit save_review.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
@@ -12,11 +12,30 @@ export const REVIEW_SCHEMA = "print-review/review@1";
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];
 const MAX_MEASUREMENTS = 200;
+// What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
+export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
+const withUser = (entry) => (entry && typeof entry === "object"
+    ? { ...entry, createdBy: attribution(entry.createdBy), ...(entry.updatedBy ? { updatedBy: attribution(entry.updatedBy) } : {}) }
+    : entry);
 const MAX_OVERLAY_POINTS = 400;
 
 const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
 const now = () => new Date().toISOString();
 const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
+const isNo = (v) => Number.isInteger(v) && v > 0;
+
+// Same measurement request: equal apart from label and show, numbers within 1e-6 (mm).
+const SAME_IGNORES = new Set(["label", "show"]);
+function sameValue(a, b) {
+    if (typeof a === "number" && typeof b === "number") return Math.abs(a - b) <= 1e-6;
+    if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]));
+    if (a && b && typeof a === "object" && typeof b === "object") {
+        const keys = new Set([...Object.keys(a), ...Object.keys(b)].filter((k) => !SAME_IGNORES.has(k) && (a[k] !== undefined || b[k] !== undefined)));
+        return [...keys].every((k) => sameValue(a[k], b[k]));
+    }
+    return a === b;
+}
+export const sameMeasurementInput = (a, b) => sameValue(JSON.parse(JSON.stringify(a ?? {})), JSON.parse(JSON.stringify(b ?? {})));
 
 export function reviewKey(models) {
     const hashes = models.map((m) => m.sha256 ?? "").sort();
@@ -28,7 +47,7 @@ export function publicResult(result) {
     return JSON.parse(JSON.stringify(result, (key, value) => (key === "raw" || key === "overlay" ? undefined : value)));
 }
 
-function compactOverlay(overlay) {
+export function compactOverlay(overlay) {
     if (!overlay) return null;
     let { points, segments } = overlay;
     if (points.length > MAX_OVERLAY_POINTS) {
@@ -45,12 +64,12 @@ function compactOverlay(overlay) {
     return out;
 }
 
-function lineFor(result) {
+export function lineFor(result) {
     switch (result.kind) {
         case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})`;
         case "point_plane": return `point to plane ${result.distanceMm} mm`;
         case "clearance": return `clearance ${result.clearanceMm} mm between ${result.between.join(" and ")}`;
-        case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg} deg (${result.mode})`;
+        case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg}° (${result.mode})`;
         case "circle": return `${result.type} D ${result.diameterMm} mm at [${result.centerMm.join(", ")}]`;
         case "extents": return result.layers.map((l) => `${l.layer}: ${l.boundsMm.size.join(" x ")} mm, ${l.volumeMm3} mm3`).join("; ");
         case "thickness": return `thickness ${result.thicknessMm} mm at [${result.fromMm.join(", ")}]`;
@@ -60,11 +79,36 @@ function lineFor(result) {
             const what = result.method === "ray" ? "sampled min wall (ray)" : result.planes === 1 ? `section width at ${result.axis} ${result.at?.[`${result.axis}Mm`] ?? ""}:` : "sampled min section width";
             const tapers = result.taperWarnings ?? [];
             const t = tapers[0];
-            const warn = !tapers.length ? "" : `; ${tapers.length} taper warning${tapers.length === 1 ? "" : "s"} (${t.scope.minOpposingAngleDeg}-${t.scope.maxOpposingAngleDeg} deg, sampled), thinnest ${t.widthMm} mm at [${t.midMm.join(", ")}], ${t.printHeightMm} mm print height`;
-            if (v === null) return `${what}: none found within ${deg} deg${warn}`;
-            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg} deg only, steeper tapers and knife edges excluded; not a proven global minimum${warn}`;
+            const warn = !tapers.length ? "" : `; ${tapers.length} taper warning${tapers.length === 1 ? "" : "s"} (${t.scope.minOpposingAngleDeg}-${t.scope.maxOpposingAngleDeg}°, sampled), thinnest ${t.widthMm} mm at [${t.midMm.join(", ")}], ${t.printHeightMm} mm print height`;
+            if (v === null) return `${what}: none found within ${deg}°${warn}`;
+            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg}° only, steeper tapers and knife edges excluded; not a proven global minimum${warn}`;
         }
         default: return result.kind;
+    }
+}
+
+// Short panel line, 2 decimals; the full summary (4 decimals, caveats) stays in `summary` and the result.
+const f2 = (v) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "?");
+export function headlineFor(kind, result) {
+    if (!result) return null;
+    switch (kind) {
+        case "distance": return `${f2(result.distanceMm)} mm`;
+        case "point_plane": return `${f2(result.distanceMm)} mm to plane`;
+        case "clearance": return `${f2(result.clearanceMm)} mm clearance`;
+        case "angle": return `${f2(result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg)}°`;
+        case "circle": return `${result.type === "boss" ? "Boss" : "Hole"} Ø ${f2(result.diameterMm)} mm`;
+        case "thickness": return `${f2(result.thicknessMm)} mm thick`;
+        case "extents": {
+            const l = result.layers?.[0];
+            if (!l) return null;
+            const mass = l.mass ? `, ${f2(l.mass.grams)} g` : "";
+            return `${l.boundsMm.size.map(f2).join(" × ")} mm, ${f2(l.volumeMm3 / 1000)} cm³${mass}${result.layers.length > 1 ? ` (+${result.layers.length - 1})` : ""}`;
+        }
+        case "min_wall": {
+            const v = result.minThicknessMm ?? result.minWidthMm;
+            return v === null || v === undefined ? "No wall found" : `${f2(v)} mm thinnest (sampled)`;
+        }
+        default: return null;
     }
 }
 
@@ -165,10 +209,20 @@ export class ReviewDocument {
         this.key = models.length ? reviewKey(models) : null;
         this.measurements = [];
         this.annotations = [];
+        // Shared counter for the permanent `no` of measurements and annotations; never reused.
+        this.nextNo = 1;
         this.createdAt = now();
         this.updatedAt = this.createdAt;
         this.restoredFrom = null;
         this.restoreWarning = null;
+        // Ids removed here, so a merge with a copy another panel saved doesn't bring them back.
+        this.removedIds = new Set();
+        // Revision of the saved copy this document last read or wrote; another value means another writer.
+        // A random token rather than the time, so two writes in the same millisecond still differ.
+        this.syncedAt = null;
+        this.revision = null;
+        this.mergeNote = null;
+        this.comparisons = undefined;
     }
 
     get sessionFile() {
@@ -182,9 +236,34 @@ export class ReviewDocument {
         if (!saved) return false;
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
+        this.nextNo = saved.nextNo;
+        this.numberEntries();
         this.createdAt = saved.createdAt ?? this.createdAt;
+        this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
         return true;
+    }
+
+    // Gives every entry a unique `no`. Entries are walked measurements first, then annotations, each in
+    // list order; the first entry holding a number keeps it, and entries without one (reviews saved before
+    // numbers existed) or with a number already taken get the next free one. `keep` lists entries walked
+    // first, so they keep their numbers on a clash.
+    numberEntries(keep = []) {
+        const all = [...keep, ...this.measurements.filter((m) => !keep.includes(m)), ...this.annotations.filter((a) => !keep.includes(a))];
+        const taken = new Set();
+        let max = 0;
+        for (const entry of all) if (isNo(entry.no)) max = Math.max(max, entry.no);
+        this.nextNo = Math.max(isNo(this.nextNo) ? this.nextNo : 1, max + 1);
+        for (const entry of all) {
+            if (isNo(entry.no) && !taken.has(entry.no)) taken.add(entry.no);
+            else entry.no = this.nextNo++;
+            taken.add(entry.no);
+        }
+        for (const a of this.annotations) if (typeof a.visible !== "boolean") a.visible = true;
+    }
+
+    takeNo() {
+        return this.nextNo++;
     }
 
     // The session workspace can become known after the document was opened (a canvas reopened while the
@@ -205,9 +284,14 @@ export class ReviewDocument {
             const ids = new Set(newer.map((entry) => entry.id));
             return [...older.filter((entry) => !ids.has(entry.id)), ...newer];
         };
+        const local = [...this.measurements, ...this.annotations];
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
+        // Saved entries came first, so they keep their numbers; entries made here move on a clash.
+        this.nextNo = Math.max(this.nextNo, saved.nextNo);
+        this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
         this.createdAt = saved.createdAt ?? this.createdAt;
+        this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
         if (unsaved) await this.persist();
         return true;
@@ -243,9 +327,12 @@ export class ReviewDocument {
         }
         this.savedStatus = "loaded";
         return {
-            measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
-            annotations: Array.isArray(saved.annotations) ? saved.annotations : [],
+            measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
+            annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            nextNo: isNo(saved.nextNo) ? saved.nextNo : 1,
             createdAt: saved.createdAt,
+            updatedAt: saved.updatedAt,
+            revision: saved.revision ?? saved.updatedAt ?? null,
         };
     }
 
@@ -260,22 +347,65 @@ export class ReviewDocument {
             notice: "Measurements are evidence for review, not an acceptance result.",
             createdAt: this.createdAt,
             updatedAt: this.updatedAt,
+            revision: this.revision,
+            nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.comparisons ? { comparisons: this.comparisons } : {}),
         };
     }
 
+    // Two panels showing the same models share this file. Before writing, entries another panel saved
+    // since this one last read or wrote are merged in by id (this panel's version wins on a clash), so
+    // neither panel overwrites the other's work.
     async persist() {
         this.updatedAt = now();
         const file = this.sessionFile;
         if (!file) return null;
+        const saved = await this.readSaved();
+        if (saved && saved.revision && saved.revision !== this.syncedAt) {
+            let added = 0;
+            let clashes = 0;
+            const inFile = new Set();
+            const unnumbered = ({ no: _no, ...rest }) => JSON.stringify(rest);
+            const merge = (local, other) => {
+                const mine = new Map(local.map((entry) => [entry.id, entry]));
+                const extra = [];
+                for (const entry of other) {
+                    if (!entry?.id || this.removedIds.has(entry.id)) continue;
+                    inFile.add(entry.id);
+                    const own = mine.get(entry.id);
+                    if (!own) {
+                        extra.push(entry);
+                        added++;
+                        continue;
+                    }
+                    // A saved entry's number is the one every panel uses, so this panel adopts it.
+                    if (isNo(entry.no)) own.no = entry.no;
+                    if (unnumbered(own) !== unnumbered(entry)) clashes++;
+                }
+                return [...extra, ...local];
+            };
+            this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
+            this.annotations = merge(this.annotations, saved.annotations);
+            // Saved entries keep their numbers; an entry not saved yet whose number another panel took moves.
+            this.nextNo = Math.max(this.nextNo, saved.nextNo);
+            this.numberEntries([...this.measurements, ...this.annotations].filter((e) => inFile.has(e.id)));
+            if (added || clashes) {
+                this.mergeNote = `Merged ${added} entr${added === 1 ? "y" : "ies"} saved by another panel showing these models`
+                    + (clashes ? `; ${clashes} entr${clashes === 1 ? "y was" : "ies were"} changed in both and this panel's version was kept` : "");
+            }
+        }
+        this.revision = randomUUID();
         await writeJson(file, this.toJSON());
+        this.syncedAt = this.revision;
         return file;
     }
 
     addMeasurement(input, result, createdBy) {
         const entry = {
             id: shortId("m"),
+            no: this.takeNo(),
             label: input.label ?? null,
             kind: result.kind,
             summary: lineFor(result),
@@ -291,8 +421,20 @@ export class ReviewDocument {
         return entry;
     }
 
+    // A shown measurement made from the same request, if any.
+    findSameMeasurement(input) {
+        return this.measurements.find((m) => m.visible && m.kind === input?.kind && sameMeasurementInput(m.input, input)) ?? null;
+    }
+
+    // Shows or hides every measurement and annotation.
+    setAllVisible(visible) {
+        for (const entry of [...this.measurements, ...this.annotations]) entry.visible = visible;
+        return this.measurements.length + this.annotations.length;
+    }
+
     removeMeasurements(ids) {
         const before = this.measurements.length;
+        for (const m of this.measurements) if (ids === "all" || ids.includes(m.id)) this.removedIds.add(m.id);
         this.measurements = ids === "all" ? [] : this.measurements.filter((m) => !ids.includes(m.id));
         return before - this.measurements.length;
     }
@@ -300,6 +442,7 @@ export class ReviewDocument {
     annotate(input, createdBy) {
         if (input.remove) {
             const before = this.annotations.length + this.measurements.length;
+            this.removedIds.add(input.remove);
             this.annotations = this.annotations.filter((a) => a.id !== input.remove);
             this.measurements = this.measurements.filter((m) => m.id !== input.remove);
             if (before === this.annotations.length + this.measurements.length) throw new M.MeasureError("id_unknown", `No annotation or measurement ${input.remove}`);
@@ -311,8 +454,9 @@ export class ReviewDocument {
         if (input.id) {
             const existing = this.annotations.find((a) => a.id === input.id);
             if (!existing) throw new M.MeasureError("id_unknown", `No annotation ${input.id}`);
-            for (const key of ["text", "severity", "status", "kind", "measurementId"]) if (input[key] !== undefined) existing[key] = input[key];
+            for (const key of ["text", "severity", "status", "kind", "measurementId", "comparisonId"]) if (input[key] !== undefined) existing[key] = input[key];
             if (input.at !== undefined) existing.position = input.at ? r4(input.at) : null;
+            if (typeof input.show === "boolean") existing.visible = input.show;
             existing.updatedAt = now();
             existing.updatedBy = createdBy;
             return existing;
@@ -323,12 +467,15 @@ export class ReviewDocument {
         const kind = input.kind ?? (input.severity ? "finding" : "note");
         const entry = {
             id: shortId(kind === "finding" ? "f" : "n"),
+            no: this.takeNo(),
             kind,
             text: input.text,
             position: position ? r4(position) : null,
             severity: input.severity ?? (kind === "finding" ? "medium" : "info"),
             status: input.status ?? "open",
             measurementId: input.measurementId ?? null,
+            ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),
+            visible: input.show !== false,
             createdBy,
             createdAt: now(),
         };
@@ -348,7 +495,7 @@ export class ReviewDocument {
             models: this.models,
             counts,
             annotations,
-            measurements: includeMeasurements ? this.measurements.map(({ id, label, kind: k, summary, createdBy, visible }) => ({ id, label, kind: k, summary, createdBy, visible })) : undefined,
+            measurements: includeMeasurements ? this.measurements.map(({ id, no, label, kind: k, summary, createdBy, visible }) => ({ id, no, label, kind: k, summary, createdBy, visible })) : undefined,
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
             restoreWarning: this.restoreWarning ?? undefined,
         };

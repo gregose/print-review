@@ -11,7 +11,7 @@ import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData 
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor } from "./review.mjs";
+import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, meshVolume, compareDetail } from "./catalogue.mjs";
 
@@ -114,14 +114,14 @@ export class Review {
         return this.shownSlice ? this.toolpaths.get(this.shownSlice) ?? null : null;
     }
 
-    // Changes made with the panel's own controls, so status and screenshots match what the maintainer sees.
+    // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
         if (message.kind === "measure") {
-            return this.run((r) => r.measure(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary }));
+            return this.run((r) => r.measure(message.input ?? {}, "user")).then((result) => ({ id: result.id, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id ?? result.removed }));
+            return this.run((r) => r.annotate(message.input ?? {}, "user")).then((result) => ({ id: result.id ?? result.removed }));
         }
         // Queued with agent actions so saves never interleave.
         if (message.kind === "measurement") {
@@ -181,13 +181,13 @@ export class Review {
                 return undefined;
             });
         }
-        // Lists and comparisons: the same server paths the agent's actions use, recorded as made by "you".
+        // Lists and comparisons: the same server paths the agent's actions use, recorded as made by "user".
         if (message.kind === "compare") {
             const { kind: _kind, view: _view, comparisonKind, ...input } = message;
-            return this.run((r) => r.compare({ ...input, kind: comparisonKind, show: input.show ?? true }, "you"));
+            return this.run((r) => r.compare({ ...input, kind: comparisonKind, show: input.show ?? true }, "user"));
         }
         if (message.kind === "remove") {
-            return this.run((r) => r.remove({ id: message.id }, "you"));
+            return this.run((r) => r.remove({ id: message.id }, "user"));
         }
         if (message.kind === "undo") {
             return this.run((r) => r.undoRemove());
@@ -400,7 +400,7 @@ export class Review {
         const added = result.added[0];
         let comparisonId;
         if (compare && added && added.source.sha256 !== shown.info.source.sha256) {
-            const c = await this.compare({ op: "add", kind: "geometry", a: shown.id, b: added.id, show: true }, "you");
+            const c = await this.compare({ op: "add", kind: "geometry", a: shown.id, b: added.id, show: true }, "user");
             comparisonId = c.id;
         }
         return { id: added?.id, label: added?.label, comparisonId, warnings: result.warnings };
@@ -1221,7 +1221,8 @@ export class Review {
             if (record.toolpath.sha256 && record.toolpath.sha256 !== this.toolpath.source.sha256) changedModels.push(this.toolpath.label);
         }
         if (Array.isArray(record.comparisons)) {
-            this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind));
+            this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind))
+                .map((c) => ({ ...c, by: attribution(c.by) }));
             this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
             this.pruneComparisons();
             const open = record.compare && this.comparisons.find((c) => c.id === record.compare.id);

@@ -351,7 +351,7 @@ export class InstanceServer {
                 this.markUsed(message?.view);
                 result = await this.onUi(message);
             } catch (error) {
-                // Measurement errors are useful to the maintainer; anything else stays generic.
+                // Measurement errors are useful to the user; anything else stays generic.
                 const message = error?.code ? String(error.message).slice(0, 500) : "Bad request";
                 return this.send(res, 400, "application/json", JSON.stringify({ error: message }));
             }

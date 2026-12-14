@@ -293,7 +293,7 @@
                             "summary": {
                                 "type": "string",
                                 "maxLength": 500,
-                                "description": "One line for the human, shown first on the comparison this adds."
+                                "description": "One line for the user, shown first on the comparison this adds."
                             }
                         }
                     }
@@ -1553,7 +1553,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the panel's Comparisons list, shared with the human. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, one layer slider drives both toolpaths by print height, and one section applies to every version shown. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the human makes appear here with by: \"you\".",
+                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, one layer slider drives both toolpaths by print height, and one section applies to every version shown. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1641,7 +1641,7 @@
                             "summary": {
                                 "type": "string",
                                 "maxLength": 500,
-                                "description": "op add: one line for the human, shown first on the comparison."
+                                "description": "op add: one line for the user, shown first on the comparison."
                             },
                             "id": {
                                 "type": "string",
@@ -2054,7 +2054,7 @@
                             "summary": {
                                 "type": "string",
                                 "maxLength": 500,
-                                "description": "One line for the human, shown first on the comparison."
+                                "description": "One line for the user, shown first on the comparison."
                             }
                         }
                     }

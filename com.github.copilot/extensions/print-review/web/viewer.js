@@ -1040,7 +1040,7 @@ function renderPanels() {
     lastOpenCompare = openId;
     if (!knownIds().has(selectedId)) selectedId = openId ?? "model";
     renderObjects();
-    // Don't rebuild the inspector under a field the maintainer is editing.
+    // Don't rebuild the inspector under a field the user is editing.
     const active = document.activeElement;
     if (!(active && $("inspector").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName))) renderInspector();
     renderReview();
@@ -1083,8 +1083,11 @@ function rowItem({ id, off = false, lead, swatch, name, meta, remove, open = fal
     return row;
 }
 
-function listHead(title, n, add) {
-    const head = el("li", { class: "group-head" }, el("span", { text: title }), el("span", { class: "muted", text: n ? String(n) : "" }));
+// Who added an item; reviews saved before "user" said "maintainer" or "you".
+const byName = (by) => (by === "agent" ? "Agent" : "User");
+
+function listHead(title, add) {
+    const head = el("li", { class: "group-head" }, el("span", { text: title }));
     if (add) head.append(iconButton("plus", add.title, add.fn, { class: "icon add", ...(add.disabled ? { disabled: "", title: add.disabledTitle } : {}) }));
     return head;
 }
@@ -1125,29 +1128,20 @@ function renderObjects() {
         return;
     }
     const plan = comparePlan();
-    const section = effectiveSection();
     const rows = [];
+    // The model is fixed once loaded, so it heads the list rather than sitting in it. Selecting it
+    // shows its facts and the Section card.
     if (base) {
         const shown = versionsOf().find((v) => v.visible) ?? base;
-        rows.push(rowItem({ id: "model", swatch: swatchOf(colorCss(shown.color)), name: base.label,
-            meta: `${sizeText(shown)}${section?.enabled ? " · section on" : ""}` }));
-    }
-
-    const comparisons = state.comparisons ?? [];
-    const canCompare = versionsOf().length > 1 || slices.length > 1;
-    rows.push(listHead("Comparisons", comparisons.length, { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
-        disabledTitle: "Needs two versions or two slices" }));
-    if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
-    for (const c of comparisons) {
-        const open = state.compare?.id === c.id;
-        rows.push(rowItem({ id: c.id, open, swatch: el("span", { class: `kind ${c.kind}`, text: KIND_NAMES[c.kind] }), name: comparisonName(c),
-            meta: [c.by === "agent" ? "Agent" : "You", c.kind === "geometry" && !c.diff ? "no diff" : ""].filter(Boolean).join(" · "),
-            onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
-            remove: { title: `Remove ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonName(c)) } }));
+        const selected = selectedId === "model";
+        const head = el("button", { type: "button", class: "model-head", "aria-current": String(selected), title: `${base.label}: model facts and Section` },
+            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }));
+        head.addEventListener("click", () => selectObject("model"));
+        rows.push(el("li", { class: `model-row${selected ? " selected" : ""}` }, head));
     }
 
     const versions = versionsOf();
-    rows.push(listHead("Versions", versions.length, base ? { title: "Add version", fn: () => openPop("version") } : null));
+    rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
     for (const v of versions) {
         const shown = v.visible;
         const name = versionName(v);
@@ -1158,7 +1152,7 @@ function renderObjects() {
     }
 
     if (slices.length) {
-        rows.push(listHead("Slices", slices.length));
+        rows.push(listHead("Slices"));
         for (const sl of slices) {
             const meta = sl.loaded && Number.isFinite(sl.printTimeS)
                 ? [sl.engine, formatSeconds(sl.printTimeS).replace(/ \d+ s$/, ""), Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ")
@@ -1170,9 +1164,23 @@ function renderObjects() {
         }
     }
 
+    // Comparisons come last: they're made from two versions or two slices.
+    const comparisons = state.comparisons ?? [];
+    const canCompare = versionsOf().length > 1 || slices.length > 1;
+    rows.push(listHead("Comparisons", { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
+        disabledTitle: "Needs two versions or two slices" }));
+    if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
+    for (const c of comparisons) {
+        const open = state.compare?.id === c.id;
+        rows.push(rowItem({ id: c.id, open, swatch: el("span", { class: `kind ${c.kind}`, text: KIND_NAMES[c.kind] }), name: comparisonName(c),
+            meta: [byName(c.by), c.kind === "geometry" && !c.diff ? "no diff" : ""].filter(Boolean).join(" · "),
+            onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
+            remove: { title: `Remove ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonName(c)) } }));
+    }
+
     const others = otherModels();
     if (others.length) {
-        rows.push(listHead("Other models", others.length));
+        rows.push(listHead("Other models"));
         for (const m of others) {
             rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
                 swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
@@ -1273,7 +1281,7 @@ function signed(delta, format) {
 function comparisonInspector(c) {
     const out = [
         el("h2", { text: `${KIND_NAMES[c.kind]} comparison` }),
-        el("p", { class: "sub", text: `${c.by === "agent" ? "By the agent" : "By you"} · A ${sideName(c, "a")}, B ${sideName(c, "b")}` }),
+        el("p", { class: "sub", text: `${c.by === "agent" ? "By the agent" : "By the user"} · A ${sideName(c, "a")}, B ${sideName(c, "b")}` }),
         c.summary ? el("p", { class: "summary", text: c.summary }) : "",
         ...findingsFor(c.id),
     ];
@@ -2636,10 +2644,10 @@ async function screenshot(request) {
     shotCamera.aspect = aspect;
     if (request.preset && Object.hasOwn(PRESETS, request.preset)) {
         // A preset capture uses its own camera, framed for the screenshot's aspect ratio; the view the
-        // maintainer sees is not moved.
+        // user sees is not moved.
         frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), aspect);
     } else if (aspect < viewAspect) {
-        // Keep the horizontal extent the maintainer sees by backing away from the target.
+        // Keep the horizontal extent the user sees by backing away from the target.
         const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
         const factor = (tanV * viewAspect) / (tanV * aspect);
         const offset = shotCamera.position.clone().sub(controls.target).multiplyScalar(factor);

@@ -122,6 +122,17 @@ test("an unreadable saved review is kept aside and reported, not silently droppe
     assert.equal(readFileSync(path.join(dir, backup), "utf8"), "{ truncated");
 });
 
+test("reviews saved when panel items were by \"maintainer\" or \"you\" read back as by \"user\"", async (t) => {
+    const workspace = tempDir(t);
+    const first = await open(t, workspace);
+    await first.measure({ kind: "extents" }, "maintainer");
+    await first.annotate({ text: "older panel note", at: [0, 0, 1] }, "you");
+    await first.annotate({ text: "agent note", at: [0, 0, 2] });
+    const reopened = await open(t, workspace);
+    assert.deepEqual(reopened.doc.measurements.map((m) => m.createdBy), ["user"]);
+    assert.deepEqual(reopened.doc.annotations.map((a) => a.createdBy), ["user", "agent"]);
+});
+
 test("a review reopened before the session workspace is known merges the saved copy instead of replacing it", async (t) => {
     const workspace = tempDir(t);
     const first = await open(t, workspace);
@@ -131,7 +142,7 @@ test("a review reopened before the session workspace is known merges the saved c
     const reloaded = await open(t, undefined);
     assert.equal(reloaded.doc.annotations.length, 0);
     const late = await reloaded.annotate({ text: "made before the workspace was known", at: [0, 0, 2] });
-    const panel = await reloaded.measure({ kind: "extents" }, "maintainer");
+    const panel = await reloaded.measure({ kind: "extents" }, "user");
     assert.deepEqual(await reloaded.handleUi({ kind: "measurement", id: panel.id, visible: false }), { saved: false },
         "a panel edit with no workspace must not claim it was saved");
 

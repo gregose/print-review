@@ -449,6 +449,13 @@ button.quiet { border-color: transparent; }
 
 .icon-space { width: 26px; flex: none; }
 #tree { display: flex; flex-direction: column; gap: 1px; margin-bottom: 8px; }
+/* The model heads the list: flush left, larger, and selectable for its facts and the Section card. */
+#tree .model-row { padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+.model-head { width: 100%; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 4px 6px; border: 0; border-radius: var(--radius); background: transparent; text-align: left; min-height: 0; }
+.model-head:hover { background: var(--hover); }
+.model-row.selected .model-head { background: var(--selected); }
+.model-head .name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: var(--font-weight-semibold, 600); }
+.model-head .meta { color: var(--muted); font-size: 11px; }
 #tree .group-head { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px 4px; font-size: 12px; font-weight: var(--font-weight-semibold, 600); color: var(--muted); }
 #tree .group-head > span:first-child { flex: none; }
 #tree .group-head .add { margin-left: auto; width: 24px; min-height: 24px; }

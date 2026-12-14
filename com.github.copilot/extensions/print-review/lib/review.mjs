@@ -12,6 +12,11 @@ export const REVIEW_SCHEMA = "print-review/review@1";
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];
 const MAX_MEASUREMENTS = 200;
+// What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
+export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
+const withUser = (entry) => (entry && typeof entry === "object"
+    ? { ...entry, createdBy: attribution(entry.createdBy), ...(entry.updatedBy ? { updatedBy: attribution(entry.updatedBy) } : {}) }
+    : entry);
 const MAX_OVERLAY_POINTS = 400;
 
 const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
@@ -278,8 +283,8 @@ export class ReviewDocument {
         }
         this.savedStatus = "loaded";
         return {
-            measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
-            annotations: Array.isArray(saved.annotations) ? saved.annotations : [],
+            measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
+            annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
             createdAt: saved.createdAt,
             updatedAt: saved.updatedAt,
             revision: saved.revision ?? saved.updatedAt ?? null,

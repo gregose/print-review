@@ -88,10 +88,10 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     // The section never follows a toolpath unless linked, and status reports the link.
     assert.equal(status.section.enabled, false);
 
-    // The human's own comparison goes through the same path, reported as by "you".
+    // The human's own comparison goes through the same path, reported as by "user".
     assert.ok((await post(url, { kind: "compare", op: "add", comparisonKind: "toolpath", a: "slice:walls4", b: "slice:base" })).ok);
     status = await api.act(ctx, "status");
-    assert.deepEqual(status.comparisons.map((c) => [c.by, c.open]), [["agent", false], ["you", true]]);
+    assert.deepEqual(status.comparisons.map((c) => [c.by, c.open]), [["agent", false], ["user", true]]);
     assert.equal(status.compare.mode, "flip");
     assert.equal(status.toolpath.key, "slice:base", "flip shows B");
     // The solid model would cover both toolpaths, so it is hidden while they are compared and comes back on exit.

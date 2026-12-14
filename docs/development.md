@@ -140,15 +140,21 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
   default; while on, the section sits on the layer's mid-layer slicing plane, the layer bubble shows
   a link mark and moving the section by hand turns it off.
-- **Scene tab:** one model per canvas. The model row, then:
-  - **Comparisons** (+ to add): each row has its kind (Toolpath or Geometry), "A vs B", who made it
-    and remove. Selecting one opens it. Removing asks nothing and offers Undo in the toast; the agent
-    sees the removal in `status`.
+- **Scene tab:** one model per canvas. The model heads the list (name and size, flush left, not a
+  row): it can't change once loaded, and selecting it shows its facts and the Section card. Then,
+  without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
-    when it differs): show/hide one at a time, or A/B tags while a geometry comparison is open.
+    when it differs), the base version always first: show/hide one at a time, or A/B tags while a
+    geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
     input hashes), with engine, time and filament once loaded; A/B tags during a toolpath comparison.
+  - **Comparisons** (+ to add), last because they're made from two versions or two slices: each row
+    has its kind (Toolpath or Geometry), "A vs B", who made it (Agent or User) and remove. Selecting
+    one opens it. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
+    `status`.
   - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
+  What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
+  `user`; reviews saved with `maintainer` or `you` read back as `user`.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates and time by line type; unavailable values say so); or a comparison
@@ -458,7 +464,7 @@ variant. Compatibility uses `compatible_printers`/`compatible_prints` (Bambu pro
 conditions). Bambu Studio's command line does not resolve `inherits` for presets loaded from files,
 so the runner writes each fully expanded preset, keeping its system `name` and `from: system`, into
 the job folder, with an empty `--datadir`: Bambu Studio's own machine G-code and preset identities go
-in, nothing is translated from OrcaSlicer, and nothing is read from the maintainer's own profiles.
+in, nothing is translated from OrcaSlicer, and nothing is read from the user's own profiles.
 `job.json` records, per preset, the vendor, `settingId`, the `chain`, the `include` list and the
 sha256 of the expanded preset file the slicer read.
 

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { generate, squareExpected, SQUARE, E_PER_MM, PURGE_E } from "../fixtures/gcode.mjs";
 
 await import("./support/register.mjs");
-const { parseGcode, roleOf, ROLES, GcodeParser } = await import("../com.github.copilot/extensions/print-review/lib/gcode.mjs");
+const { parseGcode, roleOf, ROLES, GcodeParser, summarizeHeader } = await import("../com.github.copilot/extensions/print-review/lib/gcode.mjs");
 const { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, SEGMENT_FLOATS } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
@@ -260,4 +260,71 @@ test("a real OrcaSlicer slice (10 mm cube on an MK4S, rotated 30°) matches its 
     const bed = (await ToolpathLayer.parse(slice.buffer, { label: "cube", source: {}, frame: "bed" })).summary().boundsMm;
     near((bed.min[0] + bed.max[0]) / 2, 100, 0.01);
     near((bed.min[1] + bed.max[1]) / 2, 90, 0.01);
+});
+
+// Two tools in Bambu/Orca dialect: tool 1 prints the support interface inside each layer, then tool 0 resumes.
+// T1001 and T65535 are firmware control codes, not materials. Per layer: outer wall 2 mm and support 3 mm on tool 0,
+// interface 1.5 mm on tool 1, an unlabelled "Mystery feature" 1 mm on tool 0.
+const TOOLS_GCODE = (layers = 2) => {
+    const lines = ["; total filament length [mm] : 12,3", "; total filament weight [g] : 0.03,0.01", "M83", "T0 H-1", "G1 X5 Y5 F3000", "T1001 O0", "M221 S100"];
+    for (let i = 1; i <= layers; i++) {
+        lines.push("; CHANGE_LAYER", `; Z_HEIGHT: ${(i * 0.2).toFixed(1)}`, "; LAYER_HEIGHT: 0.2", `G1 Z${(i * 0.2).toFixed(1)} F600`,
+            "; FEATURE: Outer wall", "; LINE_WIDTH: 0.42", "G1 X10 Y0 F1200", "G1 X20 Y0 E2",
+            "; FEATURE: Support", "G1 X20 Y10 E3",
+            "; FEATURE: Support interface", "T1 H-1", "T65535", "G1 X30 Y10 E1.5", "T1 H-1", "T0 H-1",
+            "; FEATURE: Mystery feature", "G1 X30 Y20 E1", "G10", "M221 S80", "M600");
+    }
+    return lines.join("\n");
+};
+
+test("tool selections are tracked: per-tool roles, tool changes per layer, control codes ignored", async () => {
+    const tp = await parseGcode(TOOLS_GCODE());
+    assert.deepEqual(tp.usedTools, [0, 1]);
+    // T0 at the start selects the tool; T1001, T65535 and a repeated T1 are not changes.
+    assert.deepEqual(tp.toolChanges.map((e) => [e.from, e.to, e.layer, e.hotend]), [[null, 0, -1, null], [0, 1, 0, null], [1, 0, 0, null], [0, 1, 1, null], [1, 0, 1, null]]);
+    assert.deepEqual(tp.controlTools, { 1001: 1, 65535: 2 });
+    const t = tp.totals.tools;
+    near(t[0].roles.support.filamentMm, 6, 1e-6);
+    near(t[1].roles.support_interface.filamentMm, 3, 1e-6);
+    assert.equal(t[1].roles.support, undefined, "tool 1 never printed support");
+    near(t[0].filamentMm, 12, 1e-6);
+    near(t[1].filamentMm, 3, 1e-6);
+    // Layer stats carry the same split, and an inspected move names its tool.
+    assert.deepEqual(Object.keys(tp.layerStats(1).tools).sort(), ["0", "1"]);
+    const move = tp.lines.findIndex((l, i) => tp.roles[i] === ROLES.indexOf("support_interface") && tp.kind[i] === 1);
+    assert.equal(tp.inspect(move).tool, 1);
+    const summary = summarizeHeader(tp);
+    assert.deepEqual([summary.tools.used, summary.tools.changes, summary.tools.layersWithChanges, summary.tools.maxChangesInOneLayer, summary.tools.beforeFirstLayer], [[0, 1], 4, 2, 2, 0]);
+    assert.deepEqual(summary.tools.controlCodesIgnored, { 1001: 1, 65535: 2 });
+    assert.deepEqual(tp.header.filamentMmByTool, [12, 3]);
+    assert.equal(tp.header.filamentMm, 15, "the header total still sums the tools");
+});
+
+test("a hotend number on T is recorded, and a slice with one tool has no per-tool breakdown", async () => {
+    const two = await parseGcode("M83\nT0\nG1 X0 Y0 Z0.2 F600\nT1 H1\nG1 X5 Y0 E1\n");
+    assert.deepEqual(two.toolChanges.map((e) => [e.to, e.hotend]), [[0, null], [1, 1]]);
+    const one = await parseGcode(TOOLS_GCODE().split("\n").filter((l) => !/^T1 |^T65535/.test(l) && l !== "T1 H-1").join("\n"));
+    assert.equal(one.totals.tools, undefined);
+    assert.equal(one.layerStats(0).tools, undefined);
+    assert.equal(summarizeHeader(one).tools.changes, 0);
+    assert.equal(summarizeHeader(await parseGcode("M83\nG1 X1 E1\n")).tools, undefined, "G-code that never names a tool reports none");
+});
+
+test("commands the parser does not apply and labels it does not know are reported, not hidden", async () => {
+    const tp = await parseGcode(TOOLS_GCODE());
+    const byCommand = Object.fromEntries(tp.unmodelled.map((c) => [c.command, c]));
+    assert.deepEqual(Object.keys(byCommand).sort(), ["G10", "M221", "M600"]);
+    assert.equal(byCommand.M221.count, 3);
+    assert.deepEqual(byCommand.M221.values, [80, 100]);
+    assert.match(byCommand.M221.meaning, /not scaled/);
+    const summary = summarizeHeader(tp);
+    assert.deepEqual(summary.unknownFeatures, ["Mystery feature"]);
+    assert.ok(summary.unmodelledCommands.length === 3);
+    // Unknown labels still draw and count, under other, with the slicer's name kept.
+    near(tp.totals.roles.other.filamentMm, 2, 1e-6);
+    assert.equal(tp.featureNames["Mystery feature"], "other");
+    // Plain G-code reports neither.
+    const plain = summarizeHeader(await parseGcode("M83\n;TYPE:Perimeter\nG1 X1 E1\n"));
+    assert.equal(plain.unmodelledCommands, undefined);
+    assert.equal(plain.unknownFeatures, undefined);
 });

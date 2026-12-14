@@ -20,11 +20,12 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { build3mf } from "../orca/project.mjs";
 import {
     DEFAULT_TIMEOUT_MS, SCHEMA, artifactRecord, newSliceId, normalizeOverrides, overrideArgs, placementRecord, planPlacement,
-    resolvePresets, serialized, summarizeLog,
+    rangeHint, resolvePresets, serialized, summarizeLog,
 } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools } from "./app.mjs";
 import { presetJson } from "./profiles.mjs";
+import { checkFilamentIndexes } from "../typed-settings.mjs";
 
 const ACTIONS_ALLOWED = new Set(["--slice"]);
 const ACTIONS_REFUSED = /^--(export-3mf|export-slicedata|load-slicedata|export-settings|export-stls?|export-png|min-save|skip-useless-pick|pipe|help|info|uptodate|load-defaultfila|load-assemble-list|estimate-mode)/;
@@ -82,6 +83,7 @@ export function runBambuSlice(job) {
     const presets = resolvePresets(job.catalog, job);
     if (presets.filaments.length !== 1) throw singleMaterial();
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio");
+    checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }
@@ -161,7 +163,7 @@ async function execute(job) {
             record.log = "bambu.log";
             await writeFile(path.join(artifactDir, "bambu.log"), `Slice failed: ${reason}\n${detail.tail ? `${detail.tail}\n` : ""}`);
             await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
-            const why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
+            const why = (detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "") + rangeHint(detail.reasons.join(" | "), overrides);
             throw new CanvasError("slice_failed", `Bambu Studio failed (${reason})${why}. Details: ${path.join(artifactDir, "bambu.log")}`);
         }
 

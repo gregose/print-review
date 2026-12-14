@@ -19,6 +19,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
 import { apply, bedFromPrintableArea, build3mf, computePlacement } from "./project.mjs";
+import { checkFilamentIndexes, checkTypedSetting, engineIdOf } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 
 export { SANDBOX_PROFILE };
@@ -28,6 +29,10 @@ export const DEFAULT_TIMEOUT_MS = 180_000;
 
 // Project-level keys that are not in any preset but that the CLI accepts as overrides.
 export const PROJECT_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
+// Plate-level keys only the OrcaSlicer CLI takes as overrides: where the prime tower stands. A multi-material slice
+// needs one that fits the printer (its default can fall outside a dual-nozzle bed). Bambu Studio single-material
+// slices have no tower, so the key is refused there rather than passed on untested.
+export const ORCA_PROJECT_KEYS = new Set(["wipe_tower_x", "wipe_tower_y"]);
 // Keys that would run programs or rename the output the runner collects.
 export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "inherits", "from", "name", "version"]);
 const MAX_OVERRIDES = 200;
@@ -74,13 +79,20 @@ export function normalizeOverrides(overrides, knownKeys, engineName = "OrcaSlice
         const key = raw.replace(/-/g, "_");
         if (!/^[a-z][a-z0-9_]*$/.test(key)) throw new CanvasError("invalid_input", `override key ${JSON.stringify(raw)} is not a setting name`);
         if (BLOCKED_KEYS.has(key)) throw new CanvasError("invalid_input", `override ${key} is not allowed`);
-        if (!knownKeys.has(key) && !PROJECT_KEYS.has(key)) throw new CanvasError("invalid_input", `unknown ${engineName} setting: ${key}`);
+        if (!knownKeys.has(key) && !PROJECT_KEYS.has(key) && !(engineName === "OrcaSlicer" && ORCA_PROJECT_KEYS.has(key))) throw new CanvasError("invalid_input", `unknown ${engineName} setting: ${key}`);
         if (key in out) throw new CanvasError("invalid_input", `override ${key} is given twice`);
         const text = Array.isArray(value) ? value.map((v) => scalar(key, v)).join(",") : scalar(key, value);
         if (text.length > MAX_VALUE_LENGTH) throw new CanvasError("invalid_input", `overrides.${key} is longer than ${MAX_VALUE_LENGTH} characters`);
-        out[key] = text;
+        out[key] = checkTypedSetting(key, text, engineIdOf(engineName), engineName);
     }
     return out;
+}
+
+// The slicers print "Params in command line error:" for an out-of-range value without naming the setting.
+export function rangeHint(reason, overrides) {
+    if (!/Params in command line error/.test(reason) || /Invalid (?:value|option)/.test(reason)) return "";
+    const keys = Object.keys(overrides).slice(0, 12);
+    return keys.length ? `. The slicer does not say which setting is out of range; the overrides were ${keys.map((k) => `${k}=${overrides[k]}`).join(", ")}` : "";
 }
 
 export const overrideArgs = (overrides) => Object.entries(overrides).map(([k, v]) => `--${k.replace(/_/g, "-")}=${v}`);
@@ -222,6 +234,7 @@ export function runSlice(job) {
     // Validation happens before queueing so bad requests fail immediately and never spawn.
     const presets = resolvePresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys);
+    checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }
@@ -330,6 +343,10 @@ async function execute(job) {
             await writeFile(path.join(artifactDir, "orca.log"), `Slice failed: ${reason}\n${detail.tail ? `${detail.tail}\n` : ""}`);
             await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
             let why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
+            why += rangeHint(why, overrides);
+            if (/Prime tower is partially outside the printable area/.test(why) && overrides.wipe_tower_x === undefined) {
+                why += ". Place the prime tower with overrides.wipe_tower_x and overrides.wipe_tower_y (bed millimetres)";
+            }
             if (/Plate \d+: .* does not support filament/.test(why) && !overrides.curr_bed_type) {
                 why += ". Choose the build plate with overrides.curr_bed_type, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
             }

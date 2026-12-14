@@ -53,13 +53,33 @@ export function parseDuration(text) {
     return matched ? s : null;
 }
 
-const sumList = (text) => text.split(",").map(Number).filter(Number.isFinite).reduce((a, b) => a + b, 0);
+const numberList = (text) => text.split(",").map((v) => Number(v.trim()));
+const sumList = (text) => numberList(text).filter(Number.isFinite).reduce((a, b) => a + b, 0);
+// A per-filament list (one value per tool, in order) when every value is a number; otherwise null.
+const toolList = (text) => {
+    const list = numberList(text);
+    return list.every(Number.isFinite) ? list : null;
+};
 
 // Slicer settings worth reporting, from Bambu's config block or Prusa/Orca's trailing config.
 const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer_print_height", "first_layer_height",
     "nozzle_diameter", "printer_model", "printer_settings_id", "print_settings_id", "filament_settings_id",
     "filament_type", "filament_density", "line_width", "outer_wall_line_width", "wall_loops", "perimeters",
-    "sparse_infill_density", "fill_density", "enable_support", "support_material"]);
+    "sparse_infill_density", "fill_density", "enable_support", "support_material", "filament_map"]);
+
+// `T<n>` selects tool n (a virtual filament, 0-based). Slicers also emit large `T` values as firmware control
+// codes (T1001, T65279, T65535); those are not materials, so anything from MAX_TOOL up is reported, not selected.
+export const MAX_TOOL = 64;
+const MAX_TOOL_EVENTS = 100_000;
+// Commands that change what E, speed or material mean but that this parser does not apply. They are counted and
+// reported so a review does not silently trust numbers they could have changed.
+const UNMODELLED = new Map(Object.entries({
+    M221: "flow rate override: extruded lengths are as written, not scaled",
+    M220: "feedrate override: times are at the written feedrate",
+    G10: "firmware retract: its E is not counted",
+    G11: "firmware unretract: its E is not counted",
+    M600: "filament change pause: no material or tool is tracked from it",
+}));
 
 // About 34 bytes per move: 30 M moves is about 1 GB of typed arrays. Real prints are a few million.
 export const MAX_MOVES = 30_000_000;
@@ -95,6 +115,8 @@ function header() {
     return {
         generator: null, layers: null, maxZ: null, modelTimeSeconds: null, totalTimeSeconds: null,
         filamentMm: null, filamentCm3: null, filamentVolumeLabelledCm3: null, filamentG: null,
+        // The same totals per tool, when the slicer wrote a per-filament list of numbers.
+        filamentMmByTool: null, filamentGByTool: null,
     };
 }
 
@@ -109,14 +131,14 @@ function headerField(h, text) {
         h.totalTimeSeconds = parseDuration(m[2]);
     } else if ((m = /^estimated printing time \(normal mode\) = (.+)$/.exec(text))) h.totalTimeSeconds ??= parseDuration(m[1]);
     else if ((m = /^total estimated time: (.+)$/.exec(text))) h.totalTimeSeconds ??= parseDuration(m[1]);
-    else if ((m = /^filament used \[mm\] = (.+)$/.exec(text))) h.filamentMm = sumList(m[1]);
-    else if ((m = /^total filament length \[mm\] : (.+)$/.exec(text))) h.filamentMm ??= sumList(m[1]);
+    else if ((m = /^filament used \[mm\] = (.+)$/.exec(text))) { h.filamentMm = sumList(m[1]); h.filamentMmByTool = toolList(m[1]); }
+    else if ((m = /^total filament length \[mm\] : (.+)$/.exec(text))) { h.filamentMm ??= sumList(m[1]); h.filamentMmByTool ??= toolList(m[1]); }
     else if ((m = /^filament used \[cm3\] = (.+)$/.exec(text))) h.filamentCm3 = sumList(m[1]);
     // Bambu Studio labels this cm^3 but writes mm^3 (02.09: 248.84 mm of 1.75 mm filament is "598.52"), so it is
     // kept as written; readers confirm the unit against length and filament diameter before using it.
     else if ((m = /^total filament volume \[cm\^3\] : (.+)$/.exec(text))) h.filamentVolumeLabelledCm3 = sumList(m[1]);
-    else if ((m = /^filament used \[g\] = (.+)$/.exec(text))) h.filamentG = sumList(m[1]);
-    else if ((m = /^total filament (?:used|weight) \[g\] [:=] (.+)$/.exec(text))) h.filamentG ??= sumList(m[1]);
+    else if ((m = /^filament used \[g\] = (.+)$/.exec(text))) { h.filamentG = sumList(m[1]); h.filamentGByTool = toolList(m[1]); }
+    else if ((m = /^total filament (?:used|weight) \[g\] [:=] (.+)$/.exec(text))) { h.filamentG ??= sumList(m[1]); h.filamentGByTool ??= toolList(m[1]); }
     else return false;
     return true;
 }
@@ -157,11 +179,13 @@ export class GcodeParser {
         this.x = 0; this.y = 0; this.z = 0; this.e = 0; this.f = 0;
         this.relE = false; this.relXYZ = false;
         this.featureName = null; this.role = 0; this.width = 0; this.height = 0;
+        this.tool = 0; this.toolSelected = false;
         this.inConfig = false; this.inPrusaConfig = false;
         // Moves: endpoint (bed coordinates) and the start of each move is the previous endpoint.
         this.pts = new Grow(Float32Array, 3 << 16);
         this.kind = new Grow(Uint8Array);
         this.roles = new Grow(Uint8Array);
+        this.tools = new Grow(Uint8Array);
         this.widths = new Grow(Float32Array);
         this.heights = new Grow(Float32Array);
         this.feeds = new Grow(Float32Array);
@@ -174,6 +198,10 @@ export class GcodeParser {
         this.layer = null;
         this.markers = { dialect: null, layerMarkers: 0, featureMarkers: 0 };
         this.featureNames = new Map(); // slicer name -> role
+        this.toolEvents = []; // { move, line, from, to, hotend }: tool selections that change the tool
+        this.toolEventsDropped = 0;
+        this.controlTools = new Map(); // refused T values (firmware control codes) -> count
+        this.unmodelled = new Map(); // command -> { count, firstLine, values }
         this.h = header();
         this.config = {};
         this.m73 = null;
@@ -296,13 +324,16 @@ export class GcodeParser {
             } else if (code === 28) {
                 // Homing: position is machine-defined; keep the last known XY and reset Z like firmware does.
                 this.z = 0;
-            }
+            } else if (code === 10 || code === 11) this.note(`G${code}`, raw, j);
+        } else if (c === "T" || c === "t") {
+            this.selectTool(raw, s + 1);
         } else if (c === "M" || c === "m") {
             let j = s + 1;
             while (j < raw.length && raw.charCodeAt(j) >= 48 && raw.charCodeAt(j) <= 57) j++;
             const code = Number(raw.slice(s + 1, j));
             if (code === 82) { this.relE = false; this.positioning.absoluteE++; }
             else if (code === 83) { this.relE = true; this.positioning.relativeE++; }
+            else if (code === 221 || code === 220 || code === 600) this.note(`M${code}`, raw, j);
             else if (code === 73) {
                 const r = word(raw, "R", j);
                 if (Number.isFinite(r)) {
@@ -314,6 +345,35 @@ export class GcodeParser {
         }
     }
 
+    // Counts a command that is read but not applied (UNMODELLED), keeping its first line and a few distinct S values.
+    note(command, raw, from) {
+        const entry = this.unmodelled.get(command) ?? { count: 0, firstLine: this.lineNo, values: new Set() };
+        entry.count++;
+        const v = word(raw, "S", from);
+        if (Number.isFinite(v) && entry.values.size < 8) entry.values.add(v);
+        this.unmodelled.set(command, entry);
+    }
+
+    // `T<n> [H<hotend>]`. The first selection starts the tool; later ones are recorded only when the tool changes.
+    selectTool(raw, from) {
+        let j = from;
+        while (j < raw.length && raw.charCodeAt(j) >= 48 && raw.charCodeAt(j) <= 57) j++;
+        if (j === from || (j < raw.length && raw[j] !== " " && raw[j] !== "\t" && raw[j] !== ";")) return;
+        const code = Number(raw.slice(from, j));
+        if (code >= MAX_TOOL) {
+            this.controlTools.set(code, (this.controlTools.get(code) ?? 0) + 1);
+            return;
+        }
+        if (this.toolSelected && code === this.tool) return;
+        if (this.toolEvents.length >= MAX_TOOL_EVENTS) this.toolEventsDropped++;
+        else {
+            const h = word(raw, "H", j);
+            this.toolEvents.push({ move: this.kind.length, line: this.lineNo, from: this.toolSelected ? this.tool : null, to: code, hotend: Number.isFinite(h) && h >= 0 ? h : null });
+        }
+        this.tool = code;
+        this.toolSelected = true;
+    }
+
     emit(x, y, z, de, kind) {
         if (this.kind.length >= MAX_MOVES) throw new Error(`The G-code has more than ${MAX_MOVES} moves, over the viewer's limit`);
         this.pts.reserve(3);
@@ -323,6 +383,7 @@ export class GcodeParser {
         this.pts.length = n + 3;
         this.kind.push(kind);
         this.roles.push(this.role);
+        this.tools.push(this.tool);
         this.widths.push(this.width);
         this.heights.push(this.height);
         this.feeds.push(this.f);
@@ -404,6 +465,19 @@ export async function parseGcode(source, { chunkBytes = 1 << 20 } = {}) {
     return parser.end();
 }
 
+function configList(text, separator) {
+    if (text === undefined) return [];
+    return String(text).split(separator).map((v) => (v.trim() === "" ? null : Number(v)))
+        .map((v) => (Number.isFinite(v) ? v : null));
+}
+
+// Tools that extruded, in order. A single tool is the common case and is reported without a per-tool breakdown.
+function usedTools(tp) {
+    const seen = new Uint8Array(MAX_TOOL);
+    for (let i = 0; i < tp.moves; i++) if (tp.kind[i] === EXTRUDE) seen[tp.tools[i]] = 1;
+    return [...seen.keys()].filter((t) => seen[t]);
+}
+
 const round = (v, d = 3) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
 /** Parsed toolpath: typed move arrays plus layers, header totals and settings. Coordinates are bed coordinates. */
@@ -412,6 +486,7 @@ export class Toolpath {
         this.pts = p.pts.final();
         this.kind = p.kind.final();
         this.roles = p.roles.final();
+        this.tools = p.tools.final();
         this.widths = p.widths.final();
         this.heights = p.heights.final();
         this.feeds = p.feeds.final();
@@ -428,6 +503,20 @@ export class Toolpath {
         this.featureNames = Object.fromEntries(p.featureNames);
         this.filamentDiameter = Number(String(this.config.filament_diameter ?? "1.75").split(",")[0]) || 1.75;
         this.moves = this.kind.length;
+        // Per-tool config lists from the slicer's config block; an entry is null when it is missing or not a number.
+        this.toolConfig = {
+            diameterMm: configList(this.config.filament_diameter, /,/),
+            densityGPerCm3: configList(this.config.filament_density, /,/),
+            type: String(this.config.filament_type ?? "").split(/[;,]/).map((v) => v.trim()).filter(Boolean),
+            extruderMap: configList(this.config.filament_map, /,/),
+        };
+        this.usedTools = usedTools(this);
+        this.toolChanges = p.toolEvents.map((event) => ({ ...event, layer: this.layerOf(event.move) }));
+        this.toolChangesDropped = p.toolEventsDropped;
+        this.controlTools = Object.fromEntries([...p.controlTools].sort((a, b) => a[0] - b[0]));
+        this.unmodelled = [...p.unmodelled].map(([command, e]) => ({
+            command, count: e.count, firstLine: e.firstLine, meaning: UNMODELLED.get(command), ...(e.values.size ? { values: [...e.values].sort((a, b) => a - b) } : {}),
+        }));
         this.totals = this.computeTotals();
     }
 
@@ -455,6 +544,7 @@ export class Toolpath {
 
     rangeStats(from, to) {
         const roles = {};
+        const tools = this.usedTools.length > 1 ? {} : null;
         let extrusions = 0, travels = 0, filament = 0, retract = 0, unretract = 0, travelMm = 0, seconds = 0;
         const bounds = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
         for (let i = from; i < to; i++) {
@@ -474,6 +564,16 @@ export class Toolpath {
                 r.moves++;
                 r.pathMm += len;
                 r.filamentMm += de;
+                if (tools) {
+                    const t = tools[this.tools[i]] ??= { moves: 0, pathMm: 0, filamentMm: 0, roles: {} };
+                    t.moves++;
+                    t.pathMm += len;
+                    t.filamentMm += de;
+                    const tr = t.roles[name] ??= { moves: 0, pathMm: 0, filamentMm: 0 };
+                    tr.moves++;
+                    tr.pathMm += len;
+                    tr.filamentMm += de;
+                }
                 const w = this.widths[i];
                 if (w > 0) {
                     if (w < r.widthMm[0]) r.widthMm[0] = w;
@@ -494,10 +594,19 @@ export class Toolpath {
             r.filamentMm = round(r.filamentMm, 4);
             r.widthMm = r.widthMm[0] === Infinity ? null : [round(r.widthMm[0]), round(r.widthMm[1])];
         }
+        for (const t of Object.values(tools ?? {})) {
+            t.pathMm = round(t.pathMm);
+            t.filamentMm = round(t.filamentMm, 4);
+            for (const r of Object.values(t.roles)) {
+                r.pathMm = round(r.pathMm);
+                r.filamentMm = round(r.filamentMm, 4);
+            }
+        }
         return {
             extrusionMoves: extrusions, travelMoves: travels, travelMm: round(travelMm), filamentMm: round(filament, 4),
             retractedMm: round(retract, 4), unretractedMm: round(unretract, 4), secondsNoAccel: round(seconds, 1),
             boundsMm: bounds.min[0] === Infinity ? null : { min: bounds.min.map((v) => round(v, 4)), max: bounds.max.map((v) => round(v, 4)) }, roles,
+            ...(tools ? { tools } : {}),
         };
     }
 
@@ -540,7 +649,7 @@ export class Toolpath {
         const expected = bead && len > 0 ? (bead * len) / area : null;
         return {
             move: i, gcodeLine: this.lines[i], kind: ["travel", "extrude", "wipe", "no_xy"][this.kind[i]],
-            role: ROLES[this.roles[i]], widthMm: round(w), heightMm: round(h), feedrateMmPerMin: round(this.feeds[i], 1),
+            role: ROLES[this.roles[i]], tool: this.tools[i], widthMm: round(w), heightMm: round(h), feedrateMmPerMin: round(this.feeds[i], 1),
             speedMmPerS: round(this.feeds[i] / 60, 2), lengthMm: round(len, 4), filamentMm: round(de, 5),
             volumetricFlowMm3PerS: seconds > 0 && de > 0 ? round((de * area) / seconds, 3) : null,
             flowRatio: expected && de > 0 ? round(de / expected, 3) : null,
@@ -561,7 +670,34 @@ export class Toolpath {
     }
 }
 
+/**
+ * Tool (virtual filament) use: which tools extruded, and how many tool changes happened and in how many layers.
+ * Changes inside one layer's Z are counted per layer, not as layers. Null when the G-code never selects a tool.
+ */
+export function toolSummary(tp) {
+    const changes = tp.toolChanges.filter((e) => e.from !== null);
+    if (!tp.toolChanges.length && !tp.toolChangesDropped) return null;
+    const perLayer = new Map();
+    for (const e of changes) perLayer.set(e.layer, (perLayer.get(e.layer) ?? 0) + 1);
+    return {
+        used: tp.usedTools,
+        changes: changes.length + tp.toolChangesDropped,
+        layersWithChanges: [...perLayer.keys()].filter((l) => l >= 0).length,
+        maxChangesInOneLayer: Math.max(0, ...[...perLayer].filter(([l]) => l >= 0).map(([, n]) => n)),
+        beforeFirstLayer: perLayer.get(-1) ?? 0,
+        ...(tp.toolChangesDropped ? { recordsDropped: tp.toolChangesDropped } : {}),
+        ...(Object.keys(tp.controlTools).length ? { controlCodesIgnored: tp.controlTools } : {}),
+    };
+}
+
+/** Slicer labels this parser does not know. Their moves are drawn and counted under the role "other". */
+export function unknownFeatures(tp) {
+    return Object.entries(tp.featureNames).filter(([, role]) => role === "other").map(([name]) => name);
+}
+
 export function summarizeHeader(tp) {
+    const tools = toolSummary(tp);
+    const unknown = unknownFeatures(tp);
     return {
         generator: tp.header.generator,
         dialect: tp.markers.dialect ?? (tp.markers.featureMarkers ? "unknown" : "no markers"),
@@ -569,5 +705,8 @@ export function summarizeHeader(tp) {
         header: tp.header,
         settings: tp.config,
         featureNames: tp.featureNames,
+        ...(tools ? { tools } : {}),
+        ...(tp.unmodelled.length ? { unmodelledCommands: tp.unmodelled } : {}),
+        ...(unknown.length ? { unknownFeatures: unknown } : {}),
     };
 }

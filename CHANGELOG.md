@@ -34,6 +34,16 @@ Shared model review, slicing and print-settings comparison.
   project with the reviewed presets, overrides and placement, then re-slices it on its own and
   checks the settings and toolpath before reporting it verified.
 
+- **Support layers and support material** (#13, #16): support, raft and prime-tower overrides are
+  range-checked for each slicer before slicing (a value the slicer would silently truncate is refused);
+  OrcaSlicer takes `wipe_tower_x`/`wipe_tower_y`, so a two-filament slice with a different interface
+  material works. The toolpath records the tool (`T<n>`) of every move and the tool changes, and
+  reports commands it does not apply. `inspect_settings` and `compare_slices` return a `support` block
+  with the effective settings, what the toolpath shows, and support, interface and transition material
+  counted from the G-code next to the engine's own estimate, never added together. The panel's legend
+  lists both halves' line types in Side by side, and the slice and comparison panels show support
+  material per line type. Bambu Studio multi-filament slicing is still refused.
+
 ### Security
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no
   network or window-server access, writing only to a temporary job folder, with arguments passed

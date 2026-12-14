@@ -1462,6 +1462,15 @@ function comparisonInspector(c) {
                 return [label, ok ? f(t.a) : "–", ok ? f(t.b) : "–", delta];
             })));
         }
+        if (d.support) {
+            const grams = (v) => `${fmt(v)} g`;
+            const row = (s) => {
+                const ok = Number.isFinite(s.a) && Number.isFinite(s.b) && Number.isFinite(s.delta);
+                const delta = el("span", { class: s.delta > 0 ? "up" : s.delta < 0 ? "down" : "", title: s.reason ?? "", text: ok ? signed(s.b - s.a, grams) : "Unavailable" });
+                return [s.role === "total" ? "Total" : roleName(s.role), ok ? grams(s.a) : "–", ok ? grams(s.b) : "–", delta];
+            };
+            out.push(heading("Support material", "gcode"), deltaTable(["", "A", "B", "Δ"], [...d.support.rows, ...(d.support.rows.length > 1 ? [d.support.total] : [])].map(row)));
+        }
         if (d.changes?.length) {
             out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
         }
@@ -1544,6 +1553,16 @@ function toolpathInspector(tp) {
     const weight = estimate(est.filamentWeightG, (v) => `${fmt(v)} g`);
     const length = estimate(est.filamentLengthMm, (v) => `${fmt(v / 1000)} m`);
     out.push(facts([["Print time", time.text, time], ["Filament", weight.text, weight], ["Length", length.text, length]]));
+    if (ov.support) {
+        out.push(heading("Support material", "gcode"));
+        const grams = (v) => `${fmt(v)} g`;
+        if (!ov.support.rows.length) {
+            out.push(el("p", { class: "muted", text: "Supports are on, but the G-code has no support lines." }));
+        } else {
+            out.push(facts([...ov.support.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
+                ov.support.rows.length > 1 && ov.support.totalWeightG !== null ? ["Total", grams(ov.support.totalWeightG)] : null]));
+        }
+    }
     if (ov.featureTimes?.length) {
         out.push(heading("Time by line type", "estimate"));
         out.push(facts(ov.featureTimes.slice(0, 8).map((f) => [f.name, formatSeconds(f.seconds)])));
@@ -2276,7 +2295,11 @@ function renderLegend() {
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
     $("legend-toggle").lastChild.textContent = "Line types";
-    const rows = tp.roles.map((r) => {
+    // Side by side draws both slices, so a line type that only the other half has is listed too and
+    // hides on both halves; Flip and Overlay list what the main slice has.
+    const partner = comparePlan()?.mode === "side" ? state.partner : null;
+    const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
+    const rows = shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
         const swatch = el("span", { class: "swatch" });
         swatch.style.background = colorCss(r.color);

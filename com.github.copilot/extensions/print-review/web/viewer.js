@@ -7,6 +7,7 @@ import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { buildBeads, SEGMENT_FLOATS } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
+const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 // Direction from the target toward the camera. Z is up, as in a slicer.
 const PRESETS = {
@@ -117,6 +118,7 @@ function render() {
     resize();
     const { clientWidth: w, clientHeight: h } = glCanvas;
     drawScene(camera, w, h);
+    $("viewport").style.setProperty("--half", `${halfWidth(w)}px`);
     drawTriad();
     placeLabels();
     placePlaneHandle();
@@ -163,17 +165,27 @@ function applyVisibility(half = null) {
     slots.partner.group.visible = on && tpCompare && plan.mode !== "flip" && !(plan.mode === "side" && half === 0);
 }
 
+// On screen the layer rail covers the right edge, so side by side splits the space left of it.
+// Screenshots have no rail and split the full width.
+function splitInset(width = glCanvas.clientWidth) {
+    return $("viewport").classList.contains("has-toolpath") ? Math.min(RAIL_INSET, width * 0.3) : 0;
+}
+
+function halfWidth(width = glCanvas.clientWidth, inset = splitInset(width)) {
+    return splitView() ? Math.max(1, (width - inset) / 2) : width;
+}
+
 // The camera a half of the view is drawn with: same position, half the width.
-function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanvas.clientHeight) {
+function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanvas.clientHeight, inset = splitInset(width)) {
     if (!splitView()) return cam;
     const half = cam.clone(false);
-    half.aspect = (width / 2) / (height || 1);
+    half.aspect = halfWidth(width, inset) / (height || 1);
     half.updateProjectionMatrix();
     return half;
 }
 
 // Side by side is two viewports of one scene with one camera, so orbiting moves both.
-function drawScene(cam, width, height) {
+function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
         renderer.setScissorTest(false);
@@ -181,13 +193,17 @@ function drawScene(cam, width, height) {
         renderer.render(scene, cam);
         return;
     }
-    const half = viewCamera(cam, width, height);
+    const half = viewCamera(cam, width, height, inset);
+    const hw = halfWidth(width, inset);
+    renderer.setScissorTest(false);
+    renderer.setViewport(0, 0, width, height);
+    renderer.clear();
     renderer.setScissorTest(true);
     for (const i of [0, 1]) {
         applyVisibility(i);
-        const x = i * (width / 2);
-        renderer.setViewport(x, 0, width / 2, height);
-        renderer.setScissor(x, 0, width / 2, height);
+        const x = i * hw;
+        renderer.setViewport(x, 0, hw, height);
+        renderer.setScissor(x, 0, hw, height);
         renderer.render(scene, half);
     }
     renderer.setScissorTest(false);
@@ -314,7 +330,7 @@ function setView(preset, { refitOnly = false } = {}) {
     resize();
     const aspect = camera.aspect || 1;
     // Side by side frames for one half; the camera keeps the full view's aspect for drawing.
-    const center = frame(camera, direction, visibleBounds(), splitView() ? aspect / 2 : aspect);
+    const center = frame(camera, direction, visibleBounds(), splitView() ? halfWidth() / (glCanvas.clientHeight || 1) : aspect);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
     if (center) controls.target.copy(center);
@@ -1369,7 +1385,11 @@ function renderCompareBar() {
     const bar = $("compare-bar");
     const plan = comparePlan();
     $("viewport").classList.toggle("comparing", Boolean(plan));
-    $("viewport").classList.toggle("split", plan?.mode === "side");
+    const split = plan?.mode === "side";
+    const wasSplit = $("viewport").classList.contains("split");
+    $("viewport").classList.toggle("split", split);
+    // Entering or leaving side by side halves or doubles the width, so keep the direction and refit.
+    if (split !== wasSplit && layers.size) setView(currentPreset, { refitOnly: true });
     bar.hidden = !plan;
     const sides = $("side-labels");
     sides.hidden = plan?.mode !== "side";
@@ -1921,7 +1941,7 @@ function placePlaneHandle() {
     }
     const width = glCanvas.clientWidth;
     const height = glCanvas.clientHeight;
-    const half = splitView() ? width / 2 : width;
+    const half = halfWidth(width);
     const p = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, height);
     if (!p || !(p.x >= 0 && p.x <= half && p.y >= 0 && p.y <= height)) {
         handle.hidden = true;
@@ -1944,7 +1964,7 @@ $("plane-handle").addEventListener("pointerdown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     const width = glCanvas.clientWidth;
-    const half = splitView() ? width / 2 : width;
+    const half = halfWidth(width);
     const s = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, glCanvas.clientHeight);
     if (!s) return;
     const len2 = s.dx * s.dx + s.dy * s.dy;
@@ -2186,7 +2206,7 @@ function unstack(box, placed, down) {
 // In side by side, labels sit over the left (A) half.
 function placeLabels() {
     const { clientWidth: fullW, clientHeight: h } = glCanvas;
-    const w = splitView() ? fullW / 2 : fullW;
+    const w = halfWidth(fullW);
     const cam = viewCamera();
     const placed = [];
     for (const item of labelItems) {
@@ -2207,7 +2227,7 @@ function placeLabels() {
 function pickSurface(event) {
     const rect = glCanvas.getBoundingClientRect();
     const split = splitView();
-    const halfW = split ? rect.width / 2 : rect.width;
+    const halfW = halfWidth(rect.width);
     const half = split ? (event.clientX - rect.left >= halfW ? 1 : 0) : null;
     const x = event.clientX - rect.left - (half === 1 ? halfW : 0);
     const ndc = new THREE.Vector2((x / halfW) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
@@ -2568,7 +2588,7 @@ $("save-review").addEventListener("click", async () => {
 
 function drawLabels(ctx, cam, width, height) {
     const fontSize = Math.max(11, Math.round(width / 100));
-    ctx.font = `${fontSize}px ${cssVar("--font-mono", "ui-monospace, SFMono-Regular, monospace")}`;
+    ctx.font = `${fontSize}px ${cssVar("--font-sans", "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif")}`;
     ctx.textBaseline = "middle";
     const placed = [];
     for (const item of labelItems) {
@@ -2643,7 +2663,7 @@ async function screenshot(request) {
         pendingGroup.visible = false;
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
-        drawScene(shotCamera, width, height);
+        drawScene(shotCamera, width, height, 0);
         ctx.drawImage(glCanvas, 0, 0, width, height);
     } finally {
         overlayGroup.visible = true;
@@ -2652,7 +2672,7 @@ async function screenshot(request) {
         renderer.setSize(savedSize.x, savedSize.y, false);
         render();
     }
-    if (overlays) drawLabels(ctx, viewCamera(shotCamera, width, height), splitView() ? width / 2 : width, height);
+    if (overlays) drawLabels(ctx, viewCamera(shotCamera, width, height, 0), halfWidth(width, 0), height);
     const plan = comparePlan();
     if (plan?.mode === "side") {
         // Two views in one image: a divider and which side is which.

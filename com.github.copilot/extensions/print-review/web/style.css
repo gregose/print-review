@@ -340,12 +340,14 @@ button.quiet { border-color: transparent; }
     .kind.toolpath { color: #f0b45c; border-color: #8a5a17; background: transparent; }
     .kind.geometry { color: #79b8ff; border-color: #1f5fa8; background: transparent; }
 }
-#viewport.split::after { content: ""; position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line); pointer-events: none; }
+#viewport.split::after { content: ""; position: absolute; top: 0; bottom: 0; left: var(--half, 50%); width: 1px; background: var(--line); pointer-events: none; }
 #side-labels { position: absolute; top: 52px; left: 0; right: 0; display: flex; pointer-events: none; z-index: 3; }
-#side-labels > span { flex: none; width: 50%; min-width: 0; overflow: hidden; padding: 0 12px; font-weight: var(--font-weight-semibold, 600); }
+#side-labels > span { flex: none; width: var(--half, 50%); min-width: 0; overflow: hidden; padding: 0 12px; font-weight: var(--font-weight-semibold, 600); }
 #side-labels .ab { max-width: 100%; }
 #side-labels .ab .nm { max-width: none; white-space: nowrap; }
-#viewport.has-toolpath #side-labels > span:last-child { padding-right: 90px; }
+/* Side labels take the row under the compare bar, so the section card moves below them. */
+#viewport.split #section-card, #viewport.split #message { top: 80px; }
+#viewport.split #labels { right: auto; width: var(--half, 50%); }
 
 /* Popovers: new comparison, add version. */
 .pop {
@@ -412,8 +414,8 @@ button.quiet { border-color: transparent; }
     padding: 1px 5px;
     border-radius: 4px;
     white-space: nowrap;
-    font-family: var(--mono);
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
     background: var(--bg);
     border: 1px solid #d4580a;
 }

@@ -308,6 +308,8 @@ test("overlayLayerGroups pairs each layer of the other slice with the nearest la
     // Only layers in the window are listed; B layers nearest a layer outside it are not drawn.
     const window = beads.overlayLayerGroups(a, b, 1, 2);
     assert.deepEqual([...window], [[1, [2, 3]], [2, [4]]]);
+    const limited = beads.overlayLayerGroups(a, b, 0, 3, 3);
+    assert.deepEqual([...limited], [[2, [4]], [3, [5, 6]]], "the finer side's limit trims complete pairs, not one side");
     // A layer with nothing at its height compares with nothing: all of it is only in A.
     assert.deepEqual([...beads.overlayLayerGroups([0.2, 5], [0.2], 0, 1)], [[0, [0]], [1, []]]);
 });
@@ -348,6 +350,18 @@ test("the print-height rail runs through the taller print, and the shorter finis
     assert.deepEqual(beads.followRail(tipped, at(10), 0, fine), { layer: 99, below: 0, finished: false });
     assert.deepEqual(beads.followRail(tipped, at(10), 20, fine, 30), { layer: 99, below: 30, finished: false });
     assert.equal(beads.nearestLayer(fine, 18.04), 179);
+});
+
+test("a rail layer spanning the other print's top has no active counterpart or shared paths", () => {
+    const tall = [[17.5, 0.3], [17.8, 0.3], [18.1, 0.3], [18.4, 0.3]];
+    const short = [[17.6, 0.2], [17.8, 0.2], [18, 0.2]];
+    assert.deepEqual(beads.followRail(tall, 1, 0, short), { layer: 1, below: 0, finished: false });
+    assert.deepEqual(beads.followRail(tall, 2, 1, short), { layer: 2, below: 1, finished: true });
+    const heights = (rows) => rows.map(([z]) => z);
+    const window = beads.overlayLayerGroups(heights(tall), heights(short), 1, 3);
+    assert.deepEqual([...window], [[1, [1, 2]], [2, []], [3, []]], "18 mm stays in history even though 18.1 is closer");
+    assert.deepEqual([...beads.overlayLayerGroups(heights(tall), heights(short), 2, 2)], [[2, []]]);
+    assert.deepEqual([...beads.overlayLayerGroups([0.3], [0.2], 0, 0)], [[0, []]], "no shared print height");
 });
 
 test("changeMap marks paths in both slices, only in A and only in B", () => {

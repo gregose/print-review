@@ -439,30 +439,43 @@ export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB 
     return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
 }
 
+// Completion is decided at the displayed nozzle Z, not the bottom of a possibly thicker layer.
+const pastTop = (z, top) => z > top + 1e-6;
+
 /**
- * Which of the other slice's layers each shown layer is compared with in a toolpath overlay. Every layer
- * of the other slice goes with the layer of this one nearest its print height (the lower on a tie), so a
- * slice with finer or extra layers, such as support printed at its own layer height, is still drawn once.
- * Returns a Map from each layer index in from..to to the other slice's layer indexes (possibly none).
- * Heights are each slice's layer heights in order.
+ * Each layer of the other slice goes with the nearest rail layer at or below the other slice's top
+ * (the lower on a tie). Finer layers are drawn once, and a staggered last layer stays in the history
+ * rather than being matched to a rail layer on which only the taller print is still running.
+ * Returns a Map from rail layer index to the other slice's layer indexes (possibly none). If the
+ * finer slice hits the window limit, drop whole groups from the bottom, not just one side's paths.
+ * Heights are each slice's print Z values in order.
  */
-export function overlayLayerGroups(heights, otherHeights, from, to) {
+export function overlayLayerGroups(heights, otherHeights, from, to, maxBelow = Infinity) {
     const groups = new Map();
     for (let i = from; i <= to; i++) groups.set(i, []);
+    const top = otherHeights.at(-1);
+    const last = heights.findLastIndex((z) => !pastTop(z, top));
+    if (from > last) return groups;
+    let best = 0;
+    let count = 0;
     for (let p = 0; p < otherHeights.length; p++) {
-        let best = 0;
-        for (let i = 1; i < heights.length; i++) if (Math.abs(heights[i] - otherHeights[p]) < Math.abs(heights[best] - otherHeights[p])) best = i;
-        groups.get(best)?.push(p);
+        const z = otherHeights[p];
+        while (best < last && z > (heights[best] + heights[best + 1]) / 2) best++;
+        if (best > to) break;
+        if (best < from) continue;
+        groups.get(best).push(p);
+        count++;
     }
+    while (count > maxBelow + 1 && from < to) {
+        count -= groups.get(from).length;
+        groups.delete(from++);
+    }
+    if (count > maxBelow + 1) groups.set(to, groups.get(to).slice(-maxBelow - 1));
     return groups;
 }
 
-// A layer's printed band in print height, [bottom, top]: the nozzle ran at the top, a layer height above
-// the bottom (else the step from the layer under it). Layers are [print Z, layer height] rows in order.
-function band(layers, i) {
-    const [z, h] = layers[i];
-    const step = h > 0 ? h : i > 0 ? z - layers[i - 1][0] : z;
-    return [z - Math.max(0, step), z];
+export function overlayWindow(rail, layer, below, other, maxBelow) {
+    return overlayLayerGroups(rail.map(([z]) => z), other.map(([z]) => z), Math.max(0, layer - below), layer, maxBelow);
 }
 
 /** The layer whose print Z is nearest z (the lower on a tie). */
@@ -477,23 +490,22 @@ export function nearestLayer(layers, z) {
  * taller, whatever the A/B order (A on a tie). Layers are each slice's [print Z, layer height] rows.
  */
 export function railSide(layersA, layersB) {
-    return layersB.at(-1)[0] > layersA.at(-1)[0] + 1e-6 ? "b" : "a";
+    return pastTop(layersB.at(-1)[0], layersA.at(-1)[0]) ? "b" : "a";
 }
 
 /**
  * Where the other slice is at a rail position (the rail slice's current layer and how many below it are
  * shown): its layer at the same print height and a window down to the rail window's lowest height, at
- * most `max` layers. Once the rail's current layer starts at or above the other's top, the other has
+ * most `max` layers below. Once the rail's print Z exceeds the other's top, the other has
  * finished: its window ends at its top layer and none of it is the current layer. A window wholly above
  * its top keeps just that top layer, as finished history.
  */
 export function followRail(railLayers, layer, below, otherLayers, max = Infinity) {
     const last = otherLayers.length - 1;
     const top = otherLayers[last][0];
-    const above = (i) => band(railLayers, i)[0] >= top - 1e-6;
     const low = Math.max(0, layer - below);
-    const finished = above(layer);
+    const finished = pastTop(railLayers[layer][0], top);
     const at = finished ? last : nearestLayer(otherLayers, railLayers[layer][0]);
-    const from = above(low) ? last : nearestLayer(otherLayers, railLayers[low][0]);
+    const from = nearestLayer(otherLayers, railLayers[low][0]);
     return { layer: at, below: Math.min(max, Math.max(0, at - from)), finished };
 }

@@ -14,7 +14,7 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
-import { followRail, nearestLayer, railSide } from "../web/beads.js";
+import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -765,14 +765,8 @@ export class Review {
     // Moves `to` to the layer printed at the height `from` is at (and the same depth below), so a switch
     // or a second toolpath stays at the same print height.
     followHeight(from, to) {
-        const nearest = (z) => {
-            let best = 0;
-            for (let i = 1; i < to.tp.layers.length; i++) if (Math.abs(to.layerZ(i).bedZ - z) < Math.abs(to.layerZ(best).bedZ - z)) best = i;
-            return best;
-        };
-        const layer = nearest(from.layerZ(from.view.layer).bedZ);
-        const low = nearest(from.layerZ(Math.max(0, from.view.layer - from.view.below)).bedZ);
-        to.setView({ layer, below: Math.max(0, Math.min(layer, layer - low)), hidden: from.view.hidden, travel: from.view.travel });
+        const { layer, below } = followRail(from.railLayers(), from.view.layer, from.view.below, to.railLayers(), MAX_WINDOW_LAYERS);
+        to.setView({ layer, below, hidden: from.view.hidden, travel: from.view.travel });
     }
 
     // An open toolpath comparison's two toolpaths: the one the print-height rail runs through (the taller
@@ -795,11 +789,10 @@ export class Review {
         if (!pair) return;
         const { rail, other } = pair;
         for (const t of [rail, other]) if (source && t !== source) t.setView({ hidden: source.view.hidden, travel: source.view.travel });
-        if (moved && source === other) {
-            const rows = other.railLayers();
-            const layer = nearestLayer(rail.railLayers(), rows[other.view.layer][0]);
-            const low = nearestLayer(rail.railLayers(), rows[Math.max(0, other.view.layer - other.view.below)][0]);
-            rail.setView({ layer, below: Math.min(MAX_WINDOW_LAYERS, layer - low) });
+        if (moved && source === other) this.followHeight(other, rail);
+        if (this.compareView.mode === "overlay" && other.tp.layers.length > MAX_WINDOW_LAYERS + 1) {
+            const groups = overlayWindow(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+            rail.setView({ below: groups.size - 1 });
         }
         const follow = followRail(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
         other.setView({ layer: follow.layer, below: follow.below });
@@ -996,12 +989,12 @@ export class Review {
             // Which versions were shown before the comparison opened; closing it shows them again.
             shownBefore: this.compareView ? this.compareView.shownBefore : this.versions().filter((v) => v.visible).map((v) => v.id) };
         if (c.kind === "toolpath") {
-            const before = this.toolpath;
+            const before = this.comparePair()?.rail ?? this.toolpath;
             const ta = await this.ensureSlice(c.a);
             const tb = await this.ensureSlice(c.b);
             // Each side is drawn as printed, so two orientations open side by side rather than flipping in place.
             if (mode === undefined && !same && orientationDiffers(ta, tb)) view.mode = "side";
-            // The layer slider drives the side on screen in Flip, and A otherwise.
+            // Flip shows the chosen side; A is the main viewport in the other modes.
             this.shownSlice = view.mode === "flip" ? c[view.showing] : c.a;
             const driver = this.toolpath;
             driver.setView({ visible: true });
@@ -1012,10 +1005,10 @@ export class Review {
                 // Switching the mode or the side on screen keeps the rail where it is.
                 this.syncPartner(null);
             } else {
-                // Opening starts at the height that was on screen.
-                const inPair = before === ta || before === tb;
-                if (before && !inPair) this.followHeight(before, driver);
-                this.syncPartner(inPair ? before : driver, { moved: true });
+                // Transfer the height directly to the rail, never through a shorter displayed side.
+                const { rail } = this.comparePair();
+                if (before && before !== rail) this.followHeight(before, rail);
+                this.syncPartner(rail);
             }
             // Like a geometry overlay, a toolpath overlay opens on everything up to the current height;
             // the lower handle narrows it, and a restored review keeps its saved window.
@@ -1550,7 +1543,7 @@ export class Review {
     captionLines() {
         const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || (this.layers.length ? "Model hidden" : "(empty)")];
         const bounds = this.sceneBounds();
-        if (this.section.enabled && bounds && this.section.position !== null) {
+        if (this.section.enabled && bounds && this.section.position !== null && this.layers.some((l) => l.visible && l.cut !== false)) {
             const k = AXES[this.section.axis];
             if (this.section.plane) lines.push(`Section at print Z ${round(this.section.position, 2)} mm, keeping ${this.section.keep}`);
             else lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `

@@ -232,8 +232,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   checks that differ) rather than the generic mismatch.
   One print-height rail drives both (`railSide`, `followRail` and `nearestLayer` in `web/beads.js`,
   shared with the extension): it runs through the taller print by top-layer print Z, A on a tie,
-  whatever the A/B order, and the other slice shows its layer nearest the rail's print Z. When the
-  bottom of the rail layer is at or above the other slice's top, that slice has finished: its window
+  whatever the A/B order, and the other slice shows its layer nearest the rail's print Z. Once the
+  displayed print Z exceeds the other slice's top, even if the current layer started below it,
+  that slice has finished: its window
   ends at its last layer and is drawn as dimmed history with no current layer or travel, and the
   rail tooltip, the compare bar, the inspector and the caption say so ("A finished at 18 mm"). A window
   entirely above its top keeps only the top layer. The rail, its height and the finished side are in
@@ -247,10 +248,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   rest are only in A or only in B (the sides' colours). Both sides are matched on the bed as
   printed: each is mapped through its model-to-bed placement, so distances are in bed XY and each
   part keeps its rotation and position relative to the common bed origin. Each rail layer is
-  compared with the other slice's layers at its print height (`overlayLayerGroups`; several of the
-  other slice's layers share one when it has finer or extra layers, as support printed at its own
-  layer height does), so supports that exist in one slice show as only in B on every layer they
-  occupy, and the rail's layers above the other slice's top compare with nothing (only that side). Side by side
+  compared with the other slice's layers nearest in print Z, pairing only within the shared height
+  range (`overlayLayerGroups`). Finer layers, such as support at its own layer height, can share a
+  rail layer. If either side reaches the 200-layer history limit, the window narrows from the bottom
+  so omitted history isn't shown as a change. Rail layers above the shorter print's top compare with
+  nothing (only the taller side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
   colours. A geometry overlay draws A
   faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff

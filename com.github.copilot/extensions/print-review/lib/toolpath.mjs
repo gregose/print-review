@@ -270,9 +270,9 @@ export class ToolpathLayer {
         return { bedZ: z, heightMm: h, topZ: top, slicePlaneZ: (top ?? z) - h / 2 };
     }
 
-    // [print Z, layer height] of every layer, for the comparison rail (see beads.js followRail).
+    // Use the same print Z precision as publicState so the server and viewer agree at layer boundaries.
     railLayers() {
-        this.rail ??= this.tp.layers.map((layer) => [layer.z ?? 0, layer.height ?? 0]);
+        this.rail ??= this.tp.layers.map((layer) => [round(layer.z ?? 0, 4), round(layer.height ?? 0, 4)]);
         return this.rail;
     }
 

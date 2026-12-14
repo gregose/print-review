@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, changeMap, followRail, overlayLayerGroups, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
@@ -383,14 +383,14 @@ const toolpathBox = (tp) => {
     return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
 };
 
-// What is on screen, in world coordinates. `all` takes every model and slice, shown or not (the grid).
+// What is on screen, in world coordinates. `all` includes hidden models when sizing the grid.
 function visibleBounds({ all = false } = {}) {
     const box = new THREE.Box3();
     const m = modelMatrix();
     // A toolpath comparison hides the models, so its framing and grid are the two slices alone.
     const models = all && comparePlan()?.kind !== "toolpath";
     for (const entry of layers.values()) if (models || layerShown(entry.layer)) box.union(placedBox(entry, m));
-    if (toolpathOnScreen() || (all && state?.toolpath)) {
+    if (toolpathOnScreen()) {
         box.union(toolpathBox(state.toolpath));
         // Both sides of a toolpath comparison, so a flip or a split keeps the same framing.
         if (comparePlan()?.kind === "toolpath" && state.partner) box.union(toolpathBox(state.partner));
@@ -750,7 +750,7 @@ function updateGrid() {
     const size = Math.ceil((span * 1.4) / step) * step;
     grid = new THREE.GridHelper(size, size / step);
     grid.rotation.x = Math.PI / 2;
-    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, minZ - 0.05);
+    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, sliceView() ? 0 : minZ - 0.05);
     grid.material.transparent = true;
     grid.material.opacity = 0.3;
     grid.material.depthWrite = false;
@@ -971,8 +971,8 @@ async function overlayMaps(rail, other, layer, below) {
     const view = state.toolpath?.view ?? rail.view;
     const hiddenOf = (t) => new Set(t.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
     const railIsA = rail.key === comparePlan()?.a;
-    const from = Math.max(0, layer - below);
-    const groups = overlayLayerGroups(rail.layers.map((l) => l[0]), other.layers.map((l) => l[0]), from, layer);
+    const groups = overlayWindow(rail.layers, layer, below, other.layers, MAX_BELOW);
+    const from = layer + 1 - groups.size;
     const railMaps = new Map();
     const otherMaps = new Map();
     for (let top = layer; top >= from; top -= 8) {
@@ -1028,8 +1028,9 @@ async function applyToolpath() {
         const maps = await overlayMaps(rail, other, layer, shownBelow());
         if (tp.id !== state?.toolpath?.id) return;
         const changes = (t) => (t === rail ? maps.rail : maps.other);
-        await applySlot(slots.main, tp, { layer, below: shownBelow(), budget, changes: changes(tp) });
-        await applySlot(slots.partner, partner, { layer, below: shownBelow(), budget, changes: changes(partner) });
+        const below = maps.rail.size - 1;
+        await applySlot(slots.main, tp, { layer, below, budget, changes: changes(tp) });
+        await applySlot(slots.partner, partner, { layer, below, budget, changes: changes(partner) });
     } else {
         await applySlot(slots.main, tp, { ...windowOf(tp), budget });
         if (partner) await applySlot(slots.partner, partner, { ...windowOf(partner), budget });
@@ -1083,7 +1084,7 @@ async function applyState(next) {
     setFrame(modelMatrix());
     const box = visibleBounds({ all: true });
     const key = box.isEmpty() ? "" : [...box.min.toArray(), ...box.max.toArray()].map((v) => v.toFixed(3)).join();
-    if (added || !previous || key !== gridKey) updateGrid();
+    if (added || !previous || reframe || key !== gridKey) updateGrid();
     gridKey = key;
     applySection();
     renderOverlays();
@@ -2477,9 +2478,7 @@ function layerFromText(text) {
     const n = Number.parseFloat(t);
     if (!tp || !Number.isFinite(n)) return null;
     if (!comparingToolpaths() && !t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
-    let best = 0;
-    for (let i = 1; i < tp.layers.length; i++) if (Math.abs(tp.layers[i][0] - n) < Math.abs(tp.layers[best][0] - n)) best = i;
-    return best;
+    return nearestLayer(tp.layers, n);
 }
 editValue($("layer-top"), $("layer-input"), {
     value: () => (comparingToolpaths() ? fmt(railTp().layers[shownLayer()][0], 2) : String(shownLayer() + 1)),

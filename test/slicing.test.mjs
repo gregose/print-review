@@ -20,6 +20,7 @@ const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
 const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply, zipStore } = await import(`${lib}/orca/project.mjs`);
 const runner = await import(`${lib}/orca/runner.mjs`);
 const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
+const { checkFilamentIndexes } = await import(`${lib}/typed-settings.mjs`);
 
 async function catalogIn(t) {
     const dir = tempDir(t);
@@ -138,6 +139,40 @@ test("overrides are validated against the known keys and converted for the CLI",
     ]) {
         assert.throws(() => runner.normalizeOverrides(bad, keys), pattern);
     }
+});
+
+test("typed settings are checked for every override, per engine, before a slicer is spawned", () => {
+    const keys = new Set(["enable_support", "support_type", "support_style", "support_threshold_angle", "support_interface_top_layers", "support_interface_bottom_layers",
+        "support_interface_spacing", "support_object_xy_distance", "support_filament", "support_interface_filament", "raft_layers", "wall_loops"]);
+    const orca = (o) => runner.normalizeOverrides(o, keys, "OrcaSlicer");
+    const bambu = (o) => runner.normalizeOverrides(o, keys, "Bambu Studio");
+    // Accepted: booleans in any form become 1 or 0, numbers keep their text, untyped keys are untouched.
+    assert.deepEqual(orca({ enable_support: "true", support_type: "normal(auto)", support_interface_top_layers: 0, support_interface_bottom_layers: -1, support_interface_spacing: "0.2", wall_loops: "banana" }),
+        { enable_support: "1", support_type: "normal(auto)", support_interface_top_layers: "0", support_interface_bottom_layers: "-1", support_interface_spacing: "0.2", wall_loops: "banana" });
+    assert.equal(orca({ support_threshold_angle: 0 }).support_threshold_angle, "0", "OrcaSlicer takes 0");
+    assert.equal(orca({ support_style: "organic" }).support_style, "organic");
+    for (const [engine, bad, pattern] of [
+        [bambu, { support_threshold_angle: 0 }, /support_threshold_angle must be a whole number from 1 to 90 for Bambu Studio/],
+        [orca, { support_threshold_angle: 91 }, /from 0 to 90/],
+        [bambu, { support_style: "organic" }, /support_style must be one of .*tree_hybrid for Bambu Studio/],
+        [orca, { support_type: "tree" }, /support_type must be one of normal\(auto\), tree\(auto\)/],
+        [bambu, { enable_support: "banana" }, /would read "banana" as off/],
+        [orca, { support_threshold_angle: 30.5 }, /whole number/],
+        [orca, { support_interface_top_layers: -1 }, /from 0 to 1000/],
+        [orca, { support_object_xy_distance: "60%" }, /a percentage is not honoured/],
+        [orca, { support_object_xy_distance: 11 }, /from 0 to 10/],
+        [orca, { support_interface_spacing: [0.2, 0.3] }, /plain number/],
+        [orca, { raft_layers: 101 }, /from 0 to 100/],
+    ]) {
+        assert.throws(() => engine(bad), pattern, JSON.stringify(bad));
+    }
+    // A support or interface filament the job does not load is refused rather than silently ignored: with one
+    // filament, 0 (the object's own) and 1 are the same material and anything else would only look honoured.
+    assert.doesNotThrow(() => checkFilamentIndexes({ support_filament: "0", support_interface_filament: "1" }, 1));
+    assert.throws(() => checkFilamentIndexes({ support_interface_filament: "2" }, 1), /one filament is loaded.*1-based/);
+    // The slicers name no setting for a range error, so the failure lists the overrides that were given.
+    assert.match(runner.rangeHint("Params in command line error:", { support_foo: "9" }), /does not say which setting.*support_foo=9/);
+    assert.equal(runner.rangeHint("Invalid value for option --support-type", { a: 1 }), "");
 });
 
 test("placement maps the model onto the bed and back", () => {

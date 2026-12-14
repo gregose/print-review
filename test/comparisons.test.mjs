@@ -102,6 +102,34 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     assert.equal(status.versions[0].shown, true);
 });
 
+test("a toolpath overlay opens on every layer up to the shown one, and the lower handle narrows it", async (t) => {
+    const ws = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "overlay-window", { files: [ws.cube] });
+    await api.open(ctx);
+    await api.act(ctx, "load_gcode", { slice: "base", layer: 20 });
+    const added = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "slice:base", b: "slice:walls4" });
+    const below = async () => (await api.act(ctx, "status")).toolpath.view.below;
+
+    // Flip and Side by side keep the window the user set; Overlay opens on layers 1 to 21.
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "flip" });
+    await api.act(ctx, "goto_layer", { layer: 20, below: 3 });
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "side" });
+    assert.equal(await below(), 3);
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "overlay" });
+    assert.equal(await below(), 20);
+    const status = await api.act(ctx, "status");
+    assert.deepEqual(status.comparisons.find((c) => c.open).layers, { a: 20, b: 20 }, "the other side is at the same height");
+
+    // Showing it again, or moving within it, keeps the user's window; entering Overlay again widens it.
+    await api.act(ctx, "goto_layer", { layer: 12, below: 2 });
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "overlay" });
+    assert.equal(await below(), 2);
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "flip" });
+    await api.act(ctx, "compare", { op: "show", id: added.id, mode: "overlay" });
+    assert.equal(await below(), 12);
+});
+
 test("removing a comparison moves its findings to the model, removing a slice takes its comparisons, and undo restores", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);

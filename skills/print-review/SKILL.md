@@ -120,6 +120,21 @@ user's own slicer profiles. It takes a few seconds for a large part. Pass the sa
    `"Cool Plate"`, `"Engineering Plate"`). On the H2D, `"filament_map": 2` with
    `"filament_map_mode": "Manual"` prints from the right nozzle.
 
+**Supports** are ordinary `overrides`, so the same checks apply to every caller. Typed and
+range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`, `tree(auto)`,
+`normal(manual)`, `tree(manual)`, `hybrid(auto)`), `support_style`, `support_base_pattern`,
+`support_interface_pattern`, `support_threshold_angle`, `support_on_build_plate_only`,
+`support_interface_top_layers` and `_bottom_layers` (0 means no interface), `support_interface_spacing`,
+the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
+`support_filament` / `support_interface_filament` (an index of a loaded filament, so 0 or 1 with one
+filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
+range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
+gives the effective values and whether the toolpath has support lines, `layer_stats` and the
+Line types legend show Support, Support interface and Support transition separately. Many slicer
+presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
+or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
+than one filament for now.
+
 An incompatible process or filament is refused before slicing. The model is placed at the bed centre
 unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
@@ -212,6 +227,15 @@ the view.
 - **Missing metrics are not zero.** A metric either side lacks has `status: "unavailable"` and a
   reason, including metrics reported by different sources. A zero baseline has `percent: null`. Don't
   derive waste or flush from other totals.
+- **Support.** `inspect_settings` and `compare_slices` return `support`: the effective settings, an
+  `observation` (`consistent`, `none observed`, `present although off`, `unknown`; none observed is
+  not a failure, since a raft or the geometry can need no support), and for support, support interface
+  and support transition `observed` (counted from the G-code with the extruding tool's diameter and
+  density) and `estimate` (the engine's own figure) as separate fields. Quote them as such: they are
+  never added together, `total` is observed only, a zero is a counted zero, and an unavailable figure
+  (for example Bambu Studio reports support time but not support material) names its reason. A
+  support interface is a line type, not a material switch; when imported G-code selects more than one
+  tool, `byTool` says which tool printed it. The toolpath legend and the slice and comparison panels show the same breakdown.
 - **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
@@ -269,6 +293,9 @@ Limits to state when they matter:
 
 - macOS only. Other hosts get `engine_unavailable`; nothing runs unsandboxed.
 - Bambu Studio slicing and export: one model, one plate, one filament.
+- G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
+  control codes such as `T1000` are not tools, a raft reads as support and support interface, and
+  per-tool figures exist only when more than one tool extruded.
 - Toolpaths are nominal beads from the G-code's widths and layer heights, not a simulation of the
   printed shape.
 - Times, filament and weights are the slicer's estimates, not measured results.

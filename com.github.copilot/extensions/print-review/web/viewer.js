@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, changeMap, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, overlayLayerGroups, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
@@ -99,7 +99,6 @@ function themeColor(name, fallback) {
 }
 
 const colorScheme = matchMedia("(prefers-color-scheme: dark)");
-let themeBackground = null;
 function applyTheme() {
     const root = document.documentElement;
     const hostMode = document.body.dataset.colorMode ?? root.dataset.colorMode;
@@ -107,11 +106,6 @@ function applyTheme() {
     if (root.dataset.reviewColorMode !== mode) root.dataset.reviewColorMode = mode;
     if (grid) {
         grid.material.color.setStyle(themeColor("--muted", "#59636e"));
-    }
-    const background = themeColor("--bg", "#ffffff");
-    if (themeBackground !== background) {
-        themeBackground = background;
-        if (state?.toolpath) enqueue(applyToolpath);
     }
     requestRender();
 }
@@ -665,11 +659,13 @@ let toolpathCacheFloats = 0;
 // nearest layers below up to this many segments; layers past it are drawn as centre lines. Two toolpaths
 // drawn side by side share it.
 const WINDOW_BEAD_SEGMENTS = 400e3;
-// A toolpath overlay is a change map of the current layer, in the geometry diff's colours: paths in
-// both slices neutral, only in B added, only in A removed. Layers below stay as faded context.
+// A toolpath overlay is a change map of every layer shown, in the geometry diff's colours: paths in
+// both slices neutral, only in B added, only in A removed.
 const CHANGE_COLORS = { [CHANGE_BOTH]: [0.55, 0.57, 0.6], [CHANGE_ONLY_A]: SIDE_RGB.a, [CHANGE_ONLY_B]: SIDE_RGB.b };
 const changeCss = (role) => `rgb(${CHANGE_COLORS[role].map((v) => Math.round(v * 255)).join(", ")})`;
-const changeCache = new Map(); // key -> changeMap result (latest few)
+const CHANGE_CACHE_FLOATS = 16e6;
+const changeCache = new Map(); // layer key -> changeMap result, least recently used first
+let changeCacheFloats = 0;
 let localToolpathLayer = null;
 
 // The shown slice (main) and, in an open toolpath comparison, the other side (partner).
@@ -721,15 +717,13 @@ function disposeToolpathLayer(slot, entry) {
 // Extrusions are nominal 3D beads (see beads.js), lit with smooth normals so they read as rounded
 // tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
 // Travel is a thin line.
-function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, neutral }) {
+function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
     for (const [role, color] of Object.entries(CHANGE_COLORS)) colors.set(Number(role), srgb(color));
     const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
-    // Under a change map, context layers are one low-contrast grey so the key's colours stand alone.
-    const context = neutral ? contextColor().toArray() : null;
     const built = buildBeads(data, {
         up: tp.up ?? [0, 0, 1], hidden, travel, linesOnly,
-        colorOf: (role) => context ?? (colors.get(role) ?? fallback).toArray(),
+        colorOf: (role) => (colors.get(role) ?? fallback).toArray(),
     });
     const group = new THREE.Group();
     if (built.mesh.index.length) {
@@ -763,12 +757,6 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, neut
     return group;
 }
 
-// A grey close to the background, so context recedes in both themes.
-function contextColor() {
-    const bg = new THREE.Color(themeColor("--bg", "#ffffff"));
-    return bg.lerp(new THREE.Color(0.5, 0.5, 0.5), 0.5);
-}
-
 // The partner's layer nearest the print height of a main layer (one slider drives both).
 function partnerLayerAt(mainLayer) {
     const tp = state?.toolpath;
@@ -781,23 +769,27 @@ function partnerLayerAt(mainLayer) {
 }
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
-// `current` replaces the current layer's data (a change map) and names it for the cache.
-async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, currentOnly = false, current = null }) {
+// `changes` (layer index -> { key, data }) replaces each layer's data with its change map and names it for the cache.
+async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, changes = null }) {
     if (!tp || tp.id !== slot.id) {
         for (const entry of slot.shown.values()) disposeToolpathLayer(slot, entry);
         slot.shown.clear();
         slot.id = tp?.id ?? null;
         if (!tp) return;
     }
-    const from = currentOnly ? layer : Math.max(0, layer - below);
+    const from = Math.max(0, layer - below);
     // Segment counts decide which layers fit the bead budget, nearest the current layer first.
     const datas = new Map();
-    for (let top = layer; top >= from; top -= 8) {
-        const batch = [];
-        for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
-        const fetched = await Promise.all(batch.map((i) => fetchToolpathLayer(tp, i)));
-        if (tp.id !== slot.id) return;
-        batch.forEach((i, n) => datas.set(i, fetched[n]));
+    if (changes) {
+        for (let i = from; i <= layer; i++) datas.set(i, changes.get(i).data);
+    } else {
+        for (let top = layer; top >= from; top -= 8) {
+            const batch = [];
+            for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
+            const fetched = await Promise.all(batch.map((i) => fetchToolpathLayer(tp, i)));
+            if (tp.id !== slot.id) return;
+            batch.forEach((i, n) => datas.set(i, fetched[n]));
+        }
     }
     const wanted = new Map();
     let segments = 0;
@@ -807,10 +799,9 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
         segments += datas.get(i).length / SEGMENT_FLOATS;
         const linesOnly = i !== layer && segments > budget;
         if (linesOnly) linesOnlyLayers++;
-        const changed = i === layer && current ? current.key : "";
+        const changed = changes ? changes.get(i).key : "";
         // Travel only on the current layer, so a window stays readable; not in a change map.
-        const neutral = Boolean(current) && i !== layer;
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}|${neutral ? themeBackground : ""}`, linesOnly, neutral });
+        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}`, linesOnly });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -820,37 +811,60 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     }
     // Hidden line types are shared by both sides of a comparison.
     const hidden = new Set(tp.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    for (const [i, { key, linesOnly, neutral }] of wanted) {
+    for (const [i, { key, linesOnly }] of wanted) {
         if (slot.shown.has(i)) continue;
-        const changed = i === layer && current;
-        const group = buildToolpathLayer(changed ? current.data : datas.get(i), tp, {
-            current: i === layer, hidden: changed ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changed, linesOnly, neutral });
+        const group = buildToolpathLayer(datas.get(i), tp, {
+            current: i === layer, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changes, linesOnly });
         slot.group.add(group);
         slot.shown.set(i, { key, group });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
 }
 
-// The change map for the shown layer of each side, cached for stepping back and forth.
-async function overlayMaps(tp, layer, partner, pLayer) {
+// The change map of every layer shown, for each side, cached for stepping back and forth. A layer of
+// this slice is compared with the other slice's layers at its print height (see overlayLayerGroups), so
+// the slices may have different layer schedules.
+async function overlayMaps(tp, layer, below, partner) {
     const view = state.toolpath?.view ?? tp.view;
     const hiddenOf = (t) => new Set(t.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
     const mainIsA = state.toolpath?.key === comparePlan()?.a;
-    const key = `${tp.id}:${layer}|${partner.id}:${pLayer}|${view.hidden.join()}|${mainIsA}`;
-    let map = changeCache.get(key);
-    if (!map) {
-        const [dm, dp] = await Promise.all([fetchToolpathLayer(tp, layer), fetchToolpathLayer(partner, pLayer)]);
-        map = mainIsA
-            ? changeMap(dm, dp, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner) })
-            : changeMap(dp, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp) });
-        changeCache.set(key, map);
-        if (changeCache.size > 16) changeCache.delete(changeCache.keys().next().value);
+    const from = Math.max(0, layer - below);
+    const groups = overlayLayerGroups(tp.layers.map((l) => l[0]), partner.layers.map((l) => l[0]), from, layer);
+    const main = new Map();
+    const other = new Map();
+    for (let top = layer; top >= from; top -= 8) {
+        const batch = [];
+        for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
+        await Promise.all(batch.map(async (i) => {
+            const members = groups.get(i);
+            const key = `${tp.id}:${i}|${partner.id}:${members.join(",")}|${view.hidden.join()}|${mainIsA}`;
+            let map = changeCache.get(key);
+            if (map) {
+                changeCache.delete(key);
+            } else {
+                const [dm, ...dp] = await Promise.all([fetchToolpathLayer(tp, i), ...members.map((p) => fetchToolpathLayer(partner, p))]);
+                const dother = new Float32Array(dp.reduce((n, d) => n + d.length, 0));
+                let at = 0;
+                for (const d of dp) {
+                    dother.set(d, at);
+                    at += d.length;
+                }
+                map = mainIsA
+                    ? changeMap(dm, dother, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner) })
+                    : changeMap(dother, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp) });
+                changeCacheFloats += map.a.length + map.b.length;
+            }
+            changeCache.set(key, map);
+            main.set(i, { key, data: mainIsA ? map.a : map.b });
+            other.set(i, { key, data: mainIsA ? map.b : map.a });
+        }));
     }
-    return {
-        main: { key, data: mainIsA ? map.a : map.b },
-        partner: { key, data: mainIsA ? map.b : map.a },
-        counts: { onlyA: map.onlyA, onlyB: map.onlyB, shared: map.shared },
-    };
+    for (const [k, m] of changeCache) {
+        if (changeCacheFloats <= CHANGE_CACHE_FLOATS || changeCache.size <= 1) break;
+        changeCache.delete(k);
+        changeCacheFloats -= m.a.length + m.b.length;
+    }
+    return { main, partner: other };
 }
 
 async function applyToolpath() {
@@ -861,17 +875,21 @@ async function applyToolpath() {
     const layer = localToolpathLayer ?? tp?.view.layer ?? 0;
     const below = localBelow ?? tp?.view.below ?? 0;
     const before = slots.main.linesOnlyLayers;
-    // Side by side draws two full windows, so each gets half the bead budget.
-    const budget = plan?.kind === "toolpath" && plan.mode === "side" ? WINDOW_BEAD_SEGMENTS / 2 : WINDOW_BEAD_SEGMENTS;
-    const pLayer = partner ? (localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer)) : 0;
-    const maps = partner && plan.mode === "overlay" ? await overlayMaps(tp, layer, partner, pLayer) : null;
+    // Side by side and Overlay draw two windows, so each gets half the bead budget.
+    const budget = partner ? WINDOW_BEAD_SEGMENTS / 2 : WINDOW_BEAD_SEGMENTS;
+    const overlay = Boolean(partner) && plan.mode === "overlay";
+    const maps = overlay ? await overlayMaps(tp, layer, below, partner) : null;
     if (tp && tp.id !== state?.toolpath?.id) return;
-    await applySlot(slots.main, tp, { layer, below, budget, current: maps?.main ?? null });
+    await applySlot(slots.main, tp, { layer, below, budget, changes: maps?.main ?? null });
     if (partner) {
-        const pBelow = Math.max(0, pLayer - partnerLayerAt(Math.max(0, layer - below)));
-        await applySlot(slots.partner, partner, maps
-            ? { layer: pLayer, below: 0, currentOnly: true, current: maps.partner }
-            : { layer: pLayer, below: pBelow, budget });
+        if (overlay) {
+            // The partner's layers are drawn with the layer of this slice they were compared with.
+            await applySlot(slots.partner, partner, { layer, below, budget, changes: maps.partner });
+        } else {
+            const pLayer = localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer);
+            const pBelow = Math.max(0, pLayer - partnerLayerAt(Math.max(0, layer - below)));
+            await applySlot(slots.partner, partner, { layer: pLayer, below: pBelow, budget });
+        }
     } else {
         await applySlot(slots.partner, null, { layer: 0, below: 0 });
     }
@@ -1462,6 +1480,15 @@ function comparisonInspector(c) {
                 return [label, ok ? f(t.a) : "–", ok ? f(t.b) : "–", delta];
             })));
         }
+        if (d.support) {
+            const grams = (v) => `${fmt(v)} g`;
+            const row = (s) => {
+                const ok = Number.isFinite(s.a) && Number.isFinite(s.b) && Number.isFinite(s.delta);
+                const delta = el("span", { class: s.delta > 0 ? "up" : s.delta < 0 ? "down" : "", title: s.reason ?? "", text: ok ? signed(s.b - s.a, grams) : "Unavailable" });
+                return [s.role === "total" ? "Total" : roleName(s.role), ok ? grams(s.a) : "–", ok ? grams(s.b) : "–", delta];
+            };
+            out.push(heading("Support material", "gcode"), deltaTable(["", "A", "B", "Δ"], [...d.support.rows, ...(d.support.rows.length > 1 ? [d.support.total] : [])].map(row)));
+        }
         if (d.changes?.length) {
             out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
         }
@@ -1544,6 +1571,16 @@ function toolpathInspector(tp) {
     const weight = estimate(est.filamentWeightG, (v) => `${fmt(v)} g`);
     const length = estimate(est.filamentLengthMm, (v) => `${fmt(v / 1000)} m`);
     out.push(facts([["Print time", time.text, time], ["Filament", weight.text, weight], ["Length", length.text, length]]));
+    if (ov.support) {
+        out.push(heading("Support material", "gcode"));
+        const grams = (v) => `${fmt(v)} g`;
+        if (!ov.support.rows.length) {
+            out.push(el("p", { class: "muted", text: "Supports are on, but the G-code has no support lines." }));
+        } else {
+            out.push(facts([...ov.support.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
+                ov.support.rows.length > 1 && ov.support.totalWeightG !== null ? ["Total", grams(ov.support.totalWeightG)] : null]));
+        }
+    }
     if (ov.featureTimes?.length) {
         out.push(heading("Time by line type", "estimate"));
         out.push(facts(ov.featureTimes.slice(0, 8).map((f) => [f.name, formatSeconds(f.seconds)])));
@@ -2276,7 +2313,11 @@ function renderLegend() {
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
     $("legend-toggle").lastChild.textContent = "Line types";
-    const rows = tp.roles.map((r) => {
+    // Side by side draws both slices, so a line type that only the other half has is listed too and
+    // hides on both halves; Flip and Overlay list what the main slice has.
+    const partner = comparePlan()?.mode === "side" ? state.partner : null;
+    const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
+    const rows = shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
         const swatch = el("span", { class: "swatch" });
         swatch.style.background = colorCss(r.color);

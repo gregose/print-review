@@ -34,6 +34,19 @@ Shared model review, slicing and print-settings comparison.
   project with the reviewed presets, overrides and placement, then re-slices it on its own and
   checks the settings and toolpath before reporting it verified.
 
+- **Support layers and support material** (#13, #16): support and raft overrides are range-checked for
+  each slicer before slicing (a value the slicer would silently truncate is refused), for supports off,
+  on without interface layers and on with same-material interface layers. The toolpath records the tool
+  (`T<n>`) of every move and the tool changes, and reports commands it does not apply, so G-code that
+  selects several tools is not read as one material. `inspect_settings` and `compare_slices` return a
+  `support` block with the effective settings, what the toolpath shows, and support, interface and
+  transition material counted from the G-code next to the engine's own estimate, never added together.
+  The panel's legend lists both halves' line types in Side by side, and the slice and comparison panels
+  show support material per line type. A toolpath Overlay now draws the change map for every layer
+  shown, opening on all layers up to the current one like a geometry overlay, so support that exists
+  in one slice shows on each layer it occupies rather than only the current one. A different support or
+  interface material is not part of this change.
+
 ### Security
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no
   network or window-server access, writing only to a temporary job folder, with arguments passed

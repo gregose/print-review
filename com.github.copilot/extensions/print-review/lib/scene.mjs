@@ -7,7 +7,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile } from "./sources.mjs";
-import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
+import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
@@ -949,6 +949,11 @@ export class Review {
             // The solid model would hide both toolpaths, so opening one hides it until the comparison closes.
             if (!same) for (const v of this.versions()) v.visible = false;
             if (before && before !== driver) this.followHeight(before, driver);
+            // Like a geometry overlay, a toolpath overlay opens on everything up to the shown layer;
+            // the lower handle narrows it, and a restored review keeps its saved window.
+            if (view.mode === "overlay" && same?.mode !== "overlay" && !this.restoring) {
+                driver.setView({ below: Math.min(driver.view.layer, MAX_WINDOW_LAYERS) });
+            }
             this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(this.shownSlice).spec };
         } else {
             for (const v of this.versions()) if (v.info.source.sha256 === c.a || v.info.source.sha256 === c.b) v.visible = true;

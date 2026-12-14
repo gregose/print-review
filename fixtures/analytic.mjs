@@ -6,6 +6,7 @@
 //   tube.stl         96-sided cylinder, outer D 20 mm, through hole D 6 mm, 10 mm tall
 //   pin.stl          96-sided pin D 5 mm, 14 mm tall, coaxial with the tube hole (nominal 0.5 mm radial gap)
 //   wall-ladder.stl  2 mm base with ten 8 mm tall walls, 0.2 to 2.0 mm thick in 0.2 mm steps
+//   overhang-tee.stl 26 x 20 x 18 mm tee: 6 mm stem, a flat 12 mm overhang on one side and a 45 degree one on the other
 
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,50 @@ export function chamferWall() {
     return tris;
 }
 
+// Simple (x, z) polygon, counter-clockwise, extruded along +Y by ear clipping. Its stem is 6 mm wide and 10 mm
+// tall. The left arm hangs 12 mm out over nothing with a flat underside (a 90 degree overhang); the right arm's
+// underside rises at 45 degrees from the stem (marginal: supported only with a threshold angle above 45).
+export const OVERHANG = { profile: [[12, 0], [18, 0], [18, 10], [26, 18], [0, 18], [0, 10], [12, 10]], depth: 20 };
+
+function cross([ax, az], [bx, bz], [cx, cz]) {
+    return (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+}
+
+function earClip(profile) {
+    const ring = profile.map((_, i) => i);
+    const out = [];
+    const inside = (p, a, b, c) => cross(a, b, p) >= 0 && cross(b, c, p) >= 0 && cross(c, a, p) >= 0;
+    while (ring.length > 3) {
+        const n = ring.length;
+        const at = ring.findIndex((_, k) => {
+            const [a, b, c] = [ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]].map((i) => profile[i]);
+            if (cross(a, b, c) <= 0) return false;
+            return !ring.some((i) => ![ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]].includes(i) && inside(profile[i], a, b, c));
+        });
+        if (at < 0) throw new Error("profile is not a simple counter-clockwise polygon");
+        out.push([ring[(at + n - 1) % n], ring[at], ring[(at + 1) % n]]);
+        ring.splice(at, 1);
+    }
+    out.push([...ring]);
+    return out;
+}
+
+export function overhangTee() {
+    const { profile, depth } = OVERHANG;
+    const P = ([x, z], y) => [x, y, z];
+    const tris = [];
+    for (const [a, b, c] of earClip(profile)) {
+        tris.push([P(profile[a], 0), P(profile[b], 0), P(profile[c], 0)]);
+        tris.push([P(profile[a], depth), P(profile[c], depth), P(profile[b], depth)]);
+    }
+    const n = profile.length;
+    for (let i = 0; i < n; i++) {
+        const [p, q] = [profile[i], profile[(i + 1) % n]];
+        tris.push([P(p, 0), P(q, depth), P(q, 0)], [P(p, 0), P(p, depth), P(q, depth)]);
+    }
+    return tris;
+}
+
 export function binaryStl(triangles, name) {
     const buffer = Buffer.alloc(84 + triangles.length * 50);
     buffer.write(`print-review analytic fixture: ${name}`.slice(0, 80), 0, "latin1");
@@ -170,6 +215,7 @@ export const FIXTURES = {
     "pin.stl": pin,
     "wall-ladder.stl": ladder,
     "chamfer-wall.stl": chamferWall,
+    "overhang-tee.stl": overhangTee,
 };
 
 export function generate() {

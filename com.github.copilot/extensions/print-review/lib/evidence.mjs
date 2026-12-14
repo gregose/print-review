@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseGcode } from "./gcode.mjs";
+import { parseGcode, roleOf } from "./gcode.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
 import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameValue, specOf } from "./settings.mjs";
@@ -228,12 +228,14 @@ export function metricsOf(art) {
             : objects ? metric(sumObjects("weight"), `${statsSrc} objects weight`) : unavailable("no engine output reports model material separately"),
         supportWeightG: split("support", "weight") !== null ? splitMetric("support", "weight", "support material")
             : objects ? metric(sumObjects("support_weight"), `${statsSrc} objects support_weight`) : unavailable("no engine output reports support material"),
-        supportInterfaceWeightG: unavailable("no engine output reports support interface material separately"),
+        supportBaseWeightG: featureWeight(tp, statFeatures, "support", statsSrc, stats),
+        supportInterfaceWeightG: featureWeight(tp, statFeatures, "support_interface", statsSrc, stats),
         primeTowerWeightG: splitMetric("prime_tower", "weight", "prime tower material"),
         flushWeightG: plate && !stats ? unavailable(`${resultSrc} reports flush time only, not material`) : splitMetric("flush", "weight", "flush material"),
         wasteWeightG: unavailable("no engine output reports a waste total; it is not derived from other totals"),
     };
 
+    const support = supportOf(art, { statFeatures, plate });
     const materials = [];
     if (Array.isArray(s?.filaments)) {
         for (const f of s.filaments.filter(isObject).slice(0, LIMITS.materials)) {
@@ -269,7 +271,169 @@ export function metricsOf(art) {
         };
     });
 
-    return { totals, accounting, materials, features: boundedData(features), roles, layers };
+    return { totals, accounting, support, materials, features: boundedData(features), roles, layers };
+}
+
+// ---------- Support ----------
+
+const SUPPORT_ROLES = ["support", "support_interface", "support_transition"];
+const COUNTED = "counted from G-code extrusion moves";
+const DERIVED = "derived from G-code extrusion: filament length x cross-section (x density)";
+
+// Slicer features whose label maps to `role` ("Support interface" -> support_interface).
+const featuresOfRole = (features, role) => Object.entries(features ?? {}).filter(([name, f]) => isObject(f) && roleOf(name) === role).map(([, f]) => f);
+
+function roleCounted(tp, role) {
+    return tp.totals.roles[role] ?? { moves: 0, pathMm: 0, filamentMm: 0 };
+}
+
+/**
+ * The slicer's own weight for one feature role (OrcaSlicer lists a weight per feature). A role it does not list is
+ * 0 only when the toolpath also has no such extrusion; otherwise it stays unavailable, never guessed.
+ */
+function featureWeight(tp, features, role, source, stats) {
+    if (!stats || !features) return unavailable(stats ? `${source} does not list features` : "no engine output reports it");
+    const listed = featuresOfRole(features, role).filter((f) => num(f.weight) !== null);
+    if (listed.length) return metric(listed.reduce((n, f) => n + f.weight, 0), `${source} features (${role.replaceAll("_", " ")})`);
+    // The source stays the same as when the feature is listed, so a zero and a listed value compare as one metric.
+    if (roleCounted(tp, role).moves === 0) return { value: 0, source: `${source} features (${role.replaceAll("_", " ")})`, basis: "not listed, and the G-code has no such extrusion" };
+    return unavailable(`${source} lists no ${role.replaceAll("_", " ")} feature although the G-code has such extrusion`);
+}
+
+// Filament length per tool for one role. A single-tool slice is one row; a slice that never selects a tool is tool 0.
+function roleRows(tp, role) {
+    if (tp.totals.tools) {
+        return Object.entries(tp.totals.tools).filter(([, t]) => t.roles[role]).map(([tool, t]) => ({ tool: Number(tool), ...t.roles[role] }));
+    }
+    const r = tp.totals.roles[role];
+    return r ? [{ tool: tp.usedTools[0] ?? 0, ...r }] : [];
+}
+
+// Volume and mass from filament length with each tool's own diameter and density; any tool missing one makes it unavailable.
+function derivedMass(tp, rows) {
+    let volume = 0, grams = 0, why = null, whyMass = null;
+    for (const r of rows) {
+        const d = tp.toolConfig.diameterMm[r.tool];
+        if (!(d > 0)) { why ??= `the G-code config has no filament_diameter for tool ${r.tool}`; continue; }
+        const mm3 = r.filamentMm * Math.PI * (d / 2) ** 2;
+        volume += mm3;
+        const rho = tp.toolConfig.densityGPerCm3[r.tool];
+        if (rho > 0) grams += (mm3 / 1000) * rho;
+        else whyMass ??= `the G-code config has no filament_density for tool ${r.tool}`;
+    }
+    return {
+        volumeMm3: why ? unavailable(why) : { value: round(volume), source: DERIVED },
+        weightG: why ? unavailable(why) : whyMass ? unavailable(whyMass) : { value: round(grams, 5), source: DERIVED },
+    };
+}
+
+// The slicer's time, volume and weight for a role: from OrcaSlicer's features, or Bambu Studio's feature times.
+function roleEstimate(tp, role, { statFeatures, plate }, observed) {
+    const none = (why) => ({ timeS: unavailable(why), volumeMm3: unavailable(why), weightG: unavailable(why) });
+    if (statFeatures) {
+        const listed = featuresOfRole(statFeatures, role);
+        if (!listed.length) {
+            const zero = { value: 0, source: `statistics.json features (${role.replaceAll("_", " ")})`, basis: "not listed, and the G-code has no such extrusion" };
+            return observed.moves === 0 ? { timeS: zero, volumeMm3: zero, weightG: zero }
+                : none(`statistics.json lists no ${role.replaceAll("_", " ")} feature although the G-code has such extrusion`);
+        }
+        const sum = (key) => (listed.every((f) => num(f[key]) !== null) ? listed.reduce((n, f) => n + f[key], 0) : null);
+        const src = `statistics.json features (${role.replaceAll("_", " ")})`;
+        return { timeS: metric(sum("time"), src), volumeMm3: metric(sum("volume"), src), weightG: metric(sum("weight"), src) };
+    }
+    if (isObject(plate?.feature_type_times)) {
+        const times = Object.entries(plate.feature_type_times).filter(([name]) => roleOf(name) === role).map(([, t]) => t);
+        const noMaterial = unavailable("result.json reports time per feature type, not material");
+        if (times.length && times.every((t) => num(t) !== null)) {
+            return { timeS: { value: round(times.reduce((n, t) => n + t, 0), 2), source: `result.json feature_type_times (${role.replaceAll("_", " ")})` }, volumeMm3: noMaterial, weightG: noMaterial };
+        }
+        if (observed.moves === 0) {
+            return { timeS: { value: 0, source: `result.json feature_type_times (${role.replaceAll("_", " ")})`, basis: "not listed, and the G-code has no such extrusion" }, volumeMm3: noMaterial, weightG: noMaterial };
+        }
+        return { timeS: unavailable(`result.json lists no ${role.replaceAll("_", " ")} feature type although the G-code has such extrusion`), volumeMm3: noMaterial, weightG: noMaterial };
+    }
+    return none("no engine output reports it");
+}
+
+const effective = (config, key) => (config?.entries.has(key) ? normalizeValue(key, config.entries.get(key)) : null);
+
+/** What the effective settings say about supports, and whether the toolpath agrees. Absence of support can be legitimate. */
+function supportObservation(settings, counted) {
+    const present = counted.support.moves + counted.support_interface.moves + counted.support_transition.moves > 0;
+    const raft = settings.raftLayers > 0;
+    let status, note;
+    if (settings.enabled === null) {
+        status = "unknown";
+        note = "the G-code config does not say whether supports were enabled";
+    } else if (settings.enabled && present) {
+        status = "consistent";
+        note = "support toolpaths are present";
+    } else if (settings.enabled) {
+        status = "none observed";
+        note = raft ? "supports are enabled but no support toolpaths were found; the raft is also drawn as support, so check the layer view"
+            : "supports are enabled but no support toolpaths were found; the model may need none, the support type or threshold may not apply to it, or the slicer ignored the setting";
+    } else if (present) {
+        status = "present although off";
+        note = raft ? "supports are off; the support toolpaths are the raft" : "supports are off in the effective settings but support toolpaths are present (a raft, or slicer-added support)";
+    } else {
+        status = "consistent";
+        note = "supports are off and no support toolpaths were found";
+    }
+    const interfaceMoves = counted.support_interface.moves;
+    const top = settings.interfaceTopLayers, bottom = settings.interfaceBottomLayers;
+    let interfaceNote = null;
+    if (settings.enabled && present && top === 0 && bottom !== null && bottom <= 0 && interfaceMoves > 0) interfaceNote = "interface layers are 0 but support interface toolpaths were found";
+    else if (settings.enabled && present && top > 0 && interfaceMoves === 0) interfaceNote = "interface layers are requested but none were found; the support may be too short for them or the slicer treated them as a no-op";
+    return { status, note, ...(interfaceNote ? { interface: interfaceNote } : {}) };
+}
+
+/**
+ * Support, support interface and support transition: effective settings, toolpath-counted and derived quantities
+ * (always available from the G-code) and the slicer's own estimates (each with its source). The `total` adds the
+ * three toolpath roles only, so the slicer's estimate and the derived value are never summed together.
+ */
+function supportOf(art, { statFeatures, plate }) {
+    const { tp, config } = art;
+    const number = (key) => { const v = effective(config, key); return typeof v?.value === "number" ? v.value : null; };
+    const settings = {
+        enabled: effective(config, "enable_support")?.type === "bool" ? effective(config, "enable_support").value : (effective(config, "support_material")?.type === "bool" ? effective(config, "support_material").value : null),
+        type: typeof effective(config, "support_type")?.value === "string" ? effective(config, "support_type").value : null,
+        raftLayers: number("raft_layers"),
+        interfaceTopLayers: number("support_interface_top_layers"),
+        interfaceBottomLayers: number("support_interface_bottom_layers"),
+        filament: number("support_filament"),
+        interfaceFilament: number("support_interface_filament"),
+    };
+    const counted = Object.fromEntries(SUPPORT_ROLES.map((role) => [role, roleCounted(tp, role)]));
+    const roles = {};
+    const all = [];
+    for (const role of SUPPORT_ROLES) {
+        const c = counted[role];
+        const rows = roleRows(tp, role);
+        all.push(...rows);
+        const observed = { moves: c.moves, pathMm: { value: round(c.pathMm, 3), source: COUNTED }, filamentMm: { value: round(c.filamentMm), source: COUNTED }, ...derivedMass(tp, rows) };
+        const estimate = roleEstimate(tp, role, { statFeatures, plate }, observed);
+        const entry = { observed, estimate };
+        if (observed.volumeMm3.value !== null && estimate.volumeMm3.value !== null && estimate.volumeMm3.value > 0) {
+            entry.volumeCrossCheck = { derivedMm3: observed.volumeMm3.value, reportedMm3: estimate.volumeMm3.value, relativeDifference: round((observed.volumeMm3.value - estimate.volumeMm3.value) / estimate.volumeMm3.value, 4) };
+        }
+        if (tp.totals.tools) {
+            entry.byTool = rows.map((r) => ({ tool: r.tool, material: tp.toolConfig.type[r.tool] ?? null, filamentMm: round(r.filamentMm), ...derivedMass(tp, [r]) }));
+        }
+        roles[role] = entry;
+    }
+    const total = {
+        moves: SUPPORT_ROLES.reduce((n, r) => n + counted[r].moves, 0),
+        filamentMm: { value: round(SUPPORT_ROLES.reduce((n, r) => n + counted[r].filamentMm, 0)), source: COUNTED },
+        ...derivedMass(tp, all),
+    };
+    return {
+        settings,
+        observation: supportObservation(settings, counted),
+        roles,
+        total,
+        note: "observed is read from the G-code; estimate is the slicer's own figure. They are separate sources, never added together. Support interface is a toolpath role, not a material change: which tool printed it is under byTool when the G-code selects more than one tool.",
+    };
 }
 
 // ---------- Reports ----------
@@ -347,7 +511,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
     const report = await saveReport(workspace, bindingName("settings", art.jobSha256, art.sha256), {
         schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine,
         requested: { profiles: art.job.profiles ?? null, overrides }, presets: view.presets, overrides: view.overrideChecks,
-        mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time,
+        mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
     });
     return {
@@ -368,6 +532,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
         unavailable: boundedData(view.missing.slice(0, LIMITS.list)),
         ...(input.keys ? { keys: boundedData(keys) } : {}),
         time,
+        support: boundedData(metrics.support),
         report,
     };
 }
@@ -490,6 +655,28 @@ function settingsChanges(va, vb, a, b) {
     return { status: "compared", count: changes.length, changes, requestedChanges: requestedOnly };
 }
 
+const SUPPORT_OBSERVED = ["pathMm", "filamentMm", "volumeMm3", "weightG"];
+const SUPPORT_ESTIMATE = ["timeS", "volumeMm3", "weightG"];
+
+// Deltas per support role, observed and estimate kept apart; a side that lacks a figure is unavailable, not zero.
+function supportComparison(sa, sb) {
+    const out = { settings: { baseline: sa.settings, candidate: sb.settings }, observation: { baseline: sa.observation, candidate: sb.observation }, roles: {} };
+    for (const role of SUPPORT_ROLES) {
+        const x = sa.roles[role], y = sb.roles[role];
+        out.roles[role] = {
+            moves: { baseline: x.observed.moves, candidate: y.observed.moves, delta: y.observed.moves - x.observed.moves },
+            observed: Object.fromEntries(SUPPORT_OBSERVED.map((k) => [k, delta(x.observed[k], y.observed[k])])),
+            estimate: Object.fromEntries(SUPPORT_ESTIMATE.map((k) => [k, delta(x.estimate[k], y.estimate[k])])),
+        };
+    }
+    out.total = {
+        moves: { baseline: sa.total.moves, candidate: sb.total.moves, delta: sb.total.moves - sa.total.moves },
+        observed: Object.fromEntries(["filamentMm", "volumeMm3", "weightG"].map((k) => [k, delta(sa.total[k], sb.total[k])])),
+    };
+    out.note = "observed deltas come from G-code extrusion on both sides; estimate deltas need the same slicer figure on both sides. Support interface is a toolpath role, not a material change.";
+    return out;
+}
+
 function layerComparison(ma, mb) {
     const la = ma.layers, lb = mb.layers;
     let firstDiff = -1;
@@ -536,6 +723,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     const settings = settingsChanges(va, vb, a, b);
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
+    const support = supportComparison(ma.support, mb.support);
     const materialIndexes = [...new Set([...ma.materials, ...mb.materials].map((m) => m.index))].slice(0, LIMITS.materials);
     const materials = materialIndexes.map((index) => {
         const x = ma.materials.find((m) => m.index === index), y = mb.materials.find((m) => m.index === index);
@@ -559,7 +747,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     const time = { note: "estimatedPrintS is the slicer's estimate for each slice", measuredPrintS: MEASURED_PRINT };
     const report = await saveReport(workspace, bindingName("compare", a.jobSha256, a.sha256, b.jobSha256, b.sha256), {
         schema: COMPARE_REPORT_SCHEMA, createdAt: new Date().toISOString(), baseline, candidate, comparability: comp,
-        settings, totals, accounting, materials, features, roles, layers, time,
+        settings, totals, accounting, support, materials, features, roles, layers, time,
     });
     const { all: _all, ...layerSummary } = layers;
     return {
@@ -570,6 +758,7 @@ export async function compareSlices(input, { workspace, checkout }) {
             ...(settings.count > LIMITS.settings ? { more: `${settings.count - LIMITS.settings} more changes in the saved report` } : {}) },
         totals,
         accounting,
+        support,
         materials,
         features: Object.fromEntries(Object.entries(features).slice(0, LIMITS.features)),
         roles,
@@ -620,6 +809,7 @@ export function sliceOverview(art) {
         .map(([name, f]) => ({ name, seconds: f.timeS }))
         .sort((a, b) => b.seconds - a.seconds)
         .slice(0, 20);
+    const support = supportOverview(metrics.support);
     return boundedData({
         engine: engineOf(art.job),
         sliceId: typeof art.job.sliceId === "string" ? art.job.sliceId : null,
@@ -640,7 +830,20 @@ export function sliceOverview(art) {
         measured: "No physical print is recorded with a slice; these are the slicer's estimates.",
         featureTimes,
         featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
+        ...(support ? { support } : {}),
     });
+}
+
+// What the panel shows of the support block: the roles the G-code extrudes, with the weight counted from it.
+// Null when the slice has no support lines and does not ask for any.
+function supportOverview(support) {
+    if (!support) return null;
+    const rows = SUPPORT_ROLES.filter((role) => support.roles[role].observed.moves > 0).map((role) => {
+        const w = support.roles[role].observed.weightG;
+        return { role, moves: support.roles[role].observed.moves, weightG: w.value, ...(w.value === null ? { reason: w.reason } : {}) };
+    });
+    if (!rows.length && support.settings.enabled !== true) return null;
+    return { enabled: support.settings.enabled, status: support.observation.status, rows, totalWeightG: support.total.weightG.value };
 }
 
 /** Builds the overview for a slice folder or a plain G-code buffer, without writing anything. */

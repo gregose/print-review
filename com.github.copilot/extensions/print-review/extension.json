@@ -1501,7 +1501,7 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL with the installed OrcaSlicer, found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, statistics.json) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Results are OrcaSlicer's, not Bambu Studio's.",
+                    "description": "Slice one STL with the installed OrcaSlicer (default) or Bambu Studio (engine \"bambu\"), found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles of that slicer, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, and OrcaSlicer's statistics.json or Bambu Studio's result.json unchanged) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Bambu Studio slices take one filament and are estimates from its command line, not a GUI export.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1559,6 +1559,14 @@
                                 },
                                 "description": "Exactly one STL, in any form load accepts."
                             },
+                            "engine": {
+                                "type": "string",
+                                "enum": [
+                                    "orca",
+                                    "bambu"
+                                ],
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Profiles, compatibility and override keys are that slicer's own."
+                            },
                             "machine": {
                                 "type": "string",
                                 "minLength": 1,
@@ -1585,7 +1593,7 @@
                             "overrides": {
                                 "type": "object",
                                 "maxProperties": 200,
-                                "description": "Setting overrides, OrcaSlicer keys in snake_case or kebab-case, e.g. {\"layer_height\": 0.16, \"wall_loops\": 3, \"curr_bed_type\": \"Textured PEI Plate\"}. Arrays are joined with commas. Unknown keys, post_process and filename_format are refused.",
+                                "description": "Setting overrides, keys of the selected slicer's profiles in snake_case or kebab-case, e.g. {\"layer_height\": 0.16, \"wall_loops\": 3, \"curr_bed_type\": \"Textured PEI Plate\"}. Arrays are joined with commas. Unknown keys, post_process and filename_format are refused.",
                                 "additionalProperties": {
                                     "anyOf": [
                                         {
@@ -1651,13 +1659,20 @@
                                 "maxLength": 1024,
                                 "pattern": "^/.*\\.app/?$",
                                 "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
+                            },
+                            "bambustudio": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
                             }
                         }
                     }
                 },
                 {
                     "name": "list_profiles",
-                    "description": "List the installed OrcaSlicer's printer (machine), process and filament presets. With machine, only processes and filaments compatible with that printer are listed (with process too, filaments compatible with both), using OrcaSlicer's own compatibility rules. Use the names with slice. The result's engine names the OrcaSlicer app and version used and every location looked at.",
+                    "description": "List the installed OrcaSlicer's (default) or Bambu Studio's (engine \"bambu\") printer (machine), process and filament presets. With machine, only processes and filaments compatible with that printer are listed (with process too, filaments compatible with both), using the slicer's own compatibility rules. Use the names with slice. The result's engine names the slicer app and version used and every location looked at.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1672,6 +1687,14 @@
                                     "process",
                                     "filament"
                                 ]
+                            },
+                            "engine": {
+                                "type": "string",
+                                "enum": [
+                                    "orca",
+                                    "bambu"
+                                ],
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Profiles, compatibility and override keys are that slicer's own."
                             },
                             "machine": {
                                 "type": "string",
@@ -1689,7 +1712,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 100,
-                                "description": "Profile vendor, e.g. BBL, Prusa, Voron, OrcaFilamentLibrary."
+                                "description": "Profile vendor, e.g. BBL, Prusa, Voron, OrcaFilamentLibrary (OrcaSlicer only)."
                             },
                             "search": {
                                 "type": "string",
@@ -1725,6 +1748,13 @@
                                 "maxLength": 1024,
                                 "pattern": "^/.*\\.app/?$",
                                 "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
+                            },
+                            "bambustudio": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
                             }
                         }
                     }

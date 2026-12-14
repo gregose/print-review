@@ -64,7 +64,7 @@ function scalar(key, value) {
  * Normalises overrides to snake_case keys and string values, refusing unknown or blocked keys. `knownKeys` is the
  * set of configuration keys in the installed app's preset caches.
  */
-export function normalizeOverrides(overrides, knownKeys) {
+export function normalizeOverrides(overrides, knownKeys, engineName = "OrcaSlicer") {
     if (overrides === undefined || overrides === null) return {};
     if (typeof overrides !== "object" || Array.isArray(overrides)) throw new CanvasError("invalid_input", "overrides must be an object of setting: value");
     const entries = Object.entries(overrides);
@@ -74,7 +74,7 @@ export function normalizeOverrides(overrides, knownKeys) {
         const key = raw.replace(/-/g, "_");
         if (!/^[a-z][a-z0-9_]*$/.test(key)) throw new CanvasError("invalid_input", `override key ${JSON.stringify(raw)} is not a setting name`);
         if (BLOCKED_KEYS.has(key)) throw new CanvasError("invalid_input", `override ${key} is not allowed`);
-        if (!knownKeys.has(key) && !PROJECT_KEYS.has(key)) throw new CanvasError("invalid_input", `unknown OrcaSlicer setting: ${key}`);
+        if (!knownKeys.has(key) && !PROJECT_KEYS.has(key)) throw new CanvasError("invalid_input", `unknown ${engineName} setting: ${key}`);
         if (key in out) throw new CanvasError("invalid_input", `override ${key} is given twice`);
         const text = Array.isArray(value) ? value.map((v) => scalar(key, v)).join(",") : scalar(key, value);
         if (text.length > MAX_VALUE_LENGTH) throw new CanvasError("invalid_input", `overrides.${key} is longer than ${MAX_VALUE_LENGTH} characters`);
@@ -200,8 +200,8 @@ export function checkFits(bounds, placement, bed, height) {
 }
 
 let queue = Promise.resolve();
-/** Runs `fn` after every earlier job: one slice at a time (each can take over a GiB). */
-function serialized(fn) {
+/** Runs `fn` after every earlier job, whatever the engine: one slice at a time (each can take over a GiB). */
+export function serialized(fn) {
     const next = queue.then(fn, fn);
     queue = next.catch(() => {});
     return next;
@@ -222,16 +222,29 @@ export function runSlice(job) {
     // Validation happens before queueing so bad requests fail immediately and never spawn.
     const presets = resolvePresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys);
-    const placementOptions = job.placement ?? {};
+    const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
+    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+}
+
+/** Validates the placement input, places the model on the printer's bed and checks that it fits. */
+export function planPlacement(bounds, machineConfig, overrides, options = {}) {
+    const placementOptions = options ?? {};
     if (placementOptions.rotateZDeg !== undefined && !Number.isFinite(placementOptions.rotateZDeg)) throw new CanvasError("invalid_input", "placement.rotateZDeg must be a number");
     if (placementOptions.center !== undefined && !(Array.isArray(placementOptions.center) && placementOptions.center.length === 2 && placementOptions.center.every(Number.isFinite))) {
         throw new CanvasError("invalid_input", "placement.center must be [x, y] in bed millimetres");
     }
-    const bed = bedFromPrintableArea(overrides.printable_area ?? presets.machine._config.printable_area);
-    const placement = computePlacement(job.model.bounds, bed, placementOptions);
-    checkFits(job.model.bounds, placement, bed, Number(overrides.printable_height ?? presets.machine._config.printable_height));
-    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+    const bed = bedFromPrintableArea(overrides.printable_area ?? machineConfig.printable_area);
+    const placement = computePlacement(bounds, bed, placementOptions);
+    checkFits(bounds, placement, bed, Number(overrides.printable_height ?? machineConfig.printable_height));
+    return { placement, bed };
 }
+
+/** The job.json placement record: both matrices plus the rotation and centre they were built from. */
+export const placementRecord = (placement) => ({
+    modelToBed: placement.modelToBed, bedToModel: placement.bedToModel, rotateZDeg: placement.rotateZDeg, center: placement.center,
+});
+
+export const artifactRecord = (kind, file, buffer) => ({ kind, file, sha256: sha256(buffer), bytes: buffer.length });
 
 async function execute(job) {
     const { engine, presets, overrides, placement, bed, model } = job;
@@ -277,14 +290,20 @@ async function execute(job) {
             schema: SCHEMA,
             sliceId,
             createdAt: new Date().toISOString(),
-            engine: { name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
+            engine: { id: "orca", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
             inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
-            profiles,
+            profiles: {
+                machine: { ...profiles.machine, vendor: presets.machine.vendor },
+                process: { ...profiles.process, vendor: presets.process.vendor },
+                filaments: profiles.filaments.map((f, i) => ({ ...f, vendor: presets.filaments[i].vendor })),
+                source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
+            },
             overrides,
-            placement: { modelToBed: placement.modelToBed, bedToModel: placement.bedToModel },
+            placement: placementRecord(placement),
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,
+            artifacts: [],
         };
         const replacements = [[root, "<job>"], [engine.path, "<app>"]];
 
@@ -321,6 +340,7 @@ async function execute(job) {
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
+        record.artifacts = statistics ? [artifactRecord("orca-statistics", "statistics.json", statistics)] : [];
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         return { record, artifactDir, gcode, statistics: statistics ? JSON.parse(statistics.toString("utf8")) : null };
     } finally {

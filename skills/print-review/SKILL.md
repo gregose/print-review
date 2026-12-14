@@ -1,6 +1,6 @@
 ---
 name: print-review
-description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, slice with the installed OrcaSlicer for any printer, process and filament preset, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare, slice or show an STL, or to check how a model will print.
+description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, slice with the installed OrcaSlicer or Bambu Studio for any printer, process and filament preset, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare, slice or show an STL, or to check how a model will print.
 ---
 
 # Print review
@@ -54,8 +54,8 @@ because each one changes the shared scene.
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
 | `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
-| `list_profiles` | List the installed OrcaSlicer's printer (`type: "machine"`), process or filament presets. Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer`: the `.app` to use. |
-| `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer`, the `.app` to use. See below. |
+| `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
+| `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
@@ -96,9 +96,11 @@ a millimetre. Every result carries a "not an acceptance result" notice.
 
 ## Slicing
 
-`slice` runs the installed OrcaSlicer (macOS only) as a sandboxed background process: no network,
-no window, nothing read from or written to the maintainer's own OrcaSlicer profiles. It takes a few
-seconds for a large part. Use preset names exactly as `list_profiles` returns them:
+`slice` runs the installed OrcaSlicer, or Bambu Studio with `engine: "bambu"` (macOS only), as a
+sandboxed background process: no network, no window, nothing read from or written to the
+maintainer's own slicer profiles. It takes a few seconds for a large part. Pass the same `engine` to
+`list_profiles` and `slice`; preset names differ between the two slicers. Use preset names exactly as
+`list_profiles` returns them:
 
 1. `list_profiles` with `type: "machine"` (filter with `search` or `nozzle`) to pick the printer.
 2. `list_profiles` with `type: "process"` and that `machine`, then `type: "filament"` with the
@@ -116,14 +118,28 @@ per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/
 onto the STL. Always say the numbers come from the OrcaSlicer version in the result's `engine` (for example
 "OrcaSlicer 2.5.3"), and for Bambu printers that the final
 check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
-If the slice fails, quote the error, which includes OrcaSlicer's reason when it logged one.
+If the slice fails, quote the error, which includes the slicer's reason when it logged one.
+
+With `engine: "bambu"`, Bambu Studio slices with its own system presets and machine G-code, as the
+maintainer would get in Bambu Studio, but from the command line. Differences to say plainly:
+
+- One filament only for now (single material). On the H2D, choose the nozzle with `filament_map`.
+- Time and filament weight are Bambu Studio's estimates (`estimated: true`); filament length and
+  per-feature filament are not reported (`null`, not zero), and per-feature values are times only.
+- The folder has `result.json` (Bambu Studio's own summary, kept unchanged and listed in `job.json`
+  `artifacts`) instead of `statistics.json`.
+- Overrides are Bambu Studio setting names (snake_case), checked against its presets.
+- There is no project export yet: to print, open the model in Bambu Studio and apply the same
+  presets and overrides there. Say that the final preview and the send to the printer belong in
+  Bambu Studio (the result's `note`).
 
 print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
 or only the app named by the `orcaslicer` input (an absolute `.app` path) or the
-`PRINT_REVIEW_ORCASLICER` environment variable. The result's `slicer` says which app and version ran
-and every location looked at. Errors to quote as they are: `engine_unavailable` (OrcaSlicer not
-installed, or not macOS: ask the maintainer to install it), `engine_untrusted` (not OrcaSlicer's signed
-app), `engine_incompatible` (the installed version lacks a command-line option or profile format
+`PRINT_REVIEW_ORCASLICER` environment variable. Bambu Studio likewise: `/Applications/BambuStudio.app`,
+then `~/Applications/BambuStudio.app`, or the `bambustudio` input or `PRINT_REVIEW_BAMBUSTUDIO`. The result's `slicer` says which app and version ran
+and every location looked at. Errors to quote as they are: `engine_unavailable` (the slicer is not
+installed, or not macOS: ask the maintainer to install it), `engine_untrusted` (not the slicer maker's
+signed app, checked again before every Bambu Studio run), `engine_incompatible` (the installed version lacks a command-line option or profile format
 print-review needs; the message names it).
 
 ## Toolpaths

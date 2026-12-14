@@ -17,8 +17,6 @@ print-review is a Copilot plugin for reviewing 3D models and preparing prints in
 | View toolpaths | Browse sliced layers and extrusion paths, filter by feature type and inspect individual moves. Compare two slices using Overlay, Flip or Side by side. |
 | Export a project | Export a reviewed Bambu Studio slice as an editable `.3mf`. Bambu Studio writes the project; print-review re-slices it and checks the settings, model placement and toolpath. |
 
-<!-- PLACEHOLDER (screenshot): add a screenshot of the canvas here after the panel redesign lands. -->
-
 ## Working with your agent
 
 Ask for what you want to inspect. The bundled skill gives the agent the tools to load models, measure and section them, slice, inspect settings, compare results, leave notes, capture screenshots and export projects. You don't need to memorize action names.
@@ -38,7 +36,7 @@ copilot plugin install print-review@gregose
 
 Then ask the agent, for example:
 
-> Open models/bracket.stl in print-review. Show a section through the mounting hole and measure its diameter.
+> Open `my-model.stl` in print-review. Show it from the front and pin its overall dimensions.
 
 For automated slicing, also install [Bambu Studio](https://bambulab.com/en/download/studio) or [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer/releases) on a Mac. print-review discovers the installed app and its presets. Model review works without a slicer.
 
@@ -53,33 +51,46 @@ Reload extensions in any open session, or resume the session, to use the updated
 
 ## Example prompts
 
-**Inspect a feature**
+The screenshots use the [Copilot mascot STL](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) by Martin Woodward. The model and screenshots are [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/); see the [credits and changes](THIRD_PARTY_NOTICES.md#readme-example-screenshots).
 
-> Open models/bracket.stl. Measure the mounting hole and check the wall around it. Pin the measurements so I can inspect them.
+**Measure and section a model**
 
-<!-- Media: show a section through a fixture's mounting hole with its pinned measurements. -->
+> Open `copilot.stl` in print-review. Pin its overall dimensions, then show a horizontal section 6.5 mm above the bottom of the model.
+
+![The section plane cuts through the mascot, and measurement 1 shows its overall dimensions.](docs/images/model-measurement.png)
+
+*The section is at 6.5 mm; the pinned measurement shows the full model: 18.22 × 15.60 × 14.42 mm.*
 
 **Compare a design change**
 
-> Compare models/bracket.stl with the same file at main. Show the two versions side by side, then overlay them around the mounting hole.
+The example below compares the original with `copilot-taller.stl`, a copy scaled by 20% in Z. Substitute any two revisions of your own model.
 
-<!-- Media: show a fixture revision comparison around the changed mounting hole. -->
+> Compare `copilot.stl` with `copilot-taller.stl`. Show both versions side by side from the front and note which dimensions changed.
+
+![Front views of the original mascot and taller revision, with the geometry comparison selected.](docs/images/geometry-comparison.png)
+
+*The revision is 17.3 mm tall instead of 14.4 mm, with the same width and depth.*
 
 **Leave a review for someone else**
 
-> Add a note to this comparison at the changed hole, explaining what to check. Save the review and capture a screenshot.
+> Add a note to the comparison asking the reviewer to check the taller revision against the available vertical clearance. Save the review and capture a screenshot.
 
-### Example: choose print settings and export
+### Compare print settings and hand off a slice
 
-Start with the same model and placement in both slices so the comparison isolates the settings. These prompts form one conversation:
+Use the same model, placement and presets in both slices so the comparison isolates the settings:
 
-1. **Slice:** "Slice models/bracket.stl with Bambu Studio for the H2D 0.4 nozzle, Bambu PETG HF and the 0.20 mm Standard process on the High Temp Plate. Make a baseline with 2 walls and 15% infill, and a candidate with 4 walls and 30% infill. Keep all other settings and placement the same."
-2. **Inspect:** "Check that both slices used the requested settings."
-3. **Compare:** "Compare the baseline and candidate. Show the changed settings and estimated filament and print time."
-4. **View:** "Show the two toolpaths side by side at 10 mm print height. Then overlay them and explain the difference around the mounting hole."
-5. **Export:** "Export the candidate as an editable Bambu Studio project for me to review before printing."
+1. **Slice:** "Slice `copilot.stl` with Bambu Studio for the H2D with the 0.4 mm right nozzle, Bambu PETG HF, the 0.20 mm Standard process and the High Temp Plate. Use 2 walls and 15% infill for the baseline, and 4 walls and 30% infill for the candidate."
+2. **Inspect:** "Check what wall count and infill both slices actually used."
+3. **Compare:** "Compare the two slices. Show the changed settings and the difference in estimated time and filament."
+4. **View:** "Show the toolpaths side by side at 6.6 mm print height so I can compare the walls and infill."
 
-<!-- Media: show the fixture's settings comparison, toolpaths at the same layer and editable project export. -->
+![Layer 33 of both slices, with denser infill and more walls in the candidate and estimated time and filament shown alongside.](docs/images/toolpath-comparison.png)
+
+*At layer 33 (6.6 mm), the extra walls and denser infill are visible. Bambu Studio estimated 1 min 13 s more time and 0.46 g more filament for the candidate.*
+
+When you're ready to take a reviewed Bambu slice back to the slicer, ask:
+
+> Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
 
 ## Requirements and support
 
@@ -103,6 +114,6 @@ Slicers are found in `/Applications` or `~/Applications`. For another location, 
 
 ## License
 
-[MIT](LICENSE) for first-party code and documentation. Third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for first-party code and documentation. The example screenshots, third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 print-review is an independent project. It is not affiliated with or endorsed by Bambu Lab, OrcaSlicer or GitHub. Bambu Studio and OrcaSlicer are installed by you and are not bundled.

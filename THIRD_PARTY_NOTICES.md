@@ -20,6 +20,23 @@ print-review's first-party code and documentation are licensed under MIT (see
 
 CI checks these checksums against `vendor/three/README.md`.
 
+## README example screenshots
+
+[Copilot (`copilot.stl`)](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl)
+by Martin Woodward, from [octoprints](https://github.com/martinwoodward/octoprints),
+is licensed under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+The linked revision pins the model; its SHA-256 is
+`26dad79fa9c74ff682e72f46619460d75f6d73d51c71677723a629dd9c3c6dde`.
+The STL is not bundled.
+
+These derived screenshots are also licensed under CC BY-NC 4.0, not MIT:
+
+| Screenshot | Changes and presentation |
+|---|---|
+| [`model-measurement.png`](docs/images/model-measurement.png) | Original model with a section cut and a dimensions overlay. |
+| [`geometry-comparison.png`](docs/images/geometry-comparison.png) | Original next to a copy scaled to 120% in Z about its lowest point, with X and Y unchanged. |
+| [`toolpath-comparison.png`](docs/images/toolpath-comparison.png) | Original sliced with two wall and infill settings; one layer of both toolpaths shown side by side. |
+
 ## Slicers (not bundled)
 
 [Bambu Studio](https://github.com/bambulab/BambuStudio) and

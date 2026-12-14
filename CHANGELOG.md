@@ -9,13 +9,16 @@ each entry links the pull requests it came from.
 
 <!-- The maintainer sets the release date when tagging v0.3.0. -->
 
-Slicing and print-settings review.
+Shared model review, slicing and print-settings comparison.
 
 ### Added
+- **Shared model review** (#12): Keep versions and saved slices in one review, compare
+  their geometry or toolpaths in Overlay, Flip or Side by side views, and attach
+  numbered measurements and notes to the model or a comparison.
 - **Toolpath viewer** (#5, #9): `load_gcode`, `goto_layer`, `layer_stats` and `inspect_path` for
-  Bambu, Orca and Prusa G-code, plain or `.gcode.3mf`. Extrusions are drawn as nominal beads at the
-  slicer's line width and layer height, aligned with the model through the recorded placement, with
-  the section following the current layer and feature roles that can be hidden.
+  Bambu, Orca and Prusa G-code, plain or `.gcode.3mf`. View extrusion paths aligned with
+  the model, filter by feature type, and optionally link the model section to the current
+  print layer (#12).
 - **Slicing with the installed OrcaSlicer** (#6): `slice` and `list_profiles` for any printer,
   process and filament preset the app ships, with validated overrides, refusal of incompatible
   presets before slicing, and a slice artifact (`job.json`, G-code, statistics) with placement
@@ -41,6 +44,8 @@ Slicing and print-settings review.
 ### Changed
 - First-party code and documentation are now MIT-licensed. Third-party components
   and upstream material in slicer-output fixtures retain their own licenses.
+- The README now includes example prompts and screenshots for measuring, comparing
+  model revisions and reviewing print settings.
 - Slicer discovery is based on capabilities, not a version pin: `/Applications`, then
   `~/Applications`, or an explicit path (#6, #8).
 
@@ -66,4 +71,3 @@ Slicing and print-settings review.
 ### Fixed
 - Review entries made before the session workspace was known are written when there is no usable
   saved copy (#3).
-

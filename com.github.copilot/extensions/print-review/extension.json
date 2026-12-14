@@ -301,7 +301,7 @@
                 },
                 {
                     "name": "section",
-                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location. Reports which models are cut and whether the section follows the toolpath layer (layerLink, off by default; pass layerLink true to link a Z section).",
+                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point on that axis) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location. Pass layerLink true to follow the print plane, even on tilted models.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -353,7 +353,7 @@
                             },
                             "layerLink": {
                                 "type": "boolean",
-                                "description": "Z only: true makes the section follow the shown slice's layer (its mid-layer plane) as the layer moves; false stops it. Off by default."
+                                "description": "True follows the shown slice's mid-layer plane (print Z, even if tilted); false stops it. Off by default."
                             }
                         },
                         "not": {
@@ -1369,14 +1369,14 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Make the Z section follow this toolpath's layer (mid-layer plane). Default false."
+                                "description": "Make the section follow this toolpath's mid-layer plane, even if tilted. Default false."
                             }
                         }
                     }
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer: by index (layer, 0-based), by print height in bed coordinates (height, mm), by model-coordinate z (z), or relative (step). Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, the model section moves to that layer's slicing plane (mid-layer, keep below) so walls and section line up. Returns the layer's statistics and the section report (with measurements when measure is true).",
+                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, syncSection links the section to the mid-layer plane, including tilted planes. Returns layer statistics and the section report (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1391,7 +1391,7 @@
                             },
                             "z": {
                                 "type": "number",
-                                "description": "Model-coordinate z (mm); needs a placed toolpath."
+                                "description": "Model-coordinate z (mm); needs a placement preserving +Z. Use height for other orientations."
                             },
                             "step": {
                                 "type": "integer",
@@ -1437,7 +1437,7 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Move the model section to the layer's slicing plane (mid-layer) when the toolpath is placed in model coordinates (default true)."
+                                "description": "Link the model section to the layer's slicing plane (mid-layer). Omit to keep the current link state."
                             },
                             "measure": {
                                 "type": "boolean",
@@ -1461,7 +1461,7 @@
                 },
                 {
                     "name": "layer_stats",
-                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted and unretracted (E with no X/Y move, not counted as filament), time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
+                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane when upright or the tilted slicePlane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted and unretracted (E with no X/Y move, not counted as filament), time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1831,8 +1831,17 @@
                             "placement": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "description": "Where the model goes on the bed: its bounding-box centre is rotated about Z then moved to center, lowest point on the bed. Default: unrotated, bed centre.",
+                                "description": "Right-handed rotations in degrees about fixed X, then Y, then Z. Use faceNormal instead of X and Y to put a face down. The STL bounding-box centre moves to center and the lowest vertex drops to the bed. Default: unrotated, bed centre.",
                                 "properties": {
+                                    "rotateXDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "rotateYDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "faceNormal": {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": { "type": "number" },
+                                        "description": "Outward normal [x, y, z] in STL coordinates to point down (-Z), before rotateZDeg. Choose a supporting face, not a recess."
+                                    },
                                     "rotateZDeg": {
                                         "type": "number",
                                         "minimum": -360,
@@ -1993,7 +2002,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, a support block with per-role (support, interface, transition) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
+                    "description": "Compares two slices. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, a support block with per-role (support, interface, transition) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

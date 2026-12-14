@@ -69,8 +69,7 @@ export const apply = (m, p) => [
     m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
 ];
 
-// Layers stay horizontal in model coordinates only if the placement keeps Z as Z (rotation about Z,
-// any XY translation, a Z shift). Otherwise the model section can't be matched to a print layer.
+// Only a placement preserving +Z has a single increasing model-Z coordinate per layer.
 function zPreserving(m) {
     return Math.abs(m[2]) < 1e-9 && Math.abs(m[6]) < 1e-9 && Math.abs(m[8]) < 1e-9 && Math.abs(m[9]) < 1e-9 && Math.abs(m[10] - 1) < 1e-9;
 }
@@ -235,6 +234,10 @@ export class ToolpathLayer {
         const up = [this.transform[2], this.transform[6], this.transform[10]];
         const upLength = Math.hypot(...up);
         this.up = up.map((v) => v / upLength);
+        // The third row of model-to-bed maps a model point to its print height. Do not assume an
+        // arbitrary affine transform supplied with a loose G-code file has a unit print axis.
+        this.printPlane = !this.alignedZ && this.up.every((v, i) => Math.abs(v - this.inverse[8 + i]) < 1e-9)
+            ? { normal: this.up, offset: this.inverse[11] } : null;
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
         this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: false, visible: true };
@@ -263,8 +266,8 @@ export class ToolpathLayer {
         const layer = this.tp.layers[index];
         const z = layer.z ?? 0;
         const h = layer.height ?? 0;
-        const top = apply(this.transform, [0, 0, z])[2];
-        return { bedZ: z, heightMm: h, topZ: top, slicePlaneZ: top - (this.alignedZ ? h / 2 : 0) };
+        const top = this.alignedZ ? apply(this.transform, [0, 0, z])[2] : null;
+        return { bedZ: z, heightMm: h, topZ: top, slicePlaneZ: (top ?? z) - h / 2 };
     }
 
     // Bead height of a move: its own ;HEIGHT marker, else the layer's Z step (the first layer's Z above
@@ -398,6 +401,7 @@ export class ToolpathLayer {
     // The layer containing a print height (bed Z) or a model-coordinate z: the first layer whose top
     // is at or above it.
     layerAt({ height, z }) {
+        if (z !== undefined && !this.alignedZ) throw new CanvasError("input_invalid", "This placement changes the print direction; use height (bed Z) instead of model z");
         const layers = this.tp.layers;
         const target = height !== undefined ? height : z;
         const key = height !== undefined ? (i) => layers[i].z : (i) => this.layerZ(i).topZ;
@@ -421,8 +425,9 @@ export class ToolpathLayer {
         return {
             ...stats,
             zMm: round(z.bedZ),
-            modelTopZMm: this.frame === "model" ? round(z.topZ) : undefined,
+            modelTopZMm: this.frame === "model" && this.alignedZ ? round(z.topZ) : undefined,
             slicePlaneZMm: this.frame === "model" && this.alignedZ ? round(z.slicePlaneZ) : undefined,
+            ...(this.printPlane ? { slicePlane: { ...this.printPlane, bedZMm: round(z.slicePlaneZ) } } : {}),
             boundsMm: stats.boundsMm ? { ...stats.boundsMm, frame: "bed" } : null,
             timeNote: "secondsNoAccel is length / commanded feedrate, without acceleration; slicerSecondsFromM73 is the slicer's own estimate at minute resolution (null when the G-code has no M73 R).",
         };
@@ -485,7 +490,7 @@ export class ToolpathLayer {
                 ? "model coordinates (bed coordinates mapped through the placement)"
                 : "bed coordinates as written in the G-code (no placement given)",
             sectionAlignment: this.frame === "model" && !this.alignedZ
-                ? "the placement tilts Z, so a horizontal model section cannot match a print layer" : undefined,
+                ? this.printPlane ? "linked sections follow bed Z in model coordinates" : "the transform does not preserve print height in mm" : undefined,
             layers: tp.layers.length,
             moves: tp.moves,
             extrusionMoves: totals.extrusionMoves,

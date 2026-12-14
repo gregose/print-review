@@ -46,13 +46,13 @@ because each one changes the shared scene.
 | `diff` | A geometry comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. Optional `summary` (one line for the user). It is added to the Comparisons list, opened as an overlay, and its id returned as `comparisonId`. |
 | `compare` | The Comparisons list the user sees. `op: "add"` with `kind` (`toolpath`: two slice keys from `status.slices`, or `geometry`: two version ids from `status.versions`), `a`, `b`, optional `show` and `summary`; an existing pair is returned with `existing: true`. A toolpath comparison runs `compare_slices` on the two slice folders and returns its `detail` (settings that differ, totals with deltas). `op: "show"` with `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b`, for flip); `op: "exit"` closes it; `op: "remove"` removes it. Opening a toolpath comparison hides the model and loads both toolpaths; one layer drives both. A is drawn in blue and B in amber in every mode. A toolpath Overlay is a change map of the current layer (grey in both, blue only in A, amber only in B), so screenshot it to show what moved; a geometry Overlay draws A faded under B, or with a diff report the same Only A / Only B / Both map. While a comparison is open the user's measuring tools are off and only that comparison's notes pin (annotate with its `comparisonId`); your `measure` still works. The open comparison and its mode survive a restart. |
 | `remove` | Remove a version, an other model, a slice (by key or toolpath id) or a comparison by `id`. Comparisons that use a removed item go with it; findings on a removed comparison move to the model. The user can undo it in the panel. |
-| `section` | Move the section plane. It cuts models, never a toolpath. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point, i.e. print height) or `fraction` (0–1); `objects` (model ids or labels, or `all`) chooses which models are cut, the rest stay whole. Returns the outline length and bounds, each model's `cut`, `layerLink` (whether the section follows the toolpath layer, or why it can't; off by default, `layerLink: true` turns it on for a Z section) and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
+| `section` | Move the section plane. It cuts models, never a toolpath. Use `axis` (default `z`) with one of `position` (mm), `height` (mm above the lowest point on that model axis) or `fraction` (0–1); `objects` (model ids or labels, or `all`) chooses which models are cut, the rest stay whole. Returns the outline length and bounds, each model's `cut`, `layerLink` (off by default; `layerLink: true` follows the print plane, even if tilted) and, unless `measure: false`, the section's loops (outer/hole, perimeter, area, circle fit for holes) and its minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
 | `load_gcode` | Load sliced G-code as a toolpath beside the model and show it; other loaded slices stay listed in `status.slices`. Returns its `sliceKey`. Give one of `slice` (a slice ID under the session workspace's `files/print-review/slices/`), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). A slice's placement puts toolpaths in model coordinates over the STL; a plain file stays in bed coordinates unless you pass `transform`. Returns layers, filament and path per feature role, and `checks` against the G-code header. |
-| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. With a placed toolpath, a linked Z section (`section` with `layerLink: true`, or `syncSection: true` here) moves to the layer's mid-layer slicing plane so walls and section line up; during a toolpath comparison the other side follows by print height; `measure: true` adds section measurements. |
+| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (upright only) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. With a placed toolpath, a linked section (`section` with `layerLink: true`, or `syncSection: true` here) moves to the mid-layer slicing plane so walls and section line up; during a toolpath comparison the other side follows by print height; `measure: true` adds section measurements. |
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
 | `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the user sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
@@ -135,8 +135,19 @@ presets default to tree supports, so asking for `tree(auto)` may change nothing.
 or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
 than one filament for now.
 
-An incompatible process or filament is refused before slicing. The model is placed at the bed centre
-unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
+An incompatible process or filament is refused before slicing. Both engines take `placement`:
+
+- `{"rotateXDeg": 90, "rotateYDeg": 15, "rotateZDeg": 30}` turns the model about fixed X, then Y,
+  then Z (right-handed degrees, omitted angles are zero).
+- `{"faceNormal": [1, 0, 0], "rotateZDeg": 30}` points the model's outward +X normal down,
+  then spins it on the bed. Use a nonzero normal from a supporting face, not a recess. Do not
+  combine `faceNormal` with X or Y angles. There is no automatic orientation.
+- Either form can include `center: [x, y]` in bed mm. The original bounding-box centre goes
+  there (default: bed centre) and the lowest rotated vertex touches the bed. `model_outside_bed`
+  means the pose exceeds the printable polygon or build height. Fit does not guarantee a
+  usable first layer; check the slicer's evidence.
+
+The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
 `plate_1.gcode`, and `statistics.json` for OrcaSlicer or `result.json` for Bambu Studio); `job.json` holds the placement matrices that map the G-code back
 onto the STL. Always say the numbers come from the slicer and version in the result's `engine` (for example
@@ -198,7 +209,9 @@ Toolpath layers are evidence about the slice, not a verdict on it. Typical loop:
    toolpath included, so loading a model afterwards drops it). `slice.inputs[].loadedAs` names the
    loaded mesh that matches the sliced model; `null` means the view shows a different model. Check `checks` (layer count and filament
    against the G-code header) and `frame` (`model` means it is placed over the STL).
-2. `goto_layer` to a height of interest with `measure: true`. Compare the section's walls with the
+2. `goto_layer` to a print `height` with `syncSection: true, measure: true`. When tilted, `section.plane`
+   gives the normal in STL coordinates and `bedZMm` at mid-layer. Picks and wall locations remain
+   in STL coordinates. Compare the section's walls with the
    toolpath widths in `layer_stats`, and take a `screenshot` (the toolpath layer is drawn with
    feature colours over the model section).
 3. `inspect_path` at a suspicious spot to quote the G-code line, speed and flow.
@@ -222,7 +235,8 @@ the view.
   never records a physical print, and `sliceRunMs` is how long the slicer ran, not print time.
 - **Comparability first.** Quote `comparability.kind` before any delta. A `controlled settings comparison`
   has the same model hash, placement, engine and version, and presets, so the deltas come from the
-  settings. `preset comparison` and `uncontrolled` list the differing or unverifiable checks in
+  settings. A `pose comparison` means the same model has a different orientation or bed position,
+  even if the G-code is identical. Check for other changes too. `preset comparison` and `uncontrolled` list the differing or unverifiable checks in
   `reasons`; say that the deltas then aren't attributable to one setting.
 - **Missing metrics are not zero.** A metric either side lacks has `status: "unavailable"` and a
   reason, including metrics reported by different sources. A zero baseline has `percent: null`. Don't

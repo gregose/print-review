@@ -64,23 +64,31 @@ export function describeBounds(bounds) {
     };
 }
 
+// A linked tilted section uses print height: bed Z = normal dot model point + offset.
+export function sectionCoordinate(vertices, i, axis, plane) {
+    if (!plane) return vertices[i + axis];
+    const n = plane.normal;
+    return n[0] * vertices[i] + n[1] * vertices[i + 1] + n[2] * vertices[i + 2] + plane.offset;
+}
+
 // Intersect every triangle with the plane `axis = position`. Vertices exactly on
 // the plane count as above it, so shared edges are not emitted twice.
-export function sectionStats(positions, axis, position) {
+export function sectionStats(positions, axis, position, plane) {
     const a = AXES[axis];
     const u = (a + 1) % 3;
     const v = (a + 2) % 3;
     let segments = 0;
     let length = 0;
-    const lo = [Infinity, Infinity];
-    const hi = [-Infinity, -Infinity];
+    const dims = plane ? [0, 1, 2] : [u, v];
+    const lo = dims.map(() => Infinity);
+    const hi = dims.map(() => -Infinity);
+    const distance = (i) => sectionCoordinate(positions, i, a, plane) - position;
     const point = (p, q, dp, dq) => {
         const t = dp / (dp - dq);
-        return [positions[p + u] + t * (positions[q + u] - positions[p + u]),
-            positions[p + v] + t * (positions[q + v] - positions[p + v])];
+        return dims.map((k) => positions[p + k] + t * (positions[q + k] - positions[p + k]));
     };
     for (let i = 0; i < positions.length; i += 9) {
-        const d = [positions[i + a] - position, positions[i + 3 + a] - position, positions[i + 6 + a] - position];
+        const d = [distance(i), distance(i + 3), distance(i + 6)];
         const above = d.map((x) => x >= 0);
         if (above[0] === above[1] && above[1] === above[2]) continue;
         const hits = [];
@@ -90,9 +98,9 @@ export function sectionStats(positions, axis, position) {
         }
         if (hits.length !== 2) continue;
         segments++;
-        length += Math.hypot(hits[1][0] - hits[0][0], hits[1][1] - hits[0][1]);
+        length += Math.hypot(hits[1][0] - hits[0][0], hits[1][1] - hits[0][1], plane ? hits[1][2] - hits[0][2] : 0);
         for (const h of hits) {
-            for (let k = 0; k < 2; k++) {
+            for (let k = 0; k < dims.length; k++) {
                 if (h[k] < lo[k]) lo[k] = h[k];
                 if (h[k] > hi[k]) hi[k] = h[k];
             }
@@ -102,10 +110,7 @@ export function sectionStats(positions, axis, position) {
     return {
         segments,
         outlineLengthMm: round(length),
-        outlineBoundsMm: segments ? {
-            [names[u]]: [round(lo[0]), round(hi[0])],
-            [names[v]]: [round(lo[1]), round(hi[1])],
-        } : null,
+        outlineBoundsMm: segments ? Object.fromEntries(dims.map((k, i) => [names[k], [round(lo[i]), round(hi[i])]])) : null,
     };
 }
 

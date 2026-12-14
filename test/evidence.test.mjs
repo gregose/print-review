@@ -170,9 +170,18 @@ test("compare_slices does not call a different placement or unknown model a cont
         for (let i = 0; i < 3; i++) job.placement.bedToModel[i * 4 + 3] -= 5 * m[i];
     });
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: moved } }, ctx);
-    assert.equal(r.comparability.kind, "uncontrolled");
+    assert.equal(r.comparability.kind, "pose comparison");
+    assert.match(r.comparability.reasons.join(), /position on the bed differs/);
     assert.equal(r.comparability.controlled, false);
     assert.equal(r.comparability.checks.find((c) => c.name === "placement").status, "different");
+
+    const tilted = copy(BASE, "tilted", (job) => {
+        job.placement.modelToBed = [1, 0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1];
+        job.placement.bedToModel = [1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1];
+    });
+    const sameOutput = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: tilted } }, ctx);
+    assert.equal(sameOutput.comparability.kind, "pose comparison");
+    assert.match(sameOutput.comparability.reasons.join(), /orientation differs/);
 
     const anonymous = copy(WALLS, "anonymous", (job) => { delete job.inputs[0].sha256; });
     const u = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: anonymous } }, ctx);

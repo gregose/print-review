@@ -127,6 +127,17 @@ test("a circle measure on something that is not round fails with not_a_circle", 
     assert.throws(() => M.circleFromSection([flange], { axis: "y", position: 1.5, at: [10, 1.5, 5] }, frame), notCircle);
 });
 
+test("a diagonal print plane measures the actual section area and keeps wall endpoints in STL coordinates", () => {
+    const plane = { normal: [Math.SQRT1_2, Math.SQRT1_2, 0], offset: 0 };
+    const height = 19 * Math.SQRT1_2;
+    const cut = M.sectionMeasure(cube, "z", height, frame, { plane });
+    // x + y = 19 cuts a 19 sqrt(2) by 20 rectangle and a 15 sqrt(2) by 14 cavity.
+    near(cut.materialAreaMm2, (19 * 20 - 15 * 14) * Math.SQRT2);
+    assert.equal(cut.holes, 1);
+    near(cut.minWallWidth.printHeightMm, height);
+    for (const [x, y] of [cut.minWallWidth.fromMm, cut.minWallWidth.toMm]) near(x + y, 19);
+});
+
 test("section loops, perimeters and minimum wall width", () => {
     const c = M.sectionMeasure(cube, "z", 10, frame);
     assert.equal(c.outerLoops, 1);

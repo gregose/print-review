@@ -164,7 +164,7 @@ export function runMeasurement(models, input, frame) {
             const position = input.section.position ?? (input.section.height !== undefined ? frame.bounds.min[k] + input.section.height : at[k]);
             const model = M.pickModels(models, Array.isArray(input.at) ? input.layer : input.at.layer ?? input.layer)
                 .map((m) => ({ m, d: m.index.closestPoint(at)?.distance ?? Infinity })).sort((x, y) => x.d - y.d)[0].m;
-            return M.circleFromSection([model], { layer: model.id, axis, position, at }, frame);
+            return M.circleFromSection([model], { layer: model.id, axis, position, at, plane: frame.plane }, frame);
         }
         case "extents": {
             const targets = M.pickModels(models, input.layer);

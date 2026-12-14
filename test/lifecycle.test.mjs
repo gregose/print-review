@@ -331,6 +331,40 @@ test("a slice that changed after it was loaded fails to restore and keeps the sa
     assert.equal(readFileSync(record, "utf8"), saved);
 });
 
+test("a tipped slice links the section, measurements and path picks in the STL frame across restore", async (t) => {
+    const ws = sliceWorkspace(t);
+    const file = path.join(ws.slice, "job.json");
+    const job = JSON.parse(readFileSync(file));
+    job.placement = {
+        modelToBed: [1, 0, 0, 100, 0, 0, 1, 100, 0, -1, 0, 20, 0, 0, 0, 1],
+        bedToModel: [1, 0, 0, -100, 0, 0, -1, 20, 0, 1, 0, -100, 0, 0, 0, 1],
+    };
+    writeFileSync(file, JSON.stringify(job));
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "tipped", { files: [ws.cube] });
+    await api.open(ctx);
+    await api.act(ctx, "load_gcode", { slice: "square" });
+    await api.act(ctx, "section", { layerLink: true });
+    const { section, stats } = await api.act(ctx, "goto_layer", { height: 0.75, measure: true });
+    assert.equal(section.sync.applied, true);
+    assert.equal(section.frame, "bed");
+    assert.deepEqual(section.plane, { normal: [0, -1, 0], offset: 20, bedZMm: 0.7 });
+    assert.equal(stats.modelTopZMm, undefined);
+    assert.deepEqual(section.layers[0].outlineBoundsMm, { x: [0, 20], y: [19.3, 19.3], z: [0, 20] });
+    assert.equal(section.layers[0].measurement.materialAreaMm2, 400);
+    const hit = await api.act(ctx, "inspect_path", { at: [20, 19.3, 10] });
+    assert.equal(hit.layer, 3);
+    assert.equal(hit.role, "outer_wall");
+    await assert.rejects(api.act(ctx, "goto_layer", { z: 0.2 }), /use height/);
+    const next = await provider(t);
+    const restored = ctxFor(ws.dir, "tipped", {});
+    await next.open(restored);
+    assert.deepEqual((await next.act(restored, "status")).section.plane, section.plane);
+    const manual = await next.act(restored, "section", { axis: "z", position: 0.7 });
+    assert.equal(manual.layerLink.unlinked, true);
+    assert.equal(manual.plane, undefined);
+});
+
 test("load_gcode reads plain files in bed coordinates and rejects ambiguous or unsafe input", async (t) => {
     const ws = sliceWorkspace(t);
     const api = await provider(t);

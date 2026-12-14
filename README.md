@@ -77,6 +77,10 @@ The example below compares the original with `copilot-earpiece.stl`, a copy with
 
 ### Compare print settings and hand off a slice
 
+You can also compare orientations: "Slice `bracket.stl` upright and again with its +X face on
+the bed. Keep the same presets and compare support material." Both slicers take a face normal
+or rotations around X, Y and Z. The viewer keeps the STL fixed and follows the tilted print layers.
+
 Use the same model, placement and presets in both slices so the comparison isolates the settings:
 
 1. **Slice:** "Slice `copilot.stl` with Bambu Studio for the H2D with the 0.4 mm right nozzle, Bambu PETG HF, the 0.20 mm Standard process and the High Temp Plate. Use 2 walls and 15% infill for the baseline, and 4 walls and 30% infill for the candidate."

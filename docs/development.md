@@ -117,7 +117,10 @@ project-scoped extension shadows the installed one.
   material is red.
 - **Section:** a clipping plane with a filled cap and cut outline on X, Y or Z. Z is reported both
   in export coordinates and as height above the lowest loaded point, which is the print height for
-  print-oriented STLs.
+  print-oriented STLs. For a tilted slice, Follow layer uses a plane in model coordinates:
+  `normal` dotted with the model point plus `offset` equals `bedZMm` (mid-layer). The section
+  report names the `bed` frame for its position; outline bounds, picks and measured points
+  remain in the STL frame. Use `goto_layer.height`, not model `z`, when placement changes +Z.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
@@ -214,7 +217,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   of every layer shown (`changeMap` in `web/beads.js`), opening on all layers up to the current one
   like a geometry overlay (the lower handle narrows it): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
-  rest are only in A or only in B (the sides' colours). Each layer is compared with the other
+  rest are only in A or only in B (the sides' colours). Distances are in the common print plane,
+  or in 3D when the two print directions differ. Each layer is compared with the other
   slice's layers at its print height (`overlayLayerGroups`; several of the other slice's layers
   share one when it has finer or extra layers, as support printed at its own layer height does),
   so supports that exist in one slice show as only in B on every layer they occupy. Side by side
@@ -657,7 +661,7 @@ process and clear its list), in the slicing sandbox, after the signature recheck
 `extruder_nozzle_stats`, and a project saved without it fails to slice ("No valid nozzle found"), so
 the project carries its plate G-code like one saved after slicing in Bambu Studio. Before launching,
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
-recorded `modelToBed` recomputed from `rotateZDeg` and `center`.
+recorded `modelToBed` recomputed from the orientation, mesh vertices and `center`.
 
 Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
 `filament_maps` are read back (`readBambuProject`). Three checks stand in for opening it in the app:
@@ -702,7 +706,8 @@ Studio copies the supplied thumbnails' entries unchanged.
   engine outputs in the folder: `orca-statistics` for `statistics.json`, `bambu-result` for
   `result.json`, a file that does not match its hash is to be rejected), per-profile `vendor` and for
   Bambu Studio `settingId`, `chain`, `include` and `sha256`, `profiles.source`
-  (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg` and `center`.
+  (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg`, `center`
+  and, for tilted jobs, `rotateXDeg` and `rotateYDeg` or `faceNormal`.
   For Bambu Studio, a preset's `name` and `inherits` are both its system name. The record holds only
   these keys plus `schema`; anything else needs a contract change agreed with its readers first.
 
@@ -725,9 +730,14 @@ right nozzle, `wall_loops` 3, rotated 30° at (160, 160)), with `result.json`; i
 
 Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
 coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
-centre is rotated about Z by the `slice` action's `placement.rotateZDeg`, moved to its
-`placement.center` (default the bed centre from the printer's `printable_area`) and dropped so its
-lowest point is at Z 0. Those inputs are not recorded separately; the matrices carry them. The transform is rigid and
+centre moves to `placement.center` (default the centre of the printer's `printable_area` bounds).
+`slice` applies right-handed rotations in degrees around fixed X, Y and Z in that order, or
+turns a nonzero outward `faceNormal` to -Z by the shortest rotation (about X for +Z), then
+applies `rotateZDeg`. It drops the lowest rotated mesh vertex to Z 0. Both engines check the
+transformed mesh against the printable polygon and build height, including edges spanning
+concave notches. This checks the model, not generated supports, skirts, separate exclusion zones
+or tool-specific clearances. Slicer auto-orientation is not used: the runner needs a reproducible
+pose before slicing and does not read a verified replacement transform. The transform is rigid and
 `bedToModel · modelToBed` is the identity (to floating-point rounding).
 
 ### Settings and comparison
@@ -772,7 +782,9 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
   both sides) and, from `accounting`, `supportBaseWeightG` and `supportInterfaceWeightG` next to the
   existing `supportWeightG`, which in OrcaSlicer includes interface. The panel shows the observed weight
   per role for one slice and A/B/Δ for a comparison.
-- **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`
+- **Comparability.** A `pose comparison` takes precedence when the same model has a different
+  orientation or position, even for matching G-code hashes. Otherwise the kind is `identical output`
+  (same G-code hash), `controlled settings comparison`
   (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
   recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.
 - **Layers.** Per-layer deltas need identical layer Z and heights. Otherwise the result says where the

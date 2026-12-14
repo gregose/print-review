@@ -312,6 +312,16 @@ test("overlayLayerGroups pairs each layer of the other slice with the nearest la
     assert.deepEqual([...beads.overlayLayerGroups([0.2, 5], [0.2], 0, 1)], [[0, [0]], [1, []]]);
 });
 
+test("changeMap matches tilted layers in their own plane without flattening the result", () => {
+    const line = (y, z) => Float32Array.of(0, y, z, 10, y, z, 0.45, 0.2, 32 * beads.EXTRUDE);
+    const up = [0, 1, 0];
+    const map = beads.changeMap(line(1, 5), line(2, 5), { upA: up, upB: up });
+    assert.equal(map.shared, 1);
+    assert.deepEqual(map.b.slice(0, 6), line(2, 5).slice(0, 6));
+    assert.equal(beads.changeMap(line(1, 5), line(1, 6), { upA: up, upB: up }).shared, 0);
+    assert.equal(beads.changeMap(line(1, 5), line(1, 6), { upA: up }).shared, 0);
+});
+
 test("changeMap marks paths in both slices, only in A and only in B", () => {
     const seg = (x0, y0, x1, y1, role = 2) => [x0, y0, 0.2, x1, y1, 0.2, 0.45, 0.2, role + 32 * beads.EXTRUDE];
     // A: a 10 mm square perimeter plus one infill line; B: the same perimeter nudged 0.05 mm and a

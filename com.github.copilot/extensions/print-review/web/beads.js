@@ -371,17 +371,19 @@ function extrusionIndex(data, hidden, cell) {
     return grid;
 }
 
-function nearSegment(data, o, x, y, tol) {
+function nearSegment(data, o, x, y, z, tol) {
     const ax = data[o], ay = data[o + 1], dx = data[o + 3] - ax, dy = data[o + 4] - ay;
-    const l2 = dx * dx + dy * dy;
-    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
+    const dz = z === null ? 0 : data[o + 5] - data[o + 2];
+    const deltaZ = z === null ? 0 : z - data[o + 2];
+    const l2 = dx * dx + dy * dy + dz * dz;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy + deltaZ * dz) / l2)) : 0;
     const ex = ax + t * dx - x, ey = ay + t * dy - y;
-    return ex * ex + ey * ey <= tol * tol;
+    return ex * ex + ey * ey + (t * dz - deltaZ) ** 2 <= tol * tol;
 }
 
-function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) {
+function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole, spatial, original) {
     const grid = extrusionIndex(other, otherHidden, cell);
-    const out = Float32Array.from(data);
+    const out = Float32Array.from(original);
     const count = data.length / SEGMENT_FLOATS;
     const counts = { shared: 0, only: 0 };
     for (let j = 0; j < count; j++) {
@@ -394,14 +396,15 @@ function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) 
             continue;
         }
         const tol = Math.max(data[o + 6] || 0.4, 0.1) / 2;
-        const len = Math.hypot(data[o + 3] - data[o], data[o + 4] - data[o + 1]);
+        const len = Math.hypot(data[o + 3] - data[o], data[o + 4] - data[o + 1], spatial ? data[o + 5] - data[o + 2] : 0);
         const n = Math.min(200, Math.max(2, Math.ceil(len / Math.max(tol, 0.25)) + 1));
         let hits = 0;
         for (let s = 0; s < n; s++) {
             const t = s / (n - 1);
             const x = data[o] + t * (data[o + 3] - data[o]), y = data[o + 1] + t * (data[o + 4] - data[o + 1]);
+            const z = spatial ? data[o + 2] + t * (data[o + 5] - data[o + 2]) : null;
             const list = grid.get(Math.floor(x / cell) * 100003 + Math.floor(y / cell));
-            if (list?.some((p) => nearSegment(other, p, x, y, tol))) hits++;
+            if (list?.some((p) => nearSegment(other, p, x, y, z, tol))) hits++;
         }
         const shared = hits / n >= SHARED_FRACTION;
         counts[shared ? "shared" : "only"]++;
@@ -413,13 +416,28 @@ function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) 
 /**
  * Compares two toolpath layers (A and B, served segments) and returns copies whose role codes are the
  * change map roles. B carries the shared paths (CHANGE_BOTH); A's copies of them are CHANGE_HIDDEN.
- * Matching is in plan view, within half the path's line width, so pass the layers nearest in height.
+ * Match in the common print plane, or in 3D if the layers have different print directions.
  * Hidden line types are role indices, per side since two slices may number roles differently.
  */
-export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden } = {}) {
+export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden, upA = [0, 0, 1], upB = [0, 0, 1] } = {}) {
     const cell = 1;
-    const ca = classify(a, b, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN);
-    const cb = classify(b, a, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH);
+    const spatial = upA.some((v, i) => Math.abs(v - upB[i]) > 1e-8);
+    const tilted = !spatial && Math.abs(upA[2]) < 1 - 1e-12;
+    const u = tilted && normalize(cross(upA, [0, 0, 1]));
+    const v = tilted && cross(upA, u);
+    const project = (data) => {
+        if (!tilted) return data;
+        const out = data.slice();
+        for (let i = 0; i < data.length; i += SEGMENT_FLOATS) for (const o of [i, i + 3]) {
+            const p = data.subarray(o, o + 3);
+            out[o] = dot(p, u);
+            out[o + 1] = dot(p, v);
+        }
+        return out;
+    };
+    const pa = project(a), pb = project(b);
+    const ca = classify(pa, pb, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN, spatial, a);
+    const cb = classify(pb, pa, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH, spatial, b);
     return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
 }
 

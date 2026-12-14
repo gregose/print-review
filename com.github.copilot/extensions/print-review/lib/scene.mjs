@@ -5,9 +5,9 @@
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
+import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile } from "./sources.mjs";
-import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
+import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
@@ -254,7 +254,9 @@ export class Review {
             if (!bounds || typeof enabled !== "boolean" || !Object.hasOwn(AXES, axis)
                 || !["below", "above"].includes(keep) || !Number.isFinite(position)) throw new Error("bad section update");
             const k = AXES[axis];
-            const next = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
+            const plane = message.printPlane && axis === "z" ? this.section.plane : null;
+            const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
+            const next = { enabled, axis, keep, position: Math.min(hi, Math.max(lo, position)), ...(plane ? { plane } : {}) };
             this.unlinkSectionIfMoved(next);
             this.section = next;
         } else if (message.kind === "camera") {
@@ -499,11 +501,27 @@ export class Review {
         return { min, max };
     }
 
+    printRange(plane) {
+        let lo = Infinity, hi = -Infinity;
+        for (const layer of this.layers) {
+            const p = this.positions.get(layer.id);
+            for (let i = 0; i < p.length; i += 3) {
+                const z = sectionCoordinate(p, i, 2, plane);
+                lo = Math.min(lo, z);
+                hi = Math.max(hi, z);
+            }
+        }
+        return [lo, hi];
+    }
+
     clampSection() {
         const bounds = this.sceneBounds();
         if (!bounds || this.section.position === null) return;
         const k = AXES[this.section.axis];
-        this.section.position = Math.min(bounds.max[k], Math.max(bounds.min[k], this.section.position));
+        const { plane } = this.section;
+        if (plane) plane.range = this.printRange(plane);
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
+        this.section.position = Math.min(hi, Math.max(lo, this.section.position));
     }
 
     async setSection(input) {
@@ -511,13 +529,14 @@ export class Review {
         if (!bounds) throw new CanvasError("scene_empty", "Load a mesh before setting a section");
         const axis = input.axis ?? this.section.axis;
         const k = AXES[axis];
-        const lo = bounds.min[k];
-        const hi = bounds.max[k];
+        const plane = input.axis === undefined && input.position === undefined && input.height === undefined && input.fraction === undefined
+            ? this.section.plane : null;
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
         let position;
         if (input.position !== undefined) position = input.position;
         else if (input.height !== undefined) position = lo + input.height;
         else if (input.fraction !== undefined) position = lo + input.fraction * (hi - lo);
-        else if (this.section.position !== null && axis === this.section.axis) position = this.section.position;
+        else if (this.section.position !== null && axis === this.section.axis && Boolean(plane) === Boolean(this.section.plane)) position = this.section.position;
         else position = (lo + hi) / 2;
         if (position < lo || position > hi) {
             throw new CanvasError("section_out_of_range",
@@ -529,6 +548,7 @@ export class Review {
             axis,
             position,
             keep: input.keep ?? this.section.keep,
+            ...(plane ? { plane } : {}),
         };
         const unlinked = input.layerLink === true ? false : this.unlinkSectionIfMoved(next);
         this.section = next;
@@ -553,7 +573,7 @@ export class Review {
         const t = this.toolpath;
         if (!t?.view.syncSection) return false;
         const cur = this.section;
-        const moved = !next.enabled || next.axis !== cur.axis || next.keep !== cur.keep
+        const moved = !next.enabled || next.axis !== cur.axis || next.keep !== cur.keep || next.plane !== cur.plane
             || cur.position === null || Math.abs(next.position - cur.position) > 1e-6;
         if (!moved) return false;
         t.setView({ syncSection: false });
@@ -592,7 +612,7 @@ export class Review {
         if (!t) return { available: false, linked: false, reason: "no toolpath loaded" };
         if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement on the model" };
         if (!this.layers.length) return { available: false, linked: false, reason: "no model loaded" };
-        if (!t.alignedZ) return { available: false, linked: false, reason: "the placement tilts Z, so no horizontal cut matches a layer" };
+        if (!t.alignedZ && !t.printPlane) return { available: false, linked: false, reason: "the transform does not preserve print height in mm" };
         if (this.section.axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
         return { available: true, linked: Boolean(t.view.syncSection) };
     }
@@ -1092,9 +1112,10 @@ export class Review {
 
     sectionReport(detail = false) {
         const bounds = this.sceneBounds();
-        const { enabled, axis, position, keep } = this.section;
+        const { enabled, axis, position, keep, plane } = this.section;
         if (!bounds || position === null) return { enabled: false };
         const k = AXES[axis];
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
         const models = detail ? this.measureModels() : null;
         return {
             enabled,
@@ -1102,19 +1123,20 @@ export class Review {
             axis,
             keep,
             position: round(position),
-            ...(axis === "z" ? { height: round(position - bounds.min[k]) } : {}),
+            ...(axis === "z" ? { height: round(position - lo) } : {}),
+            ...(plane ? { frame: "bed", plane: { normal: plane.normal, offset: plane.offset, bedZMm: round(position) } } : {}),
             positionMm: round(position),
-            heightAboveLowestPointMm: round(position - bounds.min[k]),
-            fraction: round((position - bounds.min[k]) / (bounds.max[k] - bounds.min[k] || 1), 4),
-            loadedRangeMm: [round(bounds.min[k]), round(bounds.max[k])],
+            heightAboveLowestPointMm: round(position - lo),
+            fraction: round((position - lo) / (hi - lo || 1), 4),
+            loadedRangeMm: [round(lo), round(hi)],
             layerLink: this.layerLink(),
             layers: this.layers.map((layer) => ({
                 label: layer.label,
                 role: layer.role,
                 visible: layer.visible,
                 cut: layer.cut,
-                ...sectionStats(this.positions.get(layer.id), axis, position),
-                ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
+                ...sectionStats(this.positions.get(layer.id), axis, position, plane),
+                ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame(), plane) } : {}),
             })),
         };
     }
@@ -1244,6 +1266,9 @@ export class Review {
         if (bounds && section && Object.hasOwn(AXES, section.axis) && ["below", "above"].includes(section.keep)
             && (section.position === null || Number.isFinite(section.position))) {
             this.section = { enabled: Boolean(section.enabled), axis: section.axis, keep: section.keep, position: section.position };
+            const { normal, offset } = section.plane ?? {};
+            if (section.axis === "z" && Array.isArray(normal) && normal.length === 3 && normal.every(Number.isFinite)
+                && Math.abs(Math.hypot(...normal) - 1) < 1e-9 && Number.isFinite(offset)) this.section.plane = { normal, offset };
             this.clampSection();
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
@@ -1251,6 +1276,7 @@ export class Review {
             const { layer, below, hidden, travel, syncSection, visible } = record.toolpath;
             try {
                 this.toolpath.setView({ layer, below, hidden, travel, syncSection, visible });
+                if (syncSection) this.syncSectionToLayer();
             } catch {
                 // A view the restored G-code can't show (fewer layers now) keeps the defaults.
             }
@@ -1376,7 +1402,9 @@ export class Review {
 
     runMeasure(input) {
         try {
-            return runMeasurement(this.measureModels(), input, this.frame());
+            const frame = this.frame();
+            if (input.section?.printPlane && this.section.plane) frame.plane = this.section.plane;
+            return runMeasurement(this.measureModels(), input, frame);
         } catch (error) {
             if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
             throw error;
@@ -1458,7 +1486,8 @@ export class Review {
         const bounds = this.sceneBounds();
         if (this.section.enabled && bounds && this.section.position !== null) {
             const k = AXES[this.section.axis];
-            lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
+            if (this.section.plane) lines.push(`Section at print Z ${round(this.section.position, 2)} mm, keeping ${this.section.keep}`);
+            else lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
         if (this.toolpath) lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
@@ -1788,12 +1817,18 @@ export class Review {
         if (t.frame !== "model") {
             return { applied: false, reason: "the G-code has no placement (no job.json or transform), so it is in bed coordinates and not aligned with the model" };
         }
-        if (!t.alignedZ) return { applied: false, reason: "the placement tilts Z, so no horizontal model section matches a print layer" };
+        if (!t.alignedZ && !t.printPlane) return { applied: false, reason: "the transform does not preserve print height in mm" };
         const { slicePlaneZ } = t.layerZ(t.view.layer);
-        if (slicePlaneZ < bounds.min[2] - 1e-6 || slicePlaneZ > bounds.max[2] + 1e-6) {
-            return { applied: false, reason: `the layer's slicing plane z ${round(slicePlaneZ)} mm is outside the model's z range` };
+        let plane = null;
+        if (t.printPlane) {
+            plane = this.section.plane?.normal === t.printPlane.normal
+                ? this.section.plane : { ...t.printPlane, range: this.printRange(t.printPlane) };
         }
-        this.section = { enabled: true, axis: "z", keep: "below", position: Math.min(bounds.max[2], Math.max(bounds.min[2], slicePlaneZ)) };
+        const [lo, hi] = plane?.range ?? [bounds.min[2], bounds.max[2]];
+        if (slicePlaneZ < lo - 1e-6 || slicePlaneZ > hi + 1e-6) {
+            return { applied: false, reason: `the layer's slicing plane z ${round(slicePlaneZ)} mm is outside the model's print range` };
+        }
+        this.section = { enabled: true, axis: "z", keep: "below", position: Math.min(hi, Math.max(lo, slicePlaneZ)), ...(plane ? { plane } : {}) };
         return { applied: true, positionMm: round(this.section.position), plane: "mid-layer slicing plane" };
     }
 
@@ -1875,15 +1910,15 @@ export class Review {
         };
     }
 
-    // The layer whose top is nearest above the point's z (the layer printed at that height).
+    // Pick by print height, not the STL point's Z: the layer may be vertical in the model.
     layerForPoint(t, at) {
-        const z = at[2];
+        const z = apply(t.inverse, at)[2];
         const layers = t.tp.layers;
         let best = 0;
         let bestD = Infinity;
         for (let i = 0; i < layers.length; i++) {
-            const { topZ, heightMm } = t.layerZ(i);
-            const d = z > topZ ? z - topZ : Math.max(0, topZ - heightMm - z);
+            const { bedZ, heightMm } = t.layerZ(i);
+            const d = z > bedZ ? z - bedZ : Math.max(0, bedZ - heightMm - z);
             if (d < bestD) {
                 bestD = d;
                 best = i;
@@ -1907,7 +1942,7 @@ export class Review {
         const n = t.tp.layers.length;
         const { bedZ, heightMm, topZ } = t.layerZ(t.view.layer);
         const parts = [`Toolpath ${t.label}: layer ${t.view.layer + 1} of ${n}, print Z ${round(bedZ, 3)} mm (height ${round(heightMm, 3)} mm)`];
-        if (t.frame === "model" && Math.abs(topZ - bedZ) > 1e-6) parts.push(`model z ${round(topZ, 3)} mm`);
+        if (t.frame === "model" && t.alignedZ && Math.abs(topZ - bedZ) > 1e-6) parts.push(`model z ${round(topZ, 3)} mm`);
         if (t.frame === "bed") parts.push("bed coordinates");
         if (t.view.below) parts.push(`${t.view.below} layer${t.view.below === 1 ? "" : "s"} below shown`);
         if (t.view.hidden.length) parts.push(`hidden: ${t.view.hidden.join(", ")}`);
@@ -1923,10 +1958,10 @@ function unionBounds(a, b) {
 }
 
 // Section measurement for one layer: loops, hole fits and minimum in-plane wall width.
-function sectionDetail(model, axis, position, frame) {
+function sectionDetail(model, axis, position, frame, plane) {
     if (!model) return undefined;
     try {
-        return publicResult(sectionMeasure(model, axis, position, frame));
+        return publicResult(sectionMeasure(model, axis, position, frame, { plane }));
     } catch (error) {
         return { error: error.message };
     }

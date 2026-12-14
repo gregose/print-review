@@ -191,6 +191,41 @@ test("placement maps the model onto the bed and back", () => {
     back.forEach((v, i) => assert.ok(Math.abs(v - [3, -4, 7][i]) < 1e-9));
 });
 
+test("placement rotates X then Y then Z and drops the lowest actual vertex, not an empty box corner", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [10, 6, 4] }, positions: [0, 0, 0, 10, 6, 0, 0, 6, 4] };
+    const machine = { printable_area: "0x0,200x0,200x180,0x180", printable_height: 8 };
+    const pose = { rotateXDeg: 90, rotateYDeg: 45, rotateZDeg: 90 };
+    const { placement: p } = runner.planPlacement(model, machine, {}, pose);
+    const onBed = (xyz) => apply(p.modelToBed, xyz);
+    assert.ok(Math.abs(onBed([10, 6, 0])[2]) < 1e-9);
+    assert.ok(onBed([10, 0, 0])[2] < -2);
+    assert.deepEqual(onBed([5, 3, 2]).slice(0, 2), [100, 90]);
+    assert.equal(onBed([0, 0, 4])[0] - onBed([0, 0, 0])[0], 4);
+    apply(p.bedToModel, onBed([3, 2, 1])).forEach((v, i) => assert.ok(Math.abs(v - [3, 2, 1][i]) < 1e-9));
+    assert.throws(() => runner.planPlacement(model, machine, {}, { rotateYDeg: 90 }), /build height/);
+});
+
+test("a model face normal points down even after a spin, and ambiguous or invalid tilts are refused", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [1, 1, 1] }, positions: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+    const place = (options) => runner.planPlacement(model, { printable_area: "0x0,20x0,20x20,0x20" }, {}, options).placement;
+    for (const faceNormal of [[1, 1, 1], [1, -2, 4], [0, 0, 2], [0, 0, -1], [0, 5, 0]]) {
+        const { modelToBed: m } = place({ faceNormal, rotateZDeg: 37 });
+        const o = apply(m, [0, 0, 0]);
+        apply(m, faceNormal).forEach((v, k) => assert.ok(Math.abs(v - o[k] + (k === 2 ? Math.hypot(...faceNormal) : 0)) < 1e-9));
+    }
+    for (const options of [{ faceNormal: [0, 0, 0] }, { faceNormal: [1, 0] }, { faceNormal: [1, 0, 0], rotateYDeg: 1 }, { rotateXDeg: Infinity }]) {
+        assert.throws(() => place(options), { code: "invalid_input" });
+    }
+});
+
+test("fit respects the printable polygon, including a notch crossed only by a triangle edge", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [6, 6, 0] }, positions: [0, 6, 0, 6, 6, 0, 3, 0, 0] };
+    const fit = (printable_area) => runner.planPlacement(model, { printable_area }, {});
+    assert.throws(() => fit("0x5,5x0,10x5,5x10"), /printable_area polygon/);
+    assert.throws(() => fit("0x0,10x0,10x10,6x10,6x6,4x6,4x10,0x10"), /printable_area polygon/);
+    assert.doesNotThrow(() => fit("0x0,10x0,10x10,6x10,6x8,4x8,4x10,0x10"));
+});
+
 test("the input 3MF is a stored zip carrying the mesh and the build transform", () => {
     const tris = boxTriangles([0, 0, 0], [10, 10, 10]);
     const positions = Float32Array.from(tris.flat(2));

@@ -482,14 +482,15 @@ function disposeLayer(entry) {
     entry.outline.material.dispose();
 }
 
-// Segments where triangles cross the plane coordinate[k] = c (vertices on the plane count as above).
-function cutSegments(positions, k, c) {
+// Vertices on the plane count as above, regardless of which half is kept.
+function cutSegments(positions, normal, c) {
     const out = [];
     const p = [0, 0, 0];
+    const distance = (i) => positions[i] * normal.x + positions[i + 1] * normal.y + positions[i + 2] * normal.z - c;
     for (let t = 0; t < positions.length; t += 9) {
-        const a = positions[t + k] - c;
-        const b = positions[t + 3 + k] - c;
-        const d = positions[t + 6 + k] - c;
+        const a = distance(t);
+        const b = distance(t + 3);
+        const d = distance(t + 6);
         const below = (a < 0) + (b < 0) + (d < 0);
         if (below === 0 || below === 3) continue;
         let n = 0;
@@ -515,22 +516,27 @@ function effectiveSection() {
     return localSection ?? state?.section;
 }
 
+function sectionNormal(section) {
+    return section.plane ? new THREE.Vector3(...section.plane.normal) : AXIS_VECTORS[AXIS_INDEX[section.axis]];
+}
+
 function applySection() {
     const section = effectiveSection();
     const enabled = Boolean(section?.enabled && section.position !== null && state?.layers.length);
     const wasCutting = sectionCutting;
-    const before = clipPlane.constant;
+    const before = clipPlane.clone();
+    const normal = enabled ? sectionNormal(section) : null;
+    const distance = enabled ? section.position - (section.plane?.offset ?? 0) : null;
     sectionCutting = enabled;
     const box = visibleBounds();
     const size = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() * 2;
     const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     if (enabled) {
-        const k = AXIS_INDEX[section.axis];
         const sign = section.keep === "above" ? 1 : -1;
-        clipPlane.normal.copy(AXIS_VECTORS[k]).multiplyScalar(sign);
-        clipPlane.constant = -sign * section.position;
+        clipPlane.normal.copy(normal).multiplyScalar(sign);
+        clipPlane.constant = -sign * distance;
     }
-    if (enabled !== wasCutting || (enabled && before !== clipPlane.constant)) renderOverlays();
+    if (enabled !== wasCutting || (enabled && !before.equals(clipPlane))) renderOverlays();
     for (const entry of layers.values()) {
         const { layer } = entry;
         const shown = layerShown(layer);
@@ -557,19 +563,17 @@ function applySection() {
         entry.stencil.visible = capped;
         entry.cap.visible = capped;
         if (capped) {
-            const k = AXIS_INDEX[section.axis];
-            const position = center.clone();
-            position.setComponent(k, section.position);
+            const position = clipPlane.projectPoint(center, new THREE.Vector3());
             entry.cap.position.copy(position);
             entry.cap.scale.set(size, size, 1);
-            entry.cap.lookAt(position.clone().add(AXIS_VECTORS[k]));
+            entry.cap.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
         }
-        const key = cutting ? `${section.axis}:${section.position}` : "";
+        const key = cutting ? `${normal.toArray()}:${distance}` : "";
         if (entry.outlineKey !== key) {
             entry.outlineKey = key;
             entry.outline.geometry.dispose();
             const geometry = new THREE.BufferGeometry();
-            if (cutting) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, AXIS_INDEX[section.axis], section.position), 3));
+            if (cutting) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, normal, distance), 3));
             entry.outline.geometry = geometry;
         }
         entry.outline.visible = cutting && shown;
@@ -604,6 +608,20 @@ function updatePlane(section) {
     const max = new THREE.Vector3(...bounds.max);
     const pad = Math.max(1, min.distanceTo(max) * 0.06);
     const center = min.clone().add(max).multiplyScalar(0.5);
+    if (section.plane) {
+        const normal = sectionNormal(section);
+        clipPlane.projectPoint(center, planeGroup.position);
+        planeGroup.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
+        const size = max.clone().sub(min);
+        const span = (axis) => {
+            const v = axis.clone().applyQuaternion(planeGroup.quaternion);
+            return Math.abs(v.x) * size.x + Math.abs(v.y) * size.y + Math.abs(v.z) * size.z + 2 * pad;
+        };
+        planeGroup.scale.set(span(AXIS_VECTORS[0]), span(AXIS_VECTORS[1]), 1);
+        planeGroup.visible = true;
+        planeHandleAt = planeGroup.localToWorld(new THREE.Vector3(0.5, 0.5, 0));
+        return;
+    }
     center.setComponent(k, section.position);
     const [u, v] = [0, 1, 2].filter((i) => i !== k);
     const size = max.clone().sub(min);
@@ -850,8 +868,8 @@ async function overlayMaps(tp, layer, below, partner) {
                     at += d.length;
                 }
                 map = mainIsA
-                    ? changeMap(dm, dother, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner) })
-                    : changeMap(dother, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp) });
+                    ? changeMap(dm, dother, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner), upA: tp.up, upB: partner.up })
+                    : changeMap(dother, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp), upA: partner.up, upB: tp.up });
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
@@ -1910,11 +1928,11 @@ function railLabel(node, index) {
     node.replaceChildren(el("strong", {}, String(index + 1), link), el("span", { text: `${fmt(bedZ, 2)} mm` }));
 }
 
-// The model-coordinate plane the slicer cut a layer at: mid-layer when the placement keeps Z vertical.
+// A tilted section's position is in bed Z, not model Z.
 function slicePlane(index) {
     const tp = state.toolpath;
-    const [, height, top] = tp.layers[index];
-    return top - (tp.alignedZ ? height / 2 : 0);
+    const [bedZ, height, top] = tp.layers[index];
+    return (tp.alignedZ ? top : bedZ) - height / 2;
 }
 
 function renderRail() {
@@ -1965,9 +1983,8 @@ function railMove(handle, index, { commit = true } = {}) {
     localBelow = layer - low;
     if (handle === "top" && sectionLinked()) {
         const section = effectiveSection();
-        const k = AXIS_INDEX.z;
-        const [lo, hi] = [state.bounds.min[k], state.bounds.max[k]];
-        localSection = { enabled: true, axis: "z", keep: section?.keep ?? "below", position: Math.min(hi, Math.max(lo, slicePlane(layer))) };
+        const [lo, hi] = sectionRange("z", section?.plane);
+        localSection = { ...section, enabled: true, axis: "z", keep: "below", position: Math.min(hi, Math.max(lo, slicePlane(layer))) };
         applySection();
         renderSectionCard();
     }
@@ -2047,7 +2064,8 @@ $("layer-rail").addEventListener("wheel", (event) => {
 // Position in mm and which side to keep (− or +). Z reads as print height above the lowest point; the
 // agent API's section report gives the same figure as `height`. Dragging the plane handle moves it.
 
-function sectionRange(axis) {
+function sectionRange(axis, plane) {
+    if (plane) return plane.range;
     const k = AXIS_INDEX[axis];
     return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
 }
@@ -2059,13 +2077,15 @@ function sectionLinked() {
 
 // Position as shown: print height for Z, model coordinate for X and Y.
 function shownPosition(section) {
+    if (section.plane) return section.position;
     const [lo] = sectionRange(section.axis);
     return section.axis === "z" ? section.position - lo : section.position;
 }
 
 function sectionMessage(overrides = {}) {
     const section = effectiveSection();
-    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below", position: section?.position ?? midSection(section?.axis ?? "z"), ...overrides };
+    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below",
+        position: section?.position ?? midSection(section?.axis ?? "z"), printPlane: Boolean(section?.plane && !overrides.axis), ...overrides };
 }
 
 function midSection(axis) {
@@ -2077,7 +2097,7 @@ function midSection(axis) {
 function sectionMove(position, { commit = true } = {}) {
     const section = effectiveSection();
     if (!section?.enabled) return;
-    const [lo, hi] = sectionRange(section.axis);
+    const [lo, hi] = sectionRange(section.axis, section.plane);
     const p = Math.min(hi, Math.max(lo, position));
     localSection = { ...section, position: p };
     applySection();
@@ -2101,7 +2121,7 @@ function renderSectionCard() {
     // Don't rebuild under a field being typed in.
     if (card.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
     const axis = section?.axis ?? "z";
-    const A = axis.toUpperCase();
+    const A = section?.plane ? "Print Z" : axis.toUpperCase();
     const linked = sectionLinked();
     const toggle = el("button", { type: "button", class: "section-toggle", "aria-pressed": String(on), title: on ? "Turn the section off" : "Section the model" },
         icon("section"), el("span", { text: "Section" }));
@@ -2112,28 +2132,28 @@ function renderSectionCard() {
     }
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
-        const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
+        const b = el("button", { type: "button", "aria-pressed": String(!section.plane && axis === a), text: a.toUpperCase() });
         b.addEventListener("click", () => {
-            if (a !== axis) postUi(sectionMessage({ axis: a, position: midSection(a) }));
+            if (a !== axis || section.plane) postUi(sectionMessage({ axis: a, position: midSection(a) }));
         });
         axes.append(b);
     }
     let where;
     if (linked) {
         where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${shownLayer() + 1}` }));
+            el("strong", { text: `${section.plane ? "Print Z " : ""}${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${shownLayer() + 1}` }));
     } else {
         const [lo] = sectionRange(axis);
         const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
             title: axis === "z" ? "Print height: mm above the model's lowest point" : `${A} in model coordinates` });
         input.addEventListener("change", () => {
             const n = Number(input.value);
-            if (input.value.trim() !== "" && Number.isFinite(n)) sectionMove(axis === "z" ? lo + n : n);
+            if (input.value.trim() !== "" && Number.isFinite(n)) sectionMove(axis === "z" && !section.plane ? lo + n : n);
         });
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
         });
-        where = el("label", { class: "pos" }, input, el("span", { class: "muted", text: "mm" }));
+        where = el("label", { class: "pos" }, section.plane ? "Print Z" : "", input, el("span", { class: "muted", text: "mm" }));
     }
     const keep = el("div", { class: "seg keep-side", role: "group", "aria-label": "Side to keep" });
     for (const k of ["below", "above"]) {
@@ -2157,9 +2177,9 @@ function renderSectionCard() {
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
 // along the plane normal as drawn on screen to millimetres.
-function axisOnScreen(cam, at, axis, width, height) {
+function axisOnScreen(cam, at, section, width, height) {
     const a = project(at, cam, width, height);
-    const b = project(at.clone().add(AXIS_VECTORS[AXIS_INDEX[axis]]), cam, width, height);
+    const b = project(at.clone().add(sectionNormal(section)), cam, width, height);
     if (!a || !b) return null;
     return { x: a[0], y: a[1], dx: b[0] - a[0], dy: b[1] - a[1] };
 }
@@ -2174,7 +2194,7 @@ function placePlaneHandle() {
     const width = glCanvas.clientWidth;
     const height = glCanvas.clientHeight;
     const half = halfWidth(width);
-    const p = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, height);
+    const p = axisOnScreen(viewCamera(), planeHandleAt, section, half, height);
     if (!p || !(p.x >= 0 && p.x <= half && p.y >= 0 && p.y <= height)) {
         handle.hidden = true;
         return;
@@ -2185,7 +2205,7 @@ function placePlaneHandle() {
     p.x = Math.min(p.x, avail - 14);
     handle.style.left = `${p.x}px`;
     handle.style.top = `${p.y}px`;
-    const A = section.axis.toUpperCase();
+    const A = section.plane ? "Print Z" : section.axis.toUpperCase();
     const text = `${A} ${fmt(shownPosition(section))} mm`;
     $("plane-label").textContent = text;
     // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
@@ -2203,7 +2223,7 @@ $("plane-handle").addEventListener("pointerdown", (event) => {
     event.stopPropagation();
     const width = glCanvas.clientWidth;
     const half = halfWidth(width);
-    const s = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, glCanvas.clientHeight);
+    const s = axisOnScreen(viewCamera(), planeHandleAt, section, half, glCanvas.clientHeight);
     if (!s) return;
     const len2 = s.dx * s.dx + s.dy * s.dy;
     if (len2 < 1e-6) return; // looking straight down the axis: type a position instead
@@ -2228,7 +2248,7 @@ for (const type of ["pointerup", "pointercancel"]) {
 $("plane-handle").addEventListener("keydown", (event) => {
     const section = effectiveSection();
     if (!section?.enabled) return;
-    const [lo, hi] = sectionRange(section.axis);
+    const [lo, hi] = sectionRange(section.axis, section.plane);
     const step = event.shiftKey ? 1 : Math.max((hi - lo) / 200, 0.01);
     const moves = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: step * 10, PageDown: -step * 10 };
     let next;
@@ -2628,7 +2648,7 @@ function finishPicks() {
 function circleInput(pick) {
     const input = { kind: "circle", at: { at: pick.at, layer: pick.layer } };
     const section = effectiveSection();
-    if (pick.onCut && section?.enabled) input.section = { axis: section.axis, position: section.position };
+    if (pick.onCut && section?.enabled) input.section = { axis: section.axis, position: section.position, printPlane: Boolean(section.plane) };
     return input;
 }
 

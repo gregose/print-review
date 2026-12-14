@@ -25,6 +25,8 @@ com.github.copilot/extensions/print-review/
   lib/scene.mjs                             # per-panel scene state and action logic
   lib/server.mjs                            # token-gated loopback server, SSE, screenshot round trip
   lib/slicing.mjs                           # slice and list_profiles actions, slice summary
+  lib/settings.mjs                          # G-code config block: typed values, presets, overrides
+  lib/evidence.mjs                          # inspect_settings and compare_slices, metrics, reports
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
   lib/orca/catalog.mjs                      # profile catalog: inherits, compatibility, queries
@@ -35,7 +37,8 @@ com.github.copilot/extensions/print-review/
   vendor/three/                             # three.js r185 (MIT), with its licence and checksums
 fixtures/                                   # analytic STLs and their generator (node fixtures/analytic.mjs);
                                             # synthetic G-code and a slice artifact (node fixtures/gcode.mjs);
-                                            # slices/: a real OrcaSlicer slice artifact for viewer tests
+                                            # slices/: real OrcaSlicer slices of one cube (baseline,
+                                            # 4 walls + 30 % infill, 0.25 mm layers)
 scripts/check-manifests.mjs                 # zero-dependency manifest and hygiene checks
 scripts/check-orca.mjs                      # opt-in checks against the installed OrcaSlicer
 test/                                       # node --test suites; test/support stubs the SDK
@@ -369,6 +372,43 @@ centre is rotated about Z by the `slice` action's `placement.rotateZDeg`, moved 
 `placement.center` (default the bed centre from the printer's `printable_area`) and dropped so its
 lowest point is at Z 0. Those inputs are not recorded separately; the matrices carry them. The transform is rigid and
 `bedToModel · modelToBed` is the identity (to floating-point rounding).
+
+### Settings and comparison
+
+`inspect_settings` and `compare_slices` (`lib/evidence.mjs`) read slice artifacts through
+`readSliceFolder`, so the G-code must match the `job.json` sha256 and a failed slice gives `slice_failed`.
+
+- **Effective settings** come from the config block the slicer writes into its G-code
+  (`; CONFIG_BLOCK_START`/`END` for OrcaSlicer and Bambu Studio, `; prusaslicer_config` for PrusaSlicer).
+  `lib/settings.mjs` keeps each raw value and adds a type (number, percent, bool, enum, text, empty, or a
+  per-tool list), and a unit for the curated important keys. Requested values are `job.json` `profiles`
+  and `overrides`. Presets are checked against `*_settings_id` and `inherits_group` (process, filaments,
+  printer).
+- **Raw engine outputs** are named in `job.json` `artifacts`: `[{kind, file, sha256, bytes}]`, where
+  `kind` is `orca-statistics` (`statistics.json`) or `bambu-result` (Bambu Studio's `result.json`). Each
+  is read only if its hash matches; otherwise `slice_mismatch`. A job without `artifacts` (written before
+  they existed) may still have `statistics.json`, which is bound to the hash it has when read. `engine.id`
+  (`orca` or `bambu`) is optional; without it the engine is inferred from `engine.name`. These fields are
+  additive to `print-review/slice@1`.
+- **Metrics** are normalized at this boundary, and each value names its source. Totals come from
+  `statistics.json`, then `result.json`, then the G-code header, and extrusion and travel are counted
+  from the G-code moves. OrcaSlicer's per-filament model/support/prime tower/flush splits are used as
+  reported. Bambu's `main_used_g` and `total_used_g` are kept as reported, and their difference isn't
+  labelled waste. Bambu Studio's header labels its filament volume `[cm^3]` but writes mm³, so its unit
+  is taken only when it equals filament length × cross-section (within 2%); otherwise the volume is
+  unavailable. Anything no output reports, such as support interface or a waste total, is null with a
+  reason. A comparison of values from different sources is unavailable, and a zero baseline has no
+  percentage.
+- **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`
+  (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
+  recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.
+- **Layers.** Per-layer deltas need identical layer Z and heights. Otherwise the result says where the
+  schedules first differ and gives none.
+- **Reports.** `files/print-review/reports/settings-<hash>.json` and `compare-<hash>.json` in the session
+  workspace, schemas `print-review/settings-report@1` and `print-review/compare-report@1`. Each is
+  named by a hash of the job.json and G-code hashes it was read from, and holds those hashes and the raw
+  artifact hashes. Results returned to the agent are bounded (50 setting changes, 40 features, 16
+  materials, 20 layers); the report has everything.
 
 ### Security model
 

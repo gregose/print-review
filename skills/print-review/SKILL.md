@@ -56,6 +56,8 @@ because each one changes the shared scene.
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the maintainer sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
 | `list_profiles` | List the installed OrcaSlicer's printer (`type: "machine"`), process or filament presets. Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer`: the `.app` to use. |
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer`, the `.app` to use. See below. |
+| `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
+| `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
@@ -139,6 +141,36 @@ Layers are 0-based in actions and 1-based in the panel and captions. Time from f
 acceleration; quote the slicer's estimate (`slicerSecondsFromM73` per layer, the header total for the print) for print time. The toolpath and its
 current layer are restored with the scene; if the G-code changed since it was loaded the restore
 fails and says so.
+
+## Settings and comparison
+
+`inspect_settings` and `compare_slices` read slice artifacts; they never slice, and they don't change
+the view.
+
+- **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
+  for). `effective` is the config block the slicer wrote into the G-code, so it is what will print. Each
+  effective setting says whether it came from an `override` or the `preset`. Report every entry in
+  `mismatches` (a requested override or preset the G-code doesn't show) and say which important
+  settings are in `unavailable`.
+- **Time.** `estimatedPrintS` is the slicer's estimate. `measuredPrintS` is always unavailable: a slice
+  never records a physical print, and `sliceRunMs` is how long the slicer ran, not print time.
+- **Comparability first.** Quote `comparability.kind` before any delta. A `controlled settings comparison`
+  has the same model hash, placement, engine and version, and presets, so the deltas come from the
+  settings. `preset comparison` and `uncontrolled` list the differing or unverifiable checks in
+  `reasons`; say that the deltas then aren't attributable to one setting.
+- **Missing metrics are not zero.** A metric either side lacks has `status: "unavailable"` and a
+  reason, including metrics reported by different sources. A zero baseline has `percent: null`. Don't
+  derive waste or flush from other totals.
+- **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
+  `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
+- **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
+  in the session workspace (`report.path`), named by and holding the hashes of the files it read. A
+  slice whose G-code or raw outputs changed after slicing is refused with `slice_mismatch`.
+
+A typical settings test: slice the baseline, slice a candidate with one override changed, then
+`compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing
+unexpected, then quote the totals and per-role deltas. Physical results (mass, fit, time) are recorded
+separately from these estimates, and the choice stays with the maintainer.
 
 ## Review workflow
 

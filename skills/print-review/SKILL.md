@@ -59,7 +59,8 @@ because each one changes the shared scene.
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. See below. |
 | `export_project` | Export a reviewed Bambu Studio slice (`sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the slice's recorded path) and `bambustudio`. See below. |
-| `status` | Read-only summary of layers, bounds, section, diff report and review counts, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
+| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Scene list do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `all`) and `visible`. Hiding the section turns the cut off and unlinks it from the toolpath layer. Saved with the scene and restored. |
+| `status` | Read-only summary of layers, bounds, section, diff report and review counts, `objects` (every scene object with its `kind` and `visible`, including the toolpath and the cut), plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
 
@@ -224,6 +225,8 @@ separately from these estimates, and the choice stays with the maintainer.
    starts, thin features and the top. Read each section's minimum wall width and hole
    fits. A sudden change can mean an island, a gap or a feature thinner than expected.
 5. If you have a baseline, run `diff` and check where material was added or removed.
+   Use `set_visibility` to hide what's in the way (a model over its toolpath, or the cut)
+   rather than reloading.
 6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),
    then screenshot so the overlays and pins show the location.
 7. Report your findings with the screenshots, section heights and numbers. State any

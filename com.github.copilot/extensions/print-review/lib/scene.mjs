@@ -97,7 +97,7 @@ export class Review {
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
         if (message.kind === "measure") {
-            return this.run((r) => r.measure(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id, summary: result.summary }));
+            return this.run((r) => r.measure(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary }));
         }
         if (message.kind === "annotate") {
             return this.run((r) => r.annotate(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id ?? result.removed }));
@@ -118,6 +118,10 @@ export class Review {
                 this.changed();
                 return this.saveSession();
             });
+        }
+        // The panel's "Save review to repo": an explicit click, to the default path in the checkout.
+        if (message.kind === "save_review") {
+            return this.run((r) => r.saveReview({ to: "checkout" }));
         }
         if (message.kind === "visibility") {
             return this.run(async () => {

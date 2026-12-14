@@ -108,15 +108,52 @@ project-scoped extension shadows the installed one.
   print-oriented STLs.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
-  model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. The panel
-  has Distance, Angle, Circle, Thickness and Note tools, a snap selector and Min wall/Extents buttons.
-  Clicks on a cut face pick on the section plane.
+  model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
+  a cut face pick on the section plane.
 - **Annotations:** notes and findings (severity, status) pinned at a point or a measurement.
   Measurements and pins are drawn over the model and in screenshots. Those anchored in the part a
   section removes are hidden with it, and overlapping labels are stacked.
 - **Agent actions:** `load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
-  `save_review`, `screenshot` and `status`. The panel's own controls stay in sync with them.
-  Actions on one panel run in the order they arrive.
+  `save_review`, `set_visibility`, `screenshot` and `status`. The panel's own controls stay in sync
+  with them. Actions on one panel run in the order they arrive.
+
+### Panel layout
+
+The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
+
+- **Top bar:** the title and a status chip (the slice's engine, printer and filament; the diff
+  report's status; or the object count), then Fit, a View menu with the camera presets, the pick
+  tools (Distance, Angle, Circle, Thickness), Cut and Note.
+- **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
+  what to click next and holds Snap. Esc or Cancel leaves the tool.
+- **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
+  is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
+  and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. A feature legend at
+  the bottom left hides or shows each feature and travel, with each feature's share of the filament
+  counted from the G-code. Both hide with the toolpath.
+- **Scene tab:** one list of every object (meshes, the toolpath, the section cut and a diff), each
+  with show/hide, and an inspector for the selected one.
+  - Mesh: size, source and hashes, plus Analyze: Thinnest wall and Size, volume and mass (with a
+    material or a custom density). Both run on that mesh even when others are visible.
+  - Toolpath: travel, whether the cut follows the layer, and a read-only slice overview: engine,
+    presets used against those requested, key settings (overrides marked), overrides requested
+    against effective, the slicer's estimates and time by feature, and any compare reports in the
+    session workspace that include this slice. Unavailable values say so rather than showing zero;
+    there's no measured value without a physical print.
+  - Cut: axis, kept side, position as print height and export coordinate, and the layer link.
+    Moving the cut by hand, in the panel or with `section`, unlinks it from the layer.
+  - Diff: the report's figures and hash checks, quoted as reported.
+- **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
+  and delete; notes attached to a measurement sit under it; loose notes and findings follow. Save
+  review to repo writes the default path in the checkout without committing.
+- **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
+  Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
+- **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar, the
+  toolbar shows icons only, the legend starts folded and the view overlays stay.
+
+The slice overview is computed once when G-code loads (`sliceOverview` and `compareSummaries` in
+`lib/evidence.mjs`) and refreshed after `compare_slices`. It reads the G-code's own config block, the
+slice folder's `job.json` and statistics, and `files/print-review/reports/compare-*.json`.
 
 Camera presets (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) are slicer-style views in
 export coordinates with Z up. `top` looks down −Z, `front` looks along +Y and `right` looks along −X.

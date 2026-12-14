@@ -66,9 +66,16 @@ me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
 `save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
-`status`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow. You can also orbit, toggle
-layers, move the section slider, measure and add notes directly in the panel. Reviews
-autosave to the session workspace; they're written into the repository only when you ask.
+`status`, `set_visibility`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow.
+
+You can work in the panel too. The toolbar has Fit, a View menu, the Distance, Angle, Circle and
+Thickness tools, Cut and Note. The **Scene** tab lists every model, the toolpath and the cut, each
+with a show/hide button, and inspects the one you select: a mesh's thinnest wall and size, volume
+and mass, a slice's settings, estimates and comparisons, or the cut's position. The **Review** tab
+lists measurements and notes, where you can focus, hide, annotate, resolve or delete them. A loaded
+toolpath gets a layer slider on the right of the view and a feature legend at the bottom left.
+Reviews autosave to the session workspace; they're written into the repository only when you click
+**Save review to repo** or ask.
 
 ## Layout
 

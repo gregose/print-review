@@ -422,35 +422,55 @@ only discovery's checks are portable; running is macOS only.
 plate thumbnails with OpenGL, which the sandbox denies, unless its first input is a Bambu Studio 3MF
 whose plate already names thumbnail, no-light, top and pick images and nothing is arranged or oriented;
 it then reuses them (`BambuStudio.cpp`, the `export_to_3mf` thumbnail stage). So `lib/bambu/project.mjs`
-builds that input: generator `BambuStudio-<installed version>`, `project_settings.config` from the
-same expanded system presets (`printer_settings_id`, `print_settings_id`, `filament_settings_id`;
-`filament_self_index` sized to `filament_extruder_variant`, which Bambu Studio checks), one plate with
-the four PNGs (`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`,
-and the mesh with its `modelToBed` build transform. The export runs `--load-settings`/`--load-filaments`
-with the presets, the overrides, `--arrange 0 --ensure-on-bed --slice 1 --export-3mf project.3mf`, in
-the slicing sandbox, after the signature recheck. `--slice 1` is needed: only the slicing pass stores
+builds that input: generator `BambuStudio-<installed version>`, `project_settings.config` merged as
+Bambu Studio's `full_fff_config` does (process, machine, then filaments; `PresetBundle.cpp`) from the
+same expanded system presets, the reviewed slice's project-level keys (`filament_colour`,
+`filament_ids`, flush volumes, wipe tower position, `print_compatible_printers`; the command line
+crashes exporting a project without the first two), then the overrides, named by the system presets
+(`printer_settings_id`, `print_settings_id`, `filament_settings_id`; `filament_self_index` sized to
+`filament_extruder_variant`, which Bambu Studio checks), one plate with the four PNGs
+(`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`, and the mesh with
+its `modelToBed` build transform. Each override is listed in `different_settings_to_system` under every
+preset that has the key (entry order: process, filaments, machine), as the app saves an edited system
+preset; plate keys (`curr_bed_type`, `filament_map`, `filament_map_mode`) are project settings and are
+not listed. This matters: when the app opens a project whose preset names a system preset, it resets
+every key that entry doesn't list to the system value (`PresetCollection::load_external_preset` in
+`Preset.cpp`, `update_non_diff_values_to_base_config` in `PrintConfig.cpp`), so unlisted overrides open
+as the defaults. The export runs only `--arrange 0 --ensure-on-bed --slice 1 --export-3mf project.3mf`
+on that project, no presets or settings on the command line (`--load-settings` would replace the
+process and clear its list), in the slicing sandbox, after the signature recheck. `--slice 1` is needed: only the slicing pass stores
 `extruder_nozzle_stats`, and a project saved without it fails to slice ("No valid nozzle found"), so
 the project carries its plate G-code like one saved after slicing in Bambu Studio. Before launching,
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
 recorded `modelToBed` recomputed from `rotateZDeg` and `center`.
 
 Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
-`filament_maps` are read back (`readBambuProject`); then the project alone is sliced in fresh folders
+`filament_maps` are read back (`readBambuProject`). Three checks stand in for opening it in the app:
+each override holds its value; each is listed in its preset's entry and nothing else is (except a
+prime-tower change by Bambu Studio itself); and replaying the app's reset (`appLoadReplay`, comparing
+loaded values, so `1.0` equals `1` and a percent option's `100` equals `100%`; a key a later preset sets
+is skipped; preset keys the installed app no longer has are reported, not reset) changes nothing. Then the project alone is sliced in fresh folders
 (`--datadir --arrange 0 --slice 1 --outputdir --debug 2 <project>`, nothing else allowed) and both the
 export's own G-code and the round trip's are compared with the reviewed slice. Required: identical
 G-code outside the header and config blocks except a consistent renumbering of `; OBJECT_ID:` labels,
 equal `result.json` predictions and per-filament usage, and no config-block difference except Bambu
 Studio's project handling, each matched on its exact values and reported in `explained`:
-`enable_prime_tower` 1 to 0 with `different_settings_to_system` gaining it (single filament,
-`disable_wipe_tower_after_mapping`), the `filament_dev_*` drying lists (a project keeps the preset's
+`different_settings_to_system` listing the overrides, `enable_prime_tower` 1 to 0 with that list
+gaining it (single filament, `disable_wipe_tower_after_mapping`), the `filament_dev_*` drying lists (a project keeps the preset's
 list per filament, a mesh slice its first value; `filament_dev_options` in `PrintConfig.cpp`), and
 `extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
 the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`. Repeat
 exports differ only in Bambu Studio's random part UUID and the creation date. Tested with Bambu Studio
-02.09.02.62 on macOS (Apple silicon) on a 20 mm cube for the H2D, baseline and an override candidate;
-opening the project in the Bambu Studio app is not yet tested.
+02.09.02.62 on macOS (Apple silicon) on a 20 mm cube for the H2D, baseline and an override candidate.
+Opening a project in the app is confirmed only through the replayed reset above. The app's "reversed
+faces" warning on `fixtures/hollow-cube.stl` comes from the fixture: Bambu Studio's detector
+(`detect_visible_backfaces` in `MeshDiagnostics.cpp`) casts rays at the bounding-box centre, and
+diagonal rays that slip past the outer box's edges first hit the cavity's inward-facing walls. The
+exported mesh has the STL's winding, a +1 determinant transform and no open or same-direction edges,
+and a plain cube is not flagged. Archive entries carry a fixed valid date (1980-01-01), because Bambu
+Studio copies the supplied thumbnails' entries unchanged.
 
 **Artifact.** `files/print-review/slices/<sliceId>/` in the session workspace:
 

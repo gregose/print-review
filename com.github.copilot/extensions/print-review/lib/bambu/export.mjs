@@ -5,8 +5,11 @@
 //    they did), the same overrides, the same placement (recomputed and required to equal the recorded matrix), and
 //    the model, whose sha256 must match. The installed Bambu Studio must be the version that made the slice and
 //    passes its code signature check again just before each launch.
-//  - Export: `--slice 1 --export-3mf` from a Bambu Studio 3MF that already carries the plate's four images, with
-//    `--arrange 0`, so the exporter reuses them instead of rendering with OpenGL; it runs in the same sandbox as
+//  - Export: `--slice 1 --export-3mf` from a Bambu Studio 3MF that already carries the reviewed settings (system
+//    presets plus overrides, each override listed in its preset's different_settings_to_system entry, as the app
+//    saves an edited system preset) and the plate's four images, with `--arrange 0` and no presets or settings on
+//    the command line, so the exporter keeps those settings and reuses the images instead of rendering with
+//    OpenGL; it runs in the same sandbox as
 //    slicing (no WindowServer, no network, writes only to the job folder). There is no unsandboxed fallback.
 //    The slice is needed: only the slicing pass stores the nozzle layout (extruder_nozzle_stats) in the project,
 //    and a project saved without it doesn't slice again. So the project also carries its plate G-code, as one
@@ -14,6 +17,10 @@
 //  - Round trip: the exported project, alone (no presets, filaments or overrides on the command line), is sliced
 //    in a fresh job folder. The project is reported verified only when that G-code's settings block and toolpath
 //    equal the reviewed slice's, and the project's mesh, placement and preset names are the reviewed ones.
+//  - App load: the command line applies a project's settings as they are, but the app resets every key of a system
+//    preset that different_settings_to_system doesn't list (PresetCollection::load_external_preset). That rule is
+//    replayed on the exported settings: each override must be listed in its preset's entry, nothing unrequested may
+//    be listed (bar Bambu Studio's own prime-tower normalization), and no other setting may differ from its preset.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,11 +30,11 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { readConfigBlock } from "../settings.mjs";
 import { apply } from "../orca/project.mjs";
-import { DEFAULT_TIMEOUT_MS, normalizeOverrides, overrideArgs, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
+import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools, presetVersion } from "./app.mjs";
-import { presetJson } from "./profiles.mjs";
-import { bambuInputProject, readBambuProject } from "./project.mjs";
+import { expandedPreset } from "./profiles.mjs";
+import { appLoadReplay, bambuInputProject, differenceSlots, overrideSlots, projectValue, readBambuProject } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
 
 export const EXPORT_SCHEMA = "print-review/bambu-project@1";
@@ -39,7 +46,7 @@ export function validateExportArgv(argv) {
     if (!Array.isArray(argv) || argv.some((a) => typeof a !== "string" || a.includes("\0"))) throw new Error("argv must be an array of strings");
     const at = argv.flatMap((a, i) => (a === "--export-3mf" ? [i] : []));
     if (at.length !== 1 || !/^[A-Za-z0-9._-]+\.3mf$/.test(argv[at[0] + 1] ?? "")) throw new Error("refusing to launch Bambu Studio without exactly one --export-3mf <name>.3mf: it would start the GUI");
-    const bad = argv.find((a) => REFUSED.test(a));
+    const bad = argv.find((a) => REFUSED.test(a) || /^--load-(settings|filaments)$/.test(a) || (/^--[a-z0-9-]+=/.test(a)));
     if (bad) throw new Error(`refusing Bambu Studio argument ${bad} in a project export`);
     const slice = argv.indexOf("--slice");
     if (slice < 0 || argv[slice + 1] !== "1") throw new Error("a project export must pass --slice 1, or the project lacks its nozzle layout");
@@ -48,12 +55,10 @@ export function validateExportArgv(argv) {
     return argv;
 }
 
-export function buildExportArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out }) {
+/** Export argv: the input project alone; its settings are the reviewed ones, so none are given here. */
+export function buildExportArgv({ datadir, input, out }) {
     return validateExportArgv([
         "--datadir", datadir,
-        "--load-settings", `${machineFile};${processFile}`,
-        "--load-filaments", filamentFiles.join(";"),
-        ...overrideArgs(overrides),
         "--arrange", "0",
         "--ensure-on-bed",
         "--slice", "1",
@@ -158,17 +163,21 @@ export function stringList(text) {
  * Why a settings difference between the reviewed slice and the project's is Bambu Studio's documented project
  * handling rather than a changed setting, or null. Each rule checks the exact values.
  */
-export function explainDifference({ key, reviewed, roundTrip }, { filaments, bodiesSame }) {
+export function explainDifference({ key, reviewed, roundTrip }, { filaments, bodiesSame, marked = [] }) {
     if (key === "enable_prime_tower" && reviewed === "1" && roundTrip === "0" && filaments === 1 && bodiesSame) {
         return "Bambu Studio turns the prime tower off when a project's filaments all map to one loaded filament (BambuStudio.cpp, disable_wipe_tower_after_mapping); with one filament none was printed, and the toolpath is identical";
     }
     if (key === "different_settings_to_system" && filaments === 1 && bodiesSame) {
-        // One entry per preset (process first); each lists the keys that differ from its system preset.
-        const [r, t] = [stringList(reviewed), stringList(roundTrip)];
-        const keys = (entry) => entry.split(";").filter(Boolean);
-        if (r.length === t.length && keys(t[0]).join(";") === [...keys(r[0]).filter((k) => k !== "enable_prime_tower"), "enable_prime_tower"].join(";")
-            && !keys(r[0]).includes("enable_prime_tower") && r.slice(1).join("\0") === t.slice(1).join("\0")) {
-            return "records the prime tower change above";
+        // The reviewed slice ran with the overrides on the command line and lists none; the project lists each
+        // override, and may add the prime tower change. The G-code form can't show which preset lists a key (an entry
+        // holding several keys is written unquoted, so its ';' look like entry separators), so the keys are
+        // compared as a set here; checkAppLoad checks the per-preset entries in the project itself.
+        const keys = (text) => new Set(stringList(text).flatMap((entry) => entry.split(";")).filter(Boolean));
+        const want = new Set([...keys(reviewed), ...marked.flat()]);
+        const got = keys(roundTrip);
+        if (!want.has("enable_prime_tower")) got.delete("enable_prime_tower");
+        if (got.size === want.size && [...got].every((k) => want.has(k))) {
+            return "lists the overrides (and any prime tower change above) as edits of the system presets, as Bambu Studio saves them";
         }
     }
     if (FILAMENT_DEV.has(key) && filaments === 1 && reviewed !== null && roundTrip !== null && list(roundTrip)[0] === reviewed) {
@@ -194,13 +203,13 @@ export function configDifferences(reviewed, roundTrip) {
 const plateResult = (data) => data?.sliced_plates?.[0] ?? null;
 
 /** Compares a slice of the project (the export's own, or the round trip) with the reviewed slice. */
-export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult, roundTripResult, filaments = 1 }) {
+export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult, roundTripResult, filaments = 1, marked = [] }) {
     const bodies = compareBodies(gcodeBody(reviewedGcode), gcodeBody(roundTripGcode));
     const config = configDifferences(reviewedGcode, roundTripGcode);
     const explained = [...config.explainedNew];
     const unexplained = [];
     for (const d of config.diffs) {
-        const why = explainDifference(d, { filaments, bodiesSame: bodies.same });
+        const why = explainDifference(d, { filaments, bodiesSame: bodies.same, marked });
         (why ? explained : unexplained).push(why ? { ...d, why } : d);
     }
     const [pa, pb] = [plateResult(reviewedResult), plateResult(roundTripResult)];
@@ -248,8 +257,51 @@ export function checkProject(project, { appVersion, presets, model, modelToBed, 
             detail: "plate thumbnail, no-light, top and pick images" },
     ];
     if (wantMap !== null) checks.push({ check: "filament map", ok: plate.filament_maps === wantMap, detail: `plate filament_maps ${plate.filament_maps ?? "missing"}` });
+    checks.push(...checkAppLoad(s, presets, overrides));
     return checks;
 }
+
+/**
+ * The checks that stand in for opening the project in the Bambu Studio app, which resets every key of a system
+ * preset that different_settings_to_system doesn't list: each override holds its value and is listed in its
+ * preset's entry; nothing else is listed except Bambu Studio's prime-tower normalization; and replaying the app's
+ * reset changes nothing.
+ */
+export function checkAppLoad(s, presets, overrides) {
+    const { slots } = overrideSlots(presets, overrides);
+    const entries = Array.isArray(s.different_settings_to_system) ? s.different_settings_to_system : [];
+    const listed = differenceSlots(presets).map((_, i) => String(entries[i] ?? "").split(";").filter(Boolean));
+    const names = ["process", ...presets.filaments.map((_, i) => `filament ${i + 1}`), "machine"];
+    const missing = [];
+    const extra = [];
+    const values = [];
+    slots.forEach((keys, i) => {
+        for (const k of keys) {
+            if (!listed[i].includes(k)) missing.push(`${k} (${names[i]})`);
+            const want = projectValue(expandedPreset(differenceSlots(presets)[i]._config)[k], overrides[k]);
+            if (JSON.stringify(Array.isArray(s[k]) ? s[k].map(String) : String(s[k])) !== JSON.stringify(Array.isArray(want) ? want.map(String) : String(want))) values.push(`${k} = ${JSON.stringify(s[k] ?? null)}`);
+        }
+        for (const k of listed[i]) {
+            const primeTower = i === 0 && k === "enable_prime_tower" && presets.filaments.length === 1 && String(s.enable_prime_tower) === "0";
+            if (!keys.includes(k) && !primeTower) extra.push(`${k} (${names[i]})`);
+        }
+    });
+    const { resets, dropped } = appLoadReplay(s, presets);
+    const lost = resets.filter((r) => k_in(slots, r.key));
+    const other = resets.filter((r) => !k_in(slots, r.key));
+    return [
+        { check: "overrides in project", ok: values.length === 0, detail: values.length ? `not the requested value: ${values.join(", ")}` : `${slots.flat().length} preset override(s) hold their requested values` },
+        { check: "overrides marked as edits", ok: entries.length === slots.length && missing.length === 0 && extra.length === 0,
+            detail: entries.length !== slots.length ? `different_settings_to_system has ${entries.length} entries, expected ${slots.length}`
+                : missing.length || extra.length ? [missing.length ? `not listed: ${missing.join(", ")}` : "", extra.length ? `listed but not requested: ${extra.join(", ")}` : ""].filter(Boolean).join("; ")
+                    : listed.map((keys, i) => `${names[i]}: ${keys.join(";") || "none"}`).join(" | ") },
+        { check: "app load keeps settings", ok: resets.length === 0,
+            detail: resets.length === 0 ? `replaying the app's reset of unlisted keys to their system values changes nothing${dropped.length ? ` (${dropped.length} preset key(s) this Bambu Studio doesn't carry: ${dropped.map((d) => d.key).join(", ")})` : ""}`
+                : [lost.length ? `would reset overrides ${lost.map((r) => r.key).join(", ")}` : "", other.length ? `${other.length} other setting(s) differ from their preset but aren't listed: ${other.slice(0, 10).map((r) => `${r.key} (${r.type})`).join(", ")}` : ""].filter(Boolean).join("; ") },
+    ];
+}
+
+const k_in = (slots, key) => slots.some((keys) => keys.includes(key));
 
 // ---------- Running ----------
 
@@ -287,6 +339,11 @@ export function exportBambuProject(job) {
     }
     if (presets.filaments.length !== 1) throw new CanvasError("invalid_input", "Project export takes a single-material slice for now");
     const overrides = normalizeOverrides(record.overrides ?? {}, job.catalog.keys, "Bambu Studio");
+    try {
+        overrideSlots(presets, overrides);
+    } catch (error) {
+        throw new CanvasError("invalid_input", `Can't export this slice as an editable project: ${error.message}`);
+    }
     const recorded = record.placement?.modelToBed;
     const flat = Array.isArray(recorded?.[0]) ? recorded.flat() : recorded;
     const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides,
@@ -320,6 +377,7 @@ function failure(run, result, timeoutMs, missing) {
 
 async function execute(job) {
     const { engine, presets, overrides, placement, bed, model } = job;
+    const marked = overrideSlots(presets, overrides).slots;
     const timeoutMs = job.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const root = await realpath(await mkdtemp(path.join(job.tempRoot ?? os.tmpdir(), "print-review-export-")));
     if (/[;,\0]/.test(root)) throw new CanvasError("export_failed", "The temporary folder path contains ';' or ',', which Bambu Studio cannot take in a preset list");
@@ -348,18 +406,13 @@ async function execute(job) {
         // 1. Export.
         const dirs = { input: path.join(root, "in"), datadir: path.join(root, "datadir"), out: path.join(root, "out") };
         await Promise.all(Object.values(dirs).map((d) => mkdir(d)));
-        const machineFile = path.join(dirs.input, "machine.json");
-        const processFile = path.join(dirs.input, "process.json");
-        const filamentFiles = presets.filaments.map((_, i) => path.join(dirs.input, `filament-${i + 1}.json`));
-        await writeFile(machineFile, presetJson(presets.machine._config));
-        await writeFile(processFile, presetJson(presets.process._config));
-        await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
         const inputFile = path.join(dirs.input, "model.3mf");
         await writeFile(inputFile, bambuInputProject({
             positions: model.positions, modelToBed: placement.modelToBed, name: job.name, presets, overrides,
             appVersion: engine.version, presetVersion: presetVersion(engine.version), thumbnails: plateThumbnails(model.positions, placement.modelToBed, bed),
+            sliceConfig: readConfigBlock(job.slice.gcode)?.entries ?? new Map(),
         }));
-        const exported = await launch(job, dirs, buildExportArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input: inputFile, out: dirs.out }), timeoutMs);
+        const exported = await launch(job, dirs, buildExportArgv({ datadir: dirs.datadir, input: inputFile, out: dirs.out }), timeoutMs);
         report.exportDurationMs = exported.durationMs;
         const exportResult = await readJson(path.join(dirs.out, "result.json"));
         const project = exported.code === 0 && !exported.timedOut ? await readFile(path.join(dirs.out, PROJECT_FILE)).catch(() => null) : null;
@@ -379,7 +432,7 @@ async function execute(job) {
         // The export's own slice: the settings it was given produce the reviewed G-code.
         const exportGcode = await readFile(path.join(dirs.out, "plate_1.gcode")).catch(() => null);
         if (exportGcode) {
-            const same = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: exportGcode, reviewedResult: job.slice.result, roundTripResult: exportResult?.data ?? null, filaments: presets.filaments.length });
+            const same = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: exportGcode, reviewedResult: job.slice.result, roundTripResult: exportResult?.data ?? null, filaments: presets.filaments.length, marked });
             report.checks.push(...same.checks.filter((c) => c.check !== "estimates").map((c) => ({ ...c, check: `export ${c.check}` })));
         } else {
             report.checks.push({ check: "export settings", ok: false, detail: "the export wrote no plate_1.gcode to compare with the reviewed slice" });
@@ -407,7 +460,7 @@ async function execute(job) {
         }
         await writeFile(path.join(job.outDir, "roundtrip.gcode"), rtGcode);
         if (rtResult) await writeFile(path.join(job.outDir, "roundtrip-result.json"), rtResult.buffer);
-        const comparison = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: rtGcode, reviewedResult: job.slice.result, roundTripResult: rtResult?.data ?? null, filaments: presets.filaments.length });
+        const comparison = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: rtGcode, reviewedResult: job.slice.result, roundTripResult: rtResult?.data ?? null, filaments: presets.filaments.length, marked });
         report.roundTrip = {
             gcode: { file: "roundtrip.gcode", sha256: sha256(rtGcode), bytes: rtGcode.length },
             result: rtResult ? { file: "roundtrip-result.json", sha256: sha256(rtResult.buffer), bytes: rtResult.buffer.length } : null,

@@ -17,7 +17,7 @@ const { readOpc } = await import(`${lib}/orca/opc.mjs`);
 const { evaluateCondition } = await import(`${lib}/orca/condition.mjs`);
 const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${lib}/orca/catalog.mjs`);
 const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
-const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply } = await import(`${lib}/orca/project.mjs`);
+const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply, zipStore } = await import(`${lib}/orca/project.mjs`);
 const runner = await import(`${lib}/orca/runner.mjs`);
 const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
 
@@ -40,6 +40,21 @@ test("opc reader round-trips a synthetic cache and rejects a corrupted one", () 
     bad[bad.length - 30] ^= 0xff;
     assert.throws(() => readOpc(bad), /CRC/);
     assert.throws(() => readOpc(Buffer.alloc(40)), /magic/);
+});
+
+test("zip entries carry a valid fixed DOS date, not the out-of-range zero date", () => {
+    const zip = zipStore([["a.txt", Buffer.from("a")], ["b.png", Buffer.from("b")]]);
+    let p = 0;
+    for (const name of ["a.txt", "b.png"]) {
+        assert.equal(zip.readUInt32LE(p), 0x04034b50);
+        assert.equal(zip.readUInt16LE(p + 12), 0x21, `${name} local date`);
+        p += 30 + zip.readUInt16LE(p + 26) + zip.readUInt32LE(p + 18);
+    }
+    for (let i = 0; i < 2; i++) {
+        assert.equal(zip.readUInt32LE(p), 0x02014b50);
+        assert.equal(zip.readUInt16LE(p + 14), 0x21);
+        p += 46 + zip.readUInt16LE(p + 28);
+    }
 });
 
 test("condition subset follows OrcaSlicer's placeholder semantics", () => {

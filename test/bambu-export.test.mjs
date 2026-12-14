@@ -15,7 +15,8 @@ await import("./support/register.mjs");
 const lib = path.join(import.meta.dirname, "..", "com.github.copilot", "extensions", "print-review", "lib");
 const { slice, exportProject, projectName } = await import(`${lib}/slicing.mjs`);
 const exporter = await import(`${lib}/bambu/export.mjs`);
-const { readBambuProject } = await import(`${lib}/bambu/project.mjs`);
+const projectLib = await import(`${lib}/bambu/project.mjs`);
+const { readBambuProject } = projectLib;
 const { readZip } = await import(`${lib}/zip.mjs`);
 
 const A1 = { engine: "bambu", machine: "Acme A1 0.4 nozzle", process: "0.20mm Acme @BBL A1", filaments: ["Acme PETG @BBL A1 0.4 nozzle"] };
@@ -53,8 +54,11 @@ function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
                 return;
             }
             if (kind === "export") writeFileSync(path.join(out, "project.3mf"), readFileSync(argv.at(-1)));
-            // A project load turns the prime tower off for a single filament, as Bambu Studio does.
-            const project = { enable_prime_tower: "0", different_settings_to_system: "enable_prime_tower;;" };
+            // A project load turns the prime tower off for a single filament, as Bambu Studio does, and lists that
+            // change with the edits the project already lists (in the G-code's unquoted form).
+            const listed = kind === "slice" ? [] : readBambuProject(readFileSync(argv.at(-1))).settings.different_settings_to_system ?? [];
+            const marked = listed.map((e, i) => (i === 0 ? [e, "enable_prime_tower"].filter(Boolean).join(";") : e));
+            const project = { enable_prime_tower: "0", different_settings_to_system: (marked.length ? marked : ["enable_prime_tower", "", ""]).join(";") };
             const text = kind === "roundtrip" ? gcodeText({ objectId: 1, ...roundTrip, settings: { ...project, ...roundTrip.settings } })
                 : gcodeText({ settings: kind === "export" ? project : {} });
             writeFileSync(path.join(out, "plate_1.gcode"), text);
@@ -108,7 +112,7 @@ test("export_project has Bambu Studio export the reviewed slice and verifies it 
     }
     assert.deepEqual(ex.argv.slice(ex.argv.indexOf("--arrange")), ["--arrange", "0", "--ensure-on-bed", "--slice", "1", "--export-3mf", "project.3mf",
         "--outputdir", ex.argv[ex.argv.indexOf("--outputdir") + 1], "--debug", "2", ex.argv.at(-1)]);
-    assert.ok(ex.argv.includes("--wall-loops=3") && ex.argv.includes("--filament-map=2"));
+    assert.ok(!ex.argv.some((a) => /^--(load-|wall-|filament-map)/.test(a)), "the export takes its settings from the project, none on the command line");
     assert.ok(!rt.argv.some((a) => /^--(load-|wall-|filament-map)/.test(a)), "the round trip passes no presets or settings");
     assert.notEqual(path.dirname(rt.argv.at(-1)), path.dirname(ex.argv.at(-1)), "the round trip runs in its own folders");
 
@@ -119,6 +123,9 @@ test("export_project has Bambu Studio export the reviewed slice and verifies it 
         ["Acme A1 0.4 nozzle", "0.20mm Acme @BBL A1", ["Acme PETG @BBL A1 0.4 nozzle"], "project"]);
     assert.deepEqual(input.settings.filament_self_index, ["1", "1"], "one entry per filament extruder variant");
     assert.equal(input.settings.inherits, undefined);
+    assert.equal(input.settings.wall_loops, "3", "the override is in the project");
+    assert.deepEqual(input.settings.different_settings_to_system, ["wall_loops", "", ""], "and listed as an edit of the system process");
+    assert.deepEqual([input.settings.filament_map, input.settings.filament_map_mode], [["2"], "Manual"]);
     assert.deepEqual([input.plates.length, input.plates[0].filament_maps, input.plates[0].filament_map_mode], [1, "2", "Manual"]);
     const entries = readZip(ex.input);
     for (const key of ["thumbnail_file", "thumbnail_no_light_file", "top_file", "pick_file"]) assert.deepEqual(pngSize(entries.get(input.plates[0][key])()), [256, 256]);
@@ -180,11 +187,13 @@ test("a failed or hung project export is reported with Bambu Studio's reason and
 });
 
 test("export and round-trip argv refuse anything but their one job", () => {
-    const base = ["--datadir", "d", "--load-settings", "m;p", "--arrange", "0", "--slice", "1", "--export-3mf", "project.3mf", "--outputdir", "o", "in.3mf"];
+    const base = ["--datadir", "d", "--arrange", "0", "--slice", "1", "--export-3mf", "project.3mf", "--outputdir", "o", "in.3mf"];
     assert.equal(exporter.validateExportArgv(base), base);
     assert.throws(() => exporter.validateExportArgv(base.filter((a) => a !== "--export-3mf" && a !== "project.3mf")), /export-3mf/);
     assert.throws(() => exporter.validateExportArgv(base.map((a) => (a === "project.3mf" ? "../x.3mf" : a))), /export-3mf/);
     assert.throws(() => exporter.validateExportArgv([...base, "--min-save"]), /--min-save/);
+    assert.throws(() => exporter.validateExportArgv(["--load-settings", "m;p", ...base]), /--load-settings/);
+    assert.throws(() => exporter.validateExportArgv(["--wall-loops=4", ...base]), /--wall-loops/);
     assert.throws(() => exporter.validateExportArgv([...base, "--orient", "1"]), /--orient/);
     assert.throws(() => exporter.validateExportArgv(base.map((a, i) => (base[i - 1] === "--arrange" ? "1" : a))), /--arrange 0/);
     assert.throws(() => exporter.validateExportArgv(base.filter((a, i) => a !== "--slice" && base[i - 1] !== "--slice")), /--slice 1/);
@@ -203,11 +212,63 @@ test("the round-trip comparison allows only consistent label renumbering and cit
     assert.equal(explain({ key: "enable_prime_tower", reviewed: "1", roundTrip: "0" }, { filaments: 2 }), null);
     assert.equal(explain({ key: "enable_prime_tower", reviewed: "1", roundTrip: "0" }, { bodiesSame: false }), null);
     assert.equal(explain({ key: "enable_prime_tower", reviewed: "0", roundTrip: "1" }), null);
-    assert.ok(explain({ key: "different_settings_to_system", reviewed: '"wall_loops";;', roundTrip: '"wall_loops;enable_prime_tower";;' }));
+    assert.ok(explain({ key: "different_settings_to_system", reviewed: ";;", roundTrip: "wall_loops;enable_prime_tower;;" }, { marked: [["wall_loops"], [], []] }));
     assert.equal(explain({ key: "different_settings_to_system", reviewed: ";;", roundTrip: "enable_prime_tower;x;" }), null);
+    assert.equal(explain({ key: "different_settings_to_system", reviewed: ";;", roundTrip: "enable_prime_tower;;" }, { marked: [["wall_loops"], [], []] }), null, "a marked override missing");
     assert.ok(explain({ key: "filament_dev_ams_drying_time", reviewed: "12", roundTrip: "12,12,12" }));
     assert.equal(explain({ key: "filament_dev_ams_drying_time", reviewed: "12", roundTrip: "10,12" }), null);
     assert.equal(explain({ key: "wall_loops", reviewed: "3", roundTrip: "4" }), null);
     assert.deepEqual(exporter.stringList('"a;b";"";c'), ["a;b", "", "c"]);
     assert.deepEqual([projectName("parts/Speedster front.stl"), projectName("..stl"), projectName("x".repeat(80) + ".STL").length], ["Speedster-front", "model", 64]);
+});
+
+test("the app-load check replays Bambu Studio's reset of unlisted keys and requires each override listed in its preset", () => {
+    const { projectSettings, appLoadResets } = projectLib;
+    const presets = {
+        machine: { name: "M", _config: { nozzle_diameter: ["0.4"], printer_model: "A1" } },
+        process: { name: "P", _config: { wall_loops: "2", sparse_infill_density: "15%", enable_prime_tower: "1" } },
+        filaments: [{ name: "F", _config: { nozzle_temperature: ["240", "245"] } }],
+    };
+    const overrides = { wall_loops: "4", sparse_infill_density: "30%", nozzle_temperature: "250", curr_bed_type: "High Temp Plate" };
+    const good = projectSettings(presets, "02.09.02.62", overrides);
+    assert.deepEqual(good.different_settings_to_system, ["sparse_infill_density;wall_loops", "nozzle_temperature", ""]);
+    assert.deepEqual(good.nozzle_temperature, ["250", "250"], "a per-variant list gets the value in every variant");
+    assert.deepEqual(appLoadResets(good, presets), []);
+    assert.ok(exporter.checkAppLoad(good, presets, overrides).every((c) => c.ok));
+
+    // What the maintainer saw: the values are in the project but not listed, so the app resets them.
+    const unlisted = { ...good, different_settings_to_system: ["enable_prime_tower", "", ""], enable_prime_tower: "0" };
+    assert.deepEqual(appLoadResets(unlisted, presets).map((r) => r.key).sort(), ["nozzle_temperature", "sparse_infill_density", "wall_loops"]);
+    const failed = exporter.checkAppLoad(unlisted, presets, overrides).filter((c) => !c.ok).map((c) => c.check);
+    assert.deepEqual(failed, ["overrides marked as edits", "app load keeps settings"]);
+
+    // Bambu Studio's own prime-tower change may be listed; anything else unrequested may not.
+    assert.ok(exporter.checkAppLoad({ ...good, enable_prime_tower: "0", different_settings_to_system: ["sparse_infill_density;wall_loops;enable_prime_tower", "nozzle_temperature", ""] }, presets, overrides).every((c) => c.ok));
+    const extra = exporter.checkAppLoad({ ...good, layer_height: "0.3", different_settings_to_system: ["sparse_infill_density;wall_loops", "nozzle_temperature", "printer_model"] }, presets, overrides);
+    assert.match(extra.find((c) => c.check === "overrides marked as edits").detail, /listed but not requested: printer_model \(machine\)/);
+    const drifted = exporter.checkAppLoad({ ...good, printer_model: "X1" }, presets, overrides);
+    assert.match(drifted.find((c) => c.check === "app load keeps settings").detail, /1 other setting.*printer_model \(machine\)/);
+});
+
+test("the app-load replay compares loaded values, skips keys a later preset sets, and reports keys the app drops", () => {
+    const { appLoadReplay, projectSettings } = projectLib;
+    const presets = {
+        machine: { name: "M", _config: { best_object_pos: "0.3x0.5", retired_key: "1" } },
+        process: { name: "P", _config: { top_shell_thickness: "1.0", top_surface_density: "100", pre_start_fan_time: ["0"], wall_loops: "2" } },
+        filaments: [{ name: "F", _config: { pre_start_fan_time: ["2"], filament_id: "GFG02" } }],
+    };
+    const loaded = { best_object_pos: "0.3,0.5", top_shell_thickness: "1", top_surface_density: "100%", pre_start_fan_time: ["2"], wall_loops: "2",
+        different_settings_to_system: ["", "", ""] };
+    const { resets, dropped } = appLoadReplay(loaded, presets);
+    assert.deepEqual(resets, [], "formatting is not a change, and the filament's pre_start_fan_time wins over the process's");
+    assert.deepEqual(dropped.map((d) => d.key), ["retired_key"]);
+    assert.deepEqual(appLoadReplay({ ...loaded, top_shell_thickness: "1.2" }, presets).resets.map((r) => r.key), ["top_shell_thickness"]);
+
+    // Project-level keys come from the reviewed slice's config block, falling back to Bambu Studio's new-project defaults.
+    const fallback = projectSettings(presets, "02.09.02.62");
+    assert.deepEqual([fallback.filament_colour, fallback.filament_ids], [["#00AE42"], ["GFG02"]]);
+    const fromSlice = projectSettings(presets, "02.09.02.62", {}, new Map([["filament_colour", "#FF0000"], ["flush_volumes_matrix", "0,280,280,0"],
+        ["print_compatible_printers", '"M"'], ["filament_diameter_map", '""'], ["wipe_tower_rotation_angle", "0"]]));
+    assert.deepEqual([fromSlice.filament_colour, fromSlice.flush_volumes_matrix, fromSlice.print_compatible_printers, fromSlice.filament_diameter_map, fromSlice.wipe_tower_rotation_angle],
+        [["#FF0000"], ["0", "280", "280", "0"], ["M"], [""], "0"]);
 });

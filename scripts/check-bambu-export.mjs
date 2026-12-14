@@ -6,8 +6,9 @@
 //
 // Slices a 20 mm cube on a Bambu Lab H2D with explicit presets and overrides, exports the slice as a Bambu
 // Studio project twice and requires each export to be verified (the project sliced on its own matches the
-// reviewed slice), the project to hold the model, presets, overrides and plate images, and the two exports to
-// differ only in Bambu Studio's random part UUIDs and dates.
+// reviewed slice), the project to hold the model, presets, overrides and plate images, the overrides to be
+// marked as edits of the system presets (so Bambu Studio keeps them when it opens the project), and the two
+// exports to differ only in Bambu Studio's random part UUIDs and dates.
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -55,6 +56,15 @@ try {
         const s = p.settings;
         check("project settings", s.wall_loops === "4" && s.sparse_infill_density === "30%" && s.curr_bed_type === "High Temp Plate" && s.printer_settings_id === "Bambu Lab H2D 0.4 nozzle",
             `${s.printer_settings_id} / ${s.print_settings_id}, wall_loops ${s.wall_loops}, infill ${s.sparse_infill_density}`);
+        const diff = s.different_settings_to_system ?? [];
+        const listed = (slot) => (diff[slot] ?? "").split(";").filter((k) => k && k !== "enable_prime_tower").sort();
+        check("overrides marked as edits of the system presets", JSON.stringify(listed(0)) === JSON.stringify(["sparse_infill_density", "wall_loops"])
+            && diff.slice(1).every((v) => v === ""), JSON.stringify(diff));
+        const appLoad = exports[0].checks.filter((c) => /overrides|app load/.test(c.check));
+        check("app-load checks ran and passed", appLoad.length === 3 && appLoad.every((c) => c.ok), appLoad.map((c) => c.check).join(", "));
+        const dates = [];
+        for (let i = buffers[0].indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); i >= 0; i = buffers[0].indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), i + 4)) dates.push(buffers[0].readUInt16LE(i + 14));
+        check("zip entry dates in range", dates.length > 0 && dates.every((d) => (d >> 9) + 1980 < 2100 && d !== 0), `${dates.length} entries`);
         check("project plate", p.plates.length === 1 && p.plates[0].filament_maps === "2" && p.triangles === 12, `filament_maps ${p.plates[0]?.filament_maps}, ${p.triangles} triangles`);
         const [a, b] = buffers.map((buf) => readZip(buf));
         const strip = (t) => t.replace(/uuid="[^"]*"/g, 'uuid=""').replace(/(Date">)[^<]*/g, "$1");

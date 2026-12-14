@@ -135,11 +135,14 @@ maintainer would get in Bambu Studio, but from the command line. Differences to 
   printer belong in Bambu Studio (the result's `note`).
 
 `export_project` takes a reviewed Bambu slice and has the installed Bambu Studio write an editable
-project with the same model, placement, presets and overrides, in the same sandbox as slicing. It then
+project with the same model, placement, presets and overrides, in the same sandbox as slicing. The
+overrides are marked as edits of the system presets, so Bambu Studio keeps them when it opens the
+project instead of resetting them to the defaults; the checks `overrides marked as edits` and
+`app load keeps settings` replay that. It then
 slices that project on its own, with no presets or settings on the command line, and compares it with
 the reviewed slice. `verified: true` means the settings block, toolpath and estimates match. The only
 tolerated differences are Bambu Studio's own project handling, each listed in `explained` with the
-reason: the object label number, the prime tower switched off for a single filament (none is printed),
+reason: the object label number, the overrides listed as preset edits, the prime tower switched off for a single filament (none is printed),
 the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
 and the project is kept for inspection, not for printing. Tell the maintainer:
 
@@ -150,7 +153,10 @@ and the project is kept for inspection, not for printing. Tell the maintainer:
 - The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
 - It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
   Bambu Studio version or its presets changed since the slice: slice again, review, then export.
-- One model, one filament, macOS; not yet tested by opening it in the Bambu Studio app itself.
+- One model, one filament, macOS. Opening it in the Bambu Studio app is checked by replaying the
+  app's load rule, not yet by the app itself.
+- A "reversed faces" warning on a model with an internal cavity (such as the hollow-cube fixture) is
+  Bambu Studio's detector reacting to the cavity's inward-facing walls, not a fault in the export.
 
 print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
 or only the app named by the `orcaslicer` input (an absolute `.app` path) or the

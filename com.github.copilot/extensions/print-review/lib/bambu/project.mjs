@@ -7,8 +7,12 @@
 // model is neither arranged nor oriented (BambuStudio.cpp, the export_to_3mf thumbnail stage). The input built
 // here is that: the Bambu Studio 3MF layout (generator metadata, project_settings.config, model_settings.config with
 // one plate, its object instance and its four images), the mesh in its own (STL) coordinates and the build item
-// carrying modelToBed. The project settings in it are the reviewed system presets; the command line loads the same
-// presets and overrides on top, so the settings in the exported project are Bambu Studio's.
+// carrying modelToBed. Its project settings are the reviewed system presets with the overrides applied, recorded the
+// way Bambu Studio saves a project whose system presets were edited: *_settings_id name the system presets and
+// different_settings_to_system lists, per preset, the keys that differ from it (PresetBundle::full_fff_config). The
+// app needs that list: opening a project, it resets every key of a system preset that the list doesn't name to the
+// preset's value (PresetCollection::load_external_preset -> DynamicPrintConfig::update_non_diff_values_to_base_config).
+// The exporter runs with no presets or settings on the command line, so it keeps these settings and that list.
 
 import { readZip } from "../zip.mjs";
 import { indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
@@ -23,14 +27,99 @@ export const THUMBNAILS = {
     pick_file: "Metadata/pick_1.png",
 };
 
+// Keys Bambu Studio never counts as a difference from a system preset (PresetBundle.cpp, ignore_settings_list).
+export const IGNORED_DIFFERENCE_KEYS = new Set(["inherits", "print_settings_id", "filament_settings_id", "printer_settings_id"]);
+// Project-level settings: saved in the project but in no preset, so never listed as a preset difference.
+export const PROJECT_LEVEL_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
+
+const presetKeys = (p) => new Set(Object.keys(expandedPreset(p._config)).filter((k) => !PRESET_META_KEYS.has(k)));
+
+/** The presets in different_settings_to_system order: process, each filament, then the machine. */
+export const differenceSlots = (presets) => [presets.process, ...presets.filaments, presets.machine];
+
 /**
- * Project settings for the input: machine, process and filament settings of the expanded system presets (no
- * preset bookkeeping keys), named by the presets, `from: "project"`.
+ * Which presets each override belongs to: { slots: [keys of the process, of each filament, of the machine], project:
+ * [project-level keys] }. Throws for an override that belongs to no preset, since the app would drop it.
  */
-export function projectSettings(presets, version) {
+export function overrideSlots(presets, overrides) {
+    const slots = differenceSlots(presets).map(() => []);
+    const project = [];
+    const sets = differenceSlots(presets).map(presetKeys);
+    for (const key of Object.keys(overrides).sort()) {
+        if (PROJECT_LEVEL_KEYS.has(key)) {
+            project.push(key);
+            continue;
+        }
+        const at = sets.flatMap((set, i) => (set.has(key) ? [i] : []));
+        if (!at.length) throw new Error(`override ${key} is in none of the presets, so a project can't record it as an edit`);
+        for (const i of at) slots[i].push(key);
+    }
+    return { slots, project };
+}
+
+/** An override's text as a project value shaped like the value it replaces (one value per variant for a list). */
+export function projectValue(existing, text) {
+    if (!Array.isArray(existing)) return text;
+    const parts = String(text).split(",");
+    return parts.length === 1 ? existing.map(() => parts[0]) : parts;
+}
+
+// Project-level keys a saved project carries outside its presets (PresetBundle.cpp s_project_options, plus
+// filament_ids and print_compatible_printers from full_fff_config), with how the G-code config block writes them.
+// They are taken from the reviewed slice so the project holds what was sliced; the command line can't export a
+// project without filament_colour and filament_ids.
+export const SLICE_PROJECT_KEYS = {
+    filament_colour: "strings", filament_ids: "strings", print_compatible_printers: "strings", filament_diameter_map: "strings",
+    flush_volumes_vector: "list", flush_volumes_matrix: "list", flush_multiplier: "list", flush_multiplier_fast: "list",
+    wipe_tower_x: "list", wipe_tower_y: "list", nozzle_volume_type: "list", filament_volume_map: "list", filament_nozzle_map: "list",
+    wipe_tower_rotation_angle: "scalar",
+};
+
+/** A config block value as a project value of the given shape. */
+function sliceValue(text, shape) {
+    if (shape === "scalar") return text;
+    if (shape === "list") return text === "" ? [] : text.split(",");
+    const out = [];
+    let i = 0;
+    for (;;) {
+        let value = "";
+        if (text[i] === '"') {
+            i++;
+            while (i < text.length && text[i] !== '"') {
+                if (text[i] === "\\" && i + 1 < text.length) i++;
+                value += text[i++];
+            }
+            i++;
+        } else {
+            while (i < text.length && text[i] !== ";") value += text[i++];
+        }
+        out.push(value);
+        if (text[i] !== ";") return out;
+        i++;
+    }
+}
+
+/**
+ * Project settings for the input, merged as Bambu Studio's full_fff_config does (process, then machine, then
+ * filaments; PresetBundle.cpp): the expanded system presets (no preset bookkeeping keys), the reviewed slice's
+ * project-level keys, then the overrides, named by the system presets, `from: "project"`, with
+ * different_settings_to_system listing the overrides of each preset (process, filaments, machine), as Bambu Studio
+ * saves an edited system preset.
+ */
+export function projectSettings(presets, version, overrides = {}, sliceConfig = new Map()) {
     const settings = {};
-    for (const p of [presets.machine, presets.process, ...presets.filaments]) {
+    for (const p of [presets.process, presets.machine, ...presets.filaments]) {
         for (const [k, v] of Object.entries(expandedPreset(p._config))) if (!PRESET_META_KEYS.has(k)) settings[k] = v;
+    }
+    settings.filament_colour = presets.filaments.map(() => "#00AE42");
+    settings.filament_ids = presets.filaments.map((f) => String(f._config.filament_id ?? ""));
+    for (const [key, shape] of Object.entries(SLICE_PROJECT_KEYS)) {
+        if (sliceConfig.has(key)) settings[key] = sliceValue(sliceConfig.get(key), shape);
+    }
+    const { slots } = overrideSlots(presets, overrides);
+    for (const [key, text] of Object.entries(overrides)) {
+        if (key === "filament_map") settings.filament_map = String(text).split(",").map((v) => v.trim());
+        else settings[key] = projectValue(settings[key], text);
     }
     // A project lists each filament once per extruder variant it has settings for, and filament_self_index names
     // the filament of each of those entries; Bambu Studio refuses a project whose two lists differ in length.
@@ -44,8 +133,56 @@ export function projectSettings(presets, version) {
         printer_settings_id: presets.machine.name,
         print_settings_id: presets.process.name,
         filament_settings_id: presets.filaments.map((f) => f.name),
+        different_settings_to_system: slots.map((keys) => keys.join(";")),
     };
 }
+
+/**
+ * A setting as Bambu Studio holds it once loaded, for comparing a project value with a preset file value: one value
+ * per list entry, points written either way (0.3x0.5 or 0.3,0.5), and numbers by value (1.0 is 1, and a percent
+ * option's 100 is 100%; both texts come through the same option's parser, so a trailing % can't change the type).
+ */
+function loadedValue(v) {
+    return (Array.isArray(v) ? v : [v]).map((e) => {
+        const t = String(e).replace(/^(-?[\d.]+)x(-?[\d.]+)$/, "$1,$2");
+        return /^-?\d+(\.\d+)?%?$/.test(t) ? String(Number(t.replace("%", ""))) : t;
+    });
+}
+
+/**
+ * Replays what the Bambu Studio app does to a system preset when it opens the project (PresetCollection::
+ * load_external_preset, Preset.cpp; update_non_diff_values_to_base_config, PrintConfig.cpp): every key not listed in
+ * the preset's different_settings_to_system entry goes back to the system value. A reset matters only where the
+ * project value differs and no preset merged later in full_fff_config (process, machine, filaments) sets the key.
+ * Returns the resets and the preset keys the project doesn't carry (keys this Bambu Studio doesn't know).
+ */
+export function appLoadReplay(settings, presets) {
+    const entries = Array.isArray(settings.different_settings_to_system) ? settings.different_settings_to_system : [];
+    const slots = differenceSlots(presets);
+    const types = ["process", ...presets.filaments.map(() => "filament"), "machine"];
+    const order = [presets.process, presets.machine, ...presets.filaments];
+    const resets = [];
+    const dropped = [];
+    slots.forEach((preset, i) => {
+        const keep = new Set([...IGNORED_DIFFERENCE_KEYS, ...String(entries[i] ?? "").split(";").filter(Boolean)]);
+        const later = order.slice(order.indexOf(preset) + 1).map((p) => p._config);
+        for (const [key, value] of Object.entries(expandedPreset(preset._config))) {
+            if (PRESET_META_KEYS.has(key) || keep.has(key)) continue;
+            if (!(key in settings)) {
+                dropped.push({ key, preset: preset.name, type: types[i] });
+                continue;
+            }
+            if (later.some((c) => key in c)) continue;
+            if (JSON.stringify(loadedValue(settings[key])) !== JSON.stringify(loadedValue(value))) {
+                resets.push({ key, preset: preset.name, type: types[i], project: settings[key], system: value });
+            }
+        }
+    });
+    return { resets, dropped };
+}
+
+/** The keys appLoadReplay would reset. */
+export const appLoadResets = (settings, presets) => appLoadReplay(settings, presets).resets;
 
 function modelFile(positions, modelToBed, name, appVersion) {
     const { vertices, triangles } = indexMesh(positions);
@@ -83,13 +220,13 @@ function modelSettings(name, { filamentMap, filamentMapMode }) {
  * The Bambu Studio 3MF handed to `--export-3mf`. `thumbnails`: { plate, noLight, top, pick } PNG buffers.
  * `overrides` supplies the plate's filament map when one was chosen.
  */
-export function bambuInputProject({ positions, modelToBed, name, presets, appVersion, presetVersion, thumbnails, overrides = {} }) {
+export function bambuInputProject({ positions, modelToBed, name, presets, appVersion, presetVersion, thumbnails, overrides = {}, sliceConfig = new Map() }) {
     const filamentMap = overrides.filament_map === undefined ? null : String(overrides.filament_map).split(",").map((s) => s.trim()).join(" ");
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="config" ContentType="text/xml"/></Types>\n')],
         ["_rels/.rels", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/></Relationships>\n')],
         ["3D/3dmodel.model", modelFile(positions, modelToBed, name, appVersion)],
-        ["Metadata/project_settings.config", Buffer.from(JSON.stringify(projectSettings(presets, presetVersion), null, 4) + "\n", "utf8")],
+        ["Metadata/project_settings.config", Buffer.from(JSON.stringify(projectSettings(presets, presetVersion, overrides, sliceConfig), null, 4) + "\n", "utf8")],
         ["Metadata/model_settings.config", modelSettings(name, { filamentMap, filamentMapMode: overrides.filament_map_mode })],
         [THUMBNAILS.thumbnail_file, thumbnails.plate],
         [THUMBNAILS.thumbnail_no_light_file, thumbnails.noLight],

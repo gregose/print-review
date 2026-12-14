@@ -11,7 +11,8 @@ import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData 
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES } from "./review.mjs";
+import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor } from "./review.mjs";
+import { readSliceOverview, compareSummaries } from "./evidence.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -118,11 +119,18 @@ export class Review {
                 return this.saveSession();
             });
         }
+        if (message.kind === "visibility") {
+            return this.run(async () => {
+                if (typeof message.object !== "string" || typeof message.visible !== "boolean") throw new Error("bad visibility update");
+                await this.setVisibility({ objects: [message.object], visible: message.visible });
+                return undefined;
+            });
+        }
         if (message.kind === "toolpath") {
             return this.run(async () => {
                 if (!this.toolpath) throw new Error("no toolpath");
-                const { layer, below, hidden, travel, syncSection } = message;
-                this.applyToolpathView({ layer, below, hidden, travel, syncSection });
+                const { layer, below, hidden, travel, syncSection, visible } = message;
+                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible });
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -138,7 +146,9 @@ export class Review {
             if (!bounds || typeof enabled !== "boolean" || !Object.hasOwn(AXES, axis)
                 || !["below", "above"].includes(keep) || !Number.isFinite(position)) throw new Error("bad section update");
             const k = AXES[axis];
-            this.section = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
+            const next = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
+            this.unlinkSectionIfMoved(next);
+            this.section = next;
         } else if (message.kind === "camera") {
             if (!CAMERAS.includes(message.preset)) throw new Error("bad camera update");
             // A deliberate move is shared: every attached view applies it, except the view it came from,
@@ -326,15 +336,77 @@ export class Review {
             throw new CanvasError("section_out_of_range",
                 `${axis} = ${round(position)} mm is outside the loaded range ${round(lo)} to ${round(hi)} mm`);
         }
-        this.section = {
+        const next = {
             enabled: input.enabled ?? true,
             axis,
             position,
             keep: input.keep ?? this.section.keep,
         };
+        const unlinked = this.unlinkSectionIfMoved(next);
+        this.section = next;
         this.changed();
         await this.persistScene();
-        return this.sectionReport(input.measure ?? true);
+        const report = this.sectionReport(input.measure ?? true);
+        return unlinked ? { ...report, layerLink: "unlinked: the cut no longer follows the toolpath layer; goto_layer with syncSection: true links it again" } : report;
+    }
+
+    // A cut moved or turned off by hand no longer follows the toolpath layer, so the link is cleared
+    // rather than left on and overridden at the next layer change. Returns true when it was cleared.
+    unlinkSectionIfMoved(next) {
+        const t = this.toolpath;
+        if (!t?.view.syncSection) return false;
+        const cur = this.section;
+        const moved = !next.enabled || next.axis !== cur.axis || next.keep !== cur.keep
+            || cur.position === null || Math.abs(next.position - cur.position) > 1e-6;
+        if (!moved) return false;
+        t.setView({ syncSection: false });
+        return true;
+    }
+
+    // ---------- Scene objects ----------
+
+    // Every object the panel lists, with whether it is shown: models (by role), the toolpath and the cut.
+    sceneObjects() {
+        const objects = this.layers.map((layer) => ({ id: layer.id, kind: layer.role, label: layer.label, visible: layer.visible }));
+        if (this.toolpath) objects.push({ id: this.toolpath.id, kind: "toolpath", label: this.toolpath.label, visible: this.toolpath.view.visible });
+        if (this.layers.length) objects.push({ id: "section", kind: "section", label: "Section cut", visible: Boolean(this.section.enabled && this.section.position !== null) });
+        return objects;
+    }
+
+    // Shows or hides objects by id or label; "toolpath" and "section" name those objects, "all" every one.
+    async setVisibility({ objects, visible }) {
+        if (!Array.isArray(objects) || !objects.length || !objects.every((o) => typeof o === "string" && o.length)) {
+            throw new CanvasError("input_invalid", "objects must list object ids or labels");
+        }
+        if (typeof visible !== "boolean") throw new CanvasError("input_invalid", "visible must be true or false");
+        const all = this.sceneObjects();
+        const picked = new Map();
+        for (const name of objects) {
+            const matches = name === "all" ? all
+                : all.filter((o) => o.id === name || o.label === name || (name === "toolpath" && o.kind === "toolpath"));
+            if (!matches.length) {
+                throw new CanvasError("not_found", `No scene object ${JSON.stringify(name)}. Objects: ${all.map((o) => `${o.label} (${o.kind}, id ${o.id})`).join("; ") || "none loaded"}`);
+            }
+            if (matches.length > 1 && name !== "all") {
+                throw new CanvasError("ambiguous", `${JSON.stringify(name)} names ${matches.length} objects; use an id: ${matches.map((o) => `${o.label} (id ${o.id})`).join("; ")}`);
+            }
+            for (const o of matches) picked.set(o.id, o);
+        }
+        for (const o of picked.values()) {
+            if (o.kind === "toolpath") this.toolpath.setView({ visible });
+            else if (o.kind === "section") {
+                if (visible && this.section.position === null) {
+                    const bounds = this.sceneBounds();
+                    const k = AXES[this.section.axis];
+                    this.section.position = (bounds.min[k] + bounds.max[k]) / 2;
+                }
+                if (!visible) this.unlinkSectionIfMoved({ ...this.section, enabled: false });
+                this.section.enabled = visible;
+            } else this.layers.find((l) => l.id === o.id).visible = visible;
+        }
+        this.changed();
+        await this.persistScene();
+        return { changed: [...picked.values()].map((o) => ({ id: o.id, label: o.label, kind: o.kind, visible })), objects: this.sceneObjects() };
     }
 
     sectionReport(detail = false) {
@@ -465,9 +537,9 @@ export class Review {
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
         if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
-            const { layer, below, hidden, travel, syncSection } = record.toolpath;
+            const { layer, below, hidden, travel, syncSection, visible } = record.toolpath;
             try {
-                this.toolpath.setView({ layer, below, hidden, travel, syncSection });
+                this.toolpath.setView({ layer, below, hidden, travel, syncSection, visible });
             } catch {
                 // A view the restored G-code can't show (fewer layers now) keeps the defaults.
             }
@@ -627,7 +699,7 @@ export class Review {
             lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
-        if (this.toolpath) lines.push(this.toolpathCaption());
+        if (this.toolpath) lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
         const shown = this.doc.measurements.filter((m) => m.visible);
         for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
         if (shown.length > 4) lines.push(`(+${shown.length - 4} more measurements)`);
@@ -701,6 +773,7 @@ export class Review {
             section: this.sectionReport(),
             camera: this.view.preset,
             toolpath: this.toolpath ? this.toolpathStatus() : null,
+            objects: this.sceneObjects(),
             review: {
                 key: this.doc.key,
                 measurements: this.doc.measurements.length,
@@ -740,7 +813,7 @@ export class Review {
         if (this.error) return `Error: ${this.error}`;
         if (this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
         if (this.diff?.mode === "visual") return "Visual overlay (not a verdict)";
-        const models = `${this.layers.length} layer${this.layers.length === 1 ? "" : "s"}`;
+        const models = `${this.layers.length} model${this.layers.length === 1 ? "" : "s"}`;
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
 
@@ -766,9 +839,11 @@ export class Review {
             section: this.section,
             view: this.view,
             error: this.error,
-            measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy }) => ({ id, label, kind, summary, overlay, visible, createdBy })),
+            measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy, result }) => ({
+                id, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
             toolpath: this.toolpath ? this.toolpath.publicState() : null,
+            objects: this.sceneObjects(),
             // Models plus toolpath extrusion, for framing and the grid; bounds stays the models' (sections).
             viewBounds: unionBounds(bounds, this.toolpath?.bounds),
         };
@@ -791,6 +866,8 @@ export class Review {
         let transform = null;
         let slice = null;
         let fileName;
+        let sliceDir = null;
+        let job = {};
         if (input.file !== undefined) {
             const read = await readSource(input.file, root, "gcode");
             ({ buffer } = read);
@@ -813,6 +890,8 @@ export class Review {
             }
             const read = await readSliceFolder(dir);
             ({ buffer, transform } = read);
+            sliceDir = dir;
+            job = read.job && typeof read.job === "object" && !Array.isArray(read.job) ? read.job : {};
             const sliceId = typeof read.job.sliceId === "string" ? boundedData(read.job.sliceId) : (input.slice ?? path.basename(dir));
             source = { kind: "slice", path: `${shown}/${read.file}`, sliceId, sha256: read.sha256 };
             label = `${sliceId} ${read.file}`;
@@ -839,6 +918,12 @@ export class Review {
         if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || label, source, transform, frame: transform ? "model" : "bed", slice });
         layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below });
+        try {
+            layer.overview = await readSliceOverview({ dir: sliceDir, job, sha256: source.sha256, gcode: buffer, tp: layer.tp });
+        } catch (error) {
+            layer.overview = { error: boundedData(String(error?.message ?? error)) };
+        }
+        layer.compares = await compareSummaries(this.workspacePath, source.sha256);
         if (this.toolpath) this.server.unregisterToolpath(this.toolpath.id);
         this.toolpath = layer;
         this.server.registerToolpath(layer.id, (index) => layer.pack(index));
@@ -850,6 +935,13 @@ export class Review {
         this.changed({ fit: !this.layers.length, camera: input.camera });
         await this.persistScene();
         return { ...layer.summary(), section, notice: TOOLPATH_NOTICE };
+    }
+
+    // Re-reads the compare reports that include the loaded slice, after compare_slices writes one.
+    async refreshCompares() {
+        if (!this.toolpath) return;
+        this.toolpath.compares = await compareSummaries(this.workspacePath, this.toolpath.source?.sha256);
+        this.changed();
     }
 
     requireToolpath() {
@@ -974,7 +1066,7 @@ export class Review {
         const summary = t.summary();
         return {
             id: t.id, label: summary.label, source: summary.source, frame: summary.frame, layers: summary.layers,
-            extrusionMoves: summary.extrusionMoves, view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
+            extrusionMoves: summary.extrusionMoves, visible: t.view.visible, view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
             checks: summary.checks, sectionAlignment: summary.sectionAlignment,
         };
     }
@@ -1011,6 +1103,7 @@ function sectionDetail(model, axis, position, frame) {
 
 function summarizeLayer(layer) {
     return {
+        id: layer.id,
         label: layer.label,
         role: layer.role,
         visible: layer.visible,

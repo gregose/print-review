@@ -1491,6 +1491,34 @@
                     }
                 },
                 {
+                    "name": "set_visibility",
+                    "description": "Show or hide scene objects, as the eye buttons in the panel's Scene list do. objects names each by id or label (status lists them under objects); \"toolpath\" names the loaded toolpath, \"section\" the section cut and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "objects",
+                            "visible"
+                        ],
+                        "properties": {
+                            "objects": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                },
+                                "description": "Object ids or labels, or toolpath, section, all."
+                            },
+                            "visible": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                },
+                {
                     "name": "status",
                     "description": "Read-only summary of loaded layers, bounds, section, diff report, review counts and attached views.",
                     "inputSchema": {

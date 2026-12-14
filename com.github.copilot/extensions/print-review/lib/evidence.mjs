@@ -5,7 +5,7 @@
 // A metric no engine output reports is unavailable (null with a reason), never zero or a derived guess.
 
 import { createHash } from "node:crypto";
-import { lstat, mkdir, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode } from "./gcode.mjs";
@@ -577,4 +577,128 @@ export async function compareSlices(input, { workspace, checkout }) {
         time,
         report,
     };
+}
+
+// ---------- Panel overview ----------
+
+// The settings a reviewer looks at first, in the order the toolpath inspector lists them.
+const KEY_SETTINGS = [
+    ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
+    ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
+    ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],
+    ["curr_bed_type", "Plate"], ["enable_support", "Supports"], ["filament_type", "Material"],
+];
+const OVERVIEW_COMPARES = 4;
+const COMPARE_FILE = /^compare-[0-9a-f]{16}\.json$/;
+
+/**
+ * Read-only slice summary for the toolpath inspector: engine, presets, requested overrides against the
+ * effective values, key settings and the slicer's estimates. Unavailable values carry a reason.
+ * `art` is { job, sha256, verified, config, raw, tp }; a plain G-code file passes an empty job.
+ */
+export function sliceOverview(art) {
+    const view = settingsView(art);
+    const entries = art.config?.entries;
+    // Per-extruder lists with one repeated value read as that value.
+    const typed = (key) => (entries?.has(key) ? normalizeValue(key, entries.get(key)) : null);
+    const plain = (key) => {
+        const v = typed(key);
+        if (!v) return null;
+        if (v.type === "list") return new Set(v.value.map(String)).size === 1 ? String(v.value[0]) : v.value.map(String).join(", ");
+        return String(v.value ?? v.raw);
+    };
+    const overrides = overridesOf(art.job);
+    const settings = entries ? KEY_SETTINGS.filter(([key]) => entries.has(key)).map(([key, label]) => ({
+        key, label, value: plain(key), unit: typed(key).unit ?? null, source: Object.hasOwn(overrides, key) ? "override" : "preset",
+    })) : [];
+    const presetRow = (what, p) => ({ what, requested: p.requested?.name ?? null, used: p.observed.settingsId, status: p.status });
+    const presets = view ? [presetRow("Printer", view.presets.machine), presetRow("Process", view.presets.process),
+        ...view.presets.filaments.map((p, i) => presetRow(view.presets.filaments.length > 1 ? `Filament ${i + 1}` : "Filament", p))] : [];
+    const metrics = metricsOf(art);
+    const featureTimes = Object.entries(metrics.features)
+        .filter(([, f]) => num(f?.timeS) !== null && f.timeS > 0)
+        .map(([name, f]) => ({ name, seconds: f.timeS }))
+        .sort((a, b) => b.seconds - a.seconds)
+        .slice(0, 20);
+    return boundedData({
+        engine: engineOf(art.job),
+        sliceId: typeof art.job.sliceId === "string" ? art.job.sliceId : null,
+        verified: Boolean(art.verified),
+        printer: plain("printer_settings_id") ?? plain("printer_model"),
+        filament: plain("filament_settings_id"),
+        presets,
+        overrides: view ? view.overrideChecks.slice(0, 20) : [],
+        mismatches: view ? view.mismatches.length : 0,
+        settings,
+        ...(view ? {} : { settingsUnavailable: "The G-code has no slicer config block, so its settings can't be read" }),
+        estimates: {
+            printTimeS: metrics.totals.estimatedPrintS,
+            filamentWeightG: metrics.totals.filamentWeightG,
+            filamentLengthMm: metrics.totals.filamentLengthMm,
+            filamentVolumeMm3: metrics.totals.filamentVolumeMm3,
+        },
+        measured: "No physical print is recorded with a slice; these are the slicer's estimates.",
+        featureTimes,
+        featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
+    });
+}
+
+/** Builds the overview for a slice folder or a plain G-code buffer, without writing anything. */
+export async function readSliceOverview({ dir, job = {}, sha256, gcode, tp }) {
+    let raw = { statistics: null, bambuResult: null, artifacts: [] };
+    let warning;
+    if (dir) {
+        try {
+            raw = await readArtifacts(dir, job);
+        } catch (error) {
+            warning = error.message;
+        }
+    }
+    const overview = sliceOverview({ job, sha256, verified: typeof job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp });
+    return warning ? { ...overview, warning: boundedData(warning) } : overview;
+}
+
+/**
+ * Compare reports in the session workspace that include this G-code (by sha256), newest first, reduced
+ * to what the inspector shows. Read-only; unreadable reports are skipped.
+ */
+export async function compareSummaries(workspace, gcodeSha256) {
+    if (!workspace || !HEX64.test(gcodeSha256 ?? "")) return [];
+    const dir = path.join(workspace, "files", "print-review", "reports");
+    let names;
+    try {
+        if ((await lstat(dir)).isSymbolicLink()) return [];
+        names = (await readdir(dir)).filter((n) => COMPARE_FILE.test(n)).slice(0, 200);
+    } catch {
+        return [];
+    }
+    const out = [];
+    for (const name of names) {
+        let report;
+        try {
+            report = (await readJsonBytes(path.join(dir, name), name)).value;
+        } catch {
+            continue;
+        }
+        if (!isObject(report) || report.schema !== COMPARE_REPORT_SCHEMA) continue;
+        const role = report.baseline?.gcode?.sha256 === gcodeSha256 ? "baseline" : report.candidate?.gcode?.sha256 === gcodeSha256 ? "candidate" : null;
+        if (!role) continue;
+        const other = role === "baseline" ? report.candidate : report.baseline;
+        const changes = Array.isArray(report.settings?.changes) ? report.settings.changes : [];
+        out.push(boundedData({
+            report: `files/print-review/reports/${name}`,
+            createdAt: typeof report.createdAt === "string" ? report.createdAt : null,
+            role,
+            other: { sliceId: other?.sliceId ?? null, folder: other?.folder ?? null },
+            kind: report.comparability?.kind ?? null,
+            controlled: report.comparability?.controlled === true,
+            meaning: report.comparability?.meaning ?? null,
+            settingChanges: num(report.settings?.count) ?? changes.length,
+            changes: changes.slice(0, 8).map((c) => ({ key: c.key, baseline: c.baseline, candidate: c.candidate })),
+            totals: Object.fromEntries(["estimatedPrintS", "filamentWeightG", "filamentLengthMm"].filter((k) => isObject(report.totals?.[k]))
+                .map((k) => { const t = report.totals[k]; return [k, { baseline: t.baseline, candidate: t.candidate, delta: t.delta ?? null, percent: t.percent ?? null, reason: t.reason ?? null }]; })),
+        }));
+    }
+    out.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    return out.slice(0, OVERVIEW_COMPARES);
 }

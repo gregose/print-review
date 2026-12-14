@@ -68,6 +68,31 @@ function lineFor(result) {
     }
 }
 
+// Short panel line, 2 decimals; the full summary (4 decimals, caveats) stays in `summary` and the result.
+const f2 = (v) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : "?");
+export function headlineFor(kind, result) {
+    if (!result) return null;
+    switch (kind) {
+        case "distance": return `${f2(result.distanceMm)} mm`;
+        case "point_plane": return `${f2(result.distanceMm)} mm to plane`;
+        case "clearance": return `${f2(result.clearanceMm)} mm clearance`;
+        case "angle": return `${f2(result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg)}°`;
+        case "circle": return `${result.type === "boss" ? "Boss" : "Hole"} Ø ${f2(result.diameterMm)} mm`;
+        case "thickness": return `${f2(result.thicknessMm)} mm thick`;
+        case "extents": {
+            const l = result.layers?.[0];
+            if (!l) return null;
+            const mass = l.mass ? `, ${f2(l.mass.grams)} g` : "";
+            return `${l.boundsMm.size.map(f2).join(" × ")} mm, ${f2(l.volumeMm3 / 1000)} cm³${mass}${result.layers.length > 1 ? ` (+${result.layers.length - 1})` : ""}`;
+        }
+        case "min_wall": {
+            const v = result.minThicknessMm ?? result.minWidthMm;
+            return v === null || v === undefined ? "No wall found" : `${f2(v)} mm thinnest (sampled)`;
+        }
+        default: return null;
+    }
+}
+
 function need(input, keys) {
     const missing = keys.filter((k) => input[k] === undefined);
     if (missing.length) throw new M.MeasureError("input_invalid", `${input.kind} needs ${missing.join(", ")}`);

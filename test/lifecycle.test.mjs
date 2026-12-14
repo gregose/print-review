@@ -349,3 +349,64 @@ test("load_gcode reads plain files in bed coordinates and rejects ambiguous or u
     await assert.rejects(api.act(ctx, "load_gcode", { slice: "square", transform: [1] }), /transform only applies to file/);
     await assert.rejects(api.act(ctx, "goto_layer", { layer: 5 }), (error) => error.code === "layer_out_of_range");
 });
+
+test("set_visibility shows and hides models, the toolpath and the cut, and a restart restores it", async (t) => {
+    const ws = sliceWorkspace(t);
+    const first = await provider(t);
+    const base = ctxFor(ws.dir, "visibility", { files: [ws.cube] });
+    await first.open(base);
+    await first.act(base, "load_gcode", { slice: "square", layer: 2 });
+    let status = await first.act(base, "status");
+    const tp = status.objects.find((o) => o.kind === "toolpath");
+    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", true], ["toolpath", true], ["section", true]]);
+    assert.equal(status.layers[0].id, status.objects[0].id, "layer summaries carry the id set_visibility takes");
+
+    const hidden = await first.act(base, "set_visibility", { objects: ["toolpath", "hollow-cube.stl"], visible: false });
+    assert.deepEqual(hidden.changed.map((o) => o.kind).sort(), ["mesh", "toolpath"]);
+    status = await first.act(base, "status");
+    assert.equal(status.toolpath.visible, false);
+    assert.equal(status.layers[0].visible, false);
+    await assert.rejects(first.act(base, "set_visibility", { objects: ["nope"], visible: true }), { code: "not_found" });
+    await first.act(base, "set_visibility", { objects: [tp.id], visible: true });
+
+    // Hiding the cut turns the section off and unlinks it from the layer, so the next layer change leaves it alone.
+    await first.act(base, "set_visibility", { objects: ["section"], visible: false });
+    status = await first.act(base, "status");
+    assert.equal(status.section.enabled, false);
+    assert.equal(status.toolpath.view.syncSection, false);
+    await first.act(base, "goto_layer", { layer: 3 });
+    assert.equal((await first.act(base, "status")).section.enabled, false);
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "visibility", {});
+    await second.open(restored);
+    status = await second.act(restored, "status");
+    assert.equal(status.scene.restore.status, "restored");
+    assert.deepEqual(status.objects.map((o) => [o.kind, o.visible]), [["mesh", false], ["toolpath", true], ["section", false]]);
+    assert.equal(status.toolpath.view.syncSection, false, "an unlinked cut stays unlinked after a restart");
+});
+
+test("moving the cut by hand unlinks it from the toolpath layer; goto_layer with syncSection links it again", async (t) => {
+    const ws = sliceWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "unlink", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    await api.act(ctx, "load_gcode", { slice: "square", layer: 3 });
+    assert.equal((await api.act(ctx, "status")).section.positionMm, 0.7);
+
+    // The panel's cut controls post a section message; a new position clears the link.
+    const posted = await fetch(`${url}ui`, { method: "POST", body: JSON.stringify({ kind: "section", enabled: true, axis: "z", keep: "below", position: 3.6 }) });
+    assert.ok(posted.ok);
+    let status = await api.act(ctx, "status");
+    assert.equal(status.toolpath.view.syncSection, false);
+    await api.act(ctx, "goto_layer", { layer: 1 });
+    status = await api.act(ctx, "status");
+    assert.equal(status.section.positionMm, 3.6, "an unlinked cut stays where it was put");
+
+    const relinked = await api.act(ctx, "goto_layer", { layer: 1, syncSection: true });
+    assert.equal(relinked.section.sync.applied, true);
+    // An agent section move with an explicit position also unlinks, and says so.
+    const moved = await api.act(ctx, "section", { position: 2 });
+    assert.match(moved.layerLink, /unlinked/);
+    assert.equal((await api.act(ctx, "status")).toolpath.view.syncSection, false);
+});

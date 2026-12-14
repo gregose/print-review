@@ -2527,7 +2527,14 @@ async function submit(message, done) {
             showToast(`Already measured: ${pinNo(result.existing)}`);
             if (selectedFinding !== result.existing) selectFinding(result.existing);
         } else showToast(result?.headline ?? result?.summary ?? "");
-        if (message.kind === "measure" && result?.id) expanded.add(result.id);
+        if (message.kind === "measure" && result?.id) {
+            // A new measurement is selected, so its value stays open until it's clicked or another is picked.
+            // Set, not toggled: the scene update may have drawn it already.
+            expanded.add(result.id);
+            selectedFinding = result.id;
+            renderOverlays();
+            renderReview();
+        }
         done?.(result);
     } catch (error) {
         showToast(String(error.message ?? error), true);

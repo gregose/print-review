@@ -216,7 +216,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   lines up with it. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
-  shows on hover or when selected, and a measurement's part labels (ΔX, radii) show only while it's
+  shows on hover or when selected (a new measurement is selected, so its value stays open until it's
+  clicked or something else is selected), and a measurement's part labels (ΔX, radii) show only while it's
   selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
   Severity is a dot in the pin's colour and a word, not a pill. A note made in a comparison pins only
   while that comparison is open; its row names the comparison and opens it; notes attached to a measurement sit under it; loose notes and findings follow. Save

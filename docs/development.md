@@ -212,17 +212,23 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   restart.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
   and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
-  same column (third from the right; notes keep the slot of an absent action), and Hide all's eye
-  lines up with it. Each row has its number, a kind
+  same column (third from the right; notes keep the slot of an absent action). Hide all / Show all is
+  a full-width neutral button above the list, with its eye and label centered together. Number badges
+  use their own line height rather than inheriting the larger body line box; annotation badges are
+  centered in their rows too. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
   shows on hover or when selected (a new measurement is selected, so its value stays open until it's
   clicked or something else is selected), and a measurement's part labels (ΔX, radii) show only while it's
   selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
+  A new measurement's success announcement stays in the status live region without a second visible
+  toast; measuring progress, errors, duplicate-measurement feedback and unrelated actions retain
+  their visible messages.
   Severity is a dot in the pin's colour and a word, not a pill. A note made in a comparison pins only
   while that comparison is open; its row names the comparison and opens it; notes attached to a measurement sit under it; loose notes and findings follow. Save
   review to repo writes the default path in the checkout without committing. Clear measurements
-  asks for a second click first.
+  asks for a second click first. Save and Clear occupy separate full-width rows in both states, so
+  the confirmation's explicit measurement count never displaces the action target.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
   Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
@@ -231,6 +237,16 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
   under it; the section handle stops at the rail's edge, and labels move off the view's own
   controls.
+- **Section layout:** the controls stay on one row, including the mm unit. Compact spacing is based
+  on the viewport width, not the window width (a visible sidebar reduces the viewport). The layer
+  rail stops above the row; the noninteractive axis indicator has lower priority than the Section
+  controls. Extremely small viewports scroll the row horizontally rather than wrapping or hiding controls.
+- **Theme:** native semantic tokens on the root or body remain authoritative. Without them, the
+  viewer supplies complete light/dark palettes, using the host's explicit colour mode when present,
+  otherwise the browser's preferred colour scheme. Theme changes refresh the grid, screenshot
+  background/text and cached neutral toolpath context; model and line-type colours retain their
+  data identity. A browser preview can follow its browser colour scheme, but does not receive the
+  native canvas's theme injection merely by being opened as a web page.
 
 The slice overview is computed once when G-code loads (`sliceOverview` in `lib/evidence.mjs`). It
 reads the G-code's own config block and the slice folder's `job.json` and statistics. The slice list

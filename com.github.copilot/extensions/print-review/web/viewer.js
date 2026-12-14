@@ -88,7 +88,7 @@ const viewId = crypto.randomUUID().replace(/-/g, "");
 // ---------- Theme ----------
 
 function cssVar(name, fallback) {
-    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    const value = getComputedStyle(document.body).getPropertyValue(name).trim();
     return value || fallback;
 }
 
@@ -98,11 +98,22 @@ function themeColor(name, fallback) {
     return getComputedStyle(probe).color;
 }
 
+const colorScheme = matchMedia("(prefers-color-scheme: dark)");
+let themeBackground = null;
 function applyTheme() {
+    const root = document.documentElement;
+    const hostMode = document.body.dataset.colorMode ?? root.dataset.colorMode;
+    const mode = hostMode === "light" || hostMode === "dark" ? hostMode : colorScheme.matches ? "dark" : "light";
+    if (root.dataset.reviewColorMode !== mode) root.dataset.reviewColorMode = mode;
     if (grid) {
-        grid.material.color.setStyle(themeColor("--text-color-muted", "#59636e"));
-        requestRender();
+        grid.material.color.setStyle(themeColor("--muted", "#59636e"));
     }
+    const background = themeColor("--bg", "#ffffff");
+    if (themeBackground !== background) {
+        themeBackground = background;
+        if (state?.toolpath) enqueue(applyToolpath);
+    }
+    requestRender();
 }
 
 // ---------- Rendering ----------
@@ -754,7 +765,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, neut
 
 // A grey close to the background, so context recedes in both themes.
 function contextColor() {
-    const bg = new THREE.Color(themeColor("--background-color-default", "#ffffff"));
+    const bg = new THREE.Color(themeColor("--bg", "#ffffff"));
     return bg.lerp(new THREE.Color(0.5, 0.5, 0.5), 0.5);
 }
 
@@ -799,7 +810,7 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
         const changed = i === layer && current ? current.key : "";
         // Travel only on the current layer, so a window stays readable; not in a change map.
         const neutral = Boolean(current) && i !== layer;
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}|${neutral}`, linesOnly, neutral });
+        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}|${neutral ? themeBackground : ""}`, linesOnly, neutral });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -2499,7 +2510,7 @@ $("thinnest").addEventListener("click", () => {
 });
 
 let toastTimer;
-function showToast(text, isError = false, action = null) {
+function showToast(text, isError = false, action = null, announceOnly = false) {
     const toast = $("toast");
     clearTimeout(toastTimer);
     toast.hidden = !text;
@@ -2513,6 +2524,7 @@ function showToast(text, isError = false, action = null) {
         toast.append(" ", button);
     }
     toast.classList.toggle("error", isError);
+    toast.classList.toggle("announce-only", announceOnly);
     if (text) toastTimer = setTimeout(() => { toast.hidden = true; }, isError ? 10000 : 5000);
 }
 
@@ -2526,7 +2538,11 @@ async function submit(message, done) {
             // Already measured: select that one rather than adding a copy.
             showToast(`Already measured: ${pinNo(result.existing)}`);
             if (selectedFinding !== result.existing) selectFinding(result.existing);
-        } else showToast(result?.headline ?? result?.summary ?? "");
+        } else {
+            // The selected value is visible already; retain completion in the status live region.
+            const announceOnly = message.kind === "measure" && Boolean(result?.id);
+            showToast(result?.headline ?? result?.summary ?? "", false, null, announceOnly);
+        }
         if (message.kind === "measure" && result?.id) {
             // A new measurement is selected, so its value stays open until it's clicked or another is picked.
             // Set, not toggled: the scene update may have drawn it already.
@@ -3018,7 +3034,7 @@ function renderReview() {
     const anyShown = hideable.some((x) => x.visible !== false);
     const all = $("findings-visible");
     all.hidden = !hideable.length;
-    all.replaceChildren(el("span", { text: anyShown ? "Hide all" : "Show all" }), el("span", { class: "eye-slot" }, icon(anyShown ? "eyeOff" : "eye")));
+    all.replaceChildren(icon(anyShown ? "eyeOff" : "eye"), el("span", { text: anyShown ? "Hide all" : "Show all" }));
     all.dataset.visible = String(!anyShown);
     $("save-review").disabled = !hasMesh;
     $("measure-clear").hidden = !measurements.length;
@@ -3078,11 +3094,11 @@ function drawLabels(ctx, cam, width, height) {
         const pin = item.cls.includes("pin");
         const y0 = pin ? Math.min(height - h - 2, xy[1] + 8) : Math.max(2, xy[1] - h - 6);
         const y = y0 + unstack({ x, y: y0, w, h }, placed, pin);
-        ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
+        ctx.fillStyle = themeColor("--bg", "#ffffff");
         ctx.fillRect(x, y, w, h);
         ctx.strokeStyle = item.cls.includes("pin") ? "#0969da" : "#d4580a";
         ctx.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1);
-        ctx.fillStyle = themeColor("--text-color-default", "#1f2328");
+        ctx.fillStyle = themeColor("--fg", "#1f2328");
         ctx.fillText(text, x + 5, y + h / 2);
     }
 }
@@ -3132,7 +3148,7 @@ async function screenshot(request) {
     output.height = height;
     const ctx = output.getContext("2d");
     if (!ctx) throw new Error(`This view could not create a 2D canvas (${width}x${height}) to compose the capture`);
-    ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
+    ctx.fillStyle = themeColor("--bg", "#ffffff");
     ctx.fillRect(0, 0, width, height);
     const overlays = request.overlays !== false;
     try {
@@ -3157,9 +3173,9 @@ async function screenshot(request) {
         // Two views in one image: a divider and which side is which.
         const fontSize = Math.max(12, Math.round(width / 80));
         ctx.font = `600 ${fontSize}px ${cssVar("--font-sans", "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif")}`;
-        ctx.fillStyle = themeColor("--border-color-default", "#d1d9e0");
+        ctx.fillStyle = themeColor("--line", "#d1d9e0");
         ctx.fillRect(Math.round(width / 2), 0, 1, height);
-        ctx.fillStyle = themeColor("--text-color-default", "#1f2328");
+        ctx.fillStyle = themeColor("--fg", "#1f2328");
         ctx.textBaseline = "top";
         ctx.fillText(`A · ${sideName(plan.c, "a")}`, 12, 10);
         ctx.fillText(`B · ${sideName(plan.c, "b")}`, width / 2 + 12, 10);
@@ -3172,10 +3188,10 @@ async function screenshot(request) {
         const lines = request.caption.flatMap((text) => wrap(ctx, text, width - 24));
         const band = lines.length * lineHeight + 14;
         ctx.globalAlpha = 0.85;
-        ctx.fillStyle = themeColor("--background-color-default", "#ffffff");
+        ctx.fillStyle = themeColor("--bg", "#ffffff");
         ctx.fillRect(0, height - band, width, band);
         ctx.globalAlpha = 1;
-        ctx.fillStyle = themeColor("--text-color-default", "#1f2328");
+        ctx.fillStyle = themeColor("--fg", "#1f2328");
         ctx.textBaseline = "top";
         lines.forEach((text, i) => ctx.fillText(text, 12, height - band + 7 + i * lineHeight));
     }
@@ -3240,18 +3256,21 @@ function reportClient() {
 }
 
 let themeTimer;
-const themeObserver = new MutationObserver(() => {
+function themeChanged() {
     clearTimeout(themeTimer);
     themeTimer = setTimeout(() => {
         applyTheme();
         reportClient();
     }, 100);
-});
+}
+const themeObserver = new MutationObserver(themeChanged);
 themeObserver.observe(document.documentElement, { attributes: true });
 themeObserver.observe(document.body, { attributes: true });
-themeObserver.observe(document.head, { childList: true });
+themeObserver.observe(document.head, { childList: true, subtree: true, characterData: true, attributes: true });
+colorScheme.addEventListener("change", themeChanged);
 document.addEventListener("visibilitychange", reportClient);
 
+applyTheme();
 connect();
 reportClient();
 setTimeout(reportClient, 1500);

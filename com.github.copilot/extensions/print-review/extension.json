@@ -6,6 +6,7 @@
             "id": "print-review",
             "displayName": "Print review",
             "description": "Shared 3D review space for agents and humans: load STLs, compare against an optional baseline with a diff overlay, move a section plane, measure, annotate and take screenshots. Visual and measured evidence only, never an acceptance result.",
+            "icon": "assets/icon.png",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

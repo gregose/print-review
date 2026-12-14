@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Review integration: measure/annotate through the canvas model, autosave to the
 // session workspace, restore on reload, and explicit save into a checkout.
 import assert from "node:assert/strict";

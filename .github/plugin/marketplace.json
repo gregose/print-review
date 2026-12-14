@@ -9,12 +9,24 @@
   "plugins": [
     {
       "name": "print-review",
-      "description": "A shared canvas where agents and humans review 3D models and how they will print: load STLs, compare against an optional baseline, cut sections, measure and take screenshots.",
-      "version": "0.2.0",
+      "description": "Review 3D models and how they will print in a shared Copilot canvas: load, diff, section and measure STLs; slice with your installed Bambu Studio or OrcaSlicer; inspect and compare effective settings; view toolpaths layer by layer; export a verified editable Bambu Studio project.",
+      "version": "0.3.0",
       "source": "./",
       "homepage": "https://github.com/gregose/print-review",
       "repository": "https://github.com/gregose/print-review",
-      "license": "AGPL-3.0-or-later"
+      "license": "MIT",
+      "keywords": [
+        "3d-printing",
+        "canvas",
+        "stl",
+        "3mf",
+        "gcode",
+        "slicer",
+        "toolpath",
+        "measurement",
+        "bambu-studio",
+        "orcaslicer"
+      ]
     }
   ]
 }

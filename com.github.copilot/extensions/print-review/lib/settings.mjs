@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Effective slicer settings, read from the config block the slicer writes into its own G-code
 // (`; CONFIG_BLOCK_START` ... `; CONFIG_BLOCK_END` for OrcaSlicer and Bambu Studio, `; prusaslicer_config`
 // for PrusaSlicer). Raw values are kept; typed values (numbers, percentages, booleans, enums, per-tool

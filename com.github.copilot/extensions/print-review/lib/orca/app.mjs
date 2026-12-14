@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Finds the installed OrcaSlicer app and checks that it can do what print-review needs, whatever its version.
 // Identity and compatibility are separate checks:
 //  - identity: the bundle is com.orcaslicer.OrcaSlicer with a valid Developer ID signature from the OrcaSlicer

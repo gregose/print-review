@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Minimal read-only ZIP reader (stored and deflate entries) for 3MF files. Zero dependencies.
 
 import { inflateRawSync } from "node:zlib";

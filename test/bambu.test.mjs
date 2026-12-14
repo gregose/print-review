@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Bambu Studio backend: discovery, profile expansion, the runner and the slice artifact, all without Bambu Studio
 // (a fake app and a fake engine process).
 

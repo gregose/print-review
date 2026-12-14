@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Measurements over indexed meshes: snapping, distances, planes, clearance, angles, circle fits,
 // mass properties, wall thickness and section loops with minimum wall width. Pure functions with
 // no I/O; every result is in model (export) millimetres. Evidence, never a pass/fail verdict.

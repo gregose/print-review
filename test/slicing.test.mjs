@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Slicing without OrcaSlicer: preset cache reader, catalog and compatibility, condition expressions,
 // argv and override guards, placement, app detection, and the runner and actions against a fake engine.
 import assert from "node:assert/strict";

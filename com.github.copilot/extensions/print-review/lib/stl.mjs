@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // STL parsing, bounds and cross-section statistics (binary and ASCII).
 
 const AXES = { x: 0, y: 1, z: 2 };

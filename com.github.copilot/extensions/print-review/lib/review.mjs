@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Measurements, annotations and the review file for one canvas instance.
 // The review file is plain JSON keyed by the loaded models' sha256s. It autosaves into the session
 // workspace; writing it into a checkout only happens through an explicit save_review.

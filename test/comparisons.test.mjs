@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // One model per canvas: versions, slices and the Comparisons list the agent and the human share, through
 // the real extension entry point and the panel's own messages.
 import assert from "node:assert/strict";

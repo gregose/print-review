@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 const STUB = new URL("./sdk-stub.mjs", import.meta.url).href;
 
 export async function resolve(specifier, context, nextResolve) {

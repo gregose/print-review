@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Zero-dependency checks for the plugin manifest, extension manifests, skills,
 // vendored file checksums and repository hygiene. Run: node scripts/check-manifests.mjs
 
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,12 +13,13 @@ import { fileURLToPath } from "node:url";
 const PLUGIN_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
 const PLUGIN_KEYS = ["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"];
 const PLUGIN_NAME = /^(?!.*(?:--|\.\.))[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/;
-const LICENSE_ID = "AGPL-3.0-or-later";
+const LICENSE_ID = "MIT";
 const EXTENSIONS_DIR = "com.github.copilot/extensions";
 const MANIFEST_KEYS = ["$schema", "schemaVersion", "version", "initialization", "tools", "canvases", "commands"];
 const CANVAS_KEYS = ["id", "displayName", "description", "icon", "inputSchema", "actions"];
 const ACTION_KEYS = ["name", "description", "inputSchema"];
 const MAX_MANIFEST_BYTES = 256 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function readJson(file, errors) {
     try {
@@ -59,8 +60,11 @@ function checkPlugin(root, errors) {
     }
     if (plugin.license !== LICENSE_ID) errors.push(`plugin.json: license must be ${LICENSE_ID}`);
     const license = existsSync(path.join(root, "LICENSE")) ? readFileSync(path.join(root, "LICENSE"), "utf8") : "";
-    if (!license.includes("GNU AFFERO GENERAL PUBLIC LICENSE") || !license.includes("Version 3")) {
-        errors.push("LICENSE: expected the GNU AGPL version 3 text");
+    if (!license.startsWith("MIT License\n") ||
+        !license.includes("Permission is hereby granted, free of charge") ||
+        !license.includes("The above copyright notice and this permission notice") ||
+        !license.includes('THE SOFTWARE IS PROVIDED "AS IS"')) {
+        errors.push("LICENSE: expected the MIT license text");
     }
     if (plugin.extensions !== undefined) {
         for (const [namespace, data] of Object.entries(plugin.extensions)) {
@@ -86,6 +90,33 @@ function checkMarketplace(root, errors) {
     if (!entry) return errors.push(`marketplace.json: no entry for ${plugin.name}`);
     if (!["./", ".", ""].includes(entry.source)) errors.push("marketplace.json: the plugin source must be the repository root");
     if (entry.version !== plugin.version) errors.push(`marketplace.json: version ${entry.version} does not match plugin.json ${plugin.version}`);
+    if (entry.license !== plugin.license) errors.push("marketplace.json: license does not match plugin.json");
+}
+
+function checkCanvasIcon(dir, value, where, errors) {
+    const icon = typeof value === "string" ? path.resolve(dir, value) : "";
+    if (!icon || path.isAbsolute(value) || !icon.startsWith(dir + path.sep)) {
+        return errors.push(`${where}: icon must be a relative path inside the extension folder`);
+    }
+    try {
+        const resolved = realpathSync(icon);
+        if (resolved !== path.resolve(realpathSync(dir), value)) {
+            return errors.push(`${where}: icon path must not use symlinks`);
+        }
+        if (!lstatSync(resolved).isFile()) return errors.push(`${where}: icon must be a regular file`);
+        const fd = openSync(resolved, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+            if (!fstatSync(fd).isFile()) return errors.push(`${where}: icon must be a regular file`);
+            const signature = Buffer.alloc(PNG_SIGNATURE.length);
+            if (readSync(fd, signature, 0, signature.length, 0) !== signature.length || !signature.equals(PNG_SIGNATURE)) {
+                errors.push(`${where}: icon ${value} is not a PNG`);
+            }
+        } finally {
+            closeSync(fd);
+        }
+    } catch (error) {
+        errors.push(`${where}: ${error.code === "ENOENT" ? "icon is missing" : `cannot read icon (${error.code ?? error.name})`}`);
+    }
 }
 
 function checkExtension(dir, errors) {
@@ -114,6 +145,7 @@ function checkExtension(dir, errors) {
         for (const key of ["id", "displayName", "description"]) {
             if (typeof canvas[key] !== "string" || !canvas[key]) errors.push(`${cw}: ${key} is required`);
         }
+        if (canvas.icon !== undefined) checkCanvasIcon(dir, canvas.icon, cw, errors);
         const names = new Set();
         for (const action of canvas.actions ?? []) {
             unknownKeys(action, ACTION_KEYS, `${cw} action ${action.name}`, errors);
@@ -212,7 +244,7 @@ function checkHygiene(root, files, errors) {
         const text = readFileSync(path.join(root, rel), "utf8");
         if (HOME_PATH.test(text)) errors.push(`${rel}: contains an absolute home path`);
         if (SESSION_ID.test(text)) errors.push(`${rel}: contains a session path or identifier`);
-        if (/\.(?:mjs|js)$/.test(rel) && !text.includes("SPDX-License-Identifier: AGPL-3.0-or-later")) {
+        if (/\.(?:mjs|js)$/.test(rel) && !text.includes(`SPDX-License-Identifier: ${LICENSE_ID}`)) {
             errors.push(`${rel}: missing the SPDX-License-Identifier header`);
         }
     }

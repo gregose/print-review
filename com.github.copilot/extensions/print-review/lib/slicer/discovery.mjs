@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Finds an installed slicer app and checks that it can do what print-review needs, whatever its version. Shared
 // by the OrcaSlicer and Bambu Studio adapters, which each supply a spec: bundle identifier and signing team,
 // binary name, required command-line options, how to read and stamp its bundled profiles, standard locations

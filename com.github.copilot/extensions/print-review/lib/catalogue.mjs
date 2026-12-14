@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Helpers for the panel's lists: slice folders in the session workspace that were sliced from a loaded
 // model version, the enclosed volume of a mesh, and the short form of a compare_slices result that a
 // toolpath comparison keeps.

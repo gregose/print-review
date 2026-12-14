@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // The canvas only displays diff reports (format in docs/development.md); it never decides acceptance itself.
 

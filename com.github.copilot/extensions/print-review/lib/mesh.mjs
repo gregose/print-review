@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Indexed triangle mesh built from STL triangle soup: welded vertices, triangle normals and
 // areas, edge adjacency, feature edges, shells and a bounding volume hierarchy for ray casts,
 // closest-point and mesh-to-mesh distance queries. All values are in model (export) millimetres.

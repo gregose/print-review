@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Measurement math against the committed analytic fixtures. Expected values are exact for the
 // faceted geometry (96 segments), and every comparison uses a 0.01 mm tolerance.
 import assert from "node:assert/strict";

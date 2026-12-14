@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Evaluator for the subset of OrcaSlicer's PlaceholderParser boolean expressions that preset compatibility
 // conditions use (compatible_printers_condition, compatible_prints_condition): `and`/`or`/`not` (also
 // `&&`/`||`/`!`), parentheses, comparisons (== != < > <= >=), regex matches (=~ /re/, !~ /re/), and operands

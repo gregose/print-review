@@ -8,8 +8,11 @@ client loads them from.
 
 ```
 plugin.json                                 # closed-schema manifest, no component paths
-LICENSE                                     # AGPL-3.0-or-later (whole repo)
-assets/preview.png                          # plugin logo and preview (1280x720 canvas render)
+LICENSE                                     # MIT (first-party code and documentation)
+CHANGELOG.md                                # release history (Keep a Changelog)
+SECURITY.md                                 # security architecture and its limits
+THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
+assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
 skills/print-review/SKILL.md                # how agents use the canvas
 com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
@@ -778,7 +781,7 @@ This summary is drawn from the Copilot SDK extension docs, the canvas authoring 
 - `plugin.json` against the Agent Plugins 1.0.0 schema rules. The rules are mirrored in the script, and
   the schema's sha256 is recorded there.
 - `extension.json` fields, size and folder-to-canvas match, plus a `LICENSE` that matches
-  `AGPL-3.0-or-later`.
+  `MIT`. The marketplace license must agree with the plugin manifest.
 - `SKILL.md` front matter.
 - vendored three.js sha256 values against `vendor/three/README.md`.
 - No home paths or session identifiers in tracked files.
@@ -806,7 +809,7 @@ Run on CLI 1.0.119 with Node 22. The fixtures are small synthetic STLs and a han
 | 12 | `section` at a height | Pass. A 40 × 1.2 mm wall gives an 82.4 mm outline, which matches the analytic value. |
 | 13 | `section` with conflicting inputs is rejected by the schema | Pass |
 | 14 | `screenshot` with no attached view | Pass (`view_not_attached`) |
-| 15 | `screenshot` with an attached view, saved into the checkout | Pass. 1280 × 720 PNG; `assets/preview.png` was captured this way. |
+| 15 | `screenshot` with an attached view, saved into the checkout | Pass. 1280 × 720 PNG; `assets/preview.png` (since replaced by the logo) was captured this way. |
 | 16 | Re-open with the same `instanceId` keeps the scene | Pass |
 | 17 | Loopback server: page and assets 200, wrong token 404 | Pass |
 | 18 | Reserved verb `canvas.open` is rejected | Pass |

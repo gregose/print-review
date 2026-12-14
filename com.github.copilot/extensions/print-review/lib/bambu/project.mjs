@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Bambu Studio project files (.3mf): the input print-review hands to Bambu Studio's own exporter, and the reader
 // that checks what it wrote.
 //

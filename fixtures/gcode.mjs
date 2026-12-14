@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Synthetic G-code fixtures with known statistics. Run `node fixtures/gcode.mjs` to regenerate the
 // committed files; the tests check that they still match this generator byte for byte.
 //

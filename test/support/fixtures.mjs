@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Analytic mesh fixtures written as binary or ASCII STL.
 
 import { mkdtempSync, rmSync } from "node:fs";

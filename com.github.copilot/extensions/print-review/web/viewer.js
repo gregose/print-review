@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Print review canvas viewer. Renders the scene described by the extension's state
 // stream, mirrors panel controls back to the extension, and answers screenshot requests.
 

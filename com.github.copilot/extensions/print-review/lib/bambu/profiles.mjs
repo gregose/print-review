@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Bambu Studio's bundled printer profiles: Contents/Resources/profiles/<Vendor>.json indexes (machine_list,
 // process_list, filament_list of { name, sub_path }) and the JSON presets under <Vendor>/. Each preset is
 // expanded the way Bambu Studio resolves system presets: its `inherits` parent first, then every `include`

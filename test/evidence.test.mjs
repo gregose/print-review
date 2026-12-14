@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // inspect_settings and compare_slices on real OrcaSlicer slices of one cube (baseline; 4 walls and 30 %
 // infill; 0.25 mm layers) plus edited copies for mismatches, changed inputs and missing evidence.
 import assert from "node:assert/strict";

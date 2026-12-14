@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // G-code parsing and toolpath layers against the committed synthetic fixtures, whose layout is exact
 // (fixtures/gcode.mjs): both marker dialects, relative and absolute extrusion, .gcode.3mf and a slice
 // artifact with a placement.

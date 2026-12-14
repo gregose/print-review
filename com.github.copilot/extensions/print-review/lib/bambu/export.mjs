@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Editable Bambu Studio project (.3mf) for a reviewed Bambu slice, written by Bambu Studio's own exporter and
 // checked by slicing it again with nothing but the project.
 //  - Inputs are taken from the reviewed slice's job.json: the same system presets (their files must still hash as

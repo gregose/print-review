@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Nominal extrusion beads for one toolpath layer, as plain typed arrays (no three.js, so it is testable).
 //
 // A bead is the slicer's stated geometry swept along the path, the way a nozzle lays it down: a

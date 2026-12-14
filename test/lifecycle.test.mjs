@@ -275,7 +275,8 @@ test("a toolpath, its current layer and the synced section are restored after a 
     const first = await provider(t);
     const base = ctxFor(ws.dir, "slice", { title: "Sliced cube", files: [ws.cube] });
     await first.open(base);
-    const loaded = await first.act(base, "load_gcode", { slice: "square" });
+    // The section follows the layer only when asked (off by default).
+    const loaded = await first.act(base, "load_gcode", { slice: "square", syncSection: true });
     assert.equal(loaded.frame, "model");
     assert.equal(loaded.layers, 5);
     assert.equal(loaded.checks.layers.match, true);
@@ -335,10 +336,10 @@ test("load_gcode reads plain files in bed coordinates and rejects ambiguous or u
     const api = await provider(t);
     const ctx = ctxFor(ws.dir, "plain", { files: [ws.cube] });
     await api.open(ctx);
-    const plain = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-prusa.gcode") });
+    const plain = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-prusa.gcode"), syncSection: true });
     assert.equal(plain.frame, "bed");
     assert.match(plain.section.reason, /bed coordinates/);
-    const placed = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-bambu.gcode.3mf"),
+    const placed = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-bambu.gcode.3mf"), syncSection: true,
         transform: [[1, 0, 0, -100], [0, 1, 0, -100], [0, 0, 1, 0], [0, 0, 0, 1]] });
     assert.equal(placed.frame, "model");
     assert.equal(placed.source.plate, 1);
@@ -393,7 +394,7 @@ test("moving the cut by hand unlinks it from the toolpath layer; goto_layer with
     const api = await provider(t);
     const ctx = ctxFor(ws.dir, "unlink", { files: [ws.cube] });
     const { url } = await api.open(ctx);
-    await api.act(ctx, "load_gcode", { slice: "square", layer: 3 });
+    await api.act(ctx, "load_gcode", { slice: "square", layer: 3, syncSection: true });
     assert.equal((await api.act(ctx, "status")).section.positionMm, 0.7);
 
     // The panel's cut controls post a section message; a new position clears the link.
@@ -442,7 +443,7 @@ test("the cut applies per model, a toolpath names the model it was sliced from, 
     assert.deepEqual(status.layers.map((l) => l.cut), [true, true]);
     await first.act(base, "section", { objects: [ladder.id] });
     const xCut = await first.act(base, "section", { axis: "x" });
-    assert.deepEqual(xCut.layerLink, { available: false, linked: false, reason: "only a Z cut can follow the layer" });
+    assert.deepEqual(xCut.layerLink, { available: false, linked: false, reason: "only a Z section can follow the layer" });
 
     const second = await provider(t);
     const restored = ctxFor(ws.dir, "percut", {});

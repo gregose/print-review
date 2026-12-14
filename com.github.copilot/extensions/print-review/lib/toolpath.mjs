@@ -237,7 +237,7 @@ export class ToolpathLayer {
         this.up = up.map((v) => v / upLength);
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
-        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: true, visible: true };
+        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: false, visible: true };
         // Read-only slice summary and matching compare reports for the inspector (set by the scene).
         this.overview = null;
         this.compares = [];

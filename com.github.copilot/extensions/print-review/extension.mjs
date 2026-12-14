@@ -89,6 +89,8 @@ const actionHandlers = {
     layer_stats: async (ctx) => (await review(ctx)).run((r) => r.layerStats(ctx.input)),
     inspect_path: async (ctx) => (await review(ctx)).run((r) => r.inspectPath(ctx.input)),
     set_visibility: async (ctx) => (await review(ctx)).run((r) => r.setVisibility(ctx.input)),
+    compare: async (ctx) => (await review(ctx)).run((r) => r.compare(ctx.input, "agent", workingDirectory(ctx))),
+    remove: async (ctx) => (await review(ctx)).run((r) => r.remove(ctx.input, "agent")),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
     // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
     slice: async (ctx) => {
@@ -112,10 +114,14 @@ const actionHandlers = {
     compare_slices: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        const report = await compareSlices(ctx.input, { workspace: workspaceOf(ctx), checkout });
-        // The toolpath inspector shows comparisons that include the loaded slice; a refresh failure is not the compare's.
-        await entry.run((r) => r.refreshCompares()).catch(() => {});
-        return report;
+        const { show, summary, ...input } = ctx.input;
+        const report = await compareSlices(input, { workspace: workspaceOf(ctx), checkout });
+        // Listed as a toolpath comparison in the panel; a listing failure is not the compare's.
+        const comparisonId = await entry.run(async (r) => {
+            await r.refreshCompares();
+            return r.registerSliceCompare(input, report, workingDirectory(ctx), { show, summary });
+        }).catch(() => null);
+        return comparisonId ? { ...report, comparisonId } : report;
     },
 };
 

@@ -3,7 +3,7 @@
 // The review file is plain JSON keyed by the loaded models' sha256s. It autosaves into the session
 // workspace; writing it into a checkout only happens through an explicit save_review.
 
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
@@ -194,6 +194,14 @@ export class ReviewDocument {
         this.updatedAt = this.createdAt;
         this.restoredFrom = null;
         this.restoreWarning = null;
+        // Ids removed here, so a merge with a copy another panel saved doesn't bring them back.
+        this.removedIds = new Set();
+        // Revision of the saved copy this document last read or wrote; another value means another writer.
+        // A random token rather than the time, so two writes in the same millisecond still differ.
+        this.syncedAt = null;
+        this.revision = null;
+        this.mergeNote = null;
+        this.comparisons = undefined;
     }
 
     get sessionFile() {
@@ -208,6 +216,7 @@ export class ReviewDocument {
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
         this.createdAt = saved.createdAt ?? this.createdAt;
+        this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
         return true;
     }
@@ -233,6 +242,7 @@ export class ReviewDocument {
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
         this.createdAt = saved.createdAt ?? this.createdAt;
+        this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
         if (unsaved) await this.persist();
         return true;
@@ -271,6 +281,8 @@ export class ReviewDocument {
             measurements: Array.isArray(saved.measurements) ? saved.measurements : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations : [],
             createdAt: saved.createdAt,
+            updatedAt: saved.updatedAt,
+            revision: saved.revision ?? saved.updatedAt ?? null,
         };
     }
 
@@ -285,16 +297,47 @@ export class ReviewDocument {
             notice: "Measurements are evidence for review, not an acceptance result.",
             createdAt: this.createdAt,
             updatedAt: this.updatedAt,
+            revision: this.revision,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.comparisons ? { comparisons: this.comparisons } : {}),
         };
     }
 
+    // Two panels showing the same models share this file. Before writing, entries another panel saved
+    // since this one last read or wrote are merged in by id (this panel's version wins on a clash), so
+    // neither panel overwrites the other's work.
     async persist() {
         this.updatedAt = now();
         const file = this.sessionFile;
         if (!file) return null;
+        const saved = await this.readSaved();
+        if (saved && saved.revision && saved.revision !== this.syncedAt) {
+            let added = 0;
+            let clashes = 0;
+            const merge = (local, other) => {
+                const mine = new Map(local.map((entry) => [entry.id, entry]));
+                const extra = [];
+                for (const entry of other) {
+                    if (!entry?.id || this.removedIds.has(entry.id)) continue;
+                    const own = mine.get(entry.id);
+                    if (!own) {
+                        extra.push(entry);
+                        added++;
+                    } else if (JSON.stringify(own) !== JSON.stringify(entry)) clashes++;
+                }
+                return [...extra, ...local];
+            };
+            this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
+            this.annotations = merge(this.annotations, saved.annotations);
+            if (added || clashes) {
+                this.mergeNote = `Merged ${added} entr${added === 1 ? "y" : "ies"} saved by another panel showing these models`
+                    + (clashes ? `; ${clashes} entr${clashes === 1 ? "y was" : "ies were"} changed in both and this panel's version was kept` : "");
+            }
+        }
+        this.revision = randomUUID();
         await writeJson(file, this.toJSON());
+        this.syncedAt = this.revision;
         return file;
     }
 
@@ -318,6 +361,7 @@ export class ReviewDocument {
 
     removeMeasurements(ids) {
         const before = this.measurements.length;
+        for (const m of this.measurements) if (ids === "all" || ids.includes(m.id)) this.removedIds.add(m.id);
         this.measurements = ids === "all" ? [] : this.measurements.filter((m) => !ids.includes(m.id));
         return before - this.measurements.length;
     }
@@ -325,6 +369,7 @@ export class ReviewDocument {
     annotate(input, createdBy) {
         if (input.remove) {
             const before = this.annotations.length + this.measurements.length;
+            this.removedIds.add(input.remove);
             this.annotations = this.annotations.filter((a) => a.id !== input.remove);
             this.measurements = this.measurements.filter((m) => m.id !== input.remove);
             if (before === this.annotations.length + this.measurements.length) throw new M.MeasureError("id_unknown", `No annotation or measurement ${input.remove}`);
@@ -336,7 +381,7 @@ export class ReviewDocument {
         if (input.id) {
             const existing = this.annotations.find((a) => a.id === input.id);
             if (!existing) throw new M.MeasureError("id_unknown", `No annotation ${input.id}`);
-            for (const key of ["text", "severity", "status", "kind", "measurementId"]) if (input[key] !== undefined) existing[key] = input[key];
+            for (const key of ["text", "severity", "status", "kind", "measurementId", "comparisonId"]) if (input[key] !== undefined) existing[key] = input[key];
             if (input.at !== undefined) existing.position = input.at ? r4(input.at) : null;
             existing.updatedAt = now();
             existing.updatedBy = createdBy;
@@ -354,6 +399,7 @@ export class ReviewDocument {
             severity: input.severity ?? (kind === "finding" ? "medium" : "info"),
             status: input.status ?? "open",
             measurementId: input.measurementId ?? null,
+            ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),
             createdBy,
             createdAt: now(),
         };

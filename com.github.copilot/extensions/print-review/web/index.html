@@ -11,7 +11,7 @@
 </head>
 <body>
 <header id="bar">
-  <button type="button" id="drawer-toggle" class="icon" aria-controls="side" aria-expanded="false" aria-label="Show panel" title="Show panel"></button>
+  <span class="drawer-wrap"><button type="button" id="drawer-toggle" class="icon" aria-controls="side" aria-expanded="false" aria-label="Show panel" title="Show panel"></button><span id="drawer-badge" class="badge" hidden></span></span>
   <strong id="title">Print review</strong>
   <span id="chip" class="chip"></span>
   <span class="spacer"></span>
@@ -36,7 +36,6 @@
       <button type="button" data-tool="thickness" aria-pressed="false" title="Thickness: click a surface">Thickness</button>
     </div>
     <span class="sep" aria-hidden="true"></span>
-    <button type="button" id="cut-toggle" aria-pressed="false" title="Section cut">Cut</button>
     <button type="button" data-tool="note" aria-pressed="false" title="Note: click to pin a note">Note</button>
   </div>
 </header>
@@ -50,6 +49,7 @@
       <label id="snap-field">Snap
         <select id="measure-snap"><option value="auto">Auto</option><option value="vertex">Vertex</option><option value="edge">Edge</option><option value="face">Face</option><option value="centroid">Face centroid</option><option value="none">Off</option></select>
       </label>
+      <button type="button" id="thinnest" title="Find the thinnest wall of the model on screen" hidden>Thinnest wall</button>
       <button type="button" id="tool-cancel" title="Esc">Cancel</button>
     </div>
     <div id="message" class="overlay" hidden></div>
@@ -65,24 +65,15 @@
         <button type="submit" id="composer-save" class="primary">Add note</button>
       </div>
     </form>
-    <div id="cut-control" class="overlay" role="group" aria-label="Section cut" hidden>
-      <div class="cut-head">
-        <select id="cut-axis" aria-label="Cut axis" title="Cut axis"><option value="z">Z</option><option value="y">Y</option><option value="x">X</option></select>
-        <button type="button" id="cut-keep" class="icon"></button>
-      </div>
-      <button type="button" id="cut-value" class="rail-label value-button"></button>
-      <input type="number" id="cut-input" class="value-input" step="0.1" hidden>
-      <div id="cut-track" class="track">
-        <div id="cut-fill" class="fill"></div>
-        <div id="cut-handle" class="handle cut" role="slider" tabindex="0"></div>
-      </div>
-      <p id="cut-note" class="muted"></p>
-    </div>
-    <button type="button" id="cut-link" class="overlay icon" aria-pressed="false" hidden></button>
+    <div id="compare-bar" class="overlay" role="toolbar" aria-label="Comparison" hidden></div>
+    <div id="side-labels" aria-hidden="true" hidden></div>
+    <div id="section-card" class="overlay" role="group" aria-label="Section" hidden></div>
+    <div id="plane-handle" role="slider" tabindex="0" aria-label="Section position" hidden><span class="knob"></span><span id="plane-label"></span></div>
+    <div id="pop" class="overlay pop" role="dialog" hidden></div>
     <div id="layer-rail" class="overlay" hidden>
       <button type="button" id="layer-up" class="icon" aria-label="Layer up" title="Layer up (↑)"></button>
       <button type="button" id="layer-top" class="rail-label value-button"></button>
-      <input type="number" id="layer-input" class="value-input" step="1" min="1" hidden aria-label="Go to layer">
+      <input type="text" id="layer-input" class="value-input" inputmode="decimal" hidden aria-label="Go to layer number, or a height in mm" placeholder="12 or 3.2 mm">
       <div id="layer-track" class="track">
         <div id="layer-fill" class="fill"></div>
         <div id="layer-handle-top" class="handle" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Current layer"></div>
@@ -107,8 +98,7 @@
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>
     </div>
     <section id="panel-scene" role="tabpanel" aria-labelledby="tab-scene">
-      <h2 id="models-head" class="list-head"></h2>
-      <ul id="objects" aria-labelledby="models-head"></ul>
+      <ul id="tree" aria-label="Model, comparisons, versions and slices"></ul>
       <div id="inspector"></div>
     </section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>

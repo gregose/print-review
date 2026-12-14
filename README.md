@@ -66,16 +66,20 @@ me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
 `save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
-`status`, `set_visibility`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow.
+`status`, `set_visibility`, `compare`, `remove`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow.
 
-You can work in the panel too. The toolbar has Fit, a View menu, the Distance, Angle, Circle and
-Thickness tools, Cut and Note. The **Scene** tab lists up to 8 models, each with show/hide and a cut
-toggle, with a toolpath nested under the model it was sliced from, and inspects the one you select:
-a mesh's thinnest wall and size, volume and mass, or a slice's settings, estimates and comparisons.
-The **Review** tab lists measurements and notes, where you can focus, hide, annotate, resolve or
-delete them. A loaded toolpath gets a layer slider on the right of the view and a line-type legend
-at the bottom left. The cut is moved on the view: a Z cut has its own slider beside the layer slider,
-linked to the layer until you move it by hand, and an X or Y cut has one along the bottom.
+A canvas reviews one model. You can work in the panel too. The toolbar has Fit, a View menu, the
+Distance, Angle, Circle and Thickness tools, and Note. The **Scene** tab shows the model, then
+**Comparisons**, **Versions** (other revisions of the same part, from a git ref or another file) and
+**Slices** (every slice of it in the session workspace). Pick two versions or two slices with **+** to
+add a geometry or toolpath comparison; the agent adds them the same way, and anyone can remove one
+(with Undo). An open comparison shows both sides in Flip, Overlay or Side by side, with the estimates
+and settings that differ, or the volumes and diff report. **Section** cuts the model (never a
+toolpath) on Z, X or Y: select the model, then drag the handle on the plane or type a position. A
+shown toolpath gets one layer slider on the right; the Z section can follow it, but only when you
+turn that on. The **Review** tab lists measurements and notes, numbered as they're pinned in the
+view, where you can focus, hide, annotate, resolve or delete them. An unrelated model belongs in
+its own canvas.
 Reviews autosave to the session workspace; they're written into the repository only when you click
 **Save review to repo** or ask.
 

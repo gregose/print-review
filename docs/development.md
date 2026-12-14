@@ -123,7 +123,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 
 - **Top bar:** the title and a status chip (the slice's engine, printer and filament; the diff
   report's status; or the model count), then Fit, a View menu with the camera presets, the pick
-  tools (Distance, Angle, Circle, Thickness), Cut and Note.
+  tools (Distance, Angle, Circle, Thickness) and Note. While Thickness is active, its strip offers
+  Thinnest wall for the model on screen.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Cancel leaves the tool.
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
@@ -131,29 +132,36 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
   number to type one. A "Line types" legend at the bottom left (the slicers' term) hides or shows
   each line type and travel; hidden types are dimmed. Both hide with the toolpath.
-- **Section cut:** Cut in the toolbar turns it on and off; the controls live on the view. A Z cut
-  gets a vertical slider beside the layer slider, with a link button between them: while linked,
-  moving either moves both, and the cut sits on the layer's slicing plane (mid-layer, where the
-  slicer cut the model), so the model section matches that layer's walls. An X or Y cut gets a
-  slider along the bottom edge and can't follow the layer. Each slider holds the axis and the kept
-  side. Its value is the print height for Z (the export coordinate shows beneath it when the lowest
-  point isn't at zero) and can be clicked to type. Moving the cut by hand, on the view or with
-  `section`, unlinks it.
-- **Scene tab:** "Models (n of 8)": each loaded model with show/hide and a cut icon, and the
-  toolpath nested under the model it was sliced from (matched by the slice job's input hashes; a
-  toolpath from an unknown source stays top level). The cut icon is the cut for that model: with
-  the cut off it cuts only that model; the last one turned off turns the cut off. An inspector shows
-  the selected object.
-  - Mesh: size, source and hashes, plus Analyze: Thinnest wall and Size, volume and mass (with a
-    material or a custom density). Both run on that mesh even when others are visible.
-  - Toolpath: the model it was sliced from and a read-only slice overview: engine,
-    presets used against those requested, key settings (overrides marked), overrides requested
-    against effective, the slicer's estimates and time by line type, and any compare reports in the
-    session workspace that include this slice. Unavailable values say so rather than showing zero;
-    there's no measured value without a physical print.
-  - Diff: the report's figures and hash checks, quoted as reported.
+- **Section:** a card at the top left of the view while the model (or a version) is selected, and a
+  small chip while it's on otherwise. The same controls on every axis: on/off, Z/X/Y, Position in mm
+  and the side kept (−/+). Z positions are print height, mm above the lowest loaded point, which is
+  what `section` reports as `height`. The plane is drawn with a handle on its corner; dragging the
+  handle moves the section along the axis. It cuts models only, never a toolpath, and the plane
+  hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
+  default; while on, the section sits on the layer's mid-layer slicing plane, the layer bubble shows
+  a link mark and moving the section by hand turns it off.
+- **Scene tab:** one model per canvas. The model row, then:
+  - **Comparisons** (+ to add): each row has its kind (Toolpath or Geometry), "A vs B", who made it
+    and remove. Selecting one opens it. Removing asks nothing and offers Undo in the toast; the agent
+    sees the removal in `status`.
+  - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
+    when it differs): show/hide one at a time, or A/B tags while a geometry comparison is open.
+  - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
+    input hashes), with engine, time and filament once loaded; A/B tags during a toolpath comparison.
+  - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
+  The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
+  triangles) and source; a slice's read-only overview (engine, presets used against requested, key
+  settings, overrides, estimates and time by line type; unavailable values say so); or a comparison
+  with its summary, numbered findings, estimates A/B/Δ and settings that differ (toolpath) or
+  volumes and the diff report quoted as reported (geometry).
+- **Compare bar:** while a comparison is open, at the top of the view: its kind, Flip / Overlay /
+  Side by side, what's on screen (in Flip, A and B as a toggle; Space flips) and Exit. Opening a
+  toolpath comparison hides the model so both toolpaths are visible, and Exit shows it again. One
+  layer slider drives both toolpaths by print height. Overlay draws B's current layer as dashed lines
+  over A; Side by side draws two halves with one camera and splits the bead budget between them. A
+  geometry overlay draws A faded under B; a diff report adds added and removed material.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
-  and delete; notes attached to a measurement sit under it; loose notes and findings follow. Save
+  and delete; items pinned in the view carry the same number in the list and on screen; notes attached to a measurement sit under it; loose notes and findings follow. Save
   review to repo writes the default path in the checkout without committing. Clear measurements
   asks for a second click first.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
@@ -161,9 +169,15 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar, the
   toolbar shows icons only, the legend starts folded and the view overlays stay.
 
-The slice overview is computed once when G-code loads (`sliceOverview` and `compareSummaries` in
-`lib/evidence.mjs`) and refreshed after `compare_slices`. It reads the G-code's own config block, the
-slice folder's `job.json` and statistics, and `files/print-review/reports/compare-*.json`.
+The slice overview is computed once when G-code loads (`sliceOverview` in `lib/evidence.mjs`). It
+reads the G-code's own config block and the slice folder's `job.json` and statistics. The slice list
+comes from `lib/catalogue.mjs`, which scans the session workspace's slice folders. A toolpath
+comparison runs `compare_slices` on the two slice folders and keeps its report path.
+
+Two panels showing the same model share one review file. Each write carries a random `revision`;
+before writing, a panel re-reads the file and, if another panel wrote since, merges entries by id
+(its own version wins on a clash, and ids it removed stay removed). `status.review.mergeNote` says
+when that happened.
 
 Camera presets (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) are slicer-style views in
 export coordinates with Z up. `top` looks down −Z, `front` looks along +Y and `right` looks along −X.

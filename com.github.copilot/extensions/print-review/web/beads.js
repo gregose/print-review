@@ -339,7 +339,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
     };
 }
 
-// Change map roles: a toolpath overlay recolours the current layer by whether each extrusion is in
+// Change map roles: a toolpath overlay recolours each layer shown by whether each extrusion is in
 // both slices, only in A, or only in B. Hidden ones are left out (A's copy of a shared path, and line
 // types the user hid).
 export const CHANGE_HIDDEN = 28;
@@ -421,4 +421,22 @@ export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB 
     const ca = classify(a, b, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN);
     const cb = classify(b, a, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH);
     return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
+}
+
+/**
+ * Which of the other slice's layers each shown layer is compared with in a toolpath overlay. Every layer
+ * of the other slice goes with the layer of this one nearest its print height (the lower on a tie), so a
+ * slice with finer or extra layers, such as support printed at its own layer height, is still drawn once.
+ * Returns a Map from each layer index in from..to to the other slice's layer indexes (possibly none).
+ * Heights are each slice's layer heights in order.
+ */
+export function overlayLayerGroups(heights, otherHeights, from, to) {
+    const groups = new Map();
+    for (let i = from; i <= to; i++) groups.set(i, []);
+    for (let p = 0; p < otherHeights.length; p++) {
+        let best = 0;
+        for (let i = 1; i < heights.length; i++) if (Math.abs(heights[i] - otherHeights[p]) < Math.abs(heights[best] - otherHeights[p])) best = i;
+        groups.get(best)?.push(p);
+    }
+    return groups;
 }

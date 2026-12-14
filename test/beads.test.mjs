@@ -298,6 +298,20 @@ test("hidden roles, travel and the lines-only fallback follow the viewer's filte
     assert.equal(lines.lines, 2);
 });
 
+test("overlayLayerGroups pairs each layer of the other slice with the nearest layer by print height", () => {
+    // A prints every 0.2 mm; B adds thin layers between (support at its own layer height) and one above A's top.
+    const a = [0.2, 0.4, 0.6, 0.8];
+    const b = [0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0];
+    const all = beads.overlayLayerGroups(a, b, 0, 3);
+    assert.deepEqual([...all], [[0, [0, 1]], [1, [2, 3]], [2, [4]], [3, [5, 6]]], "each B layer goes with one A layer, the lower on a tie");
+    assert.equal([...all.values()].flat().length, b.length, "none is dropped or counted twice");
+    // Only layers in the window are listed; B layers nearest a layer outside it are not drawn.
+    const window = beads.overlayLayerGroups(a, b, 1, 2);
+    assert.deepEqual([...window], [[1, [2, 3]], [2, [4]]]);
+    // A layer with nothing at its height compares with nothing: all of it is only in A.
+    assert.deepEqual([...beads.overlayLayerGroups([0.2, 5], [0.2], 0, 1)], [[0, [0]], [1, []]]);
+});
+
 test("changeMap marks paths in both slices, only in A and only in B", () => {
     const seg = (x0, y0, x1, y1, role = 2) => [x0, y0, 0.2, x1, y1, 0.2, 0.45, 0.2, role + 32 * beads.EXTRUDE];
     // A: a 10 mm square perimeter plus one infill line; B: the same perimeter nudged 0.05 mm and a

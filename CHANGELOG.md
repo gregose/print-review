@@ -42,8 +42,10 @@ Shared model review, slicing and print-settings comparison.
   `support` block with the effective settings, what the toolpath shows, and support, interface and
   transition material counted from the G-code next to the engine's own estimate, never added together.
   The panel's legend lists both halves' line types in Side by side, and the slice and comparison panels
-  show support material per line type. A different support or interface material is not part of this
-  change.
+  show support material per line type. A toolpath Overlay now draws the change map for every layer
+  shown, opening on all layers up to the current one like a geometry overlay, so support that exists
+  in one slice shows on each layer it occupies rather than only the current one. A different support or
+  interface material is not part of this change.
 
 ### Security
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no

@@ -211,12 +211,15 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. One layer slider drives both toolpaths by print height. A toolpath overlay is a change map
-  of the current layer (`changeMap` in `web/beads.js`): extrusions within half a line width of the
+  of every layer shown (`changeMap` in `web/beads.js`), opening on all layers up to the current one
+  like a geometry overlay (the lower handle narrows it): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
-  rest are only in A or only in B (the sides' colours); the layers below stay as
-  context in one low-contrast grey mixed from the background, so the key's colours are the only
-  saturated ones. Side by side draws two halves with one camera and splits the
-  bead budget between them; Flip and Side by side keep line-type colours. A geometry overlay draws A
+  rest are only in A or only in B (the sides' colours). Each layer is compared with the other
+  slice's layers at its print height (`overlayLayerGroups`; several of the other slice's layers
+  share one when it has finer or extra layers, as support printed at its own layer height does),
+  so supports that exist in one slice show as only in B on every layer they occupy. Side by side
+  and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
+  colours. A geometry overlay draws A
   faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
   report it's a change map too: B in the neutral grey (Both) with the report's removed (Only A) and
   added (Only B) material, and no ghost.

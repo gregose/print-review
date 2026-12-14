@@ -300,6 +300,16 @@ test("tool selections are tracked: per-tool roles, tool changes per layer, contr
     assert.equal(tp.header.filamentMm, 15, "the header total still sums the tools");
 });
 
+test("firmware control codes are listed up to a limit and then only counted", async () => {
+    const codes = Array.from({ length: 70 }, (_, i) => `T${100 + i}`);
+    const tp = await parseGcode(["M83", "T0", ...codes, "T100", "G1 X1 Y0 Z0.2 E1"].join("\n"));
+    assert.equal(Object.keys(tp.controlTools).length, 64);
+    assert.equal(tp.controlTools[100], 2, "a code already listed keeps counting");
+    assert.equal(tp.controlToolsDropped, 6);
+    assert.equal(tp.usedTools.length, 1, "control codes never become tools");
+    assert.equal(summarizeHeader(tp).tools.controlCodesNotListed, 6);
+});
+
 test("a slice with one tool has no per-tool breakdown", async () => {
     const one = await parseGcode(TOOLS_GCODE().split("\n").filter((l) => !/^T1 |^T65535/.test(l) && l !== "T1 H-1").join("\n"));
     assert.equal(one.totals.tools, undefined);

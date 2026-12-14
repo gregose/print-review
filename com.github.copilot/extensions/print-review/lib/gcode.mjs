@@ -71,6 +71,7 @@ const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer
 // codes (T1001, T65279, T65535); those are not materials, so anything from MAX_TOOL up is reported, not selected.
 export const MAX_TOOL = 64;
 const MAX_TOOL_EVENTS = 100_000;
+const MAX_CONTROL_CODES = 64;
 // Commands that change what E, speed or material mean but that this parser does not apply. They are counted and
 // reported so a review does not silently trust numbers they could have changed.
 const UNMODELLED = new Map(Object.entries({
@@ -200,7 +201,8 @@ export class GcodeParser {
         this.featureNames = new Map(); // slicer name -> role
         this.toolEvents = []; // { move, line, from, to }: tool selections that change the tool
         this.toolEventsDropped = 0;
-        this.controlTools = new Map(); // refused T values (firmware control codes) -> count
+        this.controlTools = new Map(); // refused T values (firmware control codes) -> count, up to MAX_CONTROL_CODES kinds
+        this.controlToolsDropped = 0;
         this.unmodelled = new Map(); // command -> { count, firstLine, values }
         this.h = header();
         this.config = {};
@@ -361,7 +363,8 @@ export class GcodeParser {
         if (j === from || (j < raw.length && raw[j] !== " " && raw[j] !== "\t" && raw[j] !== ";")) return;
         const code = Number(raw.slice(from, j));
         if (code >= MAX_TOOL) {
-            this.controlTools.set(code, (this.controlTools.get(code) ?? 0) + 1);
+            if (this.controlTools.has(code) || this.controlTools.size < MAX_CONTROL_CODES) this.controlTools.set(code, (this.controlTools.get(code) ?? 0) + 1);
+            else this.controlToolsDropped++;
             return;
         }
         if (this.toolSelected && code === this.tool) return;
@@ -512,6 +515,7 @@ export class Toolpath {
         this.toolChanges = p.toolEvents.map((event) => ({ ...event, layer: this.layerOf(event.move) }));
         this.toolChangesDropped = p.toolEventsDropped;
         this.controlTools = Object.fromEntries([...p.controlTools].sort((a, b) => a[0] - b[0]));
+        this.controlToolsDropped = p.controlToolsDropped;
         this.unmodelled = [...p.unmodelled].map(([command, e]) => ({
             command, count: e.count, firstLine: e.firstLine, meaning: UNMODELLED.get(command), ...(e.values.size ? { values: [...e.values].sort((a, b) => a - b) } : {}),
         }));
@@ -685,6 +689,7 @@ export function toolSummary(tp) {
         beforeFirstLayer: perLayer.get(-1) ?? 0,
         ...(tp.toolChangesDropped ? { recordsDropped: tp.toolChangesDropped } : {}),
         ...(Object.keys(tp.controlTools).length ? { controlCodesIgnored: tp.controlTools } : {}),
+        ...(tp.controlToolsDropped ? { controlCodesNotListed: tp.controlToolsDropped } : {}),
     };
 }
 

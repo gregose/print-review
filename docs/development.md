@@ -584,8 +584,9 @@ and enums were checked against both installed slicers, and the slicers' own rang
 no key, are reported with the overrides that were passed. Filament indexes must name a loaded
 filament, so with one filament only 0 and 1 are accepted (the same material; a different support or
 interface material is not part of this change). A key is accepted for writing only if a preset lists it
-or this table does; the other keys in a slicer's config block are candidates for a schema, not
-permission to write. Bambu Studio multi-filament slicing stays refused (one filament per job).
+(or it is one of the plate-level project keys); the other keys in a slicer's config block are candidates
+for a schema, not permission to write, and this table only checks values of keys that are already
+accepted. Bambu Studio multi-filament slicing stays refused (one filament per job).
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared

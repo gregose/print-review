@@ -13,7 +13,7 @@ import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, meshVolume, compareDetail, tidyChanges } from "./catalogue.mjs";
+import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel } from "./catalogue.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -647,7 +647,8 @@ export class Review {
         for (const f of found) {
             if (this.dismissedSlices.has(f.key)) continue;
             const known = this.slices.get(f.key);
-            this.slices.set(f.key, known ? { ...f, ...known, found: true } : { ...f, found: true });
+            // A label given to load_gcode stays; otherwise the catalogue's readable name wins over a bare id.
+            this.slices.set(f.key, known ? { ...f, ...known, label: known.spec?.label ?? f.label, found: true } : { ...f, found: true });
         }
     }
 
@@ -1647,7 +1648,8 @@ export class Review {
             throw new CanvasError("input_invalid", "plate only applies to a .gcode.3mf");
         }
         if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
-        const layer = await ToolpathLayer.parse(buffer, { label: input.label || label, source, transform, frame: transform ? "model" : "bed", slice });
+        const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
+        const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
         layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below,
             ...(typeof input.syncSection === "boolean" ? { syncSection: input.syncSection } : {}) });
         try {
@@ -1669,7 +1671,7 @@ export class Review {
         this.server.registerToolpath(layer.id, (index) => layer.pack(index));
         const known = this.slices.get(key);
         const parentSha = (slice?.inputs ?? []).map((i) => i?.sha256).find((sha) => this.versions().some((l) => l.info.source.sha256 === sha)) ?? known?.parentSha ?? null;
-        this.slices.set(key, { ...known, key, label: input.label || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
+        this.slices.set(key, { ...known, key, label: input.label || named || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
             createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec, parentSha });
         this.dismissedSlices.delete(key);

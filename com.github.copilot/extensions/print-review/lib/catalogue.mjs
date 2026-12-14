@@ -24,7 +24,7 @@ export function sliceLabel(job, name) {
     if (!GENERATED_ID.test(id)) return id;
     const proc = job.profiles?.process;
     const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
-    const base = preset ? preset.replace(/\s*@.*$/, "").trim() || preset : "Slice";
+    const base = preset ? preset.replace(/@.*$/, "").trim() || preset : "Slice";
     const overrides = job.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides) ? Object.entries(job.overrides) : [];
     if (!overrides.length) return base;
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);

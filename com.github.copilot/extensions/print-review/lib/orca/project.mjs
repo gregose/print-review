@@ -96,6 +96,10 @@ export function modelXml(positions, transform, name) {
     return Buffer.from(parts.join(""), "utf8");
 }
 
+// Fixed, valid DOS timestamp (1980-01-01 00:00) so archives stay deterministic; an all-zero date is out of
+// range and archive tools show it as 2107. Bambu Studio copies some entries byte-for-byte into its exports.
+const DOS_DATE = (0 << 9) | (1 << 5) | 1;
+
 /** A stored (uncompressed) ZIP archive. */
 export function zipStore(files) {
     const locals = [];
@@ -108,6 +112,7 @@ export function zipStore(files) {
         lfh.writeUInt32LE(0x04034b50, 0);
         lfh.writeUInt16LE(20, 4);
         lfh.writeUInt16LE(0x0800, 6);
+        lfh.writeUInt16LE(DOS_DATE, 12);
         lfh.writeUInt32LE(crc, 14);
         lfh.writeUInt32LE(data.length, 18);
         lfh.writeUInt32LE(data.length, 22);
@@ -117,6 +122,7 @@ export function zipStore(files) {
         cdh.writeUInt16LE(20, 4);
         cdh.writeUInt16LE(20, 6);
         cdh.writeUInt16LE(0x0800, 8);
+        cdh.writeUInt16LE(DOS_DATE, 14);
         cdh.writeUInt32LE(crc, 16);
         cdh.writeUInt32LE(data.length, 20);
         cdh.writeUInt32LE(data.length, 24);

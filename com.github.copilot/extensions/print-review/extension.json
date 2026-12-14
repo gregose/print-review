@@ -1853,6 +1853,80 @@
                             }
                         }
                     }
+                },
+                {
+                    "name": "export_project",
+                    "description": "Exports a reviewed Bambu Studio slice (engine bambu) as an editable Bambu Studio project (.3mf) with the same presets, overrides, placement and model, written by the installed Bambu Studio itself in the slicing sandbox, then verifies it: the project is sliced again on its own (no presets or settings on the command line) and its G-code settings, toolpath and estimates must equal the reviewed slice's. Differences that are Bambu Studio's own project handling are listed with the reason; any other difference fails the export. Refuses when the model, installed presets or Bambu Studio version changed since the slice. Writes the project, export.json and the round-trip G-code under files/print-review/projects/<exportId>/ in the session workspace. Single model, single filament, macOS.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "sliceId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+                                "description": "Slice ID in the session workspace."
+                            },
+                            "sliceDir": {
+                                "type": "string",
+                                "description": "A slice folder instead of sliceId (absolute, or relative to the checkout)."
+                            },
+                            "file": {
+                                "anyOf": [
+                                    {
+                                        "type": "string",
+                                        "minLength": 1
+                                    },
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": [
+                                            "path"
+                                        ],
+                                        "properties": {
+                                            "path": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Checkout-relative or absolute .stl path."
+                                            },
+                                            "ref": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "description": "Read the file at this git ref (read-only)."
+                                            },
+                                            "pinned": {
+                                                "type": "boolean",
+                                                "description": "Load the baseline pinned in a pin manifest at its pinned commit and check its sha256."
+                                            },
+                                            "label": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 120,
+                                                "description": "Display label."
+                                            },
+                                            "manifest": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "pattern": "\\.json$",
+                                                "description": "Checkout-relative pin manifest for pinned sources: {\"commit\": \"<sha>\", \"sha256\": {\"<path>\": \"<hex>\"}}. Default stl-baseline.json."
+                                            }
+                                        }
+                                    }
+                                ],
+                                "description": "The model, when not the slice's own recorded input path; its sha256 must match the slice."
+                            },
+                            "bambustudio": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
+                            },
+                            "checkout": {
+                                "type": "string",
+                                "description": "Checkout that relative sliceDir paths resolve against."
+                            }
+                        }
+                    }
                 }
             ]
         }

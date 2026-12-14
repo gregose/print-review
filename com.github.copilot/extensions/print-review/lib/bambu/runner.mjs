@@ -8,7 +8,7 @@
 //    read from or written to the maintainer's own Bambu Studio profile folder; the datadir is a fresh job folder.
 //  - Overrides are Bambu Studio setting keys from the installed profiles (plus the plate and filament-map project
 //    keys), passed as --key=value; anything else is refused before launch.
-//  - Slice only (`--slice 1`), never a project export: that needs graphics, which the sandbox denies.
+//  - Slice only (`--slice 1`), never a project export: that is export_project's own run (./export.mjs).
 //  - One model, one plate and one filament for now.
 
 import { spawn as nodeSpawn } from "node:child_process";

@@ -35,7 +35,9 @@ is macOS only for now.
 To slice with Bambu Studio's own presets instead (`engine: "bambu"`), install
 [Bambu Studio](https://bambulab.com/en/download/studio); it is found and checked the same way
 (`PRINT_REVIEW_BAMBUSTUDIO` or the `bambustudio` input for another location). Bambu Studio slicing
-is single material for now and has been tested with Bambu Studio 02.09.02.62 on Apple silicon.
+is single material for now and has been tested with Bambu Studio 02.09.02.62 on Apple silicon. A
+reviewed Bambu Studio slice can be exported as an editable Bambu Studio project, verified by slicing
+it again on its own (`export_project`).
 
 The Copilot app uses the same installed plugins. Keep one print-review install enabled: two
 providers for the same canvas make every open ambiguous.
@@ -64,7 +66,7 @@ me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
 `save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
-`status`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`) and the review workflow. You can also orbit, toggle
+`status`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow. You can also orbit, toggle
 layers, move the section slider, measure and add notes directly in the panel. Reviews
 autosave to the session workspace; they're written into the repository only when you ask.
 

@@ -152,7 +152,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
     geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
-    input hashes), and A/B tags during a toolpath comparison. Every row has the same shape: the name
+    input hashes), with the toolpath zigzag in the swatch column (the glyph toolpath comparisons use),
+    and A/B tags during a toolpath comparison. Every row has the same shape: the name
     says what differs from the preset, its overrides ("Walls 4, Infill 30%") or "Default" when the
     job records none (a slice whose job records no overrides keeps its folder name); the details line
     is [version ·] preset · time · weight, the version only when it isn't the base. The slicer and
@@ -180,21 +181,39 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
+- **Comparison sides:** A and B have one colour each wherever a comparison shows them: blue for A
+  and amber for B (a colour-blind-safe pair, the amber kept clear of the section's orange). That's
+  the row tags, a compared version's swatch, the Overlay key, the toolpath change map, the geometry
+  drawing in every mode and a diff report's regions (removed in A's colour, added in B's). Each fact
+  has one place: the sidebar tags mark which rows are A and B; names show in the view only where a
+  side is on screen alone (one label in Flip, one per half in Side by side, none in Overlay); the
+  inspector refers to the sides by their tags.
 - **Compare bar:** while a comparison is open, at the top left of the view (where the tool strip goes): its kind icon, Flip / Overlay /
-  Side by side, what's on screen and Exit. In Flip that's A and B as a toggle (Space flips); in
-  Overlay it's the key, so the floating legend hides for geometry comparisons and toolpath overlays.
+  Side by side, Flip's A/B switch (tags only, Space flips) or Overlay's key, and Exit; no names. The
+  key reads Only A / Only B / Both for both kinds; a geometry comparison without a report can't
+  classify, so its key is the two sides as drawn (A faded under B). The floating legend hides for
+  geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. One layer slider drives both toolpaths by print height. A toolpath overlay is a change map
   of the current layer (`changeMap` in `web/beads.js`): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
-  rest are only in A (the diff's removed red) or only in B (added green); the layers below stay as
+  rest are only in A or only in B (the sides' colours); the layers below stay as
   context in one low-contrast grey mixed from the background, so the key's colours are the only
   saturated ones. Side by side draws two halves with one camera and splits the
   bead budget between them; Flip and Side by side keep line-type colours. A geometry overlay draws A
-  faded under B, set back a few depth steps so faces both versions share draw as B only; a diff
-  report adds added (Only B) and removed (Only A) material.
+  faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
+  report it's a change map too: B in the neutral grey (Both) with the report's removed (Only A) and
+  added (Only B) material, and no ghost.
+- **Measuring in a comparison:** while a comparison is open, Distance, Angle, Circle and Thickness
+  are disabled (their tooltip says to close it); Note stays, and a note made then is one of the
+  comparison's findings. Measurements and notes that don't belong to the open comparison are hidden
+  until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
+  versions Exit shows again (kept by content hash, since version ids are made at load), survive a
+  restart.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
-  and delete, and Hide all / Show all for every measurement and note. Each row has its number, a kind
+  and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
+  same column (third from the right; notes keep the slot of an absent action), and Hide all's eye
+  lines up with it. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
   shows on hover or when selected, and a measurement's part labels (ΔX, radii) show only while it's
@@ -205,7 +224,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   asks for a second click first.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
   Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
-- **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar, the
+- **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
+  count on its button; the Review tab has the numbers), the
   toolbar shows icons only, the legend starts folded and the view overlays stay. With a toolpath
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
   under it; the section handle stops at the rail's edge, and labels move off the view's own

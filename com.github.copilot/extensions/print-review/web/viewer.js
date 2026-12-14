@@ -146,10 +146,29 @@ function layerShown(layer, half = null) {
         const side = layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
         if (!side) return false;
         if (plan.mode === "flip") return side === plan.showing;
+        if (plan.mode === "overlay" && side === "a" && hasReport()) return false;
         if (plan.mode === "side" && half !== null) return side === (half === 0 ? "a" : "b");
         return true;
     }
     return layer.group !== "diff" && layer.visible;
+}
+
+// A and B have one colour each wherever a comparison shows them (tags, keys, change map, geometry, diff
+// regions): a colour-blind-safe blue and amber, the amber kept clear of the section's orange.
+const SIDE_RGB = { a: [0, 0x72 / 255, 0xb2 / 255], b: [0xe6 / 255, 0x9f / 255, 0] };
+const sideCss = (side) => `rgb(${SIDE_RGB[side].map((v) => Math.round(v * 255)).join(", ")})`;
+
+// A geometry comparison with a diff report: its regions say what's only in A or only in B.
+const hasReport = () => Boolean(state?.layers.some((l) => l.group === "diff" && !l.wireframe && l.visible));
+
+// The side a model layer is drawn as in an open geometry comparison: the versions compared, and a diff
+// report's regions (removed material is only in A, added only in B). "both" is B under a report's overlay.
+function tintSide(layer) {
+    const plan = comparePlan();
+    if (plan?.kind !== "geometry") return null;
+    if (layer.group === "diff") return /^added/.test(layer.role ?? "") ? "b" : /^removed/.test(layer.role ?? "") ? "a" : null;
+    const side = layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
+    return side === "b" && plan.mode === "overlay" && hasReport() ? "both" : side;
 }
 
 // In a geometry overlay A is a ghost under B.
@@ -511,6 +530,11 @@ function applySection() {
         const { layer } = entry;
         const shown = layerShown(layer);
         const ghost = ghosted(layer);
+        const side = tintSide(layer);
+        const tint = srgb(side === "both" ? CHANGE_COLORS[CHANGE_BOTH] : side ? SIDE_RGB[side] : layer.color);
+        entry.material.color.copy(tint);
+        entry.outline.material.color.copy(tint);
+        entry.cap.material.color.copy(tint).multiplyScalar(0.3);
         entry.group.visible = shown;
         const cutting = enabled && layer.cut !== false && layer.group !== "other";
         entry.material.clippingPlanes = cutting ? [clipPlane] : [];
@@ -632,7 +656,7 @@ let toolpathCacheFloats = 0;
 const WINDOW_BEAD_SEGMENTS = 400e3;
 // A toolpath overlay is a change map of the current layer, in the geometry diff's colours: paths in
 // both slices neutral, only in B added, only in A removed. Layers below stay as faded context.
-const CHANGE_COLORS = { [CHANGE_BOTH]: [0.55, 0.57, 0.6], [CHANGE_ONLY_A]: [0.95, 0.15, 0.1], [CHANGE_ONLY_B]: [0.1, 0.8, 0.2] };
+const CHANGE_COLORS = { [CHANGE_BOTH]: [0.55, 0.57, 0.6], [CHANGE_ONLY_A]: SIDE_RGB.a, [CHANGE_ONLY_B]: SIDE_RGB.b };
 const changeCss = (role) => `rgb(${CHANGE_COLORS[role].map((v) => Math.round(v * 255)).join(", ")})`;
 const changeCache = new Map(); // key -> changeMap result (latest few)
 let localToolpathLayer = null;
@@ -1120,7 +1144,8 @@ function pinNo(id) {
     return item?.no ?? all.indexOf(item) + 1;
 }
 // A note made in a comparison pins only while that comparison is open.
-const pinShown = (a) => Boolean(a.position) && a.status === "open" && a.visible !== false && (!a.comparisonId || state?.compare?.id === a.comparisonId);
+// During a comparison only its own findings pin; the model's measurements and notes wait until it closes.
+const pinShown = (a) => Boolean(a.position) && a.status === "open" && a.visible !== false && (a.comparisonId ?? null) === (state?.compare?.id ?? null);
 // The finding picked in the Review list or on screen: its pin shows its text and its features stay lit.
 let selectedFinding = null;
 function selectFinding(id) {
@@ -1160,15 +1185,21 @@ function renderPanels() {
     renderCompareBar();
     renderSectionCard();
     renderPop();
-    const findings = (state.annotations ?? []).filter((a) => a.kind === "finding" && a.status === "open").length;
-    $("drawer-badge").textContent = findings ? String(findings) : "";
-    $("drawer-badge").hidden = !findings;
 }
+
+// A comparison is reviewed with notes; measuring waits until it's closed.
+const MEASURE_TOOLS = new Set(["distance", "angle", "circle", "thickness"]);
+const toolBlocked = (name) => MEASURE_TOOLS.has(name) && Boolean(comparePlan());
 
 function renderToolbar() {
     const hasMesh = Boolean(state?.layers.length);
-    for (const button of document.querySelectorAll(".toolbar [data-tool]")) button.disabled = !hasMesh;
-    if (!hasMesh && tool) setTool(null);
+    for (const button of document.querySelectorAll(".toolbar [data-tool]")) {
+        const name = TOOL_INFO[button.dataset.tool]?.name ?? button.dataset.tool;
+        const blocked = toolBlocked(button.dataset.tool);
+        button.disabled = !hasMesh || blocked;
+        button.title = blocked ? `${name}: close the comparison to measure` : name;
+    }
+    if (tool && (!hasMesh || toolBlocked(tool))) setTool(null);
     for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.setAttribute("aria-current", String(item.dataset.camera === currentPreset));
 }
 
@@ -1217,9 +1248,9 @@ function swatchOf(color, faded = false) {
     return swatch;
 }
 
+// Slices carry the toolpath glyph, the same one toolpath comparisons use.
 function sliceSwatch() {
-    const colors = (state.toolpath?.roles ?? []).slice(0, 3).map((r) => colorCss(r.color));
-    return swatchOf(colors.length > 1 ? `linear-gradient(135deg, ${colors.join(", ")})` : "#d4a017");
+    return el("span", { class: "kind-icon toolpath", role: "img", "aria-label": "Toolpath", title: "Toolpath" }, icon("kindToolpath"));
 }
 
 // The comparison side tag that stands in for an eye while that kind is compared.
@@ -1262,7 +1293,8 @@ function renderObjects() {
         const name = versionName(v);
         rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown, inert: plan?.kind === "toolpath",
             lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => postUi({ kind: "show_version", id: v.id, visible: !shown })),
-            swatch: swatchOf(colorCss(v.color)), name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+            swatch: swatchOf(plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id) ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
+            name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
             remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
     }
 
@@ -1402,7 +1434,7 @@ function signed(delta, format) {
 function comparisonInspector(c) {
     const out = [
         el("h2", { text: `${KIND_NAMES[c.kind]} comparison` }),
-        el("p", { class: "sub", text: `${c.by === "agent" ? "By the agent" : "By the user"} · A ${sideName(c, "a")}, B ${sideName(c, "b")}` }),
+        el("p", { class: "sub sides" }, el("span", { text: c.by === "agent" ? "By the agent" : "By the user" }), sideLabel(c, "a"), sideLabel(c, "b")),
         c.summary ? el("p", { class: "summary", text: c.summary }) : "",
         ...findingsFor(c.id),
     ];
@@ -1520,11 +1552,11 @@ function renderCompareBar() {
     // Entering or leaving side by side halves or doubles the width, so keep the direction and refit.
     if (split !== wasSplit && layers.size) setView(currentPreset, { refitOnly: true });
     bar.hidden = !plan;
+    // Names are in the view only where a side is on screen alone: one label in Flip, one per half.
     const sides = $("side-labels");
-    sides.hidden = plan?.mode !== "side";
+    sides.hidden = !plan || plan.mode === "overlay";
     if (!plan) return;
     const c = plan.c;
-    const nameEl = (side) => el("span", { class: "ab" }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: sideName(c, side) }));
     const modes = el("div", { class: "seg", role: "group", "aria-label": "Compare view" });
     for (const [mode, label] of [["flip", "Flip"], ["overlay", "Overlay"], ["side", "Side by side"]]) {
         const b = el("button", { type: "button", "aria-pressed": String(plan.mode === mode), text: label });
@@ -1535,20 +1567,25 @@ function renderCompareBar() {
     if (plan.mode === "flip") {
         onScreen = el("div", { class: "seg showing", role: "radiogroup", "aria-label": "On screen (Space flips)" });
         for (const side of ["a", "b"]) {
-            const b = el("button", { type: "button", role: "radio", "aria-checked": String(plan.showing === side) }, nameEl(side));
+            const b = el("button", { type: "button", role: "radio", "aria-checked": String(plan.showing === side), "aria-label": `${side.toUpperCase()}: ${sideName(c, side)}`, title: sideName(c, side) },
+                el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }));
             b.addEventListener("click", () => postUi({ kind: "compare", op: "show", id: c.id, showing: side }));
             onScreen.append(b);
         }
     } else if (plan.mode === "overlay") {
         onScreen = el("span", { class: "on-screen key", role: "list", "aria-label": "Key" }, ...overlayKey(plan).map(([swatch, label, title]) =>
             el("span", { class: "key-item", role: "listitem", title }, swatch, el("span", { text: label }))));
-    } else {
-        onScreen = el("span", { class: "on-screen" }, nameEl("a"), el("span", { class: "muted", text: "|" }), nameEl("b"));
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    bar.replaceChildren(kindIcon(c.kind), modes, onScreen, exit);
-    if (plan.mode === "side") $("side-labels").replaceChildren(el("span", {}, nameEl("a")), el("span", {}, nameEl("b")));
+    bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", exit);
+    if (plan.mode === "side") sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
+    else if (plan.mode === "flip") sides.replaceChildren(el("span", {}, sideLabel(c, plan.showing)));
+}
+
+// A side's tag and name, in its colour.
+function sideLabel(c, side) {
+    return el("span", { class: "ab" }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: sideName(c, side) }));
 }
 
 // What the colours mean in an overlay; one rule for both kinds.
@@ -1559,14 +1596,12 @@ function overlayKey(plan) {
         swatch.style.background = color;
         return swatch;
     };
-    const onlyA = [sw(changeCss(CHANGE_ONLY_A)), "Only A", `Only in A: ${sideName(c, "a")}`];
-    const onlyB = [sw(changeCss(CHANGE_ONLY_B)), "Only B", `Only in B: ${sideName(c, "b")}`];
-    if (plan.kind === "toolpath") return [onlyA, onlyB, [sw(changeCss(CHANGE_BOTH)), "Both", "In both slices"]];
-    const a = state.layers.find((l) => l.id === c.a);
-    const b = state.layers.find((l) => l.id === c.b);
-    const faded = [sw(a ? colorCss(a.color) : "#8c959f", true), "A faded", `A: ${sideName(c, "a")}, faded`];
-    const solid = [sw(b ? colorCss(b.color) : "#8c959f"), "B", `B: ${sideName(c, "b")}`];
-    return state.layers.some((l) => l.group === "diff" && !l.wireframe) ? [onlyA, onlyB, faded, solid] : [faded, solid];
+    const onlyA = [sw(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`];
+    const onlyB = [sw(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`];
+    const both = [sw(changeCss(CHANGE_BOTH)), "Both", plan.kind === "toolpath" ? "In both slices" : "In both versions"];
+    if (plan.kind === "toolpath" || hasReport()) return [onlyA, onlyB, both];
+    // Without a report nothing is classified: the key is each side as drawn, A faded under B.
+    return [[sw(sideCss("a"), true), "A", `A: ${sideName(c, "a")}, faded`], [sw(sideCss("b")), "B", `B: ${sideName(c, "b")}`]];
 }
 
 function kindIcon(kind) {
@@ -2299,7 +2334,7 @@ const cutAway = (position) => sectionCutting && clipPlane.distanceToPoint(new TH
 function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
-    for (const m of state?.measurements ?? []) {
+    for (const m of state?.compare ? [] : state?.measurements ?? []) {
         if (!m.visible || !m.overlay) continue;
         const { points, segments, anchor, labels = [] } = m.overlay;
         const shownLabels = labels.filter((l) => !cutAway(l.anchor));
@@ -2443,6 +2478,7 @@ function renderToolStrip() {
 }
 
 function setTool(next) {
+    if (next && toolBlocked(next)) return;
     tool = tool === next ? null : next;
     picks = [];
     clearHover();
@@ -2522,6 +2558,7 @@ function finishPicks() {
         requestRender();
     });
 }
+
 
 // The circle a click measures: the round edge clicked, or the cut's loop when the click is on the cut face.
 function circleInput(pick) {
@@ -2804,6 +2841,8 @@ $("composer").addEventListener("submit", (event) => {
     }
     const severity = $("note-severity").value;
     const input = { text, ...(severity ? { severity } : {}) };
+    // A note made while a comparison is open is one of its findings.
+    if (state?.compare?.id && !composing?.measurementId) input.comparisonId = state.compare.id;
     if (composing?.measurementId) input.measurementId = composing.measurementId;
     else input.at = composing.at;
     const target = composing;
@@ -2887,14 +2926,15 @@ function measureText(m) {
 
 function noteLine(a) {
     const sev = a.kind === "finding" ? a.severity : "note";
+    // Every row's eye sits in the same column (third from the right), so slots without a button are kept.
     const actions = el("span", { class: "row-actions" });
     if (a.position) {
         const shown = a.visible !== false;
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () => submit({ kind: "annotation", id: a.id, visible: !shown })));
-    }
+    } else actions.append(el("span", { class: "icon-space" }));
     if (a.kind === "finding" && a.status === "open") {
         actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
-    }
+    } else actions.append(el("span", { class: "icon-space" }));
     actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
     const no = pinNo(a.id);
     const c = a.comparisonId ? comparisonById(a.comparisonId) : null;
@@ -2971,7 +3011,7 @@ function renderReview() {
     const anyShown = hideable.some((x) => x.visible !== false);
     const all = $("findings-visible");
     all.hidden = !hideable.length;
-    all.replaceChildren(icon(anyShown ? "eyeOff" : "eye"), el("span", { text: anyShown ? "Hide all" : "Show all" }));
+    all.replaceChildren(el("span", { text: anyShown ? "Hide all" : "Show all" }), el("span", { class: "eye-slot" }, icon(anyShown ? "eyeOff" : "eye")));
     all.dataset.visible = String(!anyShown);
     $("save-review").disabled = !hasMesh;
     $("measure-clear").hidden = !measurements.length;

@@ -762,6 +762,10 @@ export class Review {
         if (driver && other) this.followHeight(driver, other);
     }
 
+    shasOf(ids) {
+        return Array.isArray(ids) ? this.versions().filter((v) => ids.includes(v.id)).map((v) => v.info.source.sha256) : undefined;
+    }
+
     openComparison() {
         return this.compareView ? this.comparisons.find((c) => c.id === this.compareView.id) ?? null : null;
     }
@@ -1129,7 +1133,8 @@ export class Review {
             shownSlice: this.shownSlice,
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
-            compare: this.compareView,
+            // Version ids are made at load, so the versions to show again on exit are kept by content.
+            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore) } : null,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
         };
@@ -1262,6 +1267,8 @@ export class Review {
             if (open) {
                 try {
                     await this.openCompare(open, { mode: record.compare.mode, showing: record.compare.showing });
+                    const shas = Array.isArray(record.compare.shownBeforeSha) ? record.compare.shownBeforeSha : null;
+                    if (shas && this.compareView) this.compareView.shownBefore = this.versions().filter((v) => shas.includes(v.info.source.sha256)).map((v) => v.id);
                 } catch {
                     // A slice that can't be read any more leaves the comparison listed but closed.
                 }

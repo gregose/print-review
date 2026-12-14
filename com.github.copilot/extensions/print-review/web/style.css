@@ -15,6 +15,9 @@
     --radius: 6px;
     --mono: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
     --cut: var(--true-color-orange, #d4580a);
+    /* Comparison sides: one colour each, colour-blind safe, the amber kept clear of --cut. */
+    --side-a: #0072b2;
+    --side-b: #e69f00;
 }
 
 * { box-sizing: border-box; }
@@ -183,6 +186,8 @@ main {
     font-variant-numeric: tabular-nums;
 }
 #toast.error { border-color: var(--danger); color: var(--danger); }
+/* Above the section row at the bottom of the view. */
+#viewport.has-section #toast { bottom: 54px; }
 
 #composer {
     width: 310px;
@@ -325,8 +330,9 @@ button.quiet { border-color: transparent; }
 .ab { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .ab .nm { overflow: hidden; text-overflow: ellipsis; max-width: 18ch; }
 .tag-ab { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-weight: 700; font-size: 11px; color: #ffffff; flex: none; padding: 0; min-height: 0; border: 0; }
-.tag-ab.a { background: #57606a; }
-.tag-ab.b { background: var(--cut); }
+.tag-ab.a { background: var(--side-a); }
+.tag-ab.b { background: var(--side-b); color: #1f2328; }
+.sub.sides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
 #compare-bar .key { gap: 10px; }
 .key-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .swatch.faded { opacity: 0.35; }
@@ -502,7 +508,6 @@ ol.findings .sev-line { flex: none; }
 .pin-no { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 3px; border-radius: 999px; background: var(--accent); color: #ffffff; font-size: 10px; font-weight: 700; flex: none; margin-right: 4px; }
 .pin-space { width: 16px; flex: none; }
 .drawer-wrap { position: relative; display: none; }
-.badge { position: absolute; top: -3px; right: -3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; background: var(--danger); color: #ffffff; font-size: 10px; font-weight: 700; display: grid; place-items: center; pointer-events: none; }
 #toast button { min-height: 22px; padding: 0 6px; margin-left: 6px; color: var(--accent); font-weight: var(--font-weight-semibold, 600); }
 
 #inspector { border-top: 1px solid var(--line); padding-top: 8px; }
@@ -563,7 +568,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .review-main .what:hover { background: var(--hover); }
 .review-main .value { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-semibold, 600); }
 .kind-mark { display: inline-grid; place-items: center; width: 18px; flex: none; color: var(--muted); }
-.review-tools { display: flex; justify-content: flex-end; }
+/* Hide all / Show all: its eye lines up with the rows' eyes (third column from the right). */
+.review-tools { display: flex; justify-content: flex-end; align-items: center; }
+#findings-visible { display: inline-flex; align-items: center; gap: 4px; padding: 0 0 0 8px; }
+#findings-visible .eye-slot { display: inline-grid; place-items: center; width: 24px; }
 .note-line .note-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; border: 0; padding: 2px 4px; background: transparent; text-align: left; word-break: break-word; min-height: 0; }
 .note-line .note-text:hover { background: var(--hover); }
 .sev-line { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--muted); font-size: 11px; }
@@ -577,7 +585,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .review-row.dim .value, .review-row.dim .note-text { opacity: 0.5; }
 .row-actions { display: flex; gap: 0; flex: none; }
 .details { margin: 4px 4px 2px; color: var(--muted); font-size: 11px; word-break: break-word; }
-.linked { margin: 2px 4px 0 18px; display: flex; flex-direction: column; gap: 2px; }
+.linked { margin: 2px 0 0 18px; display: flex; flex-direction: column; gap: 2px; }
 .note-line { display: flex; gap: 6px; align-items: flex-start; }
 #review-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 #measure-clear { margin-left: auto; }

@@ -134,13 +134,13 @@ test("removing a comparison moves its findings to the model, removing a slice ta
     assert.equal(status.comparisons.length, 1);
 });
 
-test("the comparisons list and the open comparison survive a provider restart", async (t) => {
+test("the comparisons list, the open comparison, its mode and what Exit restores survive a provider restart", async (t) => {
     const ws = cubeWorkspace(t);
     const first = await provider(t);
     const ctx = ctxFor(ws.dir, "restart", { files: [ws.cube] });
     await first.open(ctx);
     const c = await first.act(ctx, "compare", { op: "add", kind: "toolpath", a: "base", b: "walls4", show: true });
-    await first.act(ctx, "compare", { op: "show", id: c.id, mode: "overlay" });
+    await first.act(ctx, "compare", { op: "show", id: c.id, mode: "side" });
 
     const second = await provider(t);
     const restored = ctxFor(ws.dir, "restart", {});
@@ -148,8 +148,11 @@ test("the comparisons list and the open comparison survive a provider restart", 
     const status = await second.act(restored, "status");
     assert.equal(status.scene.restore.status, "restored");
     assert.deepEqual(status.comparisons.map((x) => [x.id, x.kind, x.open]), [[c.id, "toolpath", true]]);
-    assert.equal(status.compare.mode, "overlay");
+    assert.equal(status.compare.mode, "side", "the mode comes back as it was");
     assert.equal(status.toolpath.key, "slice:base");
+    // Version ids are new after a restart; the model shown before the comparison is still what Exit restores.
+    assert.deepEqual(status.compare.shownBefore, [status.versions[0].id]);
+    assert.equal(status.versions[0].shown, false);
 });
 
 test("one model per canvas: other files are listed apart with a warning, versions compare, and a diff is a comparison", async (t) => {

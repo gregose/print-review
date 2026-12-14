@@ -66,9 +66,22 @@ me a section at 2 mm". The bundled skill
 ([`skills/print-review/SKILL.md`](skills/print-review/SKILL.md)) teaches agents the open
 input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_findings`,
 `save_review`, `load_gcode`, `goto_layer`, `layer_stats`, `inspect_path`, `screenshot`,
-`status`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow. You can also orbit, toggle
-layers, move the section slider, measure and add notes directly in the panel. Reviews
-autosave to the session workspace; they're written into the repository only when you ask.
+`status`, `set_visibility`, `compare`, `remove`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow.
+
+A canvas reviews one model. You can work in the panel too. The toolbar has Fit, a View menu, the
+Distance, Angle, Circle and Thickness tools, and Note. The **Model** tab is headed by the model, then
+lists **Versions** (other revisions of the same part, from a git ref or another file), **Slices**
+(every slice of it in the session workspace) and **Comparisons**. Pick two versions or two slices with **+** to
+add a geometry or toolpath comparison; the agent adds them the same way, and anyone can remove one
+(with Undo). An open comparison shows both sides in Flip, Overlay or Side by side, with the estimates
+and settings that differ, or the volumes and diff report. **Section** cuts the model (never a
+toolpath) on Z, X or Y: select the model, then drag the handle on the plane or type a position. A
+shown toolpath gets one layer slider on the right; the Z section can follow it, but only when you
+turn that on. The **Review** tab lists measurements and notes, numbered as they're pinned in the
+view, where you can focus, hide, annotate, resolve or delete them. An unrelated model belongs in
+its own canvas.
+Reviews autosave to the session workspace; they're written into the repository only when you click
+**Save review to repo** or ask.
 
 ## Layout
 

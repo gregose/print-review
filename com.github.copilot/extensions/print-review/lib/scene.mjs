@@ -11,7 +11,9 @@ import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData 
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES } from "./review.mjs";
+import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
+import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
+import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -26,6 +28,10 @@ const ANNOTATION_KINDS = ["note", "finding"];
 const TOOLPATH_NOTICE = "Toolpaths are shown as written in the G-code; statistics are parsed from it. Evidence for review, not an acceptance result.";
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REPORT_NOTICE = "Overlay is a visual aid. The status shown is the diff report's, quoted verbatim.";
+// Parsed toolpaths kept in memory; others stay listed and are read again when shown.
+const MAX_TOOLPATHS = 3;
+const COMPARE_MODES = ["flip", "overlay", "side"];
+const COMPARE_KINDS = ["toolpath", "geometry"];
 const REPORT_KEYS = ["status", "reason", "tolerance_mm3", "volumes_mm3", "byte_identical", "net_boolean_volume_delta_mm3",
     "raw_signed_volume_delta_mm3", "delta_disagreement_mm3", "surface_area_delta_mm2", "diagnostic_bounds_mm", "topology_note"];
 
@@ -77,7 +83,18 @@ export class Review {
         this.error = null;
         this.instanceId = instanceId ?? null;
         this.workspacePath = workspacePath ?? null;
-        this.toolpath = null;
+        // Slices this panel knows by key (loaded G-code, or a slice folder made from a loaded version), the
+        // parsed ones (a bounded cache) and the one shown. Keys are "slice:<folder>" or "gcode:<sha256 prefix>".
+        this.slices = new Map();
+        this.toolpaths = new Map();
+        this.shownSlice = null;
+        this.dismissedSlices = new Set();
+        // Comparisons of two versions (geometry) or two slices (toolpath); compareView is the open one.
+        this.comparisons = [];
+        this.compareView = null;
+        this.comparisonSeq = 0;
+        this.warnings = [];
+        this.lastRemoved = null;
         this.sceneFile = canvasRecordPath(workspacePath, instanceId);
         this.restoring = false;
         this.openInput = openInput ?? {};
@@ -92,14 +109,42 @@ export class Review {
         this.server = new InstanceServer(() => this.publicState(), (message) => this.handleUi(message));
     }
 
-    // Changes made with the panel's own controls, so status and screenshots match what the maintainer sees.
+    // The shown slice's toolpath: what goto_layer, layer_stats and inspect_path act on.
+    get toolpath() {
+        return this.shownSlice ? this.toolpaths.get(this.shownSlice) ?? null : null;
+    }
+
+    // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "measure" && message.preview === true) {
+            return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
+        }
         if (message.kind === "measure") {
-            return this.run((r) => r.measure(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id, summary: result.summary }));
+            return this.run((r) => r.measure(message.input ?? {}, "user", { reuse: true }))
+                .then((result) => ({ id: result.id, no: result.no, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary,
+                    ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "maintainer")).then((result) => ({ id: result.id ?? result.removed }));
+            return this.run((r) => r.annotate(message.input ?? {}, "user")).then((result) => ({ id: result.id ?? result.removed, no: result.no }));
+        }
+        if (message.kind === "annotation") {
+            return this.run(async () => {
+                const entry = this.doc.annotations.find((a) => a.id === message.id);
+                if (!entry || typeof message.visible !== "boolean") throw new Error("bad annotation update");
+                entry.visible = message.visible;
+                this.changed();
+                return this.saveSession();
+            });
+        }
+        // The panel's Hide all / Show all: every measurement and annotation at once.
+        if (message.kind === "show_findings") {
+            return this.run(async () => {
+                if (typeof message.visible !== "boolean") throw new Error("bad findings update");
+                this.doc.setAllVisible(message.visible);
+                this.changed();
+                return this.saveSession();
+            });
         }
         // Queued with agent actions so saves never interleave.
         if (message.kind === "measurement") {
@@ -118,11 +163,80 @@ export class Review {
                 return this.saveSession();
             });
         }
+        // The panel's "Save review to repo": an explicit click, to the default path in the checkout.
+        if (message.kind === "save_review") {
+            return this.run((r) => r.saveReview({ to: "checkout" }));
+        }
+        if (message.kind === "cut") {
+            return this.run(async () => {
+                const layer = this.layers.find((l) => l.id === message.object);
+                if (!layer || typeof message.cut !== "boolean") throw new Error("bad cut update");
+                layer.cut = message.cut;
+                // A model's cut icon is the cut for that model: turning it on with the cut off cuts only
+                // this model; turning off the last cut model turns the cut off and resets the choice.
+                if (message.cut && !this.section.enabled) {
+                    for (const other of this.layers) other.cut = other === layer;
+                    this.setCutEnabled(true);
+                } else if (!message.cut && this.section.enabled && !this.layers.some((l) => l.cut)) {
+                    this.setCutEnabled(false);
+                    for (const other of this.layers) other.cut = true;
+                }
+                this.changed();
+                await this.persistScene();
+                return undefined;
+            });
+        }
+        if (message.kind === "visibility") {
+            return this.run(async () => {
+                if (typeof message.object !== "string" || typeof message.visible !== "boolean") throw new Error("bad visibility update");
+                await this.setVisibility({ objects: [message.object], visible: message.visible });
+                return undefined;
+            });
+        }
         if (message.kind === "toolpath") {
             return this.run(async () => {
                 if (!this.toolpath) throw new Error("no toolpath");
-                const { layer, below, hidden, travel, syncSection } = message;
-                this.applyToolpathView({ layer, below, hidden, travel, syncSection });
+                const { layer, below, hidden, travel, syncSection, visible } = message;
+                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible });
+                this.syncPartner();
+                this.changed();
+                await this.persistScene();
+                return undefined;
+            });
+        }
+        // Lists and comparisons: the same server paths the agent's actions use, recorded as made by "user".
+        if (message.kind === "compare") {
+            const { kind: _kind, view: _view, comparisonKind, ...input } = message;
+            return this.run((r) => r.compare({ ...input, kind: comparisonKind, show: input.show ?? true }, "user"));
+        }
+        if (message.kind === "remove") {
+            return this.run((r) => r.remove({ id: message.id }, "user"));
+        }
+        if (message.kind === "undo") {
+            return this.run((r) => r.undoRemove());
+        }
+        if (message.kind === "add_version") {
+            return this.run((r) => r.addVersionFromPanel(message));
+        }
+        if (message.kind === "show_version") {
+            return this.run(async () => {
+                const layer = this.versions().find((l) => l.id === message.id);
+                if (!layer || typeof message.visible !== "boolean") throw new Error("bad version update");
+                // One version at a time: showing one hides the others.
+                for (const v of this.versions()) v.visible = message.visible ? v === layer : (v === layer ? false : v.visible);
+                this.changed();
+                await this.persistScene();
+                return undefined;
+            });
+        }
+        if (message.kind === "show_slice") {
+            return this.run(async () => {
+                if (typeof message.id !== "string" || typeof message.visible !== "boolean") throw new Error("bad slice update");
+                if (!message.visible) {
+                    if (this.shownSlice === message.id && this.toolpath) this.toolpath.setView({ visible: false });
+                } else {
+                    await this.showSlice(message.id);
+                }
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -132,13 +246,17 @@ export class Review {
             const layer = this.layers.find((l) => l.id === message.id);
             if (!layer || typeof message.visible !== "boolean") throw new Error("bad layer update");
             layer.visible = message.visible;
+        } else if (message.kind === "section" && typeof message.layerLink === "boolean") {
+            this.setLayerLink(message.layerLink);
         } else if (message.kind === "section") {
             const bounds = this.sceneBounds();
             const { enabled, axis, position, keep } = message;
             if (!bounds || typeof enabled !== "boolean" || !Object.hasOwn(AXES, axis)
                 || !["below", "above"].includes(keep) || !Number.isFinite(position)) throw new Error("bad section update");
             const k = AXES[axis];
-            this.section = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
+            const next = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
+            this.unlinkSectionIfMoved(next);
+            this.section = next;
         } else if (message.kind === "camera") {
             if (!CAMERAS.includes(message.preset)) throw new Error("bad camera update");
             // A deliberate move is shared: every attached view applies it, except the view it came from,
@@ -159,7 +277,7 @@ export class Review {
 
     async close() {
         await this.sceneWrite;
-        if (this.toolpath) this.server.unregisterToolpath(this.toolpath.id);
+        for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
         return this.server.close();
     }
 
@@ -193,7 +311,14 @@ export class Review {
             id: newId(),
             label,
             role,
+            // "version" (the base model and versions of it), "other" (an unrelated model) or "diff" (a diff report's regions).
+            group: "version",
+            spec: normalizeSpec(source),
+            root: checkout ?? undefined,
+            volume: meshVolume(mesh.positions),
             visible: true,
+            // Whether the section cut applies to this model (the cut itself is on or off for the scene).
+            cut: true,
             wireframe: false,
             opacity: 1,
             ...style,
@@ -221,36 +346,100 @@ export class Review {
         this.error = null;
     }
 
-    async load({ files, replace = true, checkout, camera }, workingDirectory) {
+    async load({ files, replace = true, checkout, camera, version = false }, workingDirectory) {
         const root = await this.checkout(checkout, workingDirectory);
+        if (version) return this.addVersions(files, root, camera);
         const offset = replace || this.diff ? 0 : this.layers.length;
         const layers = [];
         for (const [i, source] of files.entries()) {
             layers.push(await this.makeLayer(source, root, "mesh", { color: PALETTE[(offset + i) % PALETTE.length] }));
         }
         const append = !replace && !this.diff;
+        // One base model per canvas: the first file. The same file at other refs is a version of it; any
+        // other file is listed under "Other models" with a warning.
+        const base = append ? this.versions()[0] ?? layers[0] : layers[0];
+        const warnings = [];
+        for (const layer of layers) {
+            if (layer === base) continue;
+            if (samePath(layer, base)) {
+                const note = frameWarning(base, layer);
+                if (note) warnings.push(note);
+            } else {
+                layer.group = "other";
+                warnings.push(`${layer.label} is a different file from ${base.label}, so it is listed under Other models. Open an unrelated model in its own canvas.`);
+            }
+        }
         this.diff = null;
         this.replaceLayers(layers, append);
         await this.releaseSceneHold();
         const spec = { files, checkout: root ?? undefined };
         const gcode = this.sceneSpec.gcode ?? null;
         this.sceneSpec = append ? { loads: [...this.sceneSpec.loads, spec], diff: null, gcode } : { loads: [spec], diff: null, gcode };
+        this.warnings = warnings;
+        this.pruneComparisons();
         const restored = await this.openReview();
+        await this.refreshCatalogue();
         this.changed({ fit: true, camera });
         await this.persistScene();
-        return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()) };
+        return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()),
+            ...(warnings.length ? { warnings } : {}) };
     }
 
-    async diffScene({ baseline, candidate, diffDir, checkout, camera }, workingDirectory) {
+    // load { version: true }: the files are versions of the base model (the same part, in the same frame).
+    // The review stays the base model's.
+    async addVersions(files, root, camera) {
+        const base = this.versions()[0];
+        if (!base) throw new CanvasError("scene_empty", "Load the base model before adding versions of it");
+        const layers = [];
+        const warnings = [];
+        for (const source of files) {
+            const n = this.versions().length + layers.length;
+            const layer = await this.makeLayer(source, root, "mesh", { color: PALETTE[n % PALETTE.length], visible: false });
+            const note = frameWarning(base, layer);
+            if (note) warnings.push(note);
+            layers.push(layer);
+        }
+        this.replaceLayers(layers, true);
+        this.sceneSpec = { ...this.sceneSpec, loads: [...this.sceneSpec.loads, { files, checkout: root ?? undefined, version: true }] };
+        this.warnings = warnings;
+        await this.refreshCatalogue();
+        this.changed({ camera });
+        await this.persistScene();
+        return { added: layers.map(summarizeLayer), versions: this.versionStatus(), ...(warnings.length ? { warnings } : {}) };
+    }
+
+    // The panel's "Add version": the base model's file at a git ref, or another file in the checkout.
+    async addVersionFromPanel({ ref, path: file, compare = true }) {
+        const base = this.versions()[0];
+        if (!base) throw new Error("Load a model first");
+        let source;
+        if (typeof ref === "string" && ref.trim()) {
+            if (base.info.source.kind === "file" && path.isAbsolute(base.info.source.path)) throw new Error("The model is outside the checkout, so it has no git history here");
+            source = { path: base.info.source.path, ref: ref.trim() };
+        } else if (typeof file === "string" && file.trim()) source = { path: file.trim() };
+        else throw new Error("Give a git ref or a file path");
+        const shown = this.versions().find((v) => v.visible) ?? base;
+        const result = await this.addVersions([source], base.root ?? null);
+        const added = result.added[0];
+        let comparisonId;
+        if (compare && added && added.source.sha256 !== shown.info.source.sha256) {
+            const c = await this.compare({ op: "add", kind: "geometry", a: shown.id, b: added.id, show: true }, "user");
+            comparisonId = c.id;
+        }
+        return { id: added?.id, label: added?.label, comparisonId, warnings: result.warnings };
+    }
+
+    async diffScene({ baseline, candidate, diffDir, checkout, camera, summary }, workingDirectory) {
         const root = await this.checkout(checkout, workingDirectory);
         const layers = [await this.makeLayer(baseline, root, "baseline", { ...BASELINE })];
         let diff;
         if (diffDir) {
             const folder = await readDiffFolder(diffDir, root);
-            if (candidate) layers.push(await this.makeLayer(candidate, root, "candidate", { color: CANDIDATE, visible: false }));
+            if (candidate) layers.push(await this.makeLayer(candidate, root, "candidate", { color: CANDIDATE }));
             for (const file of folder.files) {
                 const outside = file.role.endsWith("-outside");
                 layers.push(await this.makeLayer(file.path, root, file.role, {
+                    group: "diff",
                     label: `${file.role}.stl`,
                     color: file.role.startsWith("added") ? ADDED : REMOVED,
                     visible: !outside,
@@ -283,10 +472,18 @@ export class Review {
         this.replaceLayers(layers);
         await this.releaseSceneHold();
         this.sceneSpec = { loads: [], diff: { baseline, candidate, diffDir, checkout: root ?? undefined }, gcode: this.sceneSpec.gcode ?? null };
+        this.warnings = [];
+        this.pruneComparisons();
+        // The diff is a geometry comparison of baseline (A) and candidate (B), opened as an overlay.
+        const [a, b] = layers;
+        const comparison = this.addComparison({ kind: "geometry", a: a.info.source.sha256, b: b?.role === "candidate" ? b.info.source.sha256 : null,
+            by: "agent", report: diff.mode === "report" ? diff.folder : null, diff: true, summary: cleanSummary(summary) });
+        this.compareView = { id: comparison.id, mode: "overlay", showing: "b" };
         const restored = await this.openReview();
+        await this.refreshCatalogue();
         this.changed({ fit: true, camera });
         await this.persistScene();
-        return { review: restored, diff, layers: this.layers.map(summarizeLayer), sceneBoundsMm: describeBounds(this.sceneBounds()) };
+        return { review: restored, diff, comparisonId: comparison.id, layers: this.layers.map(summarizeLayer), sceneBoundsMm: describeBounds(this.sceneBounds()) };
     }
 
     sceneBounds() {
@@ -326,15 +523,566 @@ export class Review {
             throw new CanvasError("section_out_of_range",
                 `${axis} = ${round(position)} mm is outside the loaded range ${round(lo)} to ${round(hi)} mm`);
         }
-        this.section = {
+        const cutModels = input.objects === undefined ? null : this.resolveModels(input.objects);
+        const next = {
             enabled: input.enabled ?? true,
             axis,
             position,
             keep: input.keep ?? this.section.keep,
         };
+        const unlinked = input.layerLink === true ? false : this.unlinkSectionIfMoved(next);
+        this.section = next;
+        const warnings = [];
+        if (cutModels) {
+            for (const layer of this.layers) layer.cut = cutModels.has(layer.id);
+            if (this.versions().some((l) => l.cut) && this.versions().some((l) => !l.cut)) {
+                warnings.push("objects names only some versions of the model; the panel shows one section for all versions");
+            }
+        }
+        if (typeof input.layerLink === "boolean") this.setLayerLink(input.layerLink);
         this.changed();
         await this.persistScene();
-        return this.sectionReport(input.measure ?? true);
+        const report = { ...this.sectionReport(input.measure ?? true), ...(warnings.length ? { warnings } : {}) };
+        return unlinked ? { ...report, layerLink: { ...report.layerLink, unlinked: true,
+            note: "The section no longer follows the toolpath layer; section { layerLink: true } or goto_layer with syncSection: true links it again" } } : report;
+    }
+
+    // A cut moved or turned off by hand no longer follows the toolpath layer, so the link is cleared
+    // rather than left on and overridden at the next layer change. Returns true when it was cleared.
+    unlinkSectionIfMoved(next) {
+        const t = this.toolpath;
+        if (!t?.view.syncSection) return false;
+        const cur = this.section;
+        const moved = !next.enabled || next.axis !== cur.axis || next.keep !== cur.keep
+            || cur.position === null || Math.abs(next.position - cur.position) > 1e-6;
+        if (!moved) return false;
+        t.setView({ syncSection: false });
+        return true;
+    }
+
+    // ---------- Scene objects ----------
+
+    // Model ids for a list of model ids or labels ("all" for every model).
+    resolveModels(names) {
+        if (!Array.isArray(names) || !names.length || !names.every((n) => typeof n === "string" && n.length)) {
+            throw new CanvasError("input_invalid", "objects must list model ids or labels");
+        }
+        const ids = new Set();
+        for (const name of names) {
+            const found = name === "all" ? this.layers : this.layers.filter((l) => l.id === name || l.label === name);
+            if (!found.length) {
+                throw new CanvasError("not_found", `No model ${JSON.stringify(name)}. Models: ${this.layers.map((l) => `${l.label} (id ${l.id})`).join("; ") || "none loaded"}`);
+            }
+            if (found.length > 1 && name !== "all") throw new CanvasError("ambiguous", `${JSON.stringify(name)} names ${found.length} models; use an id`);
+            for (const l of found) ids.add(l.id);
+        }
+        return ids;
+    }
+
+    // The loaded model a placed toolpath was sliced from, matched by the slice job's input hashes.
+    toolpathParent() {
+        const inputs = this.toolpath?.slice?.inputs ?? [];
+        const hashes = new Set(inputs.map((i) => i?.sha256).filter(Boolean));
+        return this.layers.find((l) => hashes.has(l.info.source.sha256))?.id ?? null;
+    }
+
+    // Whether the cut follows the toolpath layer, and if it can't, why.
+    layerLink() {
+        const t = this.toolpath;
+        if (!t) return { available: false, linked: false, reason: "no toolpath loaded" };
+        if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement on the model" };
+        if (!this.layers.length) return { available: false, linked: false, reason: "no model loaded" };
+        if (!t.alignedZ) return { available: false, linked: false, reason: "the placement tilts Z, so no horizontal cut matches a layer" };
+        if (this.section.axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
+        return { available: true, linked: Boolean(t.view.syncSection) };
+    }
+
+    // Every object the panel lists: models (by role, with whether the cut applies) and the toolpath (with its source model).
+    sceneObjects() {
+        const objects = this.layers.map((layer) => ({ id: layer.id, kind: layer.role, label: layer.label, visible: layer.visible, cut: layer.cut }));
+        if (this.toolpath) objects.push({ id: this.toolpath.id, kind: "toolpath", label: this.toolpath.label, visible: this.toolpath.view.visible, parent: this.toolpathParent() });
+        return objects;
+    }
+
+    // Turns the cut on (mid-range if it has no position yet) or off; off unlinks it from the layer.
+    setCutEnabled(on) {
+        if (on && this.section.position === null) {
+            const bounds = this.sceneBounds();
+            const k = AXES[this.section.axis];
+            this.section.position = (bounds.min[k] + bounds.max[k]) / 2;
+        }
+        if (!on) this.unlinkSectionIfMoved({ ...this.section, enabled: false });
+        this.section.enabled = on;
+    }
+
+    // Shows or hides objects by id or label; "toolpath" and "section" name those objects, "all" every one.
+    async setVisibility({ objects, visible }) {
+        if (!Array.isArray(objects) || !objects.length || !objects.every((o) => typeof o === "string" && o.length)) {
+            throw new CanvasError("input_invalid", "objects must list object ids or labels");
+        }
+        if (typeof visible !== "boolean") throw new CanvasError("input_invalid", "visible must be true or false");
+        const listed = this.sceneObjects();
+        // The cut is a modifier on the models, not a listed object, but "section" (or "cut") still toggles it.
+        const cutObject = { id: "section", kind: "section", label: "Section cut" };
+        const all = this.layers.length ? [...listed, cutObject] : listed;
+        const picked = new Map();
+        for (const name of objects) {
+            const matches = name === "all" ? all
+                : all.filter((o) => o.id === name || o.label === name || (name === "toolpath" && o.kind === "toolpath") || (name === "cut" && o.kind === "section"));
+            if (!matches.length) {
+                throw new CanvasError("not_found", `No scene object ${JSON.stringify(name)}. Objects: ${all.map((o) => `${o.label} (${o.kind}, id ${o.id})`).join("; ") || "none loaded"}`);
+            }
+            if (matches.length > 1 && name !== "all") {
+                throw new CanvasError("ambiguous", `${JSON.stringify(name)} names ${matches.length} objects; use an id: ${matches.map((o) => `${o.label} (id ${o.id})`).join("; ")}`);
+            }
+            for (const o of matches) picked.set(o.id, o);
+        }
+        for (const o of picked.values()) {
+            if (o.kind === "toolpath") this.toolpath.setView({ visible });
+            else if (o.kind === "section") this.setCutEnabled(visible);
+            else this.layers.find((l) => l.id === o.id).visible = visible;
+        }
+        this.changed();
+        await this.persistScene();
+        return { changed: [...picked.values()].map((o) => ({ id: o.id, label: o.label, kind: o.kind, visible })), objects: this.sceneObjects(), section: { enabled: this.section.enabled } };
+    }
+
+    // ---------- Versions, slices and comparisons ----------
+
+    // The base model (first) and versions of it; "Other models" and diff regions are not versions.
+    versions() {
+        return this.layers.filter((l) => l.group === "version");
+    }
+
+    versionStatus() {
+        return this.versions().map((l, i) => ({ id: l.id, label: l.label, source: publicSource(l.info.source), sha256: l.info.source.sha256,
+            shown: l.visible, base: i === 0, volumeMm3: round(l.volume, 3) }));
+    }
+
+    // Re-reads the session's slice folders made from a loaded version. Folders that are gone drop out of the list.
+    async refreshCatalogue() {
+        const hashes = new Set(this.versions().map((l) => l.info.source.sha256));
+        const found = await findSlices(this.workspacePath, hashes);
+        const keys = new Set(found.map((f) => f.key));
+        for (const [key, entry] of this.slices) {
+            if (entry.found && !keys.has(key) && !this.toolpaths.has(key)) this.slices.delete(key);
+        }
+        for (const f of found) {
+            if (this.dismissedSlices.has(f.key)) continue;
+            const known = this.slices.get(f.key);
+            // A label given to load_gcode stays; otherwise the catalogue's readable name wins over a bare id.
+            this.slices.set(f.key, known ? { ...f, ...known, label: known.spec?.label ?? f.label, found: true } : { ...f, found: true });
+        }
+    }
+
+    // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
+    sliceStatus() {
+        const versionBySha = new Map(this.versions().map((l) => [l.info.source.sha256, l.id]));
+        return [...this.slices.values()].map((e) => {
+            const t = this.toolpaths.get(e.key);
+            const est = t?.overview?.estimates;
+            return {
+                id: e.key,
+                label: e.label,
+                sliceId: e.sliceId ?? null,
+                engine: e.engine ?? null,
+                createdAt: e.createdAt ?? null,
+                parent: versionBySha.get(e.parentSha) ?? null,
+                loaded: Boolean(t),
+                toolpathId: t?.id ?? null,
+                shown: this.shownSlice === e.key && Boolean(t?.view.visible),
+                layers: t ? t.tp.layers.length : null,
+                preset: e.preset ?? null,
+                // From the parsed toolpath's overview, else what the slice folder records (slices not parsed now).
+                printTimeS: est?.printTimeS?.value ?? e.estimates?.printTimeS ?? null,
+                filamentWeightG: est?.filamentWeightG?.value ?? e.estimates?.filamentWeightG ?? null,
+            };
+        });
+    }
+
+    // A slice key from a key, a loaded toolpath id, a slice folder name, or { sliceId } / { sliceDir }.
+    // A slice the panel doesn't know yet is loaded (not shown) to learn its key.
+    async resolveSlice(ref, workingDirectory) {
+        if (typeof ref === "string") {
+            if (this.slices.has(ref)) return ref;
+            for (const [key, t] of this.toolpaths) if (t.id === ref) return key;
+            if (this.slices.has(`slice:${ref}`)) return `slice:${ref}`;
+            if (SLICE_ID.test(ref)) return (await this.loadGcode({ slice: ref }, workingDirectory, { activate: false })).sliceKey;
+        } else if (ref && typeof ref === "object" && !Array.isArray(ref)) {
+            if (typeof ref.sliceId === "string") return this.resolveSlice(ref.sliceId, workingDirectory);
+            if (typeof ref.sliceDir === "string") {
+                return (await this.loadGcode({ sliceDir: ref.sliceDir, ...(ref.checkout ? { checkout: ref.checkout } : {}) }, workingDirectory, { activate: false })).sliceKey;
+            }
+        }
+        throw new CanvasError("not_found", `No slice ${JSON.stringify(ref)}. Slices: ${[...this.slices.keys()].join(", ") || "none"}`);
+    }
+
+    // Parses a listed slice if it isn't in memory. activate makes it the shown slice.
+    async ensureSlice(key, { activate = false } = {}) {
+        const entry = this.slices.get(key);
+        if (!entry) throw new CanvasError("not_found", `No slice ${key}`);
+        if (this.toolpaths.has(key)) {
+            if (activate) this.shownSlice = key;
+            return this.toolpaths.get(key);
+        }
+        await this.loadGcode(entry.spec, this.workingDirectory, { activate });
+        return this.toolpaths.get(key);
+    }
+
+    async showSlice(key) {
+        const before = this.toolpath;
+        const t = await this.ensureSlice(key, { activate: true });
+        t.setView({ visible: true });
+        if (before && before !== t) this.followHeight(before, t);
+        this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(key).spec };
+        this.syncSectionToLayer();
+        this.syncPartner();
+    }
+
+    // Moves `to` to the layer printed at the height `from` is at (and the same depth below), so a switch
+    // or a second toolpath stays at the same print height.
+    followHeight(from, to) {
+        const nearest = (z) => {
+            let best = 0;
+            for (let i = 1; i < to.tp.layers.length; i++) if (Math.abs(to.layerZ(i).bedZ - z) < Math.abs(to.layerZ(best).bedZ - z)) best = i;
+            return best;
+        };
+        const layer = nearest(from.layerZ(from.view.layer).bedZ);
+        const low = nearest(from.layerZ(Math.max(0, from.view.layer - from.view.below)).bedZ);
+        to.setView({ layer, below: Math.max(0, Math.min(layer, layer - low)), hidden: from.view.hidden, travel: from.view.travel });
+    }
+
+    // In an open toolpath comparison one layer slider drives both: the other side follows by print height.
+    syncPartner() {
+        const c = this.openComparison();
+        if (c?.kind !== "toolpath") return;
+        const driver = this.toolpath;
+        const otherKey = this.shownSlice === c.a ? c.b : c.a;
+        const other = this.toolpaths.get(otherKey);
+        if (driver && other) this.followHeight(driver, other);
+    }
+
+    shasOf(ids) {
+        return Array.isArray(ids) ? this.versions().filter((v) => ids.includes(v.id)).map((v) => v.info.source.sha256) : undefined;
+    }
+
+    openComparison() {
+        return this.compareView ? this.comparisons.find((c) => c.id === this.compareView.id) ?? null : null;
+    }
+
+    // Drops comparisons whose versions or slices are no longer loaded or listed.
+    // Closes the open comparison and shows the versions that were shown before it opened.
+    closeCompare() {
+        const before = this.compareView?.shownBefore;
+        this.compareView = null;
+        if (!before) return;
+        const versions = this.versions();
+        for (const v of versions) v.visible = before.includes(v.id);
+        if (!versions.some((v) => v.visible) && versions[0]) versions[0].visible = true;
+    }
+
+    pruneComparisons() {
+        const shas = new Set(this.versions().map((l) => l.info.source.sha256));
+        this.comparisons = this.comparisons.filter((c) => (c.kind === "geometry"
+            ? shas.has(c.a) && (c.b === null || shas.has(c.b))
+            : this.slices.has(c.a) && this.slices.has(c.b)));
+        if (this.compareView && !this.openComparison()) this.closeCompare();
+    }
+
+    // Adds a comparison, or returns the existing one for the same kind, A and B (summary updated).
+    addComparison({ kind, a, b, by, report = null, detail = null, diff = false, summary }) {
+        const existing = this.comparisons.find((c) => c.kind === kind && c.a === a && c.b === b);
+        if (existing) {
+            if (summary) existing.summary = summary;
+            if (report) existing.report = report;
+            if (detail) existing.detail = detail;
+            if (diff) existing.diff = true;
+            existing.existing = true;
+            return existing;
+        }
+        const c = { id: `c${++this.comparisonSeq}`, kind, a, b, by, report, detail, diff, summary: summary ?? null, createdAt: new Date().toISOString() };
+        this.comparisons.push(c);
+        return c;
+    }
+
+    // What status and the panel see: A and B as version ids (geometry) or slice keys (toolpath).
+    publicComparison(c) {
+        const versionOf = (sha) => this.versions().find((l) => l.info.source.sha256 === sha);
+        const side = (ref) => {
+            if (ref === null) return { id: null, label: "diff report" };
+            if (c.kind === "geometry") {
+                const v = versionOf(ref);
+                return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v ? round(v.volume, 3) : null };
+            }
+            return { id: ref, label: this.slices.get(ref)?.label ?? ref };
+        };
+        const a = side(c.a);
+        const b = side(c.b);
+        const out = { id: c.id, kind: c.kind, a: a.id, b: b.id, labels: { a: a.label, b: b.label }, by: c.by, report: c.report, summary: c.summary ?? undefined,
+            open: this.compareView?.id === c.id, diff: c.diff || undefined };
+        if (c.kind === "geometry" && Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3)) {
+            out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: round(b.volumeMm3 - a.volumeMm3, 3), source: "computed from the STL meshes" };
+        }
+        if (c.detail) out.detail = c.detail;
+        if (out.open && c.kind === "toolpath") {
+            const at = (key) => this.toolpaths.get(key)?.view.layer ?? null;
+            out.layers = { a: at(c.a), b: at(c.b) };
+        }
+        if (c.diff && this.diff) out.diffReport = this.diff;
+        return out;
+    }
+
+    // compare { op: add | remove | show | exit }.
+    async compare(input, by = "agent", workingDirectory) {
+        const op = input.op;
+        if (op === "remove") return this.remove({ id: input.id }, by);
+        if (op === "exit") {
+            this.closeCompare();
+            this.changed();
+            await this.persistScene();
+            return { open: null };
+        }
+        if (op === "show") {
+            const c = this.comparisons.find((x) => x.id === input.id);
+            if (!c) throw new CanvasError("not_found", `No comparison ${JSON.stringify(input.id)}. Comparisons: ${this.comparisons.map((x) => x.id).join(", ") || "none"}`);
+            await this.openCompare(c, input);
+            return this.publicComparison(c);
+        }
+        if (op !== "add") throw new CanvasError("input_invalid", "op must be add, remove, show or exit");
+        if (!COMPARE_KINDS.includes(input.kind)) throw new CanvasError("input_invalid", "kind must be toolpath or geometry");
+        if (input.a === undefined || input.b === undefined) throw new CanvasError("input_invalid", "Give a and b");
+        const summary = cleanSummary(input.summary);
+        let c;
+        if (input.kind === "geometry") {
+            const pick = (ref) => {
+                const found = this.versions().filter((l) => l.id === ref || l.label === ref);
+                if (found.length !== 1) {
+                    throw new CanvasError(found.length ? "ambiguous" : "not_found",
+                        `${JSON.stringify(ref)} is not ${found.length ? "a unique" : "a"} version. Versions: ${this.versions().map((l) => `${l.label} (id ${l.id})`).join("; ") || "none"}`);
+                }
+                return found[0].info.source.sha256;
+            };
+            const [a, b] = [pick(input.a), pick(input.b)];
+            if (a === b) throw new CanvasError("invalid_input", "A and B are the same model content; pick two different versions");
+            c = this.addComparison({ kind: "geometry", a, b, by, summary });
+        } else {
+            const a = await this.resolveSlice(input.a, workingDirectory);
+            const b = await this.resolveSlice(input.b, workingDirectory);
+            if (a === b) throw new CanvasError("invalid_input", "A and B are the same slice");
+            const existing = this.comparisons.find((x) => x.kind === "toolpath" && x.a === a && x.b === b);
+            let report = existing?.report ?? null;
+            let detail = existing?.detail ?? null;
+            if (!existing) ({ report, detail } = await this.runSliceCompare(a, b));
+            c = this.addComparison({ kind: "toolpath", a, b, by, report, detail, summary });
+        }
+        if (input.show) await this.openCompare(c, input);
+        else {
+            this.changed();
+            await this.persistScene();
+        }
+        const out = this.publicComparison(c);
+        return c.existing ? { ...out, existing: true } : out;
+    }
+
+    // The compare_slices computation for two listed slices. A slice without a slice folder (plain G-code)
+    // has no settings or estimates to compare, so the comparison is visual only.
+    async runSliceCompare(a, b) {
+        const dir = (key) => this.slices.get(key)?.dir ?? null;
+        if (!dir(a) || !dir(b)) return { report: null, detail: { unavailable: "One of the two is plain G-code without a slice folder, so only the toolpaths can be compared" } };
+        try {
+            const result = await compareSlices({ baseline: { sliceDir: dir(a) }, candidate: { sliceDir: dir(b) } }, { workspace: this.workspacePath, checkout: null });
+            return { report: result.report?.path ?? null, detail: compareDetail(result) };
+        } catch (error) {
+            return { report: null, detail: { unavailable: boundedData(String(error?.message ?? error)) } };
+        }
+    }
+
+    // compare_slices registers its result as a toolpath comparison (de-duplicated by A and B).
+    async registerSliceCompare(input, result, workingDirectory, { show = false, summary } = {}) {
+        const key = async (ref, side) => {
+            const spec = typeof ref === "string" ? { sliceId: ref } : ref;
+            if (typeof spec?.sliceId === "string" && this.workspacePath) {
+                const k = `slice:${spec.sliceId}`;
+                if (!this.slices.has(k)) this.slices.set(k, { key: k, sliceId: spec.sliceId, label: side.sliceId ?? spec.sliceId,
+                    dir: path.join(this.workspacePath, "files", "print-review", "slices", spec.sliceId), spec: { slice: spec.sliceId },
+                    parentSha: side.models?.[0]?.sha256 ?? null });
+                return k;
+            }
+            const sha = side.gcode?.sha256;
+            const k = typeof sha === "string" ? `gcode:${sha.slice(0, 12)}` : null;
+            if (!k) return null;
+            if (!this.slices.has(k)) {
+                const root = await this.checkout(input.checkout, workingDirectory);
+                const { full } = await resolveFile(spec.sliceDir, root, "Slice folder");
+                this.slices.set(k, { key: k, sliceId: side.sliceId ?? null, label: side.sliceId ?? spec.sliceDir, dir: full,
+                    spec: { sliceDir: spec.sliceDir, ...(root ? { checkout: root } : {}) }, parentSha: side.models?.[0]?.sha256 ?? null });
+            }
+            return k;
+        };
+        const a = await key(input.baseline, result.baseline ?? {});
+        const b = await key(input.candidate, result.candidate ?? {});
+        if (!a || !b || a === b) return null;
+        const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result), summary: cleanSummary(summary) });
+        if (show) await this.openCompare(c, {});
+        else {
+            this.changed();
+            await this.persistScene();
+        }
+        return c.id;
+    }
+
+    async openCompare(c, { mode, showing } = {}) {
+        if (mode !== undefined && !COMPARE_MODES.includes(mode)) throw new CanvasError("input_invalid", "mode must be flip, overlay or side");
+        if (showing !== undefined && !["a", "b"].includes(showing)) throw new CanvasError("input_invalid", "showing must be a or b");
+        const same = this.compareView?.id === c.id ? this.compareView : null;
+        const view = { id: c.id, mode: mode ?? same?.mode ?? (c.kind === "geometry" ? "overlay" : "flip"), showing: showing ?? same?.showing ?? "b",
+            // Which versions were shown before the comparison opened; closing it shows them again.
+            shownBefore: this.compareView ? this.compareView.shownBefore : this.versions().filter((v) => v.visible).map((v) => v.id) };
+        if (c.kind === "toolpath") {
+            const before = this.toolpath;
+            await this.ensureSlice(c.a);
+            await this.ensureSlice(c.b);
+            // The layer slider drives the side on screen in Flip, and A otherwise.
+            this.shownSlice = view.mode === "flip" ? c[view.showing] : c.a;
+            const driver = this.toolpath;
+            driver.setView({ visible: true });
+            // The solid model would hide both toolpaths, so opening one hides it until the comparison closes.
+            if (!same) for (const v of this.versions()) v.visible = false;
+            if (before && before !== driver) this.followHeight(before, driver);
+            this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(this.shownSlice).spec };
+        } else {
+            for (const v of this.versions()) if (v.info.source.sha256 === c.a || v.info.source.sha256 === c.b) v.visible = true;
+        }
+        this.compareView = view;
+        this.syncPartner();
+        this.syncSectionToLayer();
+        this.changed();
+        await this.persistScene();
+    }
+
+    // remove { id }: a version, an other model, a slice or a comparison. Comparisons that use a removed
+    // version or slice go with it; findings on a removed comparison move to the model.
+    async remove({ id }, by = "agent") {
+        if (typeof id !== "string" || !id) throw new CanvasError("input_invalid", "id must be a version, slice or comparison id");
+        const removed = [];
+        const undo = { layers: [], slices: [], comparisons: [], findings: [], compareView: this.compareView, shownSlice: this.shownSlice, diff: this.diff, sceneSpec: this.sceneSpec };
+        const dropComparisons = (test) => {
+            for (const c of this.comparisons.filter(test)) {
+                undo.comparisons.push(c);
+                removed.push(c.id);
+                for (const a of this.doc.annotations.filter((x) => x.comparisonId === c.id)) {
+                    undo.findings.push({ id: a.id, comparisonId: c.id });
+                    a.comparisonId = null;
+                }
+                if (c.diff) {
+                    for (const l of this.layers.filter((x) => x.group === "diff")) undo.layers.push(this.takeLayer(l));
+                    this.diff = null;
+                    // Baseline and candidate stay as versions, so the scene is rebuilt from them, not the diff.
+                    const d = this.sceneSpec.diff;
+                    if (d) {
+                        this.sceneSpec = { ...this.sceneSpec, diff: null, loads: [{ files: [d.baseline], checkout: d.checkout },
+                            ...(d.candidate ? [{ files: [d.candidate], checkout: d.checkout, version: true }] : []),
+                            ...this.sceneSpec.loads.map((load) => ({ ...load, version: true }))] };
+                    }
+                }
+            }
+            this.comparisons = this.comparisons.filter((c) => !test(c));
+        };
+        const comparison = this.comparisons.find((c) => c.id === id);
+        const layer = this.layers.find((l) => l.id === id && l.group !== "diff");
+        const sliceKey = this.slices.has(id) ? id : [...this.toolpaths].find(([, t]) => t.id === id)?.[0];
+        if (comparison) {
+            dropComparisons((c) => c.id === id);
+        } else if (layer) {
+            if (layer.group === "version" && this.versions().length === 1) {
+                throw new CanvasError("input_invalid", "This is the only version of the model; load another model to replace it");
+            }
+            undo.layers.push(this.takeLayer(layer));
+            this.dropSpec(layer);
+            removed.push(layer.id);
+            const sha = layer.info.source.sha256;
+            if (!this.versions().some((l) => l.info.source.sha256 === sha)) dropComparisons((c) => c.kind === "geometry" && (c.a === sha || c.b === sha));
+            if (layer.group === "version" && !this.versions().some((l) => l.visible)) this.versions()[0].visible = true;
+        } else if (sliceKey) {
+            const entry = this.slices.get(sliceKey);
+            undo.slices.push(entry);
+            const t = this.toolpaths.get(sliceKey);
+            if (t) {
+                this.server.unregisterToolpath(t.id);
+                this.toolpaths.delete(sliceKey);
+            }
+            this.slices.delete(sliceKey);
+            if (entry.found) this.dismissedSlices.add(sliceKey);
+            removed.push(sliceKey);
+            if (this.shownSlice === sliceKey) this.shownSlice = null;
+            dropComparisons((c) => c.kind === "toolpath" && (c.a === sliceKey || c.b === sliceKey));
+        } else {
+            throw new CanvasError("not_found", `No version, slice or comparison ${JSON.stringify(id)}`);
+        }
+        if (this.compareView && !this.openComparison()) this.closeCompare();
+        if (!this.toolpath) this.sceneSpec = { ...this.sceneSpec, gcode: null };
+        this.lastRemoved = undo;
+        this.clampSection();
+        this.changed();
+        await this.persistScene();
+        await this.saveSession();
+        return { removed, movedFindings: undo.findings.length, by };
+    }
+
+    // Takes a layer out of the scene, keeping what an undo needs to put it back.
+    takeLayer(layer) {
+        const index = this.layers.indexOf(layer);
+        const mesh = this.positions.get(layer.id);
+        this.server.unregisterMesh(layer.meshId);
+        this.layers.splice(index, 1);
+        this.positions.delete(layer.id);
+        this.indexes.delete(layer.id);
+        return { layer, mesh, index };
+    }
+
+    // The panel's Undo for the last removal.
+    async undoRemove() {
+        const undo = this.lastRemoved;
+        if (!undo) throw new Error("Nothing to undo");
+        this.lastRemoved = null;
+        for (const { layer, mesh, index } of undo.layers.sort((x, y) => x.index - y.index)) {
+            layer.meshId = this.server.registerMesh(mesh);
+            this.positions.set(layer.id, mesh);
+            this.layers.splice(Math.min(index, this.layers.length), 0, layer);
+        }
+        for (const entry of undo.slices) {
+            this.slices.set(entry.key, entry);
+            this.dismissedSlices.delete(entry.key);
+        }
+        for (const c of undo.comparisons) if (!this.comparisons.includes(c)) this.comparisons.push(c);
+        for (const f of undo.findings) {
+            const a = this.doc.annotations.find((x) => x.id === f.id);
+            if (a) a.comparisonId = f.comparisonId;
+        }
+        if (undo.diff) this.diff = undo.diff;
+        this.sceneSpec = { ...undo.sceneSpec, gcode: this.sceneSpec.gcode };
+        if (undo.shownSlice && this.slices.has(undo.shownSlice)) await this.ensureSlice(undo.shownSlice, { activate: true });
+        this.compareView = undo.compareView && this.comparisons.some((c) => c.id === undo.compareView.id) ? undo.compareView : this.compareView;
+        this.changed();
+        await this.persistScene();
+        await this.saveSession();
+        return { restored: true };
+    }
+
+    // section { layerLink }: the Z section follows the shown slice's layer (mid-layer plane) or stops following it.
+    setLayerLink(on) {
+        const t = this.toolpath;
+        if (!on) {
+            t?.setView({ syncSection: false });
+            return { linked: false };
+        }
+        const link = this.layerLink();
+        if (!t || (!link.available && link.reason !== "only a Z section can follow the layer")) {
+            throw new CanvasError("link_unavailable", `The section can't follow the layer: ${link.reason}`);
+        }
+        this.section.axis = "z";
+        t.setView({ syncSection: true });
+        return this.syncSectionToLayer();
     }
 
     sectionReport(detail = false) {
@@ -345,16 +1093,21 @@ export class Review {
         const models = detail ? this.measureModels() : null;
         return {
             enabled,
+            on: enabled,
             axis,
             keep,
+            position: round(position),
+            ...(axis === "z" ? { height: round(position - bounds.min[k]) } : {}),
             positionMm: round(position),
             heightAboveLowestPointMm: round(position - bounds.min[k]),
             fraction: round((position - bounds.min[k]) / (bounds.max[k] - bounds.min[k] || 1), 4),
             loadedRangeMm: [round(bounds.min[k]), round(bounds.max[k])],
+            layerLink: this.layerLink(),
             layers: this.layers.map((layer) => ({
                 label: layer.label,
                 role: layer.role,
                 visible: layer.visible,
+                cut: layer.cut,
                 ...sectionStats(this.positions.get(layer.id), axis, position),
                 ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
             })),
@@ -371,14 +1124,37 @@ export class Review {
             title: this.title,
             checkout: this.defaultCheckout,
             openInput: this.openInput,
-            scene: this.sceneSpec,
+            scene: this.recordScene(),
             section: this.section,
             camera: this.view.preset,
-            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, visible: layer.visible, sha256: layer.info.source.sha256 })),
+            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible, cut: layer.cut, sha256: layer.info.source.sha256 })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
+            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha }) => ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha })),
+            shownSlice: this.shownSlice,
+            dismissedSlices: [...this.dismissedSlices],
+            comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
+            // Version ids are made at load, so the versions to show again on exit are kept by content.
+            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore) } : null,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
         };
+    }
+
+    // The record's scene: the loads and diff that rebuild the models, and the shown slice's G-code.
+    recordScene() {
+        return { ...this.sceneSpec, gcode: this.toolpath ? this.sceneSpec.gcode ?? null : null };
+    }
+
+    // Removing a model takes its file out of the loads that rebuild the scene.
+    dropSpec(layer) {
+        const key = JSON.stringify(layer.spec);
+        let done = false;
+        const loads = this.sceneSpec.loads.map((load) => ({ ...load, files: load.files.filter((f) => {
+            if (done || JSON.stringify(f) !== key) return true;
+            done = true;
+            return false;
+        }) })).filter((load) => load.files.length);
+        this.sceneSpec = { ...this.sceneSpec, loads };
     }
 
     holdScene(reason, { setAside = false } = {}) {
@@ -423,7 +1199,7 @@ export class Review {
     // content changed since is reported, and its review is the one for the new content.
     async restoreScene(record, workingDirectory) {
         const scene = record.scene ?? {};
-        const steps = (scene.diff ? 1 : (scene.loads?.length ?? 0)) + (scene.gcode ? 1 : 0);
+        const steps = (scene.diff ? 1 : 0) + (scene.loads?.length ?? 0) + (scene.gcode ? 1 : 0);
         this.restore = { from: "canvas record", savedAt: record.updatedAt ?? null, status: "restoring" };
         if (!steps) {
             this.restore.status = "no models were loaded";
@@ -432,12 +1208,13 @@ export class Review {
         // The record is only rewritten once the whole scene is back, so a failed restore keeps it.
         this.restoring = true;
         try {
-            if (scene.diff) {
-                await this.diffScene(scene.diff, workingDirectory);
-            } else {
-                for (const [i, load] of (scene.loads ?? []).entries()) {
-                    await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 }, workingDirectory);
-                }
+            if (scene.diff) await this.diffScene(scene.diff, workingDirectory);
+            for (const [i, load] of (scene.loads ?? []).entries()) {
+                await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 && !scene.diff, version: Boolean(load.version || scene.diff) }, workingDirectory);
+            }
+            for (const key of Array.isArray(record.dismissedSlices) ? record.dismissedSlices : []) if (typeof key === "string") this.dismissedSlices.add(key);
+            for (const entry of Array.isArray(record.slices) ? record.slices : []) {
+                if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key)) this.slices.set(entry.key, { ...entry });
             }
             if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
@@ -454,6 +1231,7 @@ export class Review {
             const before = saved.get(`${layer.role}:${layer.label}`);
             if (!before) continue;
             if (typeof before.visible === "boolean") layer.visible = before.visible;
+            if (typeof before.cut === "boolean") layer.cut = before.cut;
             if (before.sha256 && before.sha256 !== layer.info.source.sha256) changedModels.push(layer.label);
         }
         const bounds = this.sceneBounds();
@@ -465,13 +1243,36 @@ export class Review {
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
         if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
-            const { layer, below, hidden, travel, syncSection } = record.toolpath;
+            const { layer, below, hidden, travel, syncSection, visible } = record.toolpath;
             try {
-                this.toolpath.setView({ layer, below, hidden, travel, syncSection });
+                this.toolpath.setView({ layer, below, hidden, travel, syncSection, visible });
             } catch {
                 // A view the restored G-code can't show (fewer layers now) keeps the defaults.
             }
             if (record.toolpath.sha256 && record.toolpath.sha256 !== this.toolpath.source.sha256) changedModels.push(this.toolpath.label);
+        }
+        if (Array.isArray(record.comparisons)) {
+            this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind))
+                .map((c) => {
+                    // Scenes saved before settings were tidied still list bookkeeping keys and no labels.
+                    const detail = c.detail && typeof c.detail === "object" && Array.isArray(c.detail.changes)
+                        ? (({ changes }) => ({ ...c.detail, changes, settingCount: changes.length }))({ changes: tidyChanges(c.detail.changes) })
+                        : c.detail;
+                    return { ...c, by: attribution(c.by), detail };
+                });
+            this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
+            this.pruneComparisons();
+            const open = record.compare && this.comparisons.find((c) => c.id === record.compare.id);
+            this.compareView = null;
+            if (open) {
+                try {
+                    await this.openCompare(open, { mode: record.compare.mode, showing: record.compare.showing });
+                    const shas = Array.isArray(record.compare.shownBeforeSha) ? record.compare.shownBeforeSha : null;
+                    if (shas && this.compareView) this.compareView.shownBefore = this.versions().filter((v) => shas.includes(v.info.source.sha256)).map((v) => v.id);
+                } catch {
+                    // A slice that can't be read any more leaves the comparison listed but closed.
+                }
+            }
         }
         this.changed();
         await this.persistScene();
@@ -548,7 +1349,37 @@ export class Review {
         });
     }
 
-    async measure(input, createdBy = "agent") {
+    // Runs a measurement without recording it: nothing is numbered, saved or broadcast. For the panel's
+    // hover preview; `existing` names a shown measurement made from the same request.
+    previewMeasure(input) {
+        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
+        if (!input || typeof input !== "object" || ["clear", "min_wall"].includes(input.kind)) {
+            throw new CanvasError("input_invalid", "Preview a distance, point_plane, clearance, angle, circle, extents or thickness measurement");
+        }
+        const result = this.runMeasure(input);
+        const same = this.doc.findSameMeasurement(input);
+        return {
+            preview: true,
+            kind: result.kind,
+            summary: lineFor(result),
+            headline: headlineFor(result.kind, result) ?? lineFor(result),
+            overlay: compactOverlay(result.overlay),
+            result: publicResult(result),
+            ...(same ? { existing: same.id } : {}),
+        };
+    }
+
+    runMeasure(input) {
+        try {
+            return runMeasurement(this.measureModels(), input, this.frame());
+        } catch (error) {
+            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
+            throw error;
+        }
+    }
+
+    // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
+    async measure(input, createdBy = "agent", { reuse = false } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
         if (input.kind === "clear") {
             const removed = this.doc.removeMeasurements(input.ids ?? "all");
@@ -556,18 +1387,15 @@ export class Review {
             await this.saveSession();
             return { removed };
         }
-        let result;
-        try {
-            result = runMeasurement(this.measureModels(), input, this.frame());
-        } catch (error) {
-            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
-            throw error;
-        }
+        const same = reuse ? this.doc.findSameMeasurement(input) : null;
+        if (same) return { id: same.id, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
+        const result = this.runMeasure(input);
         const entry = this.doc.addMeasurement(input, result, createdBy);
         this.changed();
         await this.saveSession();
         return {
             id: entry.id,
+            no: entry.no,
             summary: entry.summary,
             units: "mm",
             coordinates: "model (export) coordinates; printHeightMm is above the lowest loaded point",
@@ -583,6 +1411,7 @@ export class Review {
         if (input.severity && !SEVERITIES.includes(input.severity)) throw new CanvasError("input_invalid", "bad severity");
         if (input.status && !STATUSES.includes(input.status)) throw new CanvasError("input_invalid", "bad status");
         if (input.kind && !ANNOTATION_KINDS.includes(input.kind)) throw new CanvasError("input_invalid", "bad kind");
+        if (input.comparisonId && !this.comparisons.some((c) => c.id === input.comparisonId)) throw new CanvasError("not_found", `No comparison ${input.comparisonId}`);
         let result;
         try {
             result = this.doc.annotate(input, createdBy);
@@ -620,19 +1449,25 @@ export class Review {
     }
 
     captionLines() {
-        const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || "(empty)"];
+        const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || (this.layers.length ? "Model hidden" : "(empty)")];
         const bounds = this.sceneBounds();
         if (this.section.enabled && bounds && this.section.position !== null) {
             const k = AXES[this.section.axis];
             lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
-        if (this.toolpath) lines.push(this.toolpathCaption());
+        if (this.toolpath) lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
+        const open = this.openComparison();
+        if (open) {
+            const c = this.publicComparison(open);
+            const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay, B on top", side: "side by side" }[this.compareView.mode];
+            lines.push(`${c.kind === "toolpath" ? "Toolpath" : "Geometry"} comparison: A ${c.labels.a} vs B ${c.labels.b} (${mode})`);
+        }
         const shown = this.doc.measurements.filter((m) => m.visible);
         for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
         if (shown.length > 4) lines.push(`(+${shown.length - 4} more measurements)`);
-        const open = this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length;
-        if (open) lines.push(`${open} open finding${open === 1 ? "" : "s"}`);
+        const openFindings = this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length;
+        if (openFindings) lines.push(`${openFindings} open finding${openFindings === 1 ? "" : "s"}`);
         if (this.diff?.mode === "report") {
             lines.push(`Diff report status: ${this.diff.report.status ?? "(none)"} - ${this.diff.report.reason ?? ""}`);
         } else if (this.diff?.mode === "visual") {
@@ -701,6 +1536,13 @@ export class Review {
             section: this.sectionReport(),
             camera: this.view.preset,
             toolpath: this.toolpath ? this.toolpathStatus() : null,
+            objects: this.sceneObjects(),
+            versions: this.versionStatus(),
+            otherModels: this.layers.filter((l) => l.group === "other").map((l) => ({ id: l.id, label: l.label, shown: l.visible, sha256: l.info.source.sha256 })),
+            slices: this.sliceStatus(),
+            comparisons: this.comparisons.map((c) => this.publicComparison(c)),
+            compare: this.compareView,
+            warnings: this.warnings.length ? this.warnings : undefined,
             review: {
                 key: this.doc.key,
                 measurements: this.doc.measurements.length,
@@ -710,6 +1552,7 @@ export class Review {
                 sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
                 saveError: this.saveError ?? undefined,
                 restoreWarning: this.doc.restoreWarning ?? undefined,
+                mergeNote: this.doc.mergeNote ?? undefined,
             },
         };
     }
@@ -740,7 +1583,7 @@ export class Review {
         if (this.error) return `Error: ${this.error}`;
         if (this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
         if (this.diff?.mode === "visual") return "Visual overlay (not a verdict)";
-        const models = `${this.layers.length} layer${this.layers.length === 1 ? "" : "s"}`;
+        const models = `${this.layers.length} model${this.layers.length === 1 ? "" : "s"}`;
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
 
@@ -753,32 +1596,55 @@ export class Review {
                 id: layer.id,
                 label: layer.label,
                 role: layer.role,
+                group: layer.group,
+                volume: layer.volume,
                 color: layer.color,
                 opacity: layer.opacity,
                 visible: layer.visible,
+                cut: layer.cut,
                 wireframe: layer.wireframe,
                 meshUrl: `mesh/${layer.meshId}`,
                 info: { ...layer.info, source: { kind: layer.info.source.kind, path: layer.info.source.path,
-                    commit: layer.info.source.commit, sha256: layer.info.source.sha256, sha256Match: layer.info.source.sha256Match } },
+                    ref: layer.info.source.ref, commit: layer.info.source.commit, sha256: layer.info.source.sha256, sha256Match: layer.info.source.sha256Match } },
             })),
             bounds,
             diff: this.diff,
             section: this.section,
             view: this.view,
             error: this.error,
-            measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy }) => ({ id, label, kind, summary, overlay, visible, createdBy })),
+            measurements: this.doc.measurements.map(({ id, no, label, kind, summary, overlay, visible, createdBy, result }) => ({
+                id, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
-            toolpath: this.toolpath ? this.toolpath.publicState() : null,
+            toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent() } : null,
+            // The other side of an open toolpath comparison, drawn with the shown one.
+            partner: this.partnerState(),
+            slices: this.sliceStatus(),
+            comparisons: this.comparisons.map((c) => this.publicComparison(c)),
+            compare: this.compareView,
+            warnings: this.warnings,
+            layerLink: this.layerLink(),
+            objects: this.sceneObjects(),
             // Models plus toolpath extrusion, for framing and the grid; bounds stays the models' (sections).
-            viewBounds: unionBounds(bounds, this.toolpath?.bounds),
+            viewBounds: unionBounds(unionBounds(bounds, this.toolpath?.bounds), this.partnerToolpath()?.bounds),
         };
+    }
+
+    partnerToolpath() {
+        const c = this.openComparison();
+        if (c?.kind !== "toolpath") return null;
+        return this.toolpaths.get(this.shownSlice === c.a ? c.b : c.a) ?? null;
+    }
+
+    partnerState() {
+        const t = this.partnerToolpath();
+        return t ? { ...t.publicState(), key: t.key } : null;
     }
 
     // ---------- Toolpaths ----------
 
     // Loads G-code from a file (.gcode or .gcode.3mf), a slice artifact in the session workspace
     // (slice) or a slice folder elsewhere (sliceDir). Replaces any loaded toolpath; models stay.
-    async loadGcode(input, workingDirectory) {
+    async loadGcode(input, workingDirectory, { activate = true } = {}) {
         const given = ["file", "slice", "sliceDir"].filter((key) => input[key] !== undefined);
         if (given.length !== 1) throw new CanvasError("input_invalid", "Give exactly one of file, slice or sliceDir");
         if (input.transform !== undefined && input.file === undefined) {
@@ -791,6 +1657,8 @@ export class Review {
         let transform = null;
         let slice = null;
         let fileName;
+        let sliceDir = null;
+        let job = {};
         if (input.file !== undefined) {
             const read = await readSource(input.file, root, "gcode");
             ({ buffer } = read);
@@ -813,6 +1681,8 @@ export class Review {
             }
             const read = await readSliceFolder(dir);
             ({ buffer, transform } = read);
+            sliceDir = dir;
+            job = read.job && typeof read.job === "object" && !Array.isArray(read.job) ? read.job : {};
             const sliceId = typeof read.job.sliceId === "string" ? boundedData(read.job.sliceId) : (input.slice ?? path.basename(dir));
             source = { kind: "slice", path: `${shown}/${read.file}`, sliceId, sha256: read.sha256 };
             label = `${sliceId} ${read.file}`;
@@ -837,19 +1707,66 @@ export class Review {
             throw new CanvasError("input_invalid", "plate only applies to a .gcode.3mf");
         }
         if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
-        const layer = await ToolpathLayer.parse(buffer, { label: input.label || label, source, transform, frame: transform ? "model" : "bed", slice });
-        layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below });
-        if (this.toolpath) this.server.unregisterToolpath(this.toolpath.id);
-        this.toolpath = layer;
-        this.server.registerToolpath(layer.id, (index) => layer.pack(index));
+        const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
+        const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
+        layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below,
+            ...(typeof input.syncSection === "boolean" ? { syncSection: input.syncSection } : {}) });
+        try {
+            layer.overview = await readSliceOverview({ dir: sliceDir, job, sha256: source.sha256, gcode: buffer, tp: layer.tp });
+        } catch (error) {
+            layer.overview = { error: boundedData(String(error?.message ?? error)) };
+        }
+        layer.compares = await compareSummaries(this.workspacePath, source.sha256);
         const spec = {};
         for (const key of ["file", "slice", "sliceDir", "plate", "transform", "label"]) if (input[key] !== undefined) spec[key] = input[key];
         if (root) spec.checkout = root;
-        this.sceneSpec = { ...this.sceneSpec, gcode: spec };
-        const section = this.syncSectionToLayer();
-        this.changed({ fit: !this.layers.length, camera: input.camera });
+        // Each G-code is a slice in the list; loading the same one again replaces its entry.
+        const key = input.slice !== undefined ? `slice:${input.slice}` : `gcode:${source.sha256.slice(0, 12)}`;
+        const previous = this.toolpaths.get(key);
+        if (previous) this.server.unregisterToolpath(previous.id);
+        if (previous && this.shownSlice === key && !activate) layer.setView({ ...previous.view });
+        layer.key = key;
+        this.toolpaths.set(key, layer);
+        this.server.registerToolpath(layer.id, (index) => layer.pack(index));
+        const known = this.slices.get(key);
+        const parentSha = (slice?.inputs ?? []).map((i) => i?.sha256).find((sha) => this.versions().some((l) => l.info.source.sha256 === sha)) ?? known?.parentSha ?? null;
+        const est = layer.overview?.estimates;
+        const estimates = { printTimeS: est?.printTimeS?.value ?? known?.estimates?.printTimeS ?? null,
+            filamentWeightG: est?.filamentWeightG?.value ?? known?.estimates?.filamentWeightG ?? null };
+        this.slices.set(key, { ...known, key, label: input.label || named || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
+            preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
+            engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
+            createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec, parentSha });
+        this.dismissedSlices.delete(key);
+        if (activate) {
+            this.shownSlice = key;
+            this.sceneSpec = { ...this.sceneSpec, gcode: spec };
+        }
+        this.evictToolpaths();
+        const section = activate ? this.syncSectionToLayer() : { applied: false, reason: "the slice was loaded without being shown" };
+        if (activate) this.syncPartner();
+        this.changed({ fit: activate && !this.layers.length, camera: input.camera });
         await this.persistScene();
-        return { ...layer.summary(), section, notice: TOOLPATH_NOTICE };
+        return { ...layer.summary(), sliceKey: key, section, notice: TOOLPATH_NOTICE };
+    }
+
+    // Keeps at most MAX_TOOLPATHS parsed; the shown slice and an open comparison's two stay.
+    evictToolpaths() {
+        const c = this.openComparison();
+        const keep = new Set([this.shownSlice, c?.kind === "toolpath" ? c.a : null, c?.kind === "toolpath" ? c.b : null]);
+        for (const [key, t] of this.toolpaths) {
+            if (this.toolpaths.size <= MAX_TOOLPATHS) break;
+            if (keep.has(key)) continue;
+            this.server.unregisterToolpath(t.id);
+            this.toolpaths.delete(key);
+        }
+    }
+
+    // Re-reads the compare reports that include the loaded slice, after compare_slices writes one.
+    async refreshCompares() {
+        for (const t of this.toolpaths.values()) t.compares = await compareSummaries(this.workspacePath, t.source?.sha256);
+        await this.refreshCatalogue();
+        this.changed();
     }
 
     requireToolpath() {
@@ -897,6 +1814,7 @@ export class Review {
             view.layer = Math.max(0, Math.min(t.tp.layers.length - 1, t.view.layer + input.step));
         }
         const section = this.applyToolpathView(view) ?? { applied: false, reason: "the layer did not change" };
+        this.syncPartner();
         this.changed({ camera: input.camera });
         await this.persistScene();
         return {
@@ -973,8 +1891,8 @@ export class Review {
         const t = this.toolpath;
         const summary = t.summary();
         return {
-            id: t.id, label: summary.label, source: summary.source, frame: summary.frame, layers: summary.layers,
-            extrusionMoves: summary.extrusionMoves, view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
+            id: t.id, key: this.shownSlice, label: summary.label, source: summary.source, frame: summary.frame, layers: summary.layers,
+            extrusionMoves: summary.extrusionMoves, visible: t.view.visible, parent: this.toolpathParent(), view: t.view, currentLayerZMm: round(t.layerZ(t.view.layer).bedZ),
             checks: summary.checks, sectionAlignment: summary.sectionAlignment,
         };
     }
@@ -1011,12 +1929,44 @@ function sectionDetail(model, axis, position, frame) {
 
 function summarizeLayer(layer) {
     return {
+        id: layer.id,
         label: layer.label,
         role: layer.role,
+        group: layer.group,
         visible: layer.visible,
+        cut: layer.cut,
         format: layer.info.format,
         triangles: layer.info.triangles,
         boundsMm: layer.info.boundsMm,
         source: layer.info.source,
     };
+}
+
+// A source as given to load, kept so the record and an undo can read it again.
+function normalizeSpec(source) {
+    return typeof source === "string" ? source : { ...source };
+}
+
+function publicSource(source) {
+    return { kind: source.kind, path: source.path, ref: source.ref, commit: source.commit, pinned: source.kind === "pinned" || undefined };
+}
+
+const samePath = (a, b) => a.info.source.path === b.info.source.path;
+
+// Versions share the base model's frame. A bounding box far from the base's suggests another origin.
+function frameWarning(base, layer) {
+    const [b, l] = [base.bounds, layer.bounds];
+    const diag = Math.hypot(...b.max.map((v, k) => v - b.min[k])) || 1;
+    const centre = (x) => x.min.map((v, k) => (v + x.max[k]) / 2);
+    const [cb, cl] = [centre(b), centre(l)];
+    const offset = Math.hypot(...cb.map((v, k) => v - cl[k]));
+    return offset > Math.max(1, diag / 2)
+        ? `${layer.label} is centred ${round(offset, 1)} mm from ${base.label}; it may not share the model's origin, so overlays can be misleading`
+        : null;
+}
+
+function cleanSummary(summary) {
+    if (summary === undefined || summary === null) return undefined;
+    if (typeof summary !== "string") throw new CanvasError("input_invalid", "summary must be text");
+    return summary.trim().slice(0, 500) || undefined;
 }

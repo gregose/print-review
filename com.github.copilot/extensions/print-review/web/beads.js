@@ -338,3 +338,87 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
         travel: travelPosition,
     };
 }
+
+// Change map roles: a toolpath overlay recolours the current layer by whether each extrusion is in
+// both slices, only in A, or only in B. Hidden ones are left out (A's copy of a shared path, and line
+// types the user hid).
+export const CHANGE_HIDDEN = 28;
+export const CHANGE_BOTH = 29;
+export const CHANGE_ONLY_A = 30;
+export const CHANGE_ONLY_B = 31;
+// A path is shared when at least this share of it lies within half a line width of the other slice's paths.
+const SHARED_FRACTION = 0.8;
+
+function extrusionIndex(data, hidden, cell) {
+    const grid = new Map();
+    const count = data.length / SEGMENT_FLOATS;
+    for (let j = 0; j < count; j++) {
+        const o = j * SEGMENT_FLOATS;
+        const code = data[o + 8];
+        if (Math.floor(code / 32) !== EXTRUDE || hidden.has(code % 32)) continue;
+        const pad = Math.max(data[o + 6] || 0.4, 0.1);
+        const x0 = Math.floor((Math.min(data[o], data[o + 3]) - pad) / cell), x1 = Math.floor((Math.max(data[o], data[o + 3]) + pad) / cell);
+        const y0 = Math.floor((Math.min(data[o + 1], data[o + 4]) - pad) / cell), y1 = Math.floor((Math.max(data[o + 1], data[o + 4]) + pad) / cell);
+        for (let x = x0; x <= x1; x++) {
+            for (let y = y0; y <= y1; y++) {
+                const key = x * 100003 + y;
+                const list = grid.get(key);
+                if (list) list.push(o);
+                else grid.set(key, [o]);
+            }
+        }
+    }
+    return grid;
+}
+
+function nearSegment(data, o, x, y, tol) {
+    const ax = data[o], ay = data[o + 1], dx = data[o + 3] - ax, dy = data[o + 4] - ay;
+    const l2 = dx * dx + dy * dy;
+    const t = l2 > 0 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
+    const ex = ax + t * dx - x, ey = ay + t * dy - y;
+    return ex * ex + ey * ey <= tol * tol;
+}
+
+function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) {
+    const grid = extrusionIndex(other, otherHidden, cell);
+    const out = Float32Array.from(data);
+    const count = data.length / SEGMENT_FLOATS;
+    const counts = { shared: 0, only: 0 };
+    for (let j = 0; j < count; j++) {
+        const o = j * SEGMENT_FLOATS;
+        const code = data[o + 8];
+        const kind = Math.floor(code / 32);
+        if (kind !== EXTRUDE) continue;
+        if (hidden.has(code % 32)) {
+            out[o + 8] = kind * 32 + CHANGE_HIDDEN;
+            continue;
+        }
+        const tol = Math.max(data[o + 6] || 0.4, 0.1) / 2;
+        const len = Math.hypot(data[o + 3] - data[o], data[o + 4] - data[o + 1]);
+        const n = Math.min(200, Math.max(2, Math.ceil(len / Math.max(tol, 0.25)) + 1));
+        let hits = 0;
+        for (let s = 0; s < n; s++) {
+            const t = s / (n - 1);
+            const x = data[o] + t * (data[o + 3] - data[o]), y = data[o + 1] + t * (data[o + 4] - data[o + 1]);
+            const list = grid.get(Math.floor(x / cell) * 100003 + Math.floor(y / cell));
+            if (list?.some((p) => nearSegment(other, p, x, y, tol))) hits++;
+        }
+        const shared = hits / n >= SHARED_FRACTION;
+        counts[shared ? "shared" : "only"]++;
+        out[o + 8] = kind * 32 + (shared ? sharedRole : onlyRole);
+    }
+    return { data: out, counts };
+}
+
+/**
+ * Compares two toolpath layers (A and B, served segments) and returns copies whose role codes are the
+ * change map roles. B carries the shared paths (CHANGE_BOTH); A's copies of them are CHANGE_HIDDEN.
+ * Matching is in plan view, within half the path's line width, so pass the layers nearest in height.
+ * Hidden line types are role indices, per side since two slices may number roles differently.
+ */
+export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden } = {}) {
+    const cell = 1;
+    const ca = classify(a, b, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN);
+    const cb = classify(b, a, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH);
+    return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
+}

@@ -169,6 +169,13 @@ function applyVisibility(half = null) {
 
 // On screen the layer rail covers the right edge, so side by side splits the space left of it.
 // Screenshots have no rail and split the full width.
+// Where the layer rail starts, measured, so narrow layouts that resize the rail stay clear of it.
+function railLeft(width = glCanvas.clientWidth) {
+    const rail = $("layer-rail");
+    if (!rail || rail.hidden || !rail.offsetParent) return width;
+    return Math.min(width, rail.getBoundingClientRect().left - glCanvas.getBoundingClientRect().left - 6);
+}
+
 function splitInset(width = glCanvas.clientWidth) {
     return $("viewport").classList.contains("has-toolpath") ? Math.min(RAIL_INSET, width * 0.3) : 0;
 }
@@ -679,13 +686,15 @@ function disposeToolpathLayer(slot, entry) {
 // Extrusions are nominal 3D beads (see beads.js), lit with smooth normals so they read as rounded
 // tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
 // Travel is a thin line.
-function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
+function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, neutral }) {
     const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
     for (const [role, color] of Object.entries(CHANGE_COLORS)) colors.set(Number(role), srgb(color));
     const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
+    // Under a change map, context layers are one low-contrast grey so the key's colours stand alone.
+    const context = neutral ? contextColor().toArray() : null;
     const built = buildBeads(data, {
         up: tp.up ?? [0, 0, 1], hidden, travel, linesOnly,
-        colorOf: (role) => (colors.get(role) ?? fallback).toArray(),
+        colorOf: (role) => context ?? (colors.get(role) ?? fallback).toArray(),
     });
     const group = new THREE.Group();
     if (built.mesh.index.length) {
@@ -717,6 +726,12 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
         group.add(lines);
     }
     return group;
+}
+
+// A grey close to the background, so context recedes in both themes.
+function contextColor() {
+    const bg = new THREE.Color(themeColor("--background-color-default", "#ffffff"));
+    return bg.lerp(new THREE.Color(0.5, 0.5, 0.5), 0.5);
 }
 
 // The partner's layer nearest the print height of a main layer (one slider drives both).
@@ -759,7 +774,8 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
         if (linesOnly) linesOnlyLayers++;
         const changed = i === layer && current ? current.key : "";
         // Travel only on the current layer, so a window stays readable; not in a change map.
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}`, linesOnly });
+        const neutral = Boolean(current) && i !== layer;
+        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}|${neutral}`, linesOnly, neutral });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -769,11 +785,11 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     }
     // Hidden line types are shared by both sides of a comparison.
     const hidden = new Set(tp.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    for (const [i, { key, linesOnly }] of wanted) {
+    for (const [i, { key, linesOnly, neutral }] of wanted) {
         if (slot.shown.has(i)) continue;
         const changed = i === layer && current;
         const group = buildToolpathLayer(changed ? current.data : datas.get(i), tp, {
-            current: i === layer, hidden: changed ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changed, linesOnly });
+            current: i === layer, hidden: changed ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changed, linesOnly, neutral });
         slot.group.add(group);
         slot.shown.set(i, { key, group });
     }
@@ -980,6 +996,27 @@ function faceIcon(face) {
     return svg;
 }
 for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.prepend(faceIcon(item.dataset.camera));
+
+// The section's keep-side buttons show the kept half filled: below/above for Z, − (left) / + (right) for X and Y.
+const KEEP_HALVES = {
+    z: { below: "M2.5 8H13.5V13.5H2.5Z", above: "M2.5 2.5H13.5V8H2.5Z", cut: "M1 8H15" },
+    side: { below: "M2.5 2.5H8V13.5H2.5Z", above: "M8 2.5H13.5V13.5H8Z", cut: "M8 1V15" },
+};
+function keepIcon(axis, keep) {
+    const shape = KEEP_HALVES[axis === "z" ? "z" : "side"];
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("class", "i keep");
+    svg.setAttribute("aria-hidden", "true");
+    for (const [d, cls] of [[shape[keep], "face"], ["M2.5 2.5H13.5V13.5H2.5Z", "hidden"], [shape.cut, "cut"]]) {
+        const p = document.createElementNS(SVG_NS, "path");
+        p.setAttribute("d", d);
+        p.setAttribute("class", cls);
+        svg.append(p);
+    }
+    return svg;
+}
+const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep === "below" ? "−" : "+"}${axis.toUpperCase()} side`);
 
 // ---------- Panel state ----------
 
@@ -1236,7 +1273,8 @@ function renderObjects() {
             const of = sl.parent && base && sl.parent !== base.id ? versionsOf().find((v) => v.id === sl.parent) : null;
             // The name says what differs; the preset it started from leads the details.
             const est = Number.isFinite(sl.printTimeS) ? sl : sl.estimates ?? {};
-            const meta = [of ? versionName(of) : "", sl.preset && sl.preset !== sl.label ? sl.preset : sl.engine ?? "",
+            // One shape for every slice: [version ·] preset · time · weight. The slicer is in the inspector.
+            const meta = [of ? versionName(of) : "", sl.preset && sl.preset !== sl.label ? sl.preset : "",
                 Number.isFinite(est.printTimeS) ? formatSeconds(est.printTimeS).replace(/ \d+ s$/, "") : "", Number.isFinite(est.filamentWeightG) ? `${fmt(est.filamentWeightG, 1)} g` : ""]
                 .filter(Boolean).join(" · ");
             rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown, inert: plan?.kind === "geometry",
@@ -1328,7 +1366,7 @@ function sliceInspector(slice) {
     if (tp) return toolpathInspector(tp);
     return [
         el("h2", { text: slice.label }),
-        el("p", { class: "sub", text: slice.engine ?? "Slice" }),
+        el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Slice" }),
         facts([
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
             slice.sliceId ? ["Folder", `slices/${slice.sliceId}`, { cls: "mono" }] : null,
@@ -1344,7 +1382,7 @@ function findingsFor(id) {
     for (const a of items) {
         const no = pinNo(a.id);
         list.append(el("li", {}, no ? el("span", { class: "pin-no", text: String(no) }) : el("span", { class: "pin-space" }),
-            a.kind === "finding" ? el("span", { class: `sev ${a.severity}`, text: a.severity }) : "",
+            a.kind === "finding" ? el("span", { class: "sev-line" }, el("span", { class: `sev-dot ${a.severity}`, "aria-hidden": "true" }), el("span", { text: titleCase(a.severity) })) : "",
             el("span", { class: "what", text: a.text })));
     }
     return [heading(`Findings (${items.length})`), list];
@@ -2014,9 +2052,10 @@ function renderSectionCard() {
         });
         where = el("label", { class: "pos" }, input, el("span", { class: "muted", text: "mm" }));
     }
-    const keep = el("div", { class: "seg", role: "group", "aria-label": "Keep side" });
-    for (const [k, sign] of [["below", "−"], ["above", "+"]]) {
-        const b = el("button", { type: "button", "aria-pressed": String(section.keep === k), text: sign, title: `Keep the ${sign}${A} side` });
+    const keep = el("div", { class: "seg keep-side", role: "group", "aria-label": "Side to keep" });
+    for (const k of ["below", "above"]) {
+        const name = keepName(axis, k);
+        const b = el("button", { type: "button", "aria-pressed": String(section.keep === k), "aria-label": name, title: name }, keepIcon(axis, k));
         b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
         keep.append(b);
     }
@@ -2059,7 +2098,7 @@ function placePlaneHandle() {
     }
     handle.hidden = false;
     // Never under the layer rail: the knob stops at its edge (dragging still follows the plane normal).
-    const avail = splitView() ? half : width - splitInset(width);
+    const avail = splitView() ? half : railLeft(width);
     p.x = Math.min(p.x, avail - 14);
     handle.style.left = `${p.x}px`;
     handle.style.top = `${p.y}px`;
@@ -2067,7 +2106,7 @@ function placePlaneHandle() {
     const text = `${A} ${fmt(shownPosition(section))} mm`;
     $("plane-label").textContent = text;
     // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
-    const room = (splitView() ? half : width - splitInset(width)) - p.x;
+    const room = avail - p.x;
     handle.classList.toggle("flip", room < $("plane-label").offsetWidth + 24);
     handle.classList.toggle("linked", sectionLinked());
     handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}${sectionLinked() ? ", follows the layer" : ""}`);
@@ -2262,7 +2301,7 @@ function renderOverlays() {
     const items = [];
     for (const m of state?.measurements ?? []) {
         if (!m.visible || !m.overlay) continue;
-        const { points, segments, anchor, text, labels = [] } = m.overlay;
+        const { points, segments, anchor, labels = [] } = m.overlay;
         const shownLabels = labels.filter((l) => !cutAway(l.anchor));
         if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
         const lit = m.id === selectedFinding;
@@ -2271,21 +2310,23 @@ function renderOverlays() {
         // Endpoints only for short polylines; long loops would be a cloud of dots.
         if (points.length <= 8) overlayGroup.add(pointsObject(points, color, lit ? 10 : 7));
         const no = pinNo(m.id);
-        if (anchor && !cutAway(anchor)) items.push({ id: m.id, position: new THREE.Vector3(...anchor), no, text: degrees(`${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`), cls: `label${lit ? " lit" : ""}` });
-        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label" });
+        // Same words as the Review list. Part labels (ΔX, radii) show live only while selected.
+        if (anchor && !cutAway(anchor)) items.push({ id: m.id, position: new THREE.Vector3(...anchor), no, text: measureText(m), cls: `label numbered${lit ? " lit open" : ""}` });
+        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label", liveHidden: Boolean(anchor) && !cutAway(anchor) && !lit });
     }
     for (const a of state?.annotations ?? []) {
         if (!pinShown(a) || cutAway(a.position)) continue;
         const lit = a.id === selectedFinding;
         overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, lit ? 14 : 11));
         const tag = a.kind === "finding" ? `${a.severity}: ` : "";
-        items.push({ id: a.id, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
+        items.push({ id: a.id, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
     }
     const host = $("labels");
-    // A pin is its number until hovered or selected; screenshots draw the full text.
+    // Pins and measurement labels are their number until hovered or selected; screenshots draw the full text.
     labelItems = items.map((item) => {
-        const node = el("div", { class: item.cls }, item.no ? el("span", { class: "no", text: String(item.no) }) : "", el("span", { class: "full", text: item.text }));
-        if (item.cls.includes("pin")) {
+        const badge = item.cls.includes("numbered") && item.no;
+        const node = el("div", { class: badge ? item.cls : item.cls.replace(" numbered", "") }, item.no ? el("span", { class: "no", text: String(item.no) }) : "", el("span", { class: "full", text: item.text }));
+        if (item.id) {
             node.title = item.text;
             node.addEventListener("click", () => selectFinding(item.id));
         }
@@ -2331,8 +2372,8 @@ function placeLabels() {
         });
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? project(item.position, cam, w, h) : null;
-        item.node.hidden = !xy;
-        if (xy) {
+        item.node.hidden = !xy || Boolean(item.liveHidden);
+        if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
             const pin = item.cls.includes("pin");
             const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin, h);
@@ -2840,6 +2881,10 @@ function focusOn(points) {
 const MEASURE_ICONS = { distance: "distance", point_plane: "distance", clearance: "distance", angle: "angle", circle: "circle", extents: "fit", thickness: "thickness", min_wall: "thickness" };
 const kindMark = (name, label) => el("span", { class: "kind-mark", role: "img", "aria-label": label, title: label }, icon(name));
 
+function measureText(m) {
+    return degrees([m.label, m.headline ?? m.summary].filter(Boolean).join(": "));
+}
+
 function noteLine(a) {
     const sev = a.kind === "finding" ? a.severity : "note";
     const actions = el("span", { class: "row-actions" });
@@ -2853,10 +2898,12 @@ function noteLine(a) {
     actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
     const no = pinNo(a.id);
     const c = a.comparisonId ? comparisonById(a.comparisonId) : null;
+    // Severity is a dot in the pin's colour and a word, not a pill, so nothing reads as a control.
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
-        el("span", { class: "sev-line" }, el("span", { class: `sev ${sev}${a.status !== "open" ? " resolved" : ""}`, text: a.status === "open" ? sev : `${sev}, ${a.status}` }),
-            c ? el("span", { class: "in-compare" }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : ""),
-        el("span", { text: a.text }));
+        el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
+            el("span", { text: a.status === "open" ? titleCase(sev) : `${titleCase(sev)}, ${a.status}` })),
+        el("span", { text: a.text }),
+        c ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     text.addEventListener("click", () => {
         // A comparison's finding opens that comparison, where its pin is.
         if (c && state.compare?.id !== c.id) postUi({ kind: "compare", op: "show", id: c.id });

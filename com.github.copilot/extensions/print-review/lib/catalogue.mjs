@@ -27,14 +27,16 @@ export function slicePreset(job) {
 }
 
 /**
- * A slice's name in the panel: its own id, or for a generated id what differs (the overrides), or the
- * process preset when nothing was overridden. The preset is listed separately (slicePreset).
+ * A slice's name in the panel says what differs from its preset: the overrides, or "Default" when the
+ * job records none. A slice whose job doesn't record overrides keeps its own id unless the id is
+ * generated. The preset is listed separately (slicePreset).
  */
 export function sliceLabel(job, name) {
     const id = typeof job?.sliceId === "string" ? job.sliceId : name;
-    if (!GENERATED_ID.test(id)) return id;
-    const overrides = job.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides) ? Object.entries(job.overrides) : [];
-    if (!overrides.length) return slicePreset(job) ?? "Slice";
+    const recorded = job?.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides);
+    if (!recorded && !GENERATED_ID.test(id)) return id;
+    const overrides = recorded ? Object.entries(job.overrides) : [];
+    if (!overrides.length) return "Default";
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
     return `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
 }

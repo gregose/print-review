@@ -223,10 +223,12 @@ test("two panels showing the same model merge their findings instead of overwrit
     assert.match((await api.act(one, "status")).review.mergeNote, /another panel/);
 });
 
-test("a generated slice id is named by its overrides, else its process preset; other ids stay as they are", async () => {
+test("a slice is named by its overrides, else Default; ids without recorded overrides stay as they are", async () => {
     const { sliceLabel, slicePreset } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
     const profiles = { process: { name: "print-review process", inherits: "0.20mm SPEED @MK4S 0.4" } };
-    assert.equal(sliceLabel({ sliceId: "20261214-071901Z-089f79", profiles, overrides: {} }), "0.20mm SPEED");
+    assert.equal(sliceLabel({ sliceId: "20261214-071901Z-089f79", profiles, overrides: {} }), "Default");
+    assert.equal(sliceLabel({ sliceId: "fixture-mk4s-cube-10mm", profiles, overrides: {} }), "Default");
+    assert.equal(sliceLabel({ sliceId: "fixture-walls", profiles, overrides: { wall_loops: "4" } }), "Walls 4");
     assert.equal(sliceLabel({ sliceId: "20261214-071902Z-7d253b", profiles, overrides: { wall_loops: "4", sparse_infill_density: "30%" } }),
         "Walls 4, Infill 30%");
     assert.equal(slicePreset({ profiles }), "0.20mm SPEED");

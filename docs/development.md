@@ -139,7 +139,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   each line type and travel; hidden types are dimmed. Both hide with the toolpath.
 - **Section:** one row at the bottom left of the view whenever a model is drawn (hidden in a
   toolpath comparison), just the Section toggle while it's off; the Line types legend stacks above
-  it. The same controls on every axis: on/off, Z/X/Y, Position in mm and the side kept (−/+). Z positions are print height, mm above the lowest loaded point, which is
+  it. The same controls on every axis: on/off, Z/X/Y, Position in mm and the side kept, two icons showing the kept half (named Keep below / Keep above on Z, Keep −X side / Keep +X side on X and Y). Z positions are print height, mm above the lowest loaded point, which is
   what `section` reports as `height`. The plane is drawn with a handle on its corner; dragging the
   handle moves the section along the axis. It cuts models only, never a toolpath, and the plane
   hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
@@ -152,11 +152,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
     geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
-    input hashes), with engine, time and filament once loaded, and the version it was sliced from
-    when that isn't the base; A/B tags during a toolpath comparison. A slice the canvas made is named
-    by what differs, its overrides ("Walls 4, Infill 30%"), or by its process preset when it has
-    none, since its id is a timestamp. The preset is a separate `preset` field on each slice (for the
-    details line). Time and filament come from the parsed toolpath; a slice not parsed now (at most
+    input hashes), and A/B tags during a toolpath comparison. Every row has the same shape: the name
+    says what differs from the preset, its overrides ("Walls 4, Infill 30%") or "Default" when the
+    job records none (a slice whose job records no overrides keeps its folder name); the details line
+    is [version ·] preset · time · weight, the version only when it isn't the base. The slicer and
+    its version are in the inspector. The preset is a separate `preset` field on each slice. Time and
+    filament come from the parsed toolpath; a slice not parsed now (at most
     three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
     summary time, else the G-code footer's estimated time, and the footer's filament grams, else
     statistics.json's weight.
@@ -179,7 +180,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
-- **Compare bar:** while a comparison is open, at the top of the view: its kind icon, Flip / Overlay /
+- **Compare bar:** while a comparison is open, at the top left of the view (where the tool strip goes): its kind icon, Flip / Overlay /
   Side by side, what's on screen and Exit. In Flip that's A and B as a toggle (Space flips); in
   Overlay it's the key, so the floating legend hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
@@ -187,15 +188,18 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   of the current layer (`changeMap` in `web/beads.js`): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
   rest are only in A (the diff's removed red) or only in B (added green); the layers below stay as
-  faded context in line-type colours. Side by side draws two halves with one camera and splits the
+  context in one low-contrast grey mixed from the background, so the key's colours are the only
+  saturated ones. Side by side draws two halves with one camera and splits the
   bead budget between them; Flip and Side by side keep line-type colours. A geometry overlay draws A
   faded under B, set back a few depth steps so faces both versions share draw as B only; a diff
   report adds added (Only B) and removed (Only A) material.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
   and delete, and Hide all / Show all for every measurement and note. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
-  screen. Notes pin as a number badge; the text shows on hover or when selected (screenshots draw
-  it in full). A selected measurement stays lit in the view. A note made in a comparison pins only
+  screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
+  shows on hover or when selected, and a measurement's part labels (ΔX, radii) show only while it's
+  selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
+  Severity is a dot in the pin's colour and a word, not a pill. A note made in a comparison pins only
   while that comparison is open; its row names the comparison and opens it; notes attached to a measurement sit under it; loose notes and findings follow. Save
   review to repo writes the default path in the checkout without committing. Clear measurements
   asks for a second click first.

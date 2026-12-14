@@ -11,9 +11,9 @@ import { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData 
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
+import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel } from "./catalogue.mjs";
+import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -117,11 +117,34 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "measure" && message.preview === true) {
+            return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
+        }
         if (message.kind === "measure") {
-            return this.run((r) => r.measure(message.input ?? {}, "user")).then((result) => ({ id: result.id, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary }));
+            return this.run((r) => r.measure(message.input ?? {}, "user", { reuse: true }))
+                .then((result) => ({ id: result.id, no: result.no, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary,
+                    ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user")).then((result) => ({ id: result.id ?? result.removed }));
+            return this.run((r) => r.annotate(message.input ?? {}, "user")).then((result) => ({ id: result.id ?? result.removed, no: result.no }));
+        }
+        if (message.kind === "annotation") {
+            return this.run(async () => {
+                const entry = this.doc.annotations.find((a) => a.id === message.id);
+                if (!entry || typeof message.visible !== "boolean") throw new Error("bad annotation update");
+                entry.visible = message.visible;
+                this.changed();
+                return this.saveSession();
+            });
+        }
+        // The panel's Hide all / Show all: every measurement and annotation at once.
+        if (message.kind === "show_findings") {
+            return this.run(async () => {
+                if (typeof message.visible !== "boolean") throw new Error("bad findings update");
+                this.doc.setAllVisible(message.visible);
+                this.changed();
+                return this.saveSession();
+            });
         }
         // Queued with agent actions so saves never interleave.
         if (message.kind === "measurement") {
@@ -669,8 +692,10 @@ export class Review {
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
                 layers: t ? t.tp.layers.length : null,
-                printTimeS: est?.printTimeS?.value ?? null,
-                filamentWeightG: est?.filamentWeightG?.value ?? null,
+                preset: e.preset ?? null,
+                // From the parsed toolpath's overview, else what the slice folder records (slices not parsed now).
+                printTimeS: est?.printTimeS?.value ?? e.estimates?.printTimeS ?? null,
+                filamentWeightG: est?.filamentWeightG?.value ?? e.estimates?.filamentWeightG ?? null,
             };
         });
     }
@@ -1317,7 +1342,37 @@ export class Review {
         });
     }
 
-    async measure(input, createdBy = "agent") {
+    // Runs a measurement without recording it: nothing is numbered, saved or broadcast. For the panel's
+    // hover preview; `existing` names a shown measurement made from the same request.
+    previewMeasure(input) {
+        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
+        if (!input || typeof input !== "object" || ["clear", "min_wall"].includes(input.kind)) {
+            throw new CanvasError("input_invalid", "Preview a distance, point_plane, clearance, angle, circle, extents or thickness measurement");
+        }
+        const result = this.runMeasure(input);
+        const same = this.doc.findSameMeasurement(input);
+        return {
+            preview: true,
+            kind: result.kind,
+            summary: lineFor(result),
+            headline: headlineFor(result.kind, result) ?? lineFor(result),
+            overlay: compactOverlay(result.overlay),
+            result: publicResult(result),
+            ...(same ? { existing: same.id } : {}),
+        };
+    }
+
+    runMeasure(input) {
+        try {
+            return runMeasurement(this.measureModels(), input, this.frame());
+        } catch (error) {
+            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
+            throw error;
+        }
+    }
+
+    // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
+    async measure(input, createdBy = "agent", { reuse = false } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
         if (input.kind === "clear") {
             const removed = this.doc.removeMeasurements(input.ids ?? "all");
@@ -1325,18 +1380,15 @@ export class Review {
             await this.saveSession();
             return { removed };
         }
-        let result;
-        try {
-            result = runMeasurement(this.measureModels(), input, this.frame());
-        } catch (error) {
-            if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
-            throw error;
-        }
+        const same = reuse ? this.doc.findSameMeasurement(input) : null;
+        if (same) return { id: same.id, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
+        const result = this.runMeasure(input);
         const entry = this.doc.addMeasurement(input, result, createdBy);
         this.changed();
         await this.saveSession();
         return {
             id: entry.id,
+            no: entry.no,
             summary: entry.summary,
             units: "mm",
             coordinates: "model (export) coordinates; printHeightMm is above the lowest loaded point",
@@ -1553,8 +1605,8 @@ export class Review {
             section: this.section,
             view: this.view,
             error: this.error,
-            measurements: this.doc.measurements.map(({ id, label, kind, summary, overlay, visible, createdBy, result }) => ({
-                id, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
+            measurements: this.doc.measurements.map(({ id, no, label, kind, summary, overlay, visible, createdBy, result }) => ({
+                id, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent() } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
@@ -1671,7 +1723,11 @@ export class Review {
         this.server.registerToolpath(layer.id, (index) => layer.pack(index));
         const known = this.slices.get(key);
         const parentSha = (slice?.inputs ?? []).map((i) => i?.sha256).find((sha) => this.versions().some((l) => l.info.source.sha256 === sha)) ?? known?.parentSha ?? null;
+        const est = layer.overview?.estimates;
+        const estimates = { printTimeS: est?.printTimeS?.value ?? known?.estimates?.printTimeS ?? null,
+            filamentWeightG: est?.filamentWeightG?.value ?? known?.estimates?.filamentWeightG ?? null };
         this.slices.set(key, { ...known, key, label: input.label || named || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
+            preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
             createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec, parentSha });
         this.dismissedSlices.delete(key);

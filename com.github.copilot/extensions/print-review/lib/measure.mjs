@@ -310,7 +310,7 @@ export function angle(models, spec, frame, options) {
             mode: "points",
             angleDeg: round(value, 3),
             vertex: pointReport(b, frame),
-            overlay: { points: [a.point, b.point, c.point], segments: [[0, 1], [1, 2]], anchor: b.point, text: `${round(value, 1)} deg` },
+            overlay: { points: [a.point, b.point, c.point], segments: [[0, 1], [1, 2]], anchor: b.point, text: `${round(value, 1)}°` },
         };
     }
     if (spec.faces) {
@@ -326,7 +326,7 @@ export function angle(models, spec, frame, options) {
                 points: planes.map((p) => p.point),
                 segments: [[0, 1]],
                 anchor: scale(add(planes[0].point, planes[1].point), 0.5),
-                text: `${round(between, 1)} deg`,
+                text: `${round(between, 1)}°`,
             },
         };
     }
@@ -351,7 +351,7 @@ export function angle(models, spec, frame, options) {
                 points: [edges[0].a, edges[0].b, edges[1].a, edges[1].b],
                 segments: [[0, 1], [2, 3]],
                 anchor: scale(add(mid(edges[0]), mid(edges[1])), 0.5),
-                text: `${round(Math.min(between, 180 - between), 1)} deg`,
+                text: `${round(Math.min(between, 180 - between), 1)}°`,
             },
         };
     }
@@ -496,17 +496,19 @@ export function circleFromEdges(models, spec, frame, options = {}) {
     const index = p.model.index;
     const loop = featureLoop(index, Array.isArray(spec) ? spec : spec.at, options.featureAngleDeg);
     const pts = loop.vertices.map((v) => index.vertex(v));
-    const fit = fitCircle(pts);
-    // Hole if the walls next to the loop face the axis, boss if they face away.
+    const fit = requireRound(fitCircle(pts), pts.length);
+    // Hole if the faces next to the loop face the axis, boss if they face away. Each face votes with the
+    // radial part of its normal, so a flat cap adds nothing and a chamfer still counts.
     let facing = 0;
+    let area = 0;
     for (const e of loop.edges) {
         for (const t of [index.ET[e * 2], index.ET[e * 2 + 1]]) {
             if (t < 0) continue;
             const n = index.normal(t);
-            if (Math.abs(dot(n, fit.normal)) > 0.7) continue;
-            const radial = sub(index.vertex(index.T[t * 3]), fit.center);
-            const inPlane = sub(radial, scale(fit.normal, dot(radial, fit.normal)));
+            const radial = sub([index.C[t * 3], index.C[t * 3 + 1], index.C[t * 3 + 2]], fit.center);
+            const inPlane = normalize(sub(radial, scale(fit.normal, dot(radial, fit.normal))));
             facing += dot(n, inPlane) * index.A[t];
+            area += index.A[t];
         }
     }
     return circleReport({
@@ -515,9 +517,21 @@ export function circleFromEdges(models, spec, frame, options = {}) {
         fit,
         points: pts,
         closed: loop.closed,
-        type: facing < 0 ? "hole" : facing > 0 ? "boss" : "unknown",
+        type: facing < -1e-6 * area ? "hole" : facing > 1e-6 * area ? "boss" : "unknown",
         frame,
     });
+}
+
+// Roundness a loop needs to count as a circle: at least 6 points, every one within this fraction of
+// the radius from the fitted circle. The section report and circle measurements share it.
+export const CIRCULAR_TOLERANCE = 0.02;
+const MIN_CIRCLE_POINTS = 6;
+
+export const isRound = (maxDeviation, radius, points) => points >= MIN_CIRCLE_POINTS && maxDeviation <= CIRCULAR_TOLERANCE * radius;
+
+function requireRound(fit, points) {
+    if (!isRound(fit.maxDeviation, fit.radius, points)) throw new MeasureError("not_a_circle", "Not a circle");
+    return fit;
 }
 
 function circleReport({ source, layer, fit, points, closed, type, frame, perimeter }) {
@@ -643,7 +657,7 @@ export function wallScope(method, maxOpposingAngleDeg, sampling, excludedSamples
         sampling,
         maxOpposingAngleDeg,
         excludedSamples,
-        excludes: `Walls whose opposite face is tilted more than ${maxOpposingAngleDeg} deg from facing (chamfers, tapers, knife edges, sharp corners) are not measured; such regions can be thinner than this result.`,
+        excludes: `Walls whose opposite face is tilted more than ${maxOpposingAngleDeg}° from facing (chamfers, tapers, knife edges, sharp corners) are not measured; such regions can be thinner than this result.`,
     };
 }
 
@@ -701,7 +715,7 @@ export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, 
     return { ...(best ?? { width: null }), taper, inconsistent, sharp };
 }
 
-export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, circularTolerance = 0.02 } = {}) {
+export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, circularTolerance = CIRCULAR_TOLERANCE } = {}) {
     const { index } = model;
     const cut = sectionCut(index, axis, position);
     const loops = sectionLoops(cut);
@@ -717,7 +731,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
             areaMm2: round(Math.abs(loop.area), 3),
             points: loop.points.length,
         };
-        if (loop.closed && loop.points.length >= 6) {
+        if (loop.closed && loop.points.length >= MIN_CIRCLE_POINTS) {
             const fit = fitCircle2d(loop.points.map((p) => [p[u], p[v]]));
             if (fit.maxDev <= circularTolerance * fit.r) {
                 const center = [0, 0, 0];
@@ -788,7 +802,7 @@ export function circleFromSection(models, spec, frame) {
     } else {
         chosen = loops.reduce((x, y) => (Math.abs(y.area) < Math.abs(x.area) ? y : x));
     }
-    const fit = fitCircle(chosen.points);
+    const fit = requireRound(fitCircle(chosen.points), chosen.points.length);
     const axisVec = [0, 0, 0];
     axisVec[AXES[axis]] = 1;
     fit.normal = axisVec;
@@ -987,7 +1001,7 @@ function taperScope(minDeg, maxDeg, sampling) {
     return {
         ...scope,
         minOpposingAngleDeg: minDeg,
-        excludes: `Only walls parallel in the section plane whose faces tilt ${minDeg}-${maxDeg} deg out of facing each other; steeper tapers, knife edges and in-plane corners are not measured.`,
+        excludes: `Only walls parallel in the section plane whose faces tilt ${minDeg}-${maxDeg}° out of facing each other; steeper tapers, knife edges and in-plane corners are not measured.`,
     };
 }
 

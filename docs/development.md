@@ -121,36 +121,45 @@ project-scoped extension shadows the installed one.
 
 The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
 
-- **Top bar:** the title and a status chip (the slice's engine, printer and filament; the diff
-  report's status; or the model count), then Fit, a View menu with the camera presets, the pick
-  tools (Distance, Angle, Circle, Thickness) and Note. While Thickness is active, its strip offers
-  Thinnest wall for the model on screen.
+- **Top bar:** the title, then Fit, a View menu with the camera presets (each with a small cube
+  whose viewed face is filled), the pick tools (Distance, Angle, Circle, Thickness) and Note. While
+  Thickness is active, its strip offers Thinnest wall for the model on screen.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
-  what to click next and holds Snap. Esc or Cancel leaves the tool.
+  what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
+  use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
+  the pointer, matching the extension's snap rules), for Thickness the ray to the wall behind and
+  its length, and for Circle the circle a click would record, asked of the extension with
+  `preview: true` (nothing is recorded). Circle measures the round edge clicked, and the section's
+  loop only when the click lands on the cut face; a loop that isn't round is refused with "Not a
+  circle". Measuring a feature that already has an identical visible measurement selects that one.
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
   is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
   number to type one. A "Line types" legend at the bottom left (the slicers' term) hides or shows
   each line type and travel; hidden types are dimmed. Both hide with the toolpath.
-- **Section:** a card at the top left of the view while the model (or a version) is selected, and a
-  small chip while it's on otherwise. The same controls on every axis: on/off, Z/X/Y, Position in mm
-  and the side kept (−/+). Z positions are print height, mm above the lowest loaded point, which is
+- **Section:** one row at the bottom left of the view whenever a model is drawn (hidden in a
+  toolpath comparison), just the Section toggle while it's off; the Line types legend stacks above
+  it. The same controls on every axis: on/off, Z/X/Y, Position in mm and the side kept (−/+). Z positions are print height, mm above the lowest loaded point, which is
   what `section` reports as `height`. The plane is drawn with a handle on its corner; dragging the
   handle moves the section along the axis. It cuts models only, never a toolpath, and the plane
   hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
   default; while on, the section sits on the layer's mid-layer slicing plane, the layer bubble shows
   a link mark and moving the section by hand turns it off.
 - **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
-  row): it can't change once loaded, and selecting it shows its facts and the Section card. Then,
-  without counts:
+  row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
+  the inspector shows the model. Then, without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
     geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
     input hashes), with engine, time and filament once loaded, and the version it was sliced from
     when that isn't the base; A/B tags during a toolpath comparison. A slice the canvas made is named
-    by its process preset and overrides ("0.20mm SPEED · Walls 4, Infill 30%"), since its id is a
-    timestamp.
+    by what differs, its overrides ("Walls 4, Infill 30%"), or by its process preset when it has
+    none, since its id is a timestamp. The preset is a separate `preset` field on each slice (for the
+    details line). Time and filament come from the parsed toolpath; a slice not parsed now (at most
+    three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
+    summary time, else the G-code footer's estimated time, and the footer's filament grams, else
+    statistics.json's weight.
   - **Comparisons** (+ to add), last because they're made from two versions or two slices. Each row
     has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
     name that says what differs (the first settings that differ, or "A vs B"), its kind and who made
@@ -159,6 +168,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
   What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
   `user`; reviews saved with `maintainer` or `you` read back as `user`.
+  While a comparison is open, the other kind's rows are dimmed and inert (slices during a geometry
+  comparison, versions during a toolpath one).
   All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
   over details, a trailing remove that shows on hover, focus or selection; none on the base version)
   and one selected style. The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
@@ -168,25 +179,60 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
-- **Compare bar:** while a comparison is open, at the top of the view: its kind, Flip / Overlay /
-  Side by side, what's on screen (in Flip, A and B as a toggle; Space flips) and Exit. Opening a
-  toolpath comparison hides the model so both toolpaths are visible, and Exit shows it again. One
-  layer slider drives both toolpaths by print height. Overlay draws B's current layer as dashed lines
-  over A; Side by side draws two halves with one camera and splits the bead budget between them. A
-  geometry overlay draws A faded under B; a diff report adds added and removed material.
+- **Compare bar:** while a comparison is open, at the top of the view: its kind icon, Flip / Overlay /
+  Side by side, what's on screen and Exit. In Flip that's A and B as a toggle (Space flips); in
+  Overlay it's the key, so the floating legend hides for geometry comparisons and toolpath overlays.
+  Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
+  again. One layer slider drives both toolpaths by print height. A toolpath overlay is a change map
+  of the current layer (`changeMap` in `web/beads.js`): extrusions within half a line width of the
+  other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
+  rest are only in A (the diff's removed red) or only in B (added green); the layers below stay as
+  faded context in line-type colours. Side by side draws two halves with one camera and splits the
+  bead budget between them; Flip and Side by side keep line-type colours. A geometry overlay draws A
+  faded under B, set back a few depth steps so faces both versions share draw as B only; a diff
+  report adds added (Only B) and removed (Only A) material.
 - **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
-  and delete; items pinned in the view carry the same number in the list and on screen; notes attached to a measurement sit under it; loose notes and findings follow. Save
+  and delete, and Hide all / Show all for every measurement and note. Each row has its number, a kind
+  icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
+  screen. Notes pin as a number badge; the text shows on hover or when selected (screenshots draw
+  it in full). A selected measurement stays lit in the view. A note made in a comparison pins only
+  while that comparison is open; its row names the comparison and opens it; notes attached to a measurement sit under it; loose notes and findings follow. Save
   review to repo writes the default path in the checkout without committing. Clear measurements
   asks for a second click first.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
   Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar, the
-  toolbar shows icons only, the legend starts folded and the view overlays stay.
+  toolbar shows icons only, the legend starts folded and the view overlays stay. With a toolpath
+  shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
+  under it; the section handle stops at the rail's edge, and labels move off the view's own
+  controls.
 
 The slice overview is computed once when G-code loads (`sliceOverview` in `lib/evidence.mjs`). It
 reads the G-code's own config block and the slice folder's `job.json` and statistics. The slice list
 comes from `lib/catalogue.mjs`, which scans the session workspace's slice folders. A toolpath
 comparison runs `compare_slices` on the two slice folders and keeps its report path.
+
+Measurements and annotations carry a permanent integer `no` from one counter, `nextNo` in the review
+file, so a number is never reused after a deletion. A review saved before numbering is numbered on
+load in list order, measurements first and then annotations, and the counter continues after the
+highest. Annotations have `visible` like measurements (missing reads as `true`). When two panels merge
+and both numbered a new entry the same, the incoming one is renumbered.
+
+Panel messages posted to `/ui` (a JSON object with `kind`) that concern the review:
+
+- `{kind: "measure", input}` records a measurement by `user` and returns `{id, no, summary, headline}`.
+  If a visible measurement has the same kind and inputs (numbers within 1e-6 mm, labels ignored), none
+  is added and the reply names it: `{id, no, summary, headline, existing}`, where `id` and `existing`
+  are the existing id. The agent's `measure` always adds.
+- `{kind: "measure", preview: true, input}` runs the measurement for hover feedback and returns
+  `{preview: true, kind, summary, headline, overlay, result, existing?}` without recording, numbering,
+  saving or changing the scene version. `clear` and `min_wall` can't be previewed.
+- `{kind: "measurement", id, visible}` and `{kind: "annotation", id, visible}` show or hide one item;
+  `{kind: "show_findings", visible}` shows or hides every measurement and annotation. They return
+  `{saved}`.
+- `{kind: "annotate", input}` returns `{id, no}`.
+- A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
+  `{error: "Not a circle", code: "not_a_circle"}`.
 
 Two panels showing the same model share one review file. Each write carries a random `revision`;
 before writing, a panel re-reads the file and, if another panel wrote since, merges entries by id
@@ -253,7 +299,12 @@ how coarse it was. Each warning's `scope` repeats it, and its `sampling` text sa
 An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
 Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
 cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
-faceted hole reads between its inscribed and circumscribed radius.
+faceted hole reads between its inscribed and circumscribed radius. `circle` fits the section outline
+when its input has `section`, else the sharp-edge loop nearest `at`. Either fit is refused with
+`not_a_circle` ("Not a circle") when the loop has fewer than 6 points or deviates from the circle by
+more than 2% of its radius, the same roundness test the section report uses for hole circles. An edge
+loop is a hole or a boss by the faces next to it, each weighted by how far its normal points across
+the loop (in-plane), so a chamfer's sloped face still decides it and a flat cap adds nothing.
 
 `test/measure.test.mjs` checks these against committed analytic fixtures within 0.01 mm:
 
@@ -634,8 +685,8 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
 - A wrong token gets 404. A foreign `Host` gets 403. A POST with a foreign `Origin` gets 403.
 - Only the page, its vendored scripts, meshes and toolpath layers registered by `open` or an action
   are served. Meshes are addressed by opaque random IDs, toolpath layers by index under the panel's token. There is no file-path or listing endpoint.
-- `POST /ui` returns the action result as JSON. Errors carry a message only when they are coded
-  canvas errors, otherwise "Bad request".
+- `POST /ui` returns the action result as JSON. Errors carry a message and `code` only when they are
+  coded canvas errors, otherwise "Bad request".
 - Responses carry a strict Content-Security-Policy: `default-src 'none'`, with scripts from self
   plus one hashed import map. They also carry `no-store` and `nosniff`.
 - Git is only read. Refs are validated, and paths must stay inside the checkout.

@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, SEGMENT_FLOATS } from "./beads.js";
+import { buildBeads, changeMap, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
@@ -65,7 +65,9 @@ scene.add(content);
 // Measurement overlays draw on top of the model so they stay readable through walls.
 const overlayGroup = new THREE.Group();
 const pendingGroup = new THREE.Group();
-scene.add(overlayGroup, pendingGroup);
+// What the active tool would use under the pointer (snap target, candidate circle, wall ray).
+const hoverGroup = new THREE.Group();
+scene.add(overlayGroup, pendingGroup, hoverGroup);
 let labelItems = []; // { position: Vector3, text, cls, node }
 let grid = null;
 
@@ -211,15 +213,21 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     applyVisibility();
 }
 
+let viewKey = "";
 function resize() {
     const { clientWidth: w, clientHeight: h } = glCanvas;
     if (!w || !h) return;
     const size = renderer.getSize(new THREE.Vector2());
-    if (size.x !== w || size.y !== h) {
-        renderer.setSize(w, h, false);
-        camera.aspect = w / h;
-        camera.updateProjectionMatrix();
-    }
+    if (size.x !== w || size.y !== h) renderer.setSize(w, h, false);
+    // A single view frames the space left of the layer rail and draws on under it.
+    const inset = splitView() ? 0 : splitInset(w);
+    const key = `${w}x${h}-${inset}`;
+    if (key === viewKey) return;
+    viewKey = key;
+    camera.aspect = (w - inset) / h;
+    if (inset) camera.setViewOffset(w - inset, h, 0, 0, w, h);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
 }
 
 new ResizeObserver(() => requestRender()).observe($("viewport"));
@@ -504,6 +512,9 @@ function applySection() {
             entry.material.transparent = transparent;
             entry.material.opacity = ghost ? 0.22 : layer.opacity;
             entry.material.depthWrite = !transparent;
+            // The ghost sits a few depth steps behind B so faces the two versions share draw as B only.
+            entry.material.polygonOffsetFactor = ghost ? 6 : 1;
+            entry.material.polygonOffsetUnits = ghost ? 6 : 1;
         }
         entry.material.needsUpdate = true;
         const capped = cutting && shown && !ghost && !layer.wireframe && layer.opacity >= 1;
@@ -529,7 +540,7 @@ function applySection() {
     }
     // The section cuts models only, so its plane shows only while a model it cuts is on screen.
     const cutsShown = [...layers.values()].some((entry) => entry.layer.group !== "other" && layerShown(entry.layer));
-    updatePlane(enabled && cutsShown ? section : null);
+    updatePlane(enabled && cutsShown && modelOnScreen() ? section : null);
     requestRender();
 }
 
@@ -612,8 +623,11 @@ let toolpathCacheFloats = 0;
 // nearest layers below up to this many segments; layers past it are drawn as centre lines. Two toolpaths
 // drawn side by side share it.
 const WINDOW_BEAD_SEGMENTS = 400e3;
-// B in an overlay: its current layer as thin lines in one colour, over A's beads.
-const PARTNER_TINT = 0xd4580a;
+// A toolpath overlay is a change map of the current layer, in the geometry diff's colours: paths in
+// both slices neutral, only in B added, only in A removed. Layers below stay as faded context.
+const CHANGE_COLORS = { [CHANGE_BOTH]: [0.55, 0.57, 0.6], [CHANGE_ONLY_A]: [0.95, 0.15, 0.1], [CHANGE_ONLY_B]: [0.1, 0.8, 0.2] };
+const changeCss = (role) => `rgb(${CHANGE_COLORS[role].map((v) => Math.round(v * 255)).join(", ")})`;
+const changeCache = new Map(); // key -> changeMap result (latest few)
 let localToolpathLayer = null;
 
 // The shown slice (main) and, in an open toolpath comparison, the other side (partner).
@@ -665,13 +679,13 @@ function disposeToolpathLayer(slot, entry) {
 // Extrusions are nominal 3D beads (see beads.js), lit with smooth normals so they read as rounded
 // tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
 // Travel is a thin line.
-function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, tint }) {
+function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
+    for (const [role, color] of Object.entries(CHANGE_COLORS)) colors.set(Number(role), srgb(color));
     const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
-    const tinted = tint ? new THREE.Color(tint) : null;
     const built = buildBeads(data, {
         up: tp.up ?? [0, 0, 1], hidden, travel, linesOnly,
-        colorOf: (role) => (tinted ?? colors.get(role) ?? fallback).toArray(),
+        colorOf: (role) => (colors.get(role) ?? fallback).toArray(),
     });
     const group = new THREE.Group();
     if (built.mesh.index.length) {
@@ -691,12 +705,8 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly, tint
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(built.line.position, 3));
         geometry.setAttribute("color", new THREE.BufferAttribute(built.line.color, 3, true));
-        const material = tinted
-            ? new THREE.LineDashedMaterial({ vertexColors: true, dashSize: 0.6, gapSize: 0.35, depthTest: false, transparent: true })
-            : new THREE.LineBasicMaterial({ vertexColors: true });
-        const lines = new THREE.LineSegments(geometry, material);
-        if (tinted) lines.computeLineDistances();
-        lines.renderOrder = tinted ? 40 : 31;
+        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        lines.renderOrder = 31;
         group.add(lines);
     }
     if (built.travel.length) {
@@ -721,12 +731,12 @@ function partnerLayerAt(mainLayer) {
 }
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
-async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, currentOnly = false, tint = null }) {
-    if (!tp || tp.id !== slot.id || slot.tint !== tint) {
+// `current` replaces the current layer's data (a change map) and names it for the cache.
+async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, currentOnly = false, current = null }) {
+    if (!tp || tp.id !== slot.id) {
         for (const entry of slot.shown.values()) disposeToolpathLayer(slot, entry);
         slot.shown.clear();
         slot.id = tp?.id ?? null;
-        slot.tint = tint;
         if (!tp) return;
     }
     const from = currentOnly ? layer : Math.max(0, layer - below);
@@ -745,10 +755,11 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     const view = state.toolpath?.view ?? tp.view;
     for (let i = layer; i >= from; i--) {
         segments += datas.get(i).length / SEGMENT_FLOATS;
-        const linesOnly = Boolean(tint) || (i !== layer && segments > budget);
-        if (linesOnly && !tint) linesOnlyLayers++;
-        // Travel only on the current layer, so a window stays readable.
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer}|${linesOnly}`, linesOnly });
+        const linesOnly = i !== layer && segments > budget;
+        if (linesOnly) linesOnlyLayers++;
+        const changed = i === layer && current ? current.key : "";
+        // Travel only on the current layer, so a window stays readable; not in a change map.
+        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}`, linesOnly });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -760,11 +771,35 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     const hidden = new Set(tp.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
     for (const [i, { key, linesOnly }] of wanted) {
         if (slot.shown.has(i)) continue;
-        const group = buildToolpathLayer(datas.get(i), tp, { current: i === layer, hidden, travel: view.travel && i === layer && !tint, linesOnly, tint });
+        const changed = i === layer && current;
+        const group = buildToolpathLayer(changed ? current.data : datas.get(i), tp, {
+            current: i === layer, hidden: changed ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changed, linesOnly });
         slot.group.add(group);
         slot.shown.set(i, { key, group });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
+}
+
+// The change map for the shown layer of each side, cached for stepping back and forth.
+async function overlayMaps(tp, layer, partner, pLayer) {
+    const view = state.toolpath?.view ?? tp.view;
+    const hiddenOf = (t) => new Set(t.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
+    const mainIsA = state.toolpath?.key === comparePlan()?.a;
+    const key = `${tp.id}:${layer}|${partner.id}:${pLayer}|${view.hidden.join()}|${mainIsA}`;
+    let map = changeCache.get(key);
+    if (!map) {
+        const [dm, dp] = await Promise.all([fetchToolpathLayer(tp, layer), fetchToolpathLayer(partner, pLayer)]);
+        map = mainIsA
+            ? changeMap(dm, dp, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner) })
+            : changeMap(dp, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp) });
+        changeCache.set(key, map);
+        if (changeCache.size > 16) changeCache.delete(changeCache.keys().next().value);
+    }
+    return {
+        main: { key, data: mainIsA ? map.a : map.b },
+        partner: { key, data: mainIsA ? map.b : map.a },
+        counts: { onlyA: map.onlyA, onlyB: map.onlyB, shared: map.shared },
+    };
 }
 
 async function applyToolpath() {
@@ -777,12 +812,14 @@ async function applyToolpath() {
     const before = slots.main.linesOnlyLayers;
     // Side by side draws two full windows, so each gets half the bead budget.
     const budget = plan?.kind === "toolpath" && plan.mode === "side" ? WINDOW_BEAD_SEGMENTS / 2 : WINDOW_BEAD_SEGMENTS;
-    await applySlot(slots.main, tp, { layer, below, budget });
+    const pLayer = partner ? (localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer)) : 0;
+    const maps = partner && plan.mode === "overlay" ? await overlayMaps(tp, layer, partner, pLayer) : null;
+    if (tp && tp.id !== state?.toolpath?.id) return;
+    await applySlot(slots.main, tp, { layer, below, budget, current: maps?.main ?? null });
     if (partner) {
-        const pLayer = localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer);
         const pBelow = Math.max(0, pLayer - partnerLayerAt(Math.max(0, layer - below)));
-        await applySlot(slots.partner, partner, plan.mode === "overlay"
-            ? { layer: pLayer, below: 0, currentOnly: true, tint: PARTNER_TINT }
+        await applySlot(slots.partner, partner, maps
+            ? { layer: pLayer, below: 0, currentOnly: true, current: maps.partner }
             : { layer: pLayer, below: pBelow, budget });
     } else {
         await applySlot(slots.partner, null, { layer: 0, below: 0 });
@@ -845,6 +882,9 @@ function showMessage(text, isError = false) {
     box.textContent = text || "";
     box.classList.toggle("error", isError);
 }
+
+// Angles read "49.6°"; reviews saved earlier wrote "49.6 deg".
+const degrees = (text) => String(text ?? "").replace(/(\d) deg\b/g, "$1°");
 
 function fmt(value, digits = 2) {
     return Number.isFinite(value) ? Number(value.toFixed(digits)).toString() : String(value);
@@ -914,6 +954,32 @@ decorate($("fit"), "fit");
 decorate($("view-button"), "view");
 for (const button of document.querySelectorAll(".toolbar [data-tool]")) decorate(button, button.dataset.tool);
 for (const id of ["layer-up", "layer-down"]) $(id).append(icon(id === "layer-up" ? "up" : "down"));
+
+// View menu items show a small cube (oblique, front face toward you) with the face you'll look at filled.
+const CUBE_FACES = {
+    top: "M2 5L5 2H14L11 5Z",
+    front: "M2 5H11V14H2Z",
+    back: "M5 2H14V11H5Z",
+    left: "M2 5L5 2V11L2 14Z",
+    right: "M11 5L14 2V11L11 14Z",
+};
+function faceIcon(face) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("class", "i cube");
+    svg.setAttribute("aria-hidden", "true");
+    const path = (d, cls) => {
+        const p = document.createElementNS(SVG_NS, "path");
+        p.setAttribute("d", d);
+        if (cls) p.setAttribute("class", cls);
+        svg.append(p);
+    };
+    if (CUBE_FACES[face]) path(CUBE_FACES[face], "face");
+    path("M5 11L2 14M5 11H14M5 11V2", "hidden");
+    path("M2 5H11V14H2ZM2 5L5 2H14L11 5M14 2V11L11 14");
+    return svg;
+}
+for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.prepend(faceIcon(item.dataset.camera));
 
 // ---------- Panel state ----------
 
@@ -1010,14 +1076,21 @@ function comparisonTitle(c) {
     return changes.length > 2 ? `${shown.join(", ")} +${changes.length - 2}` : shown.join(", ");
 }
 
-// Notes with a pin and measurements drawn in the view share one numbering, in the list and on screen.
-function pinned() {
-    const out = [];
-    for (const m of state?.measurements ?? []) if (m.visible && m.overlay?.anchor) out.push(m.id);
-    for (const a of state?.annotations ?? []) if (a.position && a.status === "open") out.push(a.id);
-    return out;
+// Measurements and notes keep the number they were given when made, in the list and on screen.
+function pinNo(id) {
+    const all = [...(state?.measurements ?? []), ...(state?.annotations ?? [])];
+    const item = all.find((x) => x.id === id);
+    return item?.no ?? all.indexOf(item) + 1;
 }
-const pinNo = (id) => pinned().indexOf(id) + 1;
+// A note made in a comparison pins only while that comparison is open.
+const pinShown = (a) => Boolean(a.position) && a.status === "open" && a.visible !== false && (!a.comparisonId || state?.compare?.id === a.comparisonId);
+// The finding picked in the Review list or on screen: its pin shows its text and its features stay lit.
+let selectedFinding = null;
+function selectFinding(id) {
+    selectedFinding = selectedFinding === id ? null : id;
+    renderOverlays();
+    renderReview();
+}
 
 function selectObject(id) {
     selectedId = id;
@@ -1028,15 +1101,6 @@ function selectObject(id) {
 
 // ---------- Top bar and panels ----------
 
-function renderChip() {
-    const chip = $("chip");
-    const base = baseModel();
-    chip.classList.remove("warn");
-    chip.textContent = base ? base.label : state.toolpath ? state.toolpath.label : "No model";
-    chip.title = base ? String(base.info.source.path ?? "") : "";
-    chip.hidden = !base && !state.toolpath;
-}
-
 function knownIds() {
     return new Set(["model", ...state.layers.map((l) => l.id), ...(state.slices ?? []).map((s) => s.id), ...(state.comparisons ?? []).map((c) => c.id)]);
 }
@@ -1044,7 +1108,6 @@ function knownIds() {
 function renderPanels() {
     $("title").textContent = state.title;
     document.title = state.title;
-    renderChip();
     // A comparison that opens (an agent's on arrival, or one picked here) becomes the selection.
     const openId = state.compare?.id ?? null;
     if (openId && openId !== lastOpenCompare) selectedId = openId;
@@ -1079,13 +1142,20 @@ function eyeButton(label, on, onClick) {
 }
 
 // One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
-function rowItem({ id, off = false, lead, swatch, name, meta, remove, onOpen, title }) {
+// An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, remove, onOpen, title }) {
     const selected = id === selectedId;
-    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}` });
+    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
+    if (inert) {
+        row.inert = true;
+        title = `${title ?? name} (not part of the open comparison)`;
+    }
     const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name },
         el("span", { class: "slot" }, swatch ?? ""),
         el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
+    // Clicking the selected row again clears the selection, back to the model.
     select.addEventListener("click", () => {
+        if (selected && !onOpen) return selectObject("model");
         onOpen?.();
         selectObject(id);
     });
@@ -1140,15 +1210,12 @@ function renderObjects() {
     }
     const plan = comparePlan();
     const rows = [];
-    // The model is fixed once loaded, so it heads the list rather than sitting in it. Selecting it
-    // shows its facts and the Section card.
+    // The model is fixed once loaded, so it heads the list as a plain title. With nothing else
+    // selected the inspector shows it.
     if (base) {
         const shown = versionsOf().find((v) => v.visible) ?? base;
-        const selected = selectedId === "model";
-        const head = el("button", { type: "button", class: "model-head", "aria-current": String(selected), title: `${base.label}: model facts and Section` },
-            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }));
-        head.addEventListener("click", () => selectObject("model"));
-        rows.push(el("li", { class: `model-row${selected ? " selected" : ""}` }, head));
+        rows.push(el("li", { class: "model-row" }, el("div", { class: "model-head", title: String(base.info.source.path ?? base.label) },
+            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }))));
     }
 
     const versions = versionsOf();
@@ -1156,7 +1223,7 @@ function renderObjects() {
     for (const v of versions) {
         const shown = v.visible;
         const name = versionName(v);
-        rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown,
+        rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown, inert: plan?.kind === "toolpath",
             lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => postUi({ kind: "show_version", id: v.id, visible: !shown })),
             swatch: swatchOf(colorCss(v.color)), name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
             remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
@@ -1167,10 +1234,12 @@ function renderObjects() {
         for (const sl of slices) {
             // A slice of another version says which; slices of the base version don't repeat it.
             const of = sl.parent && base && sl.parent !== base.id ? versionsOf().find((v) => v.id === sl.parent) : null;
-            const meta = [of ? versionName(of) : "", sl.engine ?? "",
-                ...(sl.loaded && Number.isFinite(sl.printTimeS) ? [formatSeconds(sl.printTimeS).replace(/ \d+ s$/, ""), Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""] : [])]
+            // The name says what differs; the preset it started from leads the details.
+            const est = Number.isFinite(sl.printTimeS) ? sl : sl.estimates ?? {};
+            const meta = [of ? versionName(of) : "", sl.preset && sl.preset !== sl.label ? sl.preset : sl.engine ?? "",
+                Number.isFinite(est.printTimeS) ? formatSeconds(est.printTimeS).replace(/ \d+ s$/, "") : "", Number.isFinite(est.filamentWeightG) ? `${fmt(est.filamentWeightG, 1)} g` : ""]
                 .filter(Boolean).join(" · ");
-            rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown,
+            rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown, inert: plan?.kind === "geometry",
                 lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => postUi({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
                 swatch: sliceSwatch(), name: sl.label, meta,
                 remove: { title: `Remove ${sl.label}`, fn: () => removeItem(sl.id, sl.label) } }));
@@ -1186,9 +1255,8 @@ function renderObjects() {
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
         const kindName = `${KIND_NAMES[c.kind]} comparison`;
-        const kindIcon = el("span", { class: `kind-icon ${c.kind}`, role: "img", "aria-label": kindName, title: kindName }, icon(c.kind === "geometry" ? "kindGeometry" : "kindToolpath"));
-        rows.push(rowItem({ id: c.id, swatch: kindIcon, name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
-            meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no diff" : ""].filter(Boolean).join(" · "),
+        rows.push(rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
+            meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no report" : ""].filter(Boolean).join(" · "),
             onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
             remove: { title: `Remove ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
     }
@@ -1434,14 +1502,38 @@ function renderCompareBar() {
             onScreen.append(b);
         }
     } else if (plan.mode === "overlay") {
-        onScreen = el("span", { class: "on-screen" }, nameEl("a"), el("span", { class: "muted", text: "·" }), nameEl("b"), el("span", { class: "muted wide-only", text: "on top" }));
+        onScreen = el("span", { class: "on-screen key", role: "list", "aria-label": "Key" }, ...overlayKey(plan).map(([swatch, label, title]) =>
+            el("span", { class: "key-item", role: "listitem", title }, swatch, el("span", { text: label }))));
     } else {
         onScreen = el("span", { class: "on-screen" }, nameEl("a"), el("span", { class: "muted", text: "|" }), nameEl("b"));
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    bar.replaceChildren(el("span", { class: `kind ${c.kind}`, text: KIND_NAMES[c.kind] }), modes, onScreen, exit);
+    bar.replaceChildren(kindIcon(c.kind), modes, onScreen, exit);
     if (plan.mode === "side") $("side-labels").replaceChildren(el("span", {}, nameEl("a")), el("span", {}, nameEl("b")));
+}
+
+// What the colours mean in an overlay; one rule for both kinds.
+function overlayKey(plan) {
+    const c = plan.c;
+    const sw = (color, faded = false) => {
+        const swatch = el("span", { class: `swatch${faded ? " faded" : ""}` });
+        swatch.style.background = color;
+        return swatch;
+    };
+    const onlyA = [sw(changeCss(CHANGE_ONLY_A)), "Only A", `Only in A: ${sideName(c, "a")}`];
+    const onlyB = [sw(changeCss(CHANGE_ONLY_B)), "Only B", `Only in B: ${sideName(c, "b")}`];
+    if (plan.kind === "toolpath") return [onlyA, onlyB, [sw(changeCss(CHANGE_BOTH)), "Both", "In both slices"]];
+    const a = state.layers.find((l) => l.id === c.a);
+    const b = state.layers.find((l) => l.id === c.b);
+    const faded = [sw(a ? colorCss(a.color) : "#8c959f", true), "A faded", `A: ${sideName(c, "a")}, faded`];
+    const solid = [sw(b ? colorCss(b.color) : "#8c959f"), "B", `B: ${sideName(c, "b")}`];
+    return state.layers.some((l) => l.group === "diff" && !l.wireframe) ? [onlyA, onlyB, faded, solid] : [faded, solid];
+}
+
+function kindIcon(kind) {
+    const name = `${KIND_NAMES[kind]} comparison`;
+    return el("span", { class: `kind-icon ${kind}`, role: "img", "aria-label": name, title: name }, icon(kind === "geometry" ? "kindGeometry" : "kindToolpath"));
 }
 
 function flipSides() {
@@ -1680,12 +1772,13 @@ function toolpathOnScreen() {
 function renderToolpathOverlays() {
     const shown = toolpathOnScreen();
     const plan = comparePlan();
-    const geometryLegend = plan?.kind === "geometry" && plan.mode !== "flip";
+    // Line types only: a comparison's overlay explains its colours in the compare bar.
+    const lineTypes = shown && plan?.kind !== "geometry" && !(plan?.kind === "toolpath" && plan.mode === "overlay");
     $("viewport").classList.toggle("has-toolpath", shown);
     $("layer-rail").hidden = !shown;
-    $("legend").hidden = !shown && !geometryLegend;
+    $("legend").hidden = !lineTypes;
     if (shown) renderRail();
-    if (shown || geometryLegend) renderLegend();
+    if (lineTypes) renderLegend();
     renderSectionCard();
 }
 
@@ -1871,15 +1964,18 @@ function sectionMove(position, { commit = true } = {}) {
     if (commit) postUi(sectionMessage({ position: p }));
 }
 
+// A model version is drawn (not only a toolpath).
+const modelOnScreen = () => versionsOf().some((v) => layerShown(v)) && comparePlan()?.kind !== "toolpath";
+
+// The Section card: one row at the bottom of the view whenever a model is drawn; just the toggle while off.
 function renderSectionCard() {
     const card = $("section-card");
     if (!state) return;
     const section = effectiveSection();
-    const hasModel = Boolean(baseModel());
-    const modelSelected = selectedId === "model" || versionsOf().some((v) => v.id === selectedId);
     const on = Boolean(section?.enabled && section.position !== null);
-    card.hidden = !hasModel || !(modelSelected || on);
-    card.classList.toggle("collapsed", !modelSelected);
+    card.hidden = !modelOnScreen();
+    $("viewport").classList.toggle("has-section", !card.hidden);
+    card.classList.toggle("collapsed", !on);
     if (card.hidden) return;
     // Don't rebuild under a field being typed in.
     if (card.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
@@ -1889,37 +1985,22 @@ function renderSectionCard() {
     const toggle = el("button", { type: "button", class: "section-toggle", "aria-pressed": String(on), title: on ? "Turn the section off" : "Section the model" },
         icon("section"), el("span", { text: "Section" }));
     toggle.addEventListener("click", () => postUi(sectionMessage({ enabled: !on })));
-    const side = section?.keep === "above" ? "+" : "−";
-    if (!modelSelected) {
-        const sum = el("button", { type: "button", class: "quiet", title: "Edit the section" },
-            el("span", { text: `${A} ${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` · ${side}${A}` }));
-        sum.addEventListener("click", () => selectObject("model"));
-        card.replaceChildren(toggle, sum, linked ? el("span", { class: "link-on", title: "Follows the layer" }, icon("link")) : "");
+    if (!on) {
+        card.replaceChildren(toggle);
         return;
     }
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
-        const b = el("button", { type: "button", "aria-pressed": String(on && axis === a), text: a.toUpperCase(), ...(on ? {} : { disabled: "" }) });
+        const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
         b.addEventListener("click", () => {
             if (a !== axis) postUi(sectionMessage({ axis: a, position: midSection(a) }));
         });
         axes.append(b);
     }
-    const head = el("div", { class: "section-head" }, toggle, axes);
-    if (!on) {
-        card.replaceChildren(head);
-        return;
-    }
-    const keep = el("div", { class: "seg", role: "group", "aria-label": "Keep side" });
-    for (const [k, sign] of [["below", "−"], ["above", "+"]]) {
-        const b = el("button", { type: "button", "aria-pressed": String(section.keep === k), text: `${sign}${A}`, title: `Keep the ${sign}${A} side` });
-        b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
-        keep.append(b);
-    }
     let where;
     if (linked) {
         where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` mid-layer ${shownLayer() + 1}` }));
+            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${shownLayer() + 1}` }));
     } else {
         const [lo] = sectionRange(axis);
         const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
@@ -1931,19 +2012,25 @@ function renderSectionCard() {
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
         });
-        where = el("label", { class: "pos" }, el("span", { class: "muted", text: A }), input, el("span", { class: "muted", text: "mm" }));
+        where = el("label", { class: "pos" }, input, el("span", { class: "muted", text: "mm" }));
     }
-    const rows = [head, el("div", { class: "section-row" }, where, keep)];
+    const keep = el("div", { class: "seg", role: "group", "aria-label": "Keep side" });
+    for (const [k, sign] of [["below", "−"], ["above", "+"]]) {
+        const b = el("button", { type: "button", "aria-pressed": String(section.keep === k), text: sign, title: `Keep the ${sign}${A} side` });
+        b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
+        keep.append(b);
+    }
+    const parts = [toggle, axes, where, keep];
     if (axis === "z" && toolpathOnScreen()) {
         const link = state.layerLink;
         const can = Boolean(link?.available);
         const lk = el("button", { type: "button", class: `link-toggle${linked ? " on" : ""}`, "aria-pressed": String(linked), ...(can ? {} : { disabled: "" }),
             title: can ? (linked ? "Stop following the layer" : "Follow the layer slider (mid-layer)") : `Can't follow the layer: ${link?.reason ?? "unavailable"}` },
-            icon(linked ? "link" : "unlink"), el("span", { text: linked ? "Follows layer" : "Follow layer" }));
+            icon(linked ? "link" : "unlink"), el("span", { class: "btn-label", text: "Follow layer" }));
         lk.addEventListener("click", () => postUi({ kind: "section", layerLink: !linked }));
-        rows.push(el("div", { class: "section-row" }, lk));
+        parts.push(lk);
     }
-    card.replaceChildren(...rows);
+    card.replaceChildren(...parts);
 }
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
@@ -1971,11 +2058,17 @@ function placePlaneHandle() {
         return;
     }
     handle.hidden = false;
+    // Never under the layer rail: the knob stops at its edge (dragging still follows the plane normal).
+    const avail = splitView() ? half : width - splitInset(width);
+    p.x = Math.min(p.x, avail - 14);
     handle.style.left = `${p.x}px`;
     handle.style.top = `${p.y}px`;
     const A = section.axis.toUpperCase();
     const text = `${A} ${fmt(shownPosition(section))} mm`;
     $("plane-label").textContent = text;
+    // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
+    const room = (splitView() ? half : width - splitInset(width)) - p.x;
+    handle.classList.toggle("flip", room < $("plane-label").offsetWidth + 24);
     handle.classList.toggle("linked", sectionLinked());
     handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}${sectionLinked() ? ", follows the layer" : ""}`);
 }
@@ -2092,28 +2185,11 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
     return swatch;
 }
 
-// A geometry comparison: the diff report's regions, and A drawn as a ghost under B in an overlay.
-function geometryLegend(plan) {
-    const rows = [];
-    for (const layer of state.layers.filter((l) => l.group === "diff" && !l.wireframe)) {
-        const added = layer.role.startsWith("added");
-        rows.push(el("li", {}, el("span", { class: "legend-row" }, legendSwatch(colorCss(layer.color)), el("span", { text: added ? "Added in B" : "Removed from A" }))));
-    }
-    if (plan.mode === "overlay") rows.push(el("li", {}, el("span", { class: "legend-row" }, legendSwatch("#8c959f", { dashed: true }), el("span", { text: "A, faded" }))));
-    return rows;
-}
-
 function renderLegend() {
     $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
     $("legend-body").hidden = !legendOpen;
     const tp = toolpathOnScreen() ? state.toolpath : null;
-    const plan = comparePlan();
-    if (!tp) {
-        $("legend-toggle").lastChild.textContent = "Legend";
-        $("legend-list").replaceChildren(...geometryLegend(plan));
-        $("legend-note").hidden = true;
-        return;
-    }
+    if (!tp) return;
     $("legend-toggle").lastChild.textContent = "Line types";
     const rows = tp.roles.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
@@ -2135,12 +2211,7 @@ function renderLegend() {
     const travel = el("button", { type: "button", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
         travelSwatch, el("span", { text: "Travel" }));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
-    const extra = [];
-    if (plan?.kind === "toolpath" && plan.mode === "overlay" && state.partner) {
-        extra.push(el("li", {}, el("span", { class: "legend-row" }, legendSwatch(`#${PARTNER_TINT.toString(16).padStart(6, "0")}`, { dashed: true }), el("span", { text: "B, current layer" }))));
-    }
-    if (plan?.kind === "geometry" && plan.mode !== "flip") extra.push(...geometryLegend(plan));
-    $("legend-list").replaceChildren(...rows, el("li", {}, travel), ...extra);
+    $("legend-list").replaceChildren(...rows, el("li", {}, travel));
     const notes = [];
     const n = slots.main.linesOnlyLayers;
     if (n) notes.push(`Lowest ${n} layer${n === 1 ? "" : "s"} drawn as lines to bound memory.`);
@@ -2151,6 +2222,7 @@ function renderLegend() {
 // ---------- Measurement ----------
 
 const MEASURE_COLOR = 0xd4580a;
+const SELECTED_COLOR = 0x0969da;
 const SEVERITY_COLORS = { info: 0x0969da, low: 0x0969da, medium: 0xcf222e, high: 0xcf222e };
 const TOOL_PICKS = { distance: 2, angle: 3, circle: 1, thickness: 1, note: 1 };
 const raycaster = new THREE.Raycaster();
@@ -2193,20 +2265,32 @@ function renderOverlays() {
         const { points, segments, anchor, text, labels = [] } = m.overlay;
         const shownLabels = labels.filter((l) => !cutAway(l.anchor));
         if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
-        if (segments?.length) overlayGroup.add(segmentsObject(points, segments, MEASURE_COLOR));
+        const lit = m.id === selectedFinding;
+        const color = lit ? SELECTED_COLOR : MEASURE_COLOR;
+        if (segments?.length) overlayGroup.add(segmentsObject(points, segments, color));
         // Endpoints only for short polylines; long loops would be a cloud of dots.
-        if (points.length <= 8) overlayGroup.add(pointsObject(points, MEASURE_COLOR));
-        if (anchor && !cutAway(anchor)) items.push({ position: new THREE.Vector3(...anchor), text: `${pinNo(m.id)}. ${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`, cls: "label" });
-        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: l.text, cls: "label" });
+        if (points.length <= 8) overlayGroup.add(pointsObject(points, color, lit ? 10 : 7));
+        const no = pinNo(m.id);
+        if (anchor && !cutAway(anchor)) items.push({ id: m.id, position: new THREE.Vector3(...anchor), no, text: degrees(`${m.label ? `${m.label}: ` : ""}${text ?? m.summary}`), cls: `label${lit ? " lit" : ""}` });
+        for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label" });
     }
     for (const a of state?.annotations ?? []) {
-        if (!a.position || a.status !== "open" || cutAway(a.position)) continue;
-        overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, 11));
+        if (!pinShown(a) || cutAway(a.position)) continue;
+        const lit = a.id === selectedFinding;
+        overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, lit ? 14 : 11));
         const tag = a.kind === "finding" ? `${a.severity}: ` : "";
-        items.push({ position: new THREE.Vector3(...a.position), text: `${pinNo(a.id)}. ${tag}${a.text}`, cls: `label pin ${a.kind === "finding" ? a.severity : ""}` });
+        items.push({ id: a.id, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
     }
     const host = $("labels");
-    labelItems = items.map((item) => ({ ...item, node: el("div", { class: item.cls, text: item.text }) }));
+    // A pin is its number until hovered or selected; screenshots draw the full text.
+    labelItems = items.map((item) => {
+        const node = el("div", { class: item.cls }, item.no ? el("span", { class: "no", text: String(item.no) }) : "", el("span", { class: "full", text: item.text }));
+        if (item.cls.includes("pin")) {
+            node.title = item.text;
+            node.addEventListener("click", () => selectFinding(item.id));
+        }
+        return { ...item, text: item.no ? `${item.no}. ${item.text}` : item.text, node };
+    });
     host.replaceChildren(...labelItems.map((item) => item.node));
     requestRender();
 }
@@ -2218,10 +2302,17 @@ function project(position, cam, width, height) {
 }
 
 // Moves a label box away from boxes already placed: pins downwards, measurement labels upwards.
-function unstack(box, placed, down) {
+// Moves a label box up or down until it overlaps nothing placed; the other way if that leaves the view.
+function unstack(box, placed, down, height = Infinity) {
     const hits = (b) => placed.some((p) => b.x < p.x + p.w && p.x < b.x + b.w && b.y < p.y + p.h && p.y < b.y + b.h);
-    let dy = 0;
-    for (let i = 0; hits({ ...box, y: box.y + dy }) && i < 20; i++) dy += (down ? 1 : -1) * (box.h + 2);
+    const shift = (dir) => {
+        let dy = 0;
+        for (let i = 0; hits({ ...box, y: box.y + dy }) && i < 40; i++) dy += dir * 4;
+        return dy;
+    };
+    let dy = shift(down ? 1 : -1);
+    const y = box.y + dy;
+    if (y < 0 || y + box.h > height) dy = shift(down ? -1 : 1);
     placed.push({ ...box, y: box.y + dy });
     return dy;
 }
@@ -2231,14 +2322,20 @@ function placeLabels() {
     const { clientWidth: fullW, clientHeight: h } = glCanvas;
     const w = halfWidth(fullW);
     const cam = viewCamera();
-    const placed = [];
+    // Labels move off the view's own controls rather than under them.
+    const origin = glCanvas.getBoundingClientRect();
+    const placed = ["legend", "section-card", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
+        .map((n) => {
+            const r = n.getBoundingClientRect();
+            return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
+        });
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? project(item.position, cam, w, h) : null;
         item.node.hidden = !xy;
         if (xy) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
             const pin = item.cls.includes("pin");
-            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin);
+            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin, h);
             item.node.style.left = `${xy[0]}px`;
             item.node.style.top = `${xy[1] + dy}px`;
         }
@@ -2267,7 +2364,7 @@ function pickSurface(event) {
             const onPlane = raycaster.ray.intersectPlane(clipPlane, new THREE.Vector3());
             if (onPlane) point = onPlane;
         }
-        return { at: point.toArray().map((v) => Number(v.toFixed(4))), layer: entry.id };
+        return { at: point.toArray().map((v) => Number(v.toFixed(4))), layer: entry.id, entry, tri: hit.faceIndex, onCut: point !== hit.point, hit: hit.point.clone() };
     }
     return null;
 }
@@ -2286,7 +2383,7 @@ async function postAction(message) {
 const TOOL_INFO = {
     distance: { name: "Distance", hint: ["Click the first point", "Click the second point"], snap: true },
     angle: { name: "Angle", hint: ["Click the first point", "Click the corner", "Click the third point"], snap: true },
-    circle: { name: "Circle", hint: ["Click a hole or boss rim"], snap: false },
+    circle: { name: "Circle", hint: ["Click a round edge"], snap: false },
     thickness: { name: "Thickness", hint: ["Click a surface; the wall behind it is measured"], snap: true },
     note: { name: "Note", hint: ["Click where the note belongs"], snap: false },
 };
@@ -2298,9 +2395,8 @@ function renderToolStrip() {
     if (!tool) return;
     const info = TOOL_INFO[tool];
     $("tool-name").textContent = info.name;
-    let hint = info.hint[Math.min(picks.length, info.hint.length - 1)];
-    if (tool === "circle" && effectiveSection()?.enabled) hint += " on the cut";
-    $("tool-hint").textContent = `${hint}.`;
+    const hint = info.hint[Math.min(picks.length, info.hint.length - 1)];
+    $("tool-hint").textContent = hoverText ?? `${hint}.`;
     $("snap-field").hidden = !info.snap;
     $("thinnest").hidden = tool !== "thickness";
 }
@@ -2308,6 +2404,7 @@ function renderToolStrip() {
 function setTool(next) {
     tool = tool === next ? null : next;
     picks = [];
+    clearHover();
     clearGroup(pendingGroup);
     closeComposer();
     for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
@@ -2348,7 +2445,11 @@ async function submit(message, done) {
     if (message.kind === "measure") showToast(`Measuring ${(TOOL_INFO[message.input.kind]?.name ?? MEASURE_NAMES[message.input.kind] ?? message.input.kind).toLowerCase()}…`);
     try {
         const result = await postAction(message);
-        showToast(result?.headline ?? result?.summary ?? "");
+        if (result?.existing) {
+            // Already measured: select that one rather than adding a copy.
+            showToast(`Already measured: ${pinNo(result.existing)}`);
+            if (selectedFinding !== result.existing) selectFinding(result.existing);
+        } else showToast(result?.headline ?? result?.summary ?? "");
         if (message.kind === "measure" && result?.id) expanded.add(result.id);
         done?.(result);
     } catch (error) {
@@ -2366,9 +2467,7 @@ function finishPicks() {
     else if (current === "angle") input = { kind: "angle", points: picks.map((p) => pointSpec(p)) };
     else if (current === "thickness") input = { kind: "thickness", at: pointSpec(picks[0], snap === "auto" || snap === "none" ? "face" : snap) };
     else if (current === "circle") {
-        const section = effectiveSection();
-        input = { kind: "circle", at: { at: picks[0].at, layer: picks[0].layer } };
-        if (section?.enabled) input.section = { axis: section.axis, position: section.position };
+        input = circleInput(picks[0]);
     } else if (current === "note") {
         openComposer({ at: picks[0].at, screen: picks[0].screen });
         picks = [];
@@ -2382,6 +2481,241 @@ function finishPicks() {
         requestRender();
     });
 }
+
+// The circle a click measures: the round edge clicked, or the cut's loop when the click is on the cut face.
+function circleInput(pick) {
+    const input = { kind: "circle", at: { at: pick.at, layer: pick.layer } };
+    const section = effectiveSection();
+    if (pick.onCut && section?.enabled) input.section = { axis: section.axis, position: section.position };
+    return input;
+}
+
+// ---------- Hover feedback ----------
+// While a tool is active the pointer shows what a click would use: the snapped vertex, feature edge or
+// planar face (an approximation of the extension's snap, from the triangle under the pointer), the
+// circle a click would measure, or the wall a thickness click would cross.
+
+const HOVER_COLOR = 0x0969da;
+const AUTO_SNAP_MM = 0.5; // the extension's auto snap tolerance
+const FEATURE_EDGE_DEG = 30;
+let hoverText = null;
+let hoverFrame = 0;
+let hoverEvent = null;
+let triInfo = null; // { entry, tri, neighbours: [t|-1 x3], region: [t...] }
+let previewKey = "";
+let previewShown = null; // { key, overlay, text } of the last circle preview
+let previewTimer;
+
+function clearHover() {
+    clearGroup(hoverGroup);
+    hoverText = null;
+    previewKey = "";
+    clearTimeout(previewTimer);
+}
+
+const triVertex = (positions, t, k) => new THREE.Vector3(positions[t * 9 + k * 3], positions[t * 9 + k * 3 + 1], positions[t * 9 + k * 3 + 2]);
+function triNormal(positions, t) {
+    const [a, b, c] = [0, 1, 2].map((k) => triVertex(positions, t, k));
+    return b.sub(a).cross(c.sub(a)).normalize();
+}
+
+// Neighbours across each edge and the connected coplanar region, by one scan of the triangle soup.
+function analyseTri(entry, tri) {
+    if (triInfo?.entry === entry && triInfo.tri === tri) return triInfo;
+    const pos = entry.positions;
+    const count = pos.length / 9;
+    const n0 = triNormal(pos, tri);
+    const d0 = n0.dot(triVertex(pos, tri, 0));
+    const eps = 1e-4;
+    // Corners are compared exactly enough to weld the soup's duplicated vertices.
+    const same = (t, k, v) => Math.abs(pos[t * 9 + k * 3] - v.x) < eps && Math.abs(pos[t * 9 + k * 3 + 1] - v.y) < eps && Math.abs(pos[t * 9 + k * 3 + 2] - v.z) < eps;
+    const corners = [0, 1, 2].map((k) => triVertex(pos, tri, k));
+    const neighbours = [-1, -1, -1];
+    const coplanar = [];
+    for (let t = 0; t < count; t++) {
+        if (t === tri) continue;
+        for (let e = 0; e < 3; e++) {
+            if (neighbours[e] >= 0) continue;
+            const o = t * 9;
+            const a0 = corners[e];
+            // Quick reject: no corner of t within reach of this edge's first end.
+            if (Math.abs(pos[o] - a0.x) > eps && Math.abs(pos[o + 3] - a0.x) > eps && Math.abs(pos[o + 6] - a0.x) > eps) continue;
+            const a = corners[e], b = corners[(e + 1) % 3];
+            let hasA = false, hasB = false;
+            for (let k = 0; k < 3; k++) {
+                if (same(t, k, a)) hasA = true;
+                else if (same(t, k, b)) hasB = true;
+            }
+            if (hasA && hasB) neighbours[e] = t;
+        }
+        // Coplanar: every corner on this triangle's plane and the same facing (no allocations in this loop).
+        const o = t * 9;
+        if (Math.abs(n0.x * pos[o] + n0.y * pos[o + 1] + n0.z * pos[o + 2] - d0) > 1e-3) continue;
+        if (Math.abs(n0.x * pos[o + 3] + n0.y * pos[o + 4] + n0.z * pos[o + 5] - d0) > 1e-3) continue;
+        if (Math.abs(n0.x * pos[o + 6] + n0.y * pos[o + 7] + n0.z * pos[o + 8] - d0) > 1e-3) continue;
+        const ux = pos[o + 3] - pos[o], uy = pos[o + 4] - pos[o + 1], uz = pos[o + 5] - pos[o + 2];
+        const vx = pos[o + 6] - pos[o], vy = pos[o + 7] - pos[o + 1], vz = pos[o + 8] - pos[o + 2];
+        if (n0.x * (uy * vz - uz * vy) + n0.y * (uz * vx - ux * vz) + n0.z * (ux * vy - uy * vx) > 0 && coplanar.length < 20000) coplanar.push(t);
+    }
+    // Keep the coplanar triangles connected to this one (sharing a vertex).
+    const key = (v) => `${v.x.toFixed(4)},${v.y.toFixed(4)},${v.z.toFixed(4)}`;
+    const reached = new Set([0, 1, 2].map((k) => key(triVertex(pos, tri, k))));
+    const region = [tri];
+    let left = coplanar;
+    for (let grew = true; grew;) {
+        grew = false;
+        const rest = [];
+        for (const t of left) {
+            const keys = [0, 1, 2].map((k) => key(triVertex(pos, t, k)));
+            if (keys.some((k) => reached.has(k))) {
+                region.push(t);
+                keys.forEach((k) => reached.add(k));
+                grew = true;
+            } else rest.push(t);
+        }
+        left = rest;
+    }
+    triInfo = { entry, tri, neighbours, region };
+    return triInfo;
+}
+
+function closestOnSegment(p, a, b) {
+    const ab = b.clone().sub(a);
+    const t = Math.max(0, Math.min(1, p.clone().sub(a).dot(ab) / (ab.lengthSq() || 1)));
+    return a.clone().addScaledVector(ab, t);
+}
+
+// What a click here snaps to: { kind: vertex|edge|face|centroid|none, point, edge?, region? }.
+function snapTarget(pick, snap) {
+    const p = new THREE.Vector3(...pick.at);
+    if (snap === "none" || pick.onCut) return { kind: "none", point: p };
+    const pos = pick.entry.positions;
+    const corners = [0, 1, 2].map((k) => triVertex(pos, pick.tri, k));
+    const vertex = corners.reduce((best, v) => (v.distanceTo(p) < best.distanceTo(p) ? v : best));
+    if (snap === "vertex" || (snap === "auto" && vertex.distanceTo(p) <= AUTO_SNAP_MM)) return { kind: "vertex", point: vertex };
+    if (snap === "edge" || snap === "auto") {
+        const info = analyseTri(pick.entry, pick.tri);
+        const n0 = triNormal(pos, pick.tri);
+        let best = null;
+        for (let e = 0; e < 3; e++) {
+            const t = info.neighbours[e];
+            const sharp = t < 0 || THREE.MathUtils.radToDeg(n0.angleTo(triNormal(pos, t))) > FEATURE_EDGE_DEG;
+            if (!sharp) continue;
+            const q = closestOnSegment(p, corners[e], corners[(e + 1) % 3]);
+            if (!best || q.distanceTo(p) < best.point.distanceTo(p)) best = { kind: "edge", point: q, edge: [corners[e], corners[(e + 1) % 3]] };
+        }
+        if (best && (snap === "edge" || best.point.distanceTo(p) <= AUTO_SNAP_MM)) return best;
+    }
+    const region = analyseTri(pick.entry, pick.tri).region;
+    if (snap === "centroid") {
+        let area = 0;
+        const c = new THREE.Vector3();
+        for (const t of region) {
+            const [a, b, d] = [0, 1, 2].map((k) => triVertex(pos, t, k));
+            const w = b.clone().sub(a).cross(d.clone().sub(a)).length() / 2;
+            c.addScaledVector(a.add(b).add(d).multiplyScalar(1 / 3), w);
+            area += w;
+        }
+        return { kind: "centroid", point: area ? c.multiplyScalar(1 / area) : p, region };
+    }
+    return { kind: "face", point: p, region };
+}
+
+function regionObject(entry, region) {
+    const flat = new Float32Array(region.length * 9);
+    region.forEach((t, i) => flat.set(entry.positions.subarray(t * 9, t * 9 + 9), i * 9));
+    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(flat, 3));
+    const object = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: HOVER_COLOR, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: sectionCutting ? [clipPlane] : [] }));
+    object.renderOrder = 999;
+    return object;
+}
+
+// Where a thickness click's ray crosses the wall: the first surface behind the clicked face.
+function wallBehind(pick) {
+    const normal = triNormal(pick.entry.positions, pick.tri);
+    const ray = new THREE.Raycaster(pick.hit.clone().addScaledVector(normal, -1e-3), normal.clone().negate());
+    const hit = ray.intersectObject(pick.entry.mesh, false).find((h) => h.distance > 1e-3);
+    return hit ? hit.point : null;
+}
+
+function showHover() {
+    hoverFrame = 0;
+    const event = hoverEvent;
+    clearGroup(hoverGroup);
+    const before = hoverText;
+    hoverText = null;
+    const pick = tool && event ? pickSurface(event) : null;
+    if (pick) {
+        const add = (object) => hoverGroup.add(object);
+        if (tool === "thickness") {
+            const far = pick.onCut ? null : wallBehind(pick);
+            add(pointsObject([pick.at], HOVER_COLOR, 9));
+            if (far) {
+                add(segmentsObject([pick.at, far.toArray()], [[0, 1]], HOVER_COLOR));
+                add(pointsObject([far.toArray()], HOVER_COLOR, 9));
+                hoverText = `${fmt(far.distanceTo(new THREE.Vector3(...pick.at)))} mm along the surface normal here.`;
+            }
+        } else if (tool === "circle") {
+            add(pointsObject([pick.at], HOVER_COLOR, 7));
+            previewCircle(pick);
+        } else {
+            const snap = TOOL_INFO[tool].snap ? $("measure-snap").value : "none";
+            const target = snapTarget(pick, snap);
+            if (target.region) add(regionObject(pick.entry, target.region));
+            if (target.edge) add(segmentsObject(target.edge.map((v) => v.toArray()), [[0, 1]], HOVER_COLOR));
+            add(pointsObject([target.point.toArray()], HOVER_COLOR, 10));
+            const last = picks.at(-1);
+            if (last) add(segmentsObject([last.at, target.point.toArray()], [[0, 1]], HOVER_COLOR));
+            if (snap !== "none") hoverText = `Snaps to ${target.kind === "centroid" ? "the face centre" : target.kind === "none" ? "this point" : `this ${target.kind}`}.`;
+        }
+    }
+    if (hoverText !== before) renderToolStrip();
+    requestRender();
+}
+
+// A circle a click would measure, from the extension without recording it.
+function previewCircle(pick) {
+    const input = circleInput(pick);
+    const key = JSON.stringify(input);
+    if (previewShown?.key === key) {
+        if (previewShown.overlay?.segments?.length) hoverGroup.add(segmentsObject(previewShown.overlay.points, previewShown.overlay.segments, HOVER_COLOR));
+        hoverText = previewShown.text;
+        return;
+    }
+    if (key === previewKey) return;
+    previewKey = key;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(async () => {
+        let result = null;
+        try {
+            result = await postAction({ kind: "measure", input, preview: true });
+        } catch (error) {
+            result = { error: String(error.message ?? error) };
+        }
+        if (previewKey !== key || tool !== "circle") return;
+        const overlay = result?.overlay ?? result?.result?.overlay;
+        if (overlay?.segments?.length) hoverGroup.add(segmentsObject(overlay.points, overlay.segments, HOVER_COLOR));
+        hoverText = result?.error ? `${result.error}.` : `${result?.headline ?? overlay?.text ?? result?.summary ?? ""}`.trim() || null;
+        previewShown = { key, overlay, text: hoverText };
+        renderToolStrip();
+        requestRender();
+    }, 120);
+}
+
+glCanvas.addEventListener("pointermove", (event) => {
+    if (!tool || event.buttons) return;
+    hoverEvent = event;
+    if (!hoverFrame) hoverFrame = requestAnimationFrame(showHover);
+});
+glCanvas.addEventListener("pointerleave", () => {
+    hoverEvent = null;
+    if (tool) {
+        clearHover();
+        renderToolStrip();
+        requestRender();
+    }
+});
 
 // ---------- Note composer ----------
 
@@ -2456,6 +2790,7 @@ glCanvas.addEventListener("pointerup", (event) => {
     const rect = glCanvas.getBoundingClientRect();
     pick.screen = [event.clientX - rect.left, event.clientY - rect.top];
     picks.push(pick);
+    clearGroup(hoverGroup);
     clearGroup(pendingGroup);
     pendingGroup.add(pointsObject(picks.map((p) => p.at), MEASURE_COLOR, 9));
     if (picks.length > 1) pendingGroup.add(segmentsObject(picks.map((p) => p.at), picks.slice(1).map((_, i) => [i, i + 1]), MEASURE_COLOR));
@@ -2502,18 +2837,37 @@ function focusOn(points) {
     requestRender();
 }
 
+const MEASURE_ICONS = { distance: "distance", point_plane: "distance", clearance: "distance", angle: "angle", circle: "circle", extents: "fit", thickness: "thickness", min_wall: "thickness" };
+const kindMark = (name, label) => el("span", { class: "kind-mark", role: "img", "aria-label": label, title: label }, icon(name));
+
 function noteLine(a) {
     const sev = a.kind === "finding" ? a.severity : "note";
     const actions = el("span", { class: "row-actions" });
+    if (a.position) {
+        const shown = a.visible !== false;
+        actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () => submit({ kind: "annotation", id: a.id, visible: !shown })));
+    }
     if (a.kind === "finding" && a.status === "open") {
         actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
     }
     actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
     const no = pinNo(a.id);
-    return el("div", { class: "note-line", title: `${a.id}, ${a.createdBy}` },
+    const c = a.comparisonId ? comparisonById(a.comparisonId) : null;
+    const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
+        el("span", { class: "sev-line" }, el("span", { class: `sev ${sev}${a.status !== "open" ? " resolved" : ""}`, text: a.status === "open" ? sev : `${sev}, ${a.status}` }),
+            c ? el("span", { class: "in-compare" }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : ""),
+        el("span", { text: a.text }));
+    text.addEventListener("click", () => {
+        // A comparison's finding opens that comparison, where its pin is.
+        if (c && state.compare?.id !== c.id) postUi({ kind: "compare", op: "show", id: c.id });
+        if (a.position) {
+            focusOn([a.position]);
+            if (selectedFinding !== a.id) selectFinding(a.id);
+        }
+    });
+    return el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
-        el("span", { class: `sev ${sev}${a.status !== "open" ? " resolved" : ""}`, text: a.status === "open" ? sev : `${sev}, ${a.status}` }),
-        el("span", { class: "note-text", text: a.text, style: "flex:1;min-width:0;word-break:break-word" }), actions);
+        kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
 }
 
 function renderReview() {
@@ -2539,13 +2893,15 @@ function renderReview() {
     const rows = measurements.map((m) => {
         const open = expanded.has(m.id);
         const no = pinNo(m.id);
+        const kindName = MEASURE_NAMES[m.kind] ?? m.kind;
         const what = el("button", { type: "button", class: "what", "aria-expanded": String(open), title: open ? "Hide details" : "Show details" },
-            el("span", { class: "value" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", m.headline ?? m.summary),
-            el("span", { class: "kind", text: [m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ") }));
+            el("span", { class: "value", text: degrees(m.headline ?? m.summary) }),
+            el("span", { class: "kind", text: [m.label, kindName].filter(Boolean).join(" · ") }));
         what.addEventListener("click", () => {
             if (expanded.has(m.id)) expanded.delete(m.id);
             else expanded.add(m.id);
-            renderReview();
+            if ((selectedFinding === m.id) !== expanded.has(m.id)) selectFinding(m.id);
+            else renderReview();
         });
         const actions = el("span", { class: "row-actions" },
             iconButton("focus", "Focus the view on this", () => focusOn(m.overlay?.points?.length ? m.overlay.points : m.overlay?.anchor ? [m.overlay.anchor] : null), m.overlay ? {} : { disabled: "" }),
@@ -2556,22 +2912,25 @@ function renderReview() {
             }),
             iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
         const notes = byMeasurement.get(m.id) ?? [];
-        return el("li", { class: `review-row${m.visible ? "" : " dim"}` },
-            el("div", { class: "review-main" }, what, actions),
+        return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
+            el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", kindMark(MEASURE_ICONS[m.kind] ?? "distance", kindName), what, actions),
             notes.length ? el("div", { class: "linked" }, ...notes.map(noteLine)) : "",
             open ? el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }) : "");
     });
-    for (const a of loose) {
-        const actions = el("span", { class: "row-actions" });
-        if (a.position) actions.append(iconButton("focus", "Focus the view on this", () => focusOn([a.position])));
-        const line = noteLine(a);
-        line.querySelector(".row-actions").prepend(...actions.childNodes);
-        rows.push(el("li", { class: "review-row" }, line));
-    }
+    for (const a of loose) rows.push(el("li", { class: "review-row" }, noteLine(a)));
     $("review-list").replaceChildren(...rows);
+    // Hide all / Show all covers every measurement and pinned note.
+    const hideable = [...measurements, ...annotations.filter((a) => a.position)];
+    const anyShown = hideable.some((x) => x.visible !== false);
+    const all = $("findings-visible");
+    all.hidden = !hideable.length;
+    all.replaceChildren(icon(anyShown ? "eyeOff" : "eye"), el("span", { text: anyShown ? "Hide all" : "Show all" }));
+    all.dataset.visible = String(!anyShown);
     $("save-review").disabled = !hasMesh;
     $("measure-clear").hidden = !measurements.length;
 }
+
+$("findings-visible").addEventListener("click", () => submit({ kind: "show_findings", visible: $("findings-visible").dataset.visible === "true" }));
 
 // Clearing removes every measurement, so the first click asks and a second click within a few seconds clears.
 let clearTimer;
@@ -2654,6 +3013,7 @@ async function screenshot(request) {
     if (appliedVersion < request.version) throw new Error("The view has not finished loading the requested scene");
     const { width, height } = request;
     const shotCamera = camera.clone(false);
+    shotCamera.clearViewOffset();
     const viewAspect = camera.aspect || 1;
     const aspect = width / height;
     shotCamera.aspect = aspect;
@@ -2684,6 +3044,7 @@ async function screenshot(request) {
     try {
         overlayGroup.visible = overlays;
         pendingGroup.visible = false;
+        hoverGroup.visible = false;
         renderer.setPixelRatio(1);
         renderer.setSize(width, height, false);
         drawScene(shotCamera, width, height, 0);
@@ -2691,6 +3052,7 @@ async function screenshot(request) {
     } finally {
         overlayGroup.visible = true;
         pendingGroup.visible = true;
+        hoverGroup.visible = true;
         renderer.setPixelRatio(savedRatio);
         renderer.setSize(savedSize.x, savedSize.y, false);
         render();

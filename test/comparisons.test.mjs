@@ -2,7 +2,7 @@
 // One model per canvas: versions, slices and the Comparisons list the agent and the human share, through
 // the real extension entry point and the panel's own messages.
 import assert from "node:assert/strict";
-import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -223,11 +223,31 @@ test("two panels showing the same model merge their findings instead of overwrit
     assert.match((await api.act(one, "status")).review.mergeNote, /another panel/);
 });
 
-test("a generated slice id is named by its process preset and overrides; other ids stay as they are", async () => {
-    const { sliceLabel } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
+test("a generated slice id is named by its overrides, else its process preset; other ids stay as they are", async () => {
+    const { sliceLabel, slicePreset } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
     const profiles = { process: { name: "print-review process", inherits: "0.20mm SPEED @MK4S 0.4" } };
     assert.equal(sliceLabel({ sliceId: "20261214-071901Z-089f79", profiles, overrides: {} }), "0.20mm SPEED");
     assert.equal(sliceLabel({ sliceId: "20261214-071902Z-7d253b", profiles, overrides: { wall_loops: "4", sparse_infill_density: "30%" } }),
-        "0.20mm SPEED · Walls 4, Infill 30%");
+        "Walls 4, Infill 30%");
+    assert.equal(slicePreset({ profiles }), "0.20mm SPEED");
+    assert.equal(slicePreset({}), null);
     assert.equal(sliceLabel({ sliceId: "fixture-mk4s-cube-10mm", profiles }), "fixture-mk4s-cube-10mm");
+});
+
+test("listed slices carry print time and weight from their G-code footer without parsing the toolpath", async (t) => {
+    const { findSlices } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
+    const workspace = tempDir(t);
+    const id = "20261214-071902Z-536632";
+    const dir = path.join(workspace, "files", "print-review", "slices", id);
+    mkdirSync(dir, { recursive: true });
+    const sha = "a".repeat(64);
+    writeFileSync(path.join(dir, "job.json"), JSON.stringify({ sliceId: id, inputs: [{ sha256: sha }], gcode: { file: "plate_1.gcode", sha256: "b".repeat(64) },
+        profiles: { process: { inherits: "0.20mm Standard @BBL X1C" } }, overrides: { layer_height: "0.12" } }));
+    const moves = "G1 X1 Y1 E0.1\n".repeat(20000);
+    writeFileSync(path.join(dir, "plate_1.gcode"), `; HEADER_BLOCK_START\n; HEADER_BLOCK_END\n${moves}; filament used [mm] = 1087.21\n` +
+        "; filament used [g] = 3.25\n; total filament used [g] = 3.25\n; estimated printing time (normal mode) = 23m 4s\n");
+    const [slice] = await findSlices(workspace, new Set([sha]));
+    assert.equal(slice.label, "Layer height 0.12");
+    assert.equal(slice.preset, "0.20mm Standard");
+    assert.deepEqual(slice.estimates, { printTimeS: 1384, filamentWeightG: 3.25 });
 });

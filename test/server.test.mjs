@@ -81,7 +81,7 @@ test("UI posts return handler results and coded errors as JSON", async (t) => {
     assert.deepEqual(JSON.parse(ok.body), { id: "m-1" });
     const coded = await call(server, { method: "POST", path, body: '{"fail":true}' });
     assert.equal(coded.status, 400);
-    assert.deepEqual(JSON.parse(coded.body), { error: "No mesh to snap to" });
+    assert.deepEqual(JSON.parse(coded.body), { error: "No mesh to snap to", code: "scene_empty" });
     assert.deepEqual(JSON.parse((await call(server, { method: "POST", path, body: '{"boom":true}' })).body), { error: "Bad request" });
 });
 

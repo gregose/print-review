@@ -35,7 +35,7 @@ test("min_wall, annotations and findings persist in the session workspace", asyn
     assert.ok(Math.abs(wall.minThicknessMm - 0.2) < 0.01, `minimum ${wall.minThicknessMm}`);
     assert.ok(Math.abs(wall.at.midMm[0] - 3.1) < 0.01);
     assert.equal(wall.raw, undefined);
-    assert.match(wall.summary, /^sampled min wall \(ray\) 0\.2 mm .*walls within 30 deg only, steeper tapers and knife edges excluded; not a proven global minimum$/);
+    assert.match(wall.summary, /^sampled min wall \(ray\) 0\.2 mm .*walls within 30° only, steeper tapers and knife edges excluded; not a proven global minimum$/);
     assert.equal(wall.scope.provenGlobalMinimum, false);
     const finding = await review.annotate({ text: "0.2 mm rib is below two perimeters", severity: "high", measurementId: wall.id });
     await review.annotate({ text: "seam side", at: [0, 0, 5] });
@@ -193,4 +193,122 @@ test("entries made before the workspace is known are written when it has no usab
     await other.attachWorkspace(blocked);
     assert.match(other.listFindings().restoreWarning, /Could not read/);
     assert.deepEqual(readdirSync(blockedFile), [], "other read errors leave the saved path alone");
+});
+
+test("a circle measure on a square edge fails with not_a_circle and records nothing", async (t) => {
+    const review = await open(t, tempDir(t));
+    const before = review.doc.toJSON();
+    const corner = { kind: "circle", at: [0, 0.05, 10] };
+    await assert.rejects(review.measure(corner), { code: "not_a_circle", message: "Not a circle" });
+    await assert.rejects(review.handleUi({ kind: "measure", input: corner }), { code: "not_a_circle" });
+    await assert.rejects(review.handleUi({ kind: "measure", preview: true, input: corner }), { code: "not_a_circle" });
+    assert.equal(review.doc.measurements.length, 0);
+    assert.equal(review.doc.toJSON().nextNo, before.nextNo);
+});
+
+test("a panel preview measures without recording, numbering or bumping the version", async (t) => {
+    const review = await open(t, tempDir(t));
+    const version = review.version;
+    const input = { kind: "thickness", at: [0.5, 2, 5], normal: [-1, 0, 0] };
+    const preview = await review.handleUi({ kind: "measure", preview: true, input });
+    assert.equal(preview.preview, true);
+    assert.equal(preview.kind, "thickness");
+    assert.match(preview.headline, /mm thick$/);
+    assert.ok(preview.overlay && preview.result);
+    assert.equal(preview.id, undefined);
+    assert.equal(review.doc.measurements.length, 0);
+    assert.equal(review.version, version);
+    assert.equal(review.doc.toJSON().nextNo, 1);
+});
+
+test("a panel measure identical to a visible one selects it instead of adding a copy; the agent still adds", async (t) => {
+    const review = await open(t, tempDir(t));
+    const input = { kind: "distance", from: [0, 0, 0], to: [1, 2, 3] };
+    const first = await review.handleUi({ kind: "measure", input });
+    const again = await review.handleUi({ kind: "measure", input: { ...input, to: [1, 2, 3 + 1e-9] } });
+    assert.equal(again.existing, first.id);
+    assert.equal(again.id, first.id);
+    assert.equal(again.no, first.no);
+    assert.equal(review.doc.measurements.length, 1);
+    assert.equal((await review.handleUi({ kind: "measure", preview: true, input })).existing, first.id);
+    await review.measure(input);
+    assert.equal(review.doc.measurements.length, 2, "the agent path is unchanged");
+    await review.handleUi({ kind: "measurement", id: first.id, visible: false });
+    await review.handleUi({ kind: "measurement", id: review.doc.measurements[1].id, visible: false });
+    const hidden = await review.handleUi({ kind: "measure", input });
+    assert.equal(hidden.existing, undefined, "hidden measurements are not reused");
+    assert.equal(review.doc.measurements.length, 3);
+});
+
+test("measurements and annotations share permanent numbers that survive deletion and reloads", async (t) => {
+    const workspace = tempDir(t);
+    const review = await open(t, workspace);
+    const a = await review.measure({ kind: "extents" });
+    const b = await review.annotate({ text: "note", at: [0, 0, 1] });
+    const c = await review.measure({ kind: "distance", from: [0, 0, 0], to: [1, 0, 0] });
+    assert.deepEqual([a.no, b.no, c.no], [1, 2, 3]);
+    await review.annotate({ remove: c.id });
+    const d = await review.annotate({ text: "after delete", at: [0, 0, 2] });
+    assert.equal(d.no, 4, "a deleted number is not reused");
+    const listed = review.listFindings();
+    assert.deepEqual(listed.measurements.map((m) => m.no), [1]);
+    assert.deepEqual(listed.annotations.map((x) => x.no), [2, 4]);
+    assert.equal(review.publicState().measurements[0].no, 1);
+
+    const reopened = await open(t, workspace);
+    assert.equal((await reopened.measure({ kind: "extents" })).no, 5, "the counter persists through save and load");
+});
+
+test("two panels on one review agree on numbers after each saves", async (t) => {
+    const workspace = tempDir(t);
+    const one = await open(t, workspace);
+    const two = await open(t, workspace);
+    const a = await one.measure({ kind: "extents" });
+    const b = await two.measure({ kind: "distance", from: [0, 0, 0], to: [1, 0, 0] });
+    assert.equal(a.no, 1);
+    assert.equal(b.no, 2, "the panel saving second moves its unsaved entry");
+    await one.annotate({ text: "save again", at: [0, 0, 1] });
+    await two.annotate({ text: "and again", at: [0, 0, 2] });
+    const numbers = (review) => Object.fromEntries([...review.doc.measurements, ...review.doc.annotations].map((e) => [e.id, e.no]));
+    const shared = [a.id, b.id];
+    for (const id of shared) assert.equal(numbers(one)[id], numbers(two)[id], `both panels give ${id} one number`);
+    assert.equal(numbers(two)[a.id], 1);
+    assert.equal(numbers(two)[b.id], 2);
+    assert.doesNotMatch(two.doc.mergeNote ?? "", /changed in both/, "a number alone is not a conflict");
+});
+
+test("a review saved before numbering gets numbers in list order, measurements first", async (t) => {
+    const workspace = tempDir(t);
+    const first = await open(t, workspace);
+    await first.annotate({ text: "older note", at: [0, 0, 1] });
+    await first.measure({ kind: "extents" });
+    await first.annotate({ text: "second note", at: [0, 0, 2] });
+    const dir = path.join(workspace, "files", "print-review");
+    const file = path.join(dir, readdirSync(dir)[0]);
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    delete saved.nextNo;
+    for (const e of [...saved.measurements, ...saved.annotations]) { delete e.no; delete e.visible; }
+    writeFileSync(file, JSON.stringify(saved));
+    const legacy = await open(t, workspace);
+    assert.deepEqual(legacy.doc.measurements.map((m) => m.no), [1]);
+    assert.deepEqual(legacy.doc.annotations.map((x) => [x.no, x.visible]), [[2, true], [3, true]]);
+    assert.equal((await legacy.annotate({ text: "new", at: [0, 0, 3] })).no, 4);
+});
+
+test("annotations hide one at a time or all findings at once", async (t) => {
+    const review = await open(t, tempDir(t));
+    const m = await review.measure({ kind: "extents" });
+    const hidden = await review.annotate({ text: "hidden from the start", at: [0, 0, 1], show: false });
+    const note = await review.handleUi({ kind: "annotate", input: { text: "panel note", at: [0, 0, 2] } });
+    assert.equal(note.no, 3);
+    assert.deepEqual(review.doc.annotations.map((a) => a.visible), [false, true]);
+    await review.handleUi({ kind: "annotation", id: note.id, visible: false });
+    assert.equal(review.publicState().annotations[1].visible, false);
+    await review.handleUi({ kind: "show_findings", visible: true });
+    assert.deepEqual([...review.doc.measurements, ...review.doc.annotations].map((e) => e.visible), [true, true, true]);
+    await review.handleUi({ kind: "show_findings", visible: false });
+    assert.deepEqual([...review.doc.measurements, ...review.doc.annotations].map((e) => e.visible), [false, false, false]);
+    await assert.rejects(review.handleUi({ kind: "annotation", id: "a-missing", visible: true }));
+    assert.equal(m.no, 1);
+    assert.equal(hidden.no, 2);
 });

@@ -976,7 +976,7 @@
                             "section": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "description": "For circle: fit the section loop nearest at, in this plane (default: z through at).",
+                                "description": "For circle: fit the section loop nearest at, in this plane (default: z through at). Without section the feature-edge loop nearest at is fitted. A loop that is not round (fewer than 6 points, or a point more than 2% of the radius off the fit) is a not_a_circle error and nothing is recorded.",
                                 "properties": {
                                     "axis": {
                                         "type": "string",
@@ -1164,6 +1164,10 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "description": "Attach the note or finding to a comparison (status lists them under comparisons); it is listed with that comparison's findings."
+                            },
+                            "show": {
+                                "type": "boolean",
+                                "description": "Show (default) or hide the pin in the view. On an update (id), shows or hides that annotation."
                             }
                         },
                         "not": {

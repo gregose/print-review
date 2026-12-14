@@ -3,11 +3,12 @@
 // model version, the enclosed volume of a mesh, and the short form of a compare_slices result that a
 // toolpath comparison keeps.
 
-import { lstat, readdir, readFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { boundedData } from "./toolpath.mjs";
 import { KEY_SETTINGS } from "./evidence.mjs";
 import { specOf } from "./settings.mjs";
+import { headerTotals } from "./gcode.mjs";
 
 const SETTING_LABELS = new Map(KEY_SETTINGS);
 // Preset names and the slicer's own record of which settings differ from the system preset: they
@@ -18,17 +19,85 @@ const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inheri
 // Slice ids the canvas generates (time and a hash) aren't readable; those slices are named by what was asked for.
 const GENERATED_ID = /^\d{8}-\d{6}Z-[0-9a-f]{6}$/;
 
-/** A slice's name in the panel: its own id, or for a generated id the process preset and overrides. */
+/** The process preset a slice was made with, without its printer suffix, or null. */
+export function slicePreset(job) {
+    const proc = job?.profiles?.process;
+    const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
+    return preset ? preset.replace(/@.*$/, "").trim() || preset : null;
+}
+
+/**
+ * A slice's name in the panel: its own id, or for a generated id what differs (the overrides), or the
+ * process preset when nothing was overridden. The preset is listed separately (slicePreset).
+ */
 export function sliceLabel(job, name) {
     const id = typeof job?.sliceId === "string" ? job.sliceId : name;
     if (!GENERATED_ID.test(id)) return id;
-    const proc = job.profiles?.process;
-    const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
-    const base = preset ? preset.replace(/@.*$/, "").trim() || preset : "Slice";
     const overrides = job.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides) ? Object.entries(job.overrides) : [];
-    if (!overrides.length) return base;
+    if (!overrides.length) return slicePreset(job) ?? "Slice";
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
-    return `${base} · ${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
+    return `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}`;
+}
+
+const GCODE_FILE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.gcode$/i;
+const HEAD_BYTES = 16 * 1024;
+// Prusa-style slicers write the totals before a trailing config block of tens of KB.
+const TAIL_BYTES = 256 * 1024;
+// Folder and G-code hash to estimates, so listing slices again doesn't re-read them.
+const estimateCache = new Map();
+const MAX_CACHED = 500;
+const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/**
+ * Print time and filament weight for a listed slice without parsing its toolpath: statistics.json's
+ * summary when the folder has one, else the G-code's own header and footer comments. Null when neither
+ * says; a parsed slice's overview replaces these.
+ */
+export async function sliceEstimates(dir, job) {
+    const key = typeof job?.gcode?.sha256 === "string" ? `${dir}\n${job.gcode.sha256}` : null;
+    if (key && estimateCache.has(key)) return estimateCache.get(key);
+    const out = await readEstimates(dir, job);
+    if (key) {
+        if (estimateCache.size >= MAX_CACHED) estimateCache.delete(estimateCache.keys().next().value);
+        estimateCache.set(key, out);
+    }
+    return out;
+}
+
+async function readEstimates(dir, job) {
+    let stats = null;
+    try {
+        const file = path.join(dir, "statistics.json");
+        const info = await lstat(file);
+        if (info.isFile() && info.size <= MAX_JOB_BYTES) stats = JSON.parse(await readFile(file, "utf8"))?.summary ?? null;
+    } catch {
+        stats = null;
+    }
+    let h = null;
+    const name = job?.gcode?.file;
+    if (typeof name === "string" && GCODE_FILE.test(name)) {
+        let handle;
+        try {
+            const file = path.join(dir, name);
+            const info = await lstat(file);
+            if (info.isFile()) {
+                handle = await open(file, "r");
+                const head = Buffer.alloc(Math.min(HEAD_BYTES, info.size));
+                await handle.read(head, 0, head.length, 0);
+                const tail = Buffer.alloc(Math.min(TAIL_BYTES, Math.max(0, info.size - head.length)));
+                await handle.read(tail, 0, tail.length, info.size - tail.length);
+                h = headerTotals(`${head.toString("utf8")}\n${tail.toString("utf8")}`);
+            }
+        } catch {
+            h = null;
+        } finally {
+            await handle?.close().catch(() => undefined);
+        }
+    }
+    return {
+        printTimeS: finite(stats?.time) ?? finite(h?.totalTimeSeconds),
+        filamentWeightG: finite(h?.filamentG) ?? finite(stats?.weight),
+    };
 }
 
 /** A readable name for a slicer setting key: the overview's label, else the key in words. */
@@ -88,6 +157,8 @@ export async function findSlices(workspace, hashes) {
             key: `slice:${name}`,
             sliceId: name,
             label: sliceLabel(job, name),
+            preset: slicePreset(job),
+            estimates: await sliceEstimates(path.join(dir, name), job),
             parentSha: parent,
             createdAt: typeof job.createdAt === "string" ? job.createdAt : null,
             engine: job.engine ? [job.engine.name, job.engine.version].filter((v) => typeof v === "string").join(" ") : null,

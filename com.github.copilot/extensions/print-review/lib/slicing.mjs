@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The slice and list_profiles canvas actions: profile catalog of the installed OrcaSlicer (default) or Bambu
 // Studio (`engine: "bambu"`), and one-model slices written to files/print-review/slices/<sliceId>/ in the session
 // workspace (contract in docs/development.md).

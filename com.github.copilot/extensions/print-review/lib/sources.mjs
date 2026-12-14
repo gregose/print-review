@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Resolve mesh sources: checkout-relative or absolute paths, read-only git refs,
 // pinned baselines from a pin manifest (default stl-baseline.json), and diff report folders.
 

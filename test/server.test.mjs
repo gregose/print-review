@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import test from "node:test";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // A loaded toolpath in the scene: where it came from, how bed coordinates map to model coordinates,
 // the current layer window and filters, and the per-layer geometry served to the viewer.
 

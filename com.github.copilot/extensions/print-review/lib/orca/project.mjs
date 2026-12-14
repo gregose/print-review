@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Placement of a model on the bed, and the single-plate 3MF handed to OrcaSlicer. The mesh is written in its
 // own (STL) coordinates and the build item carries the model-to-bed transform, so the slice is placed exactly
 // where the plugin says (sliced with --arrange 0) and toolpaths map back to the STL through bedToModel.

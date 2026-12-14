@@ -8,7 +8,7 @@ client loads them from.
 
 ```
 plugin.json                                 # closed-schema manifest, no component paths
-LICENSE                                     # AGPL-3.0-or-later (whole repo)
+LICENSE                                     # MIT (first-party code and documentation)
 CHANGELOG.md                                # release history (Keep a Changelog)
 SECURITY.md                                 # security architecture and its limits
 THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
@@ -614,7 +614,7 @@ This summary is drawn from the Copilot SDK extension docs, the canvas authoring 
 - `plugin.json` against the Agent Plugins 1.0.0 schema rules. The rules are mirrored in the script, and
   the schema's sha256 is recorded there.
 - `extension.json` fields, size and folder-to-canvas match, plus a `LICENSE` that matches
-  `AGPL-3.0-or-later`.
+  `MIT`. The marketplace license must agree with the plugin manifest.
 - `SKILL.md` front matter.
 - vendored three.js sha256 values against `vendor/three/README.md`.
 - No home paths or session identifiers in tracked files.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Finds the installed Bambu Studio app and checks that it can do what print-review needs, whatever its version:
 // bundle com.bambulab.bambu-studio signed by Bambu Lab's team (identity), and a command line with every option
 // the runner passes plus JSON profiles the catalog reads (compatibility). See ../slicer/discovery.mjs.

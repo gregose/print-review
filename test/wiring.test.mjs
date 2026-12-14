@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // The runtime compares the registered canvas with its extension.json entry; any
 // difference fails the first open. Check the entry point spreads it unchanged.
 import assert from "node:assert/strict";

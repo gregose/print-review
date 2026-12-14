@@ -1,7 +1,7 @@
 # Third-party notices
 
-print-review is licensed under AGPL-3.0-or-later (see [LICENSE](LICENSE)). It includes the
-following third-party code, under its own licence.
+print-review's first-party code and documentation are licensed under MIT (see
+[LICENSE](LICENSE)). Third-party material retains its own licence as listed below.
 
 ## three.js
 
@@ -25,6 +25,21 @@ CI checks these checksums against `vendor/three/README.md`.
 [Bambu Studio](https://github.com/bambulab/BambuStudio) and
 [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) are not included in print-review. They are
 separate applications that you install yourself, under their own licences (both AGPL-3.0).
-print-review runs the installed app's command line and reads the preset files that ship with it; it
-doesn't copy or redistribute them. Bambu Studio and OrcaSlicer are trademarks of their respective
-owners, and print-review is not affiliated with or endorsed by them.
+print-review runs the installed app's command line and reads its preset files.
+Bambu Studio and OrcaSlicer are trademarks of their respective owners, and
+print-review is not affiliated with or endorsed by them.
+
+## Slicer-output fixtures
+
+The real regression fixtures under `fixtures/slices/` contain G-code, including
+upstream preset text and printer macros, produced by Bambu Studio 02.09.02.62 and
+OrcaSlicer 2.5.3. That upstream material is not relicensed to MIT. Its AGPL-3.0
+license text is retained in `fixtures/slices/LICENSE`; see the
+[fixture provenance](fixtures/slices/README.md) for sources and scope.
+
+## Historical WASM spike
+
+The separate historical engine spike contains Muon3D/OrcaSlicer binaries, presets
+and source under their original licences. It is not part of the current plugin.
+The first-party MIT license change does not relicense that third-party material
+or change its Corresponding Source obligations.

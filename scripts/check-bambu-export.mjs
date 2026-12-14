@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Opt-in check of export_project against the installed Bambu Studio (macOS). Not part of CI: it runs the real
 // slicer, sandboxed (slice, project export, round-trip slice; no GUI, no network).
 //

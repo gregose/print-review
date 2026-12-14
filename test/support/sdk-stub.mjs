@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Minimal stand-in for @microsoft/copilot-sdk/extension. joinSession records its
 // options so tests can compare registered canvases with extension.json.
 export class CanvasError extends Error {

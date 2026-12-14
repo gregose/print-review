@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Per-instance loopback HTTP server. Every URL lives under an unguessable token;
 // only bundled assets and meshes registered by open/actions (by opaque ID) are served.
 

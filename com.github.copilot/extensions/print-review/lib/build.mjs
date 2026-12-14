@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Identity of the running build: the plugin version plus a hash of the extension's own files, so
 // status shows exactly which code a provider runs, whatever folder it was installed into.
 

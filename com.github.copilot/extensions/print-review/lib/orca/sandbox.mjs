@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // macOS isolation for every OrcaSlicer launch (the capability probe and the slices): sandbox-exec with a profile
 // that denies the network and the WindowServer/Dock/LaunchServices, and allows reads only of the app, the job's
 // input and datadir and writes only to its datadir and output folder. Processes are spawned directly from an

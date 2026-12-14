@@ -39,6 +39,8 @@ Slicing and print-settings review.
   (#5, #6, #7).
 
 ### Changed
+- First-party code and documentation are now MIT-licensed. Third-party components
+  and upstream material in slicer-output fixtures retain their own licenses.
 - Slicer discovery is based on capabilities, not a version pin: `/Applications`, then
   `~/Applications`, or an explicit path (#6, #8).
 

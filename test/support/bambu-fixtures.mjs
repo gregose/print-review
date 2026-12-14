@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // A fake Bambu Studio app for tests: the bundle layout discovery reads and a small JSON profile set shaped like
 // the real one (vendor index, inherits chains, include templates, per-variant arrays, a blacklist), plus a fake
 // engine process that stands in for a sandboxed slice.

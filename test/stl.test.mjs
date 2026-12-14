@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseStl, sectionStats, describeBounds } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";

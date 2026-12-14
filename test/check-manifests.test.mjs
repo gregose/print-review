@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { cpSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -39,6 +39,23 @@ test("the marketplace entry must match plugin.json", (t) => {
     const rel = ".github/plugin/marketplace.json";
     const catalog = readJson(copy, rel);
     catalog.plugins[0].version = "9.9.9";
+    catalog.plugins[0].license = "AGPL-3.0-or-later";
     writeFileSync(path.join(copy, rel), JSON.stringify(catalog));
-    assert.match(checkRepo(copy, { files: [] }).join("\n"), /marketplace\.json: version 9\.9\.9 does not match/);
+    const errors = checkRepo(copy, { files: [] }).join("\n");
+    assert.match(errors, /marketplace\.json: version 9\.9\.9 does not match/);
+    assert.match(errors, /marketplace\.json: license does not match/);
+});
+
+test("first-party license text, manifest and SPDX headers must agree on MIT", (t) => {
+    const copy = tempDir(t);
+    for (const name of ["plugin.json", "LICENSE", "assets", "skills", "com.github.copilot"]) {
+        cpSync(path.join(root, name), path.join(copy, name), { recursive: true });
+    }
+    writeFileSync(path.join(copy, "plugin.json"), JSON.stringify({ ...readJson(copy, "plugin.json"), license: "AGPL-3.0-or-later" }));
+    writeFileSync(path.join(copy, "LICENSE"), "MIT License\n");
+    writeFileSync(path.join(copy, "legacy.mjs"), "// SPDX-License-Identifier: AGPL-3.0-or-later\nexport {};\n");
+    const errors = checkRepo(copy, { files: ["legacy.mjs"] }).join("\n");
+    assert.match(errors, /plugin\.json: license must be MIT/);
+    assert.match(errors, /LICENSE: expected the MIT license text/);
+    assert.match(errors, /legacy\.mjs: missing the SPDX/);
 });

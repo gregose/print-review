@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Canvas lifecycle through the real extension entry point: a panel the app restores after a provider
 // restart, session resume or input-free focus gets its latest scene and findings back.
 import assert from "node:assert/strict";

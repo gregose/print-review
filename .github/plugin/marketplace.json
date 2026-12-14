@@ -14,7 +14,7 @@
       "source": "./",
       "homepage": "https://github.com/gregose/print-review",
       "repository": "https://github.com/gregose/print-review",
-      "license": "AGPL-3.0-or-later",
+      "license": "MIT",
       "keywords": [
         "3d-printing",
         "canvas",

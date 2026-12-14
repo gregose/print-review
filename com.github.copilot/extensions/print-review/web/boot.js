@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Loaded before the viewer module so the extension hears about a page that starts but fails early
 // (module load errors, WebGL creation, uncaught errors). Reports are bounded and carry no page content.
 (() => {

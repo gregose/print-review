@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Runs one OrcaSlicer CLI slice inside guard rails and writes the slice artifact (job.json schema
 // print-review/slice@1, plate_1.gcode, statistics.json). Guard rails:
 //  - the binary is spawned directly with an argv array (no shell), always under sandbox-exec with a profile that

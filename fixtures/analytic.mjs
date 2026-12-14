@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Analytic measurement fixtures. Run `node fixtures/analytic.mjs` to regenerate the committed STLs;
 // the tests check that the committed files still match this generator byte for byte.
 //

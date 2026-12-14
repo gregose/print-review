@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Writes small synthetic OrcaSlicer preset caches (.opc, format 2) and a fake app bundle, so the profile
 // catalog, runner and actions can be tested without OrcaSlicer. Values are strings or string lists
 // (option types string/strings), plus nozzle_diameter as floats.

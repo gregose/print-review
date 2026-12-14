@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Opt-in checks against the installed OrcaSlicer (macOS). Not part of CI: it runs the real slicer.
 //
 //   node --import ./test/support/register.mjs scripts/check-orca.mjs \

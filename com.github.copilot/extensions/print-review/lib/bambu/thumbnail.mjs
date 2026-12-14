@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Plate thumbnails for a Bambu Studio project, drawn in JavaScript. Bambu Studio's command line renders
 // thumbnails with OpenGL, which needs the window server; given a project whose plate already carries its
 // thumbnail, no-light, top and pick images, it reuses them instead (BambuStudio.cpp, export_to_3mf thumbnail

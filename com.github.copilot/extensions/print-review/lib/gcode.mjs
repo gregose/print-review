@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Streamed G-code parser for Bambu Studio / OrcaSlicer ("; CHANGE_LAYER", "; FEATURE:") and
 // PrusaSlicer-style (";LAYER_CHANGE", ";TYPE:") output. It keeps every move in compact typed arrays
 // (bed coordinates, as written) so layers can be served and inspected without re-reading the file.

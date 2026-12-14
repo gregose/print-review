@@ -126,8 +126,9 @@ agent. See the [agent guide](skills/print-review/SKILL.md) for supported inputs 
 
 ## License
 
-[GNU Affero General Public License v3.0 or later](LICENSE) (`AGPL-3.0-or-later`).
-See [third-party notices](THIRD_PARTY_NOTICES.md) for bundled dependencies.
+[MIT](LICENSE) for first-party code and documentation. Third-party components and
+upstream material in slicer-output fixtures retain their own licenses; see
+[third-party notices](THIRD_PARTY_NOTICES.md).
 
 print-review is an independent project. It is not affiliated with or endorsed by Bambu Lab,
 OrcaSlicer or GitHub. Bambu Studio and OrcaSlicer are installed by you and are not bundled.

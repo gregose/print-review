@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // inspect_settings and compare_slices: effective settings and output metrics of slice artifacts, bound
 // to the hashes of the files they were read from. Engine outputs are normalized here, at the reader
 // boundary: OrcaSlicer's statistics.json and Bambu Studio's result.json stay as the engines wrote them.

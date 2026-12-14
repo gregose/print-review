@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Extension: print-review
 // Canvas where agents and humans review 3D models and how they will print: 3D viewer,
 // optional baseline-vs-new diff overlay, section slider and agent screenshots. Declarations live in extension.json;

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // Runs one Bambu Studio CLI slice inside the same guard rails as OrcaSlicer (see ../orca/runner.mjs) and writes
 // the slice artifact: job.json (schema print-review/slice@1), plate_1.gcode and Bambu Studio's own result.json,
 // kept unchanged (no statistics.json: Bambu writes none).

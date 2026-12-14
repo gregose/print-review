@@ -12,7 +12,7 @@ LICENSE                                     # AGPL-3.0-or-later (whole repo)
 CHANGELOG.md                                # release history (Keep a Changelog)
 SECURITY.md                                 # vulnerability reporting and the protections in place
 THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
-assets/preview.png                          # plugin logo and preview (1280x720 canvas render)
+assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
 skills/print-review/SKILL.md                # how agents use the canvas
 com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
@@ -642,7 +642,7 @@ Run on CLI 1.0.119 with Node 22. The fixtures are small synthetic STLs and a han
 | 12 | `section` at a height | Pass. A 40 × 1.2 mm wall gives an 82.4 mm outline, which matches the analytic value. |
 | 13 | `section` with conflicting inputs is rejected by the schema | Pass |
 | 14 | `screenshot` with no attached view | Pass (`view_not_attached`) |
-| 15 | `screenshot` with an attached view, saved into the checkout | Pass. 1280 × 720 PNG; `assets/preview.png` was captured this way. |
+| 15 | `screenshot` with an attached view, saved into the checkout | Pass. 1280 × 720 PNG; `assets/preview.png` (since replaced by the logo) was captured this way. |
 | 16 | Re-open with the same `instanceId` keeps the scene | Pass |
 | 17 | Loopback server: page and assets 200, wrong token 404 | Pass |
 | 18 | Reserved verb `canvas.open` is rejected | Pass |

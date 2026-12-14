@@ -1,7 +1,8 @@
-# print-review
+<p align="center">
+  <img src="assets/logo.png" alt="print-review logo: an isometric cube sliced at half height" width="144" height="144">
+</p>
 
-<!-- PLACEHOLDER (logo/banner): add the print-review logo or banner here after the panel redesign lands. -->
-> _Logo and banner to come._
+# print-review
 
 **Review 3D models and how they will print, together with your Copilot agent, in a shared canvas.**
 

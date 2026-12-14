@@ -114,6 +114,13 @@ function checkExtension(dir, errors) {
         for (const key of ["id", "displayName", "description"]) {
             if (typeof canvas[key] !== "string" || !canvas[key]) errors.push(`${cw}: ${key} is required`);
         }
+        if (canvas.icon !== undefined) {
+            // The SDK resolves the icon relative to the extension entrypoint; keep it a PNG inside the extension folder.
+            const icon = typeof canvas.icon === "string" ? path.resolve(dir, canvas.icon) : "";
+            if (!icon || path.isAbsolute(canvas.icon) || !icon.startsWith(dir + path.sep)) errors.push(`${cw}: icon must be a relative path inside the extension folder`);
+            else if (!existsSync(icon)) errors.push(`${cw}: icon ${canvas.icon} is missing`);
+            else if (!readFileSync(icon).subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) errors.push(`${cw}: icon ${canvas.icon} is not a PNG`);
+        }
         const names = new Set();
         for (const action of canvas.actions ?? []) {
             unknownKeys(action, ACTION_KEYS, `${cw} action ${action.name}`, errors);

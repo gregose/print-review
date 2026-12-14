@@ -24,7 +24,7 @@
   ],
   "extensions": {
     "com.github.copilot": {
-      "logo": "assets/preview.png"
+      "logo": "assets/logo.png"
     }
   }
 }

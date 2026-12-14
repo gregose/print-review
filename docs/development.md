@@ -140,7 +140,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
   default; while on, the section sits on the layer's mid-layer slicing plane, the layer bubble shows
   a link mark and moving the section by hand turns it off.
-- **Scene tab:** one model per canvas. The model heads the list (name and size, flush left, not a
+- **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
   row): it can't change once loaded, and selecting it shows its facts and the Section card. Then,
   without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
@@ -148,18 +148,23 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     geometry comparison is open.
   - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
     input hashes), with engine, time and filament once loaded; A/B tags during a toolpath comparison.
-  - **Comparisons** (+ to add), last because they're made from two versions or two slices: each row
-    has its kind (Toolpath or Geometry), "A vs B", who made it (Agent or User) and remove. Selecting
-    one opens it. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
+  - **Comparisons** (+ to add), last because they're made from two versions or two slices. Each row
+    has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
+    name that says what differs (the first settings that differ, or "A vs B"), its kind and who made
+    it (Agent or User), and remove. Selecting one opens it and Exit closes it, so its leading slot stays empty. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
     `status`.
   - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
   What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
   `user`; reviews saved with `maintainer` or `you` read back as `user`.
-  The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
+  All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
+  over details, a trailing remove that shows on hover, focus or selection; none on the base version)
+  and one selected style. The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates and time by line type; unavailable values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ and settings that differ (toolpath) or
-  volumes and the diff report quoted as reported (geometry).
+  volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
+  labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
+  `different_settings_to_system`.
 - **Compare bar:** while a comparison is open, at the top of the view: its kind, Flip / Overlay /
   Side by side, what's on screen (in Flip, A and B as a toggle; Space flips) and Exit. Opening a
   toolpath comparison hides the model so both toolpaths are visible, and Exit shows it again. One

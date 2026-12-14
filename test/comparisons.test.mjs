@@ -71,7 +71,8 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     assert.equal(added.summary, "Four walls");
     assert.match(added.report, /^files\/print-review\/reports\/compare-[0-9a-f]{16}\.json$/);
     assert.equal(added.detail.controlled, true);
-    assert.ok(added.detail.changes.some((c) => c.key === "wall_loops"));
+    assert.deepEqual(added.detail.changes.find((c) => c.key === "wall_loops")?.label, "Walls", "settings carry readable labels");
+    assert.ok(!added.detail.changes.some((c) => /settings_id|different_settings_to_system|inherits/.test(c.key)), "bookkeeping keys are left out");
     const again = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "slice:base", b: "slice:walls4" });
     assert.equal(again.id, added.id);
     assert.equal(again.existing, true);

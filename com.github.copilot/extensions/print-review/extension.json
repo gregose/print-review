@@ -1525,7 +1525,7 @@
                 },
                 {
                     "name": "set_visibility",
-                    "description": "Show or hide scene objects, as the eye buttons in the panel's Scene list do. objects names each by id or label (status lists them under objects); \"toolpath\" names the shown slice's toolpath, \"section\" (or \"cut\") the model section, which is a modifier on the models rather than a listed object, and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
+                    "description": "Show or hide scene objects, as the eye buttons in the panel's Model tab do. objects names each by id or label (status lists them under objects); \"toolpath\" names the shown slice's toolpath, \"section\" (or \"cut\") the model section, which is a modifier on the models rather than a listed object, and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

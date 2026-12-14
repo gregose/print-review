@@ -6,6 +6,35 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { boundedData } from "./toolpath.mjs";
+import { KEY_SETTINGS } from "./evidence.mjs";
+import { specOf } from "./settings.mjs";
+
+const SETTING_LABELS = new Map(KEY_SETTINGS);
+// Preset names and the slicer's own record of which settings differ from the system preset: they
+// change whenever a setting does, so they say nothing on their own.
+const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inherits_group", "print_settings_id",
+    "printer_settings_id", "filament_settings_id", "compatible_printers", "compatible_prints", "setting_id", "name", "version"]);
+
+/** A readable name for a slicer setting key: the overview's label, else the key in words. */
+export function settingLabel(key) {
+    if (SETTING_LABELS.has(key)) return SETTING_LABELS.get(key);
+    const words = String(key).replace(/_/g, " ").trim();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// Units that read as noise after a value ("2 count").
+const UNITLESS = new Set(["count", "ratio", "tool"]);
+
+const isBookkeeping = (key) => BOOKKEEPING.has(key) || specOf(key)?.group === "presets";
+
+/** The settings that differ, readable and without bookkeeping keys. Safe to run on an already tidied list. */
+export function tidyChanges(changes) {
+    return (Array.isArray(changes) ? changes : []).filter((c) => c && typeof c.key === "string" && !isBookkeeping(c.key))
+        .map(({ unit: _saved, label: _label, ...c }) => {
+            const unit = specOf(c.key)?.unit;
+            return { ...c, label: settingLabel(c.key), ...(unit && !UNITLESS.has(unit) ? { unit } : {}) };
+        });
+}
 
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FOLDERS = 200;
@@ -67,13 +96,13 @@ const TOTALS = ["estimatedPrintS", "filamentWeightG", "filamentLengthMm"];
 
 /** What a toolpath comparison shows from a compare_slices result: estimates, settings that differ, comparability. */
 export function compareDetail(result) {
-    const changes = Array.isArray(result?.settings?.changes) ? result.settings.changes : [];
+    const changes = tidyChanges((Array.isArray(result?.settings?.changes) ? result.settings.changes : []).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })));
     return boundedData({
         controlled: result?.comparability?.controlled === true,
         comparability: result?.comparability?.kind ?? null,
         meaning: result?.comparability?.meaning ?? null,
-        settingCount: Number.isFinite(result?.settings?.count) ? result.settings.count : changes.length,
-        changes: changes.slice(0, 12).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })),
+        settingCount: changes.length,
+        changes: changes.slice(0, 12),
         totals: Object.fromEntries(TOTALS.filter((k) => result?.totals?.[k] && typeof result.totals[k] === "object").map((k) => {
             const t = result.totals[k];
             return [k, { a: t.baseline ?? null, b: t.candidate ?? null, delta: t.delta ?? null, percent: t.percent ?? null, reason: t.reason ?? null }];

@@ -864,6 +864,8 @@ const ICONS = {
     thickness: "M3 2v12M13 2v12M5.5 8h5M5.5 8L7 6.5M5.5 8L7 9.5M10.5 8L9 6.5M10.5 8L9 9.5",
     section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
     plus: "M8 3v10M3 8h10",
+    kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
+    kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
     eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     eyeOff: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 2.5l11 11",
@@ -998,6 +1000,15 @@ function sideName(c, side) {
     return sliceById(id)?.label ?? c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
+// A setting value with its unit, unless the slicer already wrote one ("15%").
+const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
+// A row title that says what differs: a toolpath comparison's first settings, else the two sides.
+function comparisonTitle(c) {
+    const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
+    if (!changes.length) return comparisonName(c);
+    const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
+    return changes.length > 2 ? `${shown.join(", ")} +${changes.length - 2}` : shown.join(", ");
+}
 
 // Notes with a pin and measurements drawn in the view share one numbering, in the list and on screen.
 function pinned() {
@@ -1068,18 +1079,18 @@ function eyeButton(label, on, onClick) {
 }
 
 // One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
-function rowItem({ id, off = false, lead, swatch, name, meta, remove, open = false, onOpen }) {
+function rowItem({ id, off = false, lead, swatch, name, meta, remove, onOpen, title }) {
     const selected = id === selectedId;
-    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${open ? " open" : ""}` });
-    const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: name },
-        swatch ?? el("span", { class: "icon-space" }),
+    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}` });
+    const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name },
+        el("span", { class: "slot" }, swatch ?? ""),
         el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
     select.addEventListener("click", () => {
         onOpen?.();
         selectObject(id);
     });
     row.append(lead ?? el("span", { class: "icon-space" }), select);
-    if (remove) row.append(iconButton("close", remove.title, remove.fn, { class: "icon rm", ...(remove.disabled ? { disabled: "" } : {}) }));
+    row.append(remove ? iconButton("close", remove.title, remove.fn, { class: "icon rm" }) : el("span", { class: "icon-space rm-space" }));
     return row;
 }
 
@@ -1148,7 +1159,7 @@ function renderObjects() {
         rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown,
             lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => postUi({ kind: "show_version", id: v.id, visible: !shown })),
             swatch: swatchOf(colorCss(v.color)), name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
-            remove: { title: versions.length === 1 ? "The only version" : `Remove ${name}`, disabled: versions.length === 1, fn: () => removeItem(v.id, name) } }));
+            remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
     }
 
     if (slices.length) {
@@ -1172,10 +1183,12 @@ function renderObjects() {
     if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
-        rows.push(rowItem({ id: c.id, open, swatch: el("span", { class: `kind ${c.kind}`, text: KIND_NAMES[c.kind] }), name: comparisonName(c),
-            meta: [byName(c.by), c.kind === "geometry" && !c.diff ? "no diff" : ""].filter(Boolean).join(" · "),
+        const kindName = `${KIND_NAMES[c.kind]} comparison`;
+        const kindIcon = el("span", { class: `kind-icon ${c.kind}`, role: "img", "aria-label": kindName, title: kindName }, icon(c.kind === "geometry" ? "kindGeometry" : "kindToolpath"));
+        rows.push(rowItem({ id: c.id, swatch: kindIcon, name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
+            meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no diff" : ""].filter(Boolean).join(" · "),
             onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
-            remove: { title: `Remove ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonName(c)) } }));
+            remove: { title: `Remove ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
     }
 
     const others = otherModels();
@@ -1299,7 +1312,7 @@ function comparisonInspector(c) {
             })));
         }
         if (d.changes?.length) {
-            out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [ch.key, String(ch.a), String(ch.b)])));
+            out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
         }
         if (d.comparability) {
             out.push(el("p", { class: `status${d.controlled ? "" : " warn"}`, title: d.meaning ?? d.comparability,

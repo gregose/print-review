@@ -463,7 +463,16 @@ button.quiet { border-color: transparent; }
 .row-item { display: flex; align-items: center; gap: 4px; padding: 1px 2px; border-radius: var(--radius); min-height: 30px; }
 .row-item:hover { background: var(--hover); }
 .row-item.selected { background: var(--selected); }
-.row-item.open { box-shadow: inset 3px 0 0 var(--accent); }
+/* One 16 px column for a version or slice swatch and a comparison's kind icon, so names align. */
+.row-item .slot { width: 16px; flex: none; display: inline-grid; place-items: center; }
+.kind-icon { display: inline-grid; place-items: center; }
+.kind-icon svg.i { width: 14px; height: 14px; }
+.kind-icon.toolpath { color: #b35c00; }
+.kind-icon.geometry { color: #0b62c4; }
+@media (prefers-color-scheme: dark) {
+    .kind-icon.toolpath { color: #f0b45c; }
+    .kind-icon.geometry { color: #79b8ff; }
+}
 .row-item .select { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; border: 0; padding: 2px 4px; text-align: left; background: transparent; }
 .row-item .select:hover { background: transparent; }
 .row-item .body { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 16px; }
@@ -476,7 +485,7 @@ button.quiet { border-color: transparent; }
 .row-item > .tag-ab[aria-pressed="false"] { opacity: 0.45; }
 .row-item .rm { width: 24px; min-height: 24px; color: var(--muted); opacity: 0; }
 .row-item:hover .rm, .row-item:focus-within .rm, .row-item.selected .rm { opacity: 1; }
-.row-item .rm:disabled { opacity: 0 !important; }
+.row-item .rm-space { width: 24px; }
 @media (hover: none) { .row-item .rm { opacity: 1; } }
 .sec-head { display: flex; align-items: baseline; gap: 6px; margin: 14px 0 6px; }
 .sec-head h3 { margin: 0 !important; }
@@ -487,7 +496,7 @@ button.quiet { border-color: transparent; }
 .small { font-size: 11px; word-break: break-all; }
 table.delta { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 table.delta th { text-align: left; color: var(--muted); font-weight: normal; font-size: 11px; padding: 0 4px 2px 0; }
-table.delta td { padding: 2px 4px 2px 0; vertical-align: top; word-break: break-word; }
+table.delta td { padding: 2px 4px 2px 0; vertical-align: top; overflow-wrap: break-word; }
 table.delta .up { color: var(--danger); }
 table.delta .down { color: var(--true-color-green, #1a7f37); }
 ol.findings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }

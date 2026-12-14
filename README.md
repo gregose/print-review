@@ -69,7 +69,7 @@ input, the actions (`load`, `diff`, `section`, `measure`, `annotate`, `list_find
 `status`, `set_visibility`, `compare`, `remove`, `slice`, `list_profiles`, `inspect_settings`, `compare_slices`, `export_project`) and the review workflow.
 
 A canvas reviews one model. You can work in the panel too. The toolbar has Fit, a View menu, the
-Distance, Angle, Circle and Thickness tools, and Note. The **Scene** tab is headed by the model, then
+Distance, Angle, Circle and Thickness tools, and Note. The **Model** tab is headed by the model, then
 lists **Versions** (other revisions of the same part, from a git ref or another file), **Slices**
 (every slice of it in the session workspace) and **Comparisons**. Pick two versions or two slices with **+** to
 add a geometry or toolpath comparison; the agent adds them the same way, and anyone can remove one

@@ -13,7 +13,7 @@ import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, meshVolume, compareDetail } from "./catalogue.mjs";
+import { findSlices, meshVolume, compareDetail, tidyChanges } from "./catalogue.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -1222,7 +1222,13 @@ export class Review {
         }
         if (Array.isArray(record.comparisons)) {
             this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind))
-                .map((c) => ({ ...c, by: attribution(c.by) }));
+                .map((c) => {
+                    // Scenes saved before settings were tidied still list bookkeeping keys and no labels.
+                    const detail = c.detail && typeof c.detail === "object" && Array.isArray(c.detail.changes)
+                        ? (({ changes }) => ({ ...c.detail, changes, settingCount: changes.length }))({ changes: tidyChanges(c.detail.changes) })
+                        : c.detail;
+                    return { ...c, by: attribution(c.by), detail };
+                });
             this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
             this.pruneComparisons();
             const open = record.compare && this.comparisons.find((c) => c.id === record.compare.id);

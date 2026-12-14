@@ -582,7 +582,7 @@ export async function compareSlices(input, { workspace, checkout }) {
 // ---------- Panel overview ----------
 
 // The settings a reviewer looks at first, in the order the toolpath inspector lists them.
-const KEY_SETTINGS = [
+export const KEY_SETTINGS = [
     ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
     ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
     ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],

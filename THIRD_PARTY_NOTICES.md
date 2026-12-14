@@ -34,8 +34,8 @@ These derived screenshots are also licensed under CC BY-NC 4.0, not MIT:
 | Screenshot | Changes and presentation |
 |---|---|
 | [`model-measurement.png`](docs/images/model-measurement.png) | Original model with a section cut and a dimensions overlay. |
-| [`geometry-comparison.png`](docs/images/geometry-comparison.png) | Original next to a copy scaled to 120% in Z about its lowest point, with X and Y unchanged. |
-| [`toolpath-comparison.png`](docs/images/toolpath-comparison.png) | Original sliced with two wall and infill settings; one layer of both toolpaths shown side by side. |
+| [`geometry-comparison.png`](docs/images/geometry-comparison.png) | Original overlaid with a revision extending one earpiece outward by up to 2 mm along X. The rest of the mesh is unchanged. |
+| [`toolpath-comparison.png`](docs/images/toolpath-comparison.png) | Original sliced with two sets of wall and infill settings; layers 1–33 of both toolpaths shown side by side. |
 
 ## Slicers (not bundled)
 

@@ -63,17 +63,17 @@ The screenshots use the [Copilot mascot STL](https://github.com/martinwoodward/o
 
 **Compare a design change**
 
-The example below compares the original with `copilot-taller.stl`, a copy scaled by 20% in Z. Substitute any two revisions of your own model.
+The example below compares the original with `copilot-earpiece.stl`, a copy with one earpiece widened. Substitute any two revisions of your own model.
 
-> Compare `copilot.stl` with `copilot-taller.stl`. Show both versions side by side from the front and note which dimensions changed.
+> Overlay `copilot-earpiece.stl` on `copilot.stl` from the front. Make the revised model translucent so I can see where the earpiece extends past the original.
 
-![Front views of the original mascot and taller revision, with the geometry comparison selected.](docs/images/geometry-comparison.png)
+![Front overlay of both models, with a blue extension visible at the edge of one earpiece.](docs/images/geometry-comparison.png)
 
-*The revision is 17.3 mm tall instead of 14.4 mm, with the same width and depth.*
+*The blue earpiece extends 2 mm past the original. The rest of the model lines up.*
 
 **Leave a review for someone else**
 
-> Add a note to the comparison asking the reviewer to check the taller revision against the available vertical clearance. Save the review and capture a screenshot.
+> Add a note at the widened earpiece asking the reviewer to check the clearance on that side. Save the review and capture a screenshot.
 
 ### Compare print settings and hand off a slice
 
@@ -82,11 +82,11 @@ Use the same model, placement and presets in both slices so the comparison isola
 1. **Slice:** "Slice `copilot.stl` with Bambu Studio for the H2D with the 0.4 mm right nozzle, Bambu PETG HF, the 0.20 mm Standard process and the High Temp Plate. Use 2 walls and 15% infill for the baseline, and 4 walls and 30% infill for the candidate."
 2. **Inspect:** "Check what wall count and infill both slices actually used."
 3. **Compare:** "Compare the two slices. Show the changed settings and the difference in estimated time and filament."
-4. **View:** "Show the toolpaths side by side at 6.6 mm print height so I can compare the walls and infill."
+4. **View:** "Show both toolpaths side by side from the first layer through 6.6 mm so I can compare the walls and infill in context."
 
-![Layer 33 of both slices, with denser infill and more walls in the candidate and estimated time and filament shown alongside.](docs/images/toolpath-comparison.png)
+![Layers 1 through 33 of both slices, with denser infill and more walls in the candidate and estimated time and filament shown alongside.](docs/images/toolpath-comparison.png)
 
-*At layer 33 (6.6 mm), the extra walls and denser infill are visible. Bambu Studio estimated 1 min 13 s more time and 0.46 g more filament for the candidate.*
+*Both views show layers 1–33. At the top (6.6 mm), the extra walls and denser infill are visible. Bambu Studio estimated 1 min 13 s more time and 0.46 g more filament for the candidate.*
 
 When you're ready to take a reviewed Bambu slice back to the slicer, ask:
 

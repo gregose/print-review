@@ -461,7 +461,7 @@ scene.add(toolpathGroup);
 const toolpathData = new Map(); // `${id}:${layer}` -> Float32Array, least recently used first
 let toolpathCacheFloats = 0;
 const toolpathShown = new Map(); // layer index -> { key, group }
-// Beads cost about 330 bytes per segment, so a deep window keeps beads for the current layer and the
+// Beads cost about 220 bytes per segment, so a deep window keeps beads for the current layer and the
 // nearest layers below up to this many segments; layers past it are drawn as centre lines.
 const WINDOW_BEAD_SEGMENTS = 400e3;
 let toolpathLinesOnlyLayers = 0;
@@ -506,8 +506,9 @@ function disposeToolpathLayer(entry) {
     }
 }
 
-// Extrusions are nominal 3D beads (see beads.js), lit like the meshes so their sloped sides separate
-// neighbouring lines in a top view. Layers below the current one are dimmed. Travel is a thin line.
+// Extrusions are nominal 3D beads (see beads.js), lit with smooth normals so they read as rounded
+// tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
+// Travel is a thin line.
 function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
     const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
@@ -519,10 +520,11 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     if (built.mesh.index.length) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(built.mesh.position, 3));
+        geometry.setAttribute("normal", new THREE.BufferAttribute(built.mesh.normal, 3, true));
         geometry.setAttribute("color", new THREE.BufferAttribute(built.mesh.color, 3, true));
         geometry.setIndex(new THREE.BufferAttribute(built.mesh.index, 1));
         const beads = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
-            vertexColors: true, flatShading: true, side: THREE.DoubleSide,
+            vertexColors: true, side: THREE.DoubleSide,
             polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
         beads.renderOrder = 30;

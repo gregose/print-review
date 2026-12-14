@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Typed checks for the settings agents change most, applied to every `overrides` value before a slicer is spawned
+// Typed checks for the support settings agents change most, applied to every `overrides` value before a slicer is spawned
 // (OrcaSlicer and Bambu Studio alike), so there is one validated path and no second settings input.
 //
 // Ranges and enum values were measured against the installed slicers (OrcaSlicer 2.5.3, Bambu Studio 02.09.02.62) by
@@ -45,10 +45,6 @@ export const TYPED_SETTINGS = {
     support_filament: whole(0, 63),
     support_interface_filament: whole(0, 63),
     raft_layers: whole(0, 100),
-    enable_prime_tower: bool,
-    // Prime tower position on the bed in mm; the slicer checks that it fits the printer.
-    wipe_tower_x: decimal(-1000, 1000),
-    wipe_tower_y: decimal(-1000, 1000),
 };
 
 const ENGINE_IDS = { OrcaSlicer: "orca", "Bambu Studio": "bambu" };

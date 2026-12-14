@@ -281,7 +281,7 @@ test("tool selections are tracked: per-tool roles, tool changes per layer, contr
     const tp = await parseGcode(TOOLS_GCODE());
     assert.deepEqual(tp.usedTools, [0, 1]);
     // T0 at the start selects the tool; T1001, T65535 and a repeated T1 are not changes.
-    assert.deepEqual(tp.toolChanges.map((e) => [e.from, e.to, e.layer, e.hotend]), [[null, 0, -1, null], [0, 1, 0, null], [1, 0, 0, null], [0, 1, 1, null], [1, 0, 1, null]]);
+    assert.deepEqual(tp.toolChanges.map((e) => [e.from, e.to, e.layer]), [[null, 0, -1], [0, 1, 0], [1, 0, 0], [0, 1, 1], [1, 0, 1]]);
     assert.deepEqual(tp.controlTools, { 1001: 1, 65535: 2 });
     const t = tp.totals.tools;
     near(t[0].roles.support.filamentMm, 6, 1e-6);
@@ -300,9 +300,7 @@ test("tool selections are tracked: per-tool roles, tool changes per layer, contr
     assert.equal(tp.header.filamentMm, 15, "the header total still sums the tools");
 });
 
-test("a hotend number on T is recorded, and a slice with one tool has no per-tool breakdown", async () => {
-    const two = await parseGcode("M83\nT0\nG1 X0 Y0 Z0.2 F600\nT1 H1\nG1 X5 Y0 E1\n");
-    assert.deepEqual(two.toolChanges.map((e) => [e.to, e.hotend]), [[0, null], [1, 1]]);
+test("a slice with one tool has no per-tool breakdown", async () => {
     const one = await parseGcode(TOOLS_GCODE().split("\n").filter((l) => !/^T1 |^T65535/.test(l) && l !== "T1 H-1").join("\n"));
     assert.equal(one.totals.tools, undefined);
     assert.equal(one.layerStats(0).tools, undefined);

@@ -30,7 +30,7 @@ com.github.copilot/extensions/print-review/
   lib/slicing.mjs                           # slice and list_profiles actions, slice summary
   lib/slicer/discovery.mjs                  # shared app discovery: locations, identity, --help probe, cache
   lib/settings.mjs                          # G-code config block: typed values, presets, overrides
-  lib/typed-settings.mjs                    # per-engine ranges and enums for support, raft and tower overrides
+  lib/typed-settings.mjs                    # per-engine ranges and enums for support and raft overrides
   lib/evidence.mjs                          # inspect_settings and compare_slices, metrics, reports
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
@@ -83,13 +83,12 @@ reads the unified log for sandbox denials of network or WindowServer access. It 
 the input and the environment variable, through a symlink, and after reinstalling) and slices with the
 clone. Set `PRINT_REVIEW_ORCASLICER` to check an app elsewhere.
 
-`node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu] [--skip-multi]`
+`node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu]`
 slices `fixtures/overhang-tee.stl` with each installed slicer with supports off, on with zero interface
 layers, and on with interface layers, then reads each back through `inspect_settings` and compares them
 through `compare_slices` (effective support settings, support and interface moves and grams from the
-G-code, deltas), checks that out-of-range or mistyped support values are refused naming the setting, and
-slices a two-filament OrcaSlicer plate whose interface uses the second filament (attributed to the second
-tool). It also confirms Bambu Studio refuses two filaments.
+G-code, deltas) and checks that out-of-range or mistyped support values, and a support filament the job does
+not load, are refused naming the setting.
 
 `test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. Test files that
 load SDK-dependent modules also register it themselves, so a plain `node --test` passes too. This lets the
@@ -400,10 +399,11 @@ optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The c
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 
-**Tools.** `T<n>` selects a tool (a 0-based filament index in Bambu Studio and OrcaSlicer output; an
-optional `H<hotend>` is kept, -1 meaning the firmware decides) and every move records the tool that was
-active. Tool changes are listed with the move, line and layer where they happen, so a switch inside one
-Z is distinct from a new layer, and a support interface is a line type, not a material switch. Values of
+**Tools.** `T<n>` selects a tool (a 0-based filament index in Bambu Studio and OrcaSlicer output) and
+every move records the tool that was active. This keeps G-code that selects several tools, such as an
+imported file, from being read as one material. Tool changes are listed with the move, line and layer
+where they happen, so a switch inside one Z is distinct from a new layer, and a support interface is a
+line type, not a material switch. Values of
 `T` from 64 up (Bambu's `T1000`, `T65279`, `T65535` control codes) are counted as control codes and
 never become tools. Per-tool figures (`tools` in the layer and total stats, `byTool` in the support
 block) exist only when more than one tool extruded, and use that tool's diameter, density and type from
@@ -572,21 +572,20 @@ argument list must contain `--slice` (OrcaSlicer starts its GUI when there is no
 with a debug log, and its relevant lines (job paths replaced by placeholders) are reported and
 kept as `orca.log`. The temp folder is deleted afterwards.
 
-**Typed settings.** `lib/typed-settings.mjs` holds one table, per engine, for the support, raft and prime
-tower keys agents reason about (`enable_support`, `support_type`, `support_style`, the base and
-interface patterns, threshold angle, interface layers, spacing, z and xy distances, `support_filament`,
-`support_interface_filament`, `raft_layers`, `enable_prime_tower`). It is applied in
+**Typed settings.** `lib/typed-settings.mjs` holds one table, per engine, for the support and raft keys
+agents reason about (`enable_support`, `support_type`, `support_style`, the base and interface patterns,
+threshold angle, interface layers, spacing, z and xy distances, `support_filament`,
+`support_interface_filament`, `raft_layers`). It is applied in
 `normalizeOverrides`, the one place every override passes through (the Orca runner, the Bambu runner
 and the Bambu project export), so there is no second settings contract. A value is refused when
 the slicer rejects it or, worse, silently truncates or reinterprets it (a fractional layer count, a
 `%` on a distance, `organic` supports on Bambu Studio, a threshold of 0 on Bambu Studio); ranges
 and enums were checked against both installed slicers, and the slicers' own range errors, which name
 no key, are reported with the overrides that were passed. Filament indexes must name a loaded
-filament. A key is accepted for writing only if a preset lists it or this table does; the other keys in
-a slicer's config block are candidates for a schema, not permission to write. OrcaSlicer also accepts
-`wipe_tower_x` and `wipe_tower_y` (it rejects the default tower position for a second filament on some
-printers); Bambu Studio does not take them yet. Bambu Studio multi-filament slicing stays refused (one
-filament per job) until its project input is built.
+filament, so with one filament only 0 and 1 are accepted (the same material; a different support or
+interface material is not part of this change). A key is accepted for writing only if a preset lists it
+or this table does; the other keys in a slicer's config block are candidates for a schema, not
+permission to write. Bambu Studio multi-filament slicing stays refused (one filament per job).
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -763,7 +762,7 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
   only, Bambu Studio (`result.json` `feature_type_times`). The two are never added together, a zero
   is reported only when the engine lists no such feature and the toolpath has no such extrusion, and
   `total` sums the observed roles only. `volumeCrossCheck` compares the derived volume with the
-  engine's. With more than one tool, `byTool` gives tool, material and mass per role. A raft prints as
+  engine's. When the G-code selects more than one tool (an imported file), `byTool` gives tool, material and mass per role. A raft prints as
   support and support interface and cannot be told apart by role; a draft shield is labelled skirt.
   `compare_slices` reports per-role deltas of the same fields (an estimate delta needs the same source on
   both sides) and, from `accounting`, `supportBaseWeightG` and `supportInterfaceWeightG` next to the

@@ -166,13 +166,10 @@ test("typed settings are checked for every override, per engine, before a slicer
     ]) {
         assert.throws(() => engine(bad), pattern, JSON.stringify(bad));
     }
-    // A support or interface filament the job does not load is refused rather than silently ignored.
-    assert.doesNotThrow(() => checkFilamentIndexes({ support_interface_filament: "2" }, 2));
+    // A support or interface filament the job does not load is refused rather than silently ignored: with one
+    // filament, 0 (the object's own) and 1 are the same material and anything else would only look honoured.
+    assert.doesNotThrow(() => checkFilamentIndexes({ support_filament: "0", support_interface_filament: "1" }, 1));
     assert.throws(() => checkFilamentIndexes({ support_interface_filament: "2" }, 1), /one filament is loaded.*1-based/);
-    // Where the prime tower stands is an OrcaSlicer plate-level key; Bambu Studio single-material slices refuse it.
-    assert.deepEqual(runner.normalizeOverrides({ wipe_tower_x: 100, wipe_tower_y: "250" }, keys, "OrcaSlicer"), { wipe_tower_x: "100", wipe_tower_y: "250" });
-    assert.throws(() => runner.normalizeOverrides({ wipe_tower_x: 100 }, keys, "Bambu Studio"), /unknown Bambu Studio setting: wipe_tower_x/);
-    assert.throws(() => runner.normalizeOverrides({ wipe_tower_x: "left" }, keys, "OrcaSlicer"), /plain number/);
     // The slicers name no setting for a range error, so the failure lists the overrides that were given.
     assert.match(runner.rangeHint("Params in command line error:", { support_foo: "9" }), /does not say which setting.*support_foo=9/);
     assert.equal(runner.rangeHint("Invalid value for option --support-type", { a: 1 }), "");

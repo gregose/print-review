@@ -2,14 +2,13 @@
 // Opt-in checks of support generation and support-material accounting against the installed OrcaSlicer and Bambu
 // Studio (macOS). Not part of CI: it runs the real slicers on fixtures/overhang-tee.stl.
 //
-//   node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu] [--skip-multi]
+//   node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu]
 //
-// For each engine (X1C 0.4, default presets): supports off, on with zero interface layers, and on with interface
-// layers. Each slice is read back through inspect_settings (effective support settings, the toolpath's support
-// roles, estimate kept apart from the G-code count) and the slices are compared through compare_slices (per-role
-// deltas, off vs on and zero vs interface). Out-of-range typed values are refused before a slicer runs.
-// OrcaSlicer also slices a two-filament H2D plate whose support interface uses the second filament, and the check
-// confirms the toolpath attributes it to the second tool (a material switch, not a support interface by itself).
+// For each engine (X1C 0.4, one filament, default presets): supports off, on with zero interface layers, and on
+// with same-material interface layers. Each slice is read back through inspect_settings (effective support
+// settings, the toolpath's support roles, estimate kept apart from the G-code count) and the slices are compared
+// through compare_slices (per-role deltas, off vs on and zero vs interface). Out-of-range typed values, and a
+// support filament the job does not load, are refused before a slicer runs.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -19,7 +18,7 @@ import { parseArgs } from "node:util";
 import { compareSlices, inspectSettings } from "../com.github.copilot/extensions/print-review/lib/evidence.mjs";
 import { slice } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
 
-const { values: opt } = parseArgs({ options: { engine: { type: "string" }, "skip-multi": { type: "boolean", default: false } } });
+const { values: opt } = parseArgs({ options: { engine: { type: "string" } } });
 const model = fileURLToPath(new URL("../fixtures/overhang-tee.stl", import.meta.url));
 const results = [];
 
@@ -90,24 +89,9 @@ try {
             () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: true, support_interface_top_layers: -1 } }, ctx), "invalid_input", "support_interface_top_layers");
         await refused(`${engine}: a non-boolean enable_support is refused`,
             () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: "banana" } }, ctx), "invalid_input", "enable_support");
+        await refused(`${engine}: a support interface filament the job does not load is refused`,
+            () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: true, support_interface_filament: 2 } }, ctx), "invalid_input", "support_interface_filament");
     }
-    await refused("bambu: an unknown prime tower position key is refused", () => slice({ engine: "bambu", files: [model], machine: X1C, overrides: { wipe_tower_x: 50 } }, ctx), "invalid_input", "wipe_tower_x");
-
-    if (!opt["skip-multi"] && engines.includes("orca")) {
-        const sliced = await slice({
-            engine: "orca", files: [model], machine: "Bambu Lab H2D 0.4 nozzle", filaments: ["Bambu PLA Basic @BBL H2D", "Bambu PETG HF @BBL H2D 0.4 nozzle"],
-            overrides: { enable_support: true, support_type: "normal(auto)", support_interface_filament: 2, enable_prime_tower: true, wipe_tower_x: 100, wipe_tower_y: 250, curr_bed_type: "Textured PEI Plate" },
-        }, ctx);
-        const { support } = await inspectSettings({ sliceId: sliced.sliceId }, ctx);
-        const tools = (role) => (support.roles[role].byTool ?? []).map((r) => r.tool);
-        check("orca: two filaments, interface on the second", support.settings.interfaceFilament === 2 && moves(support, "support_interface") > 0
-            && tools("support").join() === "0" && tools("support_interface").join() === "1",
-            `support on tool ${tools("support")}, interface on tool ${tools("support_interface")} (${support.roles.support_interface.byTool?.[0]?.material}); the interface is a separate material only because the tool differs`);
-        await refused("orca: a filament index beyond the loaded filaments is refused",
-            () => slice({ engine: "orca", files: [model], machine: X1C, overrides: { enable_support: true, support_interface_filament: 2 } }, ctx), "invalid_input", "support_interface_filament");
-    }
-    await refused("bambu: two filaments are refused (single material for now)",
-        () => slice({ engine: "bambu", files: [model], machine: "Bambu Lab H2D 0.4 nozzle", filaments: ["Bambu PLA Basic @BBL H2D", "Bambu PETG HF @BBL H2D 0.4 nozzle"] }, ctx), "invalid_input", "one filament");
 } finally {
     rmSync(work, { recursive: true, force: true });
 }

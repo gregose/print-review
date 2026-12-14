@@ -65,7 +65,7 @@ const toolList = (text) => {
 const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer_print_height", "first_layer_height",
     "nozzle_diameter", "printer_model", "printer_settings_id", "print_settings_id", "filament_settings_id",
     "filament_type", "filament_density", "line_width", "outer_wall_line_width", "wall_loops", "perimeters",
-    "sparse_infill_density", "fill_density", "enable_support", "support_material", "filament_map"]);
+    "sparse_infill_density", "fill_density", "enable_support", "support_material"]);
 
 // `T<n>` selects tool n (a virtual filament, 0-based). Slicers also emit large `T` values as firmware control
 // codes (T1001, T65279, T65535); those are not materials, so anything from MAX_TOOL up is reported, not selected.
@@ -198,7 +198,7 @@ export class GcodeParser {
         this.layer = null;
         this.markers = { dialect: null, layerMarkers: 0, featureMarkers: 0 };
         this.featureNames = new Map(); // slicer name -> role
-        this.toolEvents = []; // { move, line, from, to, hotend }: tool selections that change the tool
+        this.toolEvents = []; // { move, line, from, to }: tool selections that change the tool
         this.toolEventsDropped = 0;
         this.controlTools = new Map(); // refused T values (firmware control codes) -> count
         this.unmodelled = new Map(); // command -> { count, firstLine, values }
@@ -354,7 +354,7 @@ export class GcodeParser {
         this.unmodelled.set(command, entry);
     }
 
-    // `T<n> [H<hotend>]`. The first selection starts the tool; later ones are recorded only when the tool changes.
+    // `T<n>`. The first selection starts the tool; later ones are recorded only when the tool changes.
     selectTool(raw, from) {
         let j = from;
         while (j < raw.length && raw.charCodeAt(j) >= 48 && raw.charCodeAt(j) <= 57) j++;
@@ -367,8 +367,7 @@ export class GcodeParser {
         if (this.toolSelected && code === this.tool) return;
         if (this.toolEvents.length >= MAX_TOOL_EVENTS) this.toolEventsDropped++;
         else {
-            const h = word(raw, "H", j);
-            this.toolEvents.push({ move: this.kind.length, line: this.lineNo, from: this.toolSelected ? this.tool : null, to: code, hotend: Number.isFinite(h) && h >= 0 ? h : null });
+            this.toolEvents.push({ move: this.kind.length, line: this.lineNo, from: this.toolSelected ? this.tool : null, to: code });
         }
         this.tool = code;
         this.toolSelected = true;
@@ -508,7 +507,6 @@ export class Toolpath {
             diameterMm: configList(this.config.filament_diameter, /,/),
             densityGPerCm3: configList(this.config.filament_density, /,/),
             type: String(this.config.filament_type ?? "").split(/[;,]/).map((v) => v.trim()).filter(Boolean),
-            extruderMap: configList(this.config.filament_map, /,/),
         };
         this.usedTools = usedTools(this);
         this.toolChanges = p.toolEvents.map((event) => ({ ...event, layer: this.layerOf(event.move) }));

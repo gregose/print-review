@@ -125,16 +125,15 @@ range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`
 `normal(manual)`, `tree(manual)`, `hybrid(auto)`), `support_style`, `support_base_pattern`,
 `support_interface_pattern`, `support_threshold_angle`, `support_on_build_plate_only`,
 `support_interface_top_layers` and `_bottom_layers` (0 means no interface), `support_interface_spacing`,
-the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, `enable_prime_tower`, and
-`support_filament` / `support_interface_filament` (an index of a loaded filament; 0 is "same as
-the object"). A value the slicer would reject, truncate or reinterpret is refused with the allowed
+the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
+`support_filament` / `support_interface_filament` (an index of a loaded filament, so 0 or 1 with one
+filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
 Line types legend show Support, Support interface and Support transition separately. Many slicer
-presets default to tree supports, so asking for `tree(auto)` may change nothing. OrcaSlicer also
-takes `wipe_tower_x` and `wipe_tower_y`. A different support or interface material is possible with
-OrcaSlicer (list two `filaments`, set `support_interface_filament: 2` and a tower position);
-Bambu Studio refuses more than one filament for now.
+presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
+or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
+than one filament for now.
 
 An incompatible process or filament is refused before slicing. The model is placed at the bed centre
 unless `placement` gives `rotateZDeg` and `center`. The result lists layers, max Z, time, filament,
@@ -235,8 +234,8 @@ the view.
   density) and `estimate` (the engine's own figure) as separate fields. Quote them as such: they are
   never added together, `total` is observed only, a zero is a counted zero, and an unavailable figure
   (for example Bambu Studio reports support time but not support material) names its reason. A
-  support interface is a line type, not a material switch; with more than one tool, `byTool` says which
-  tool printed it. The toolpath legend and the slice and comparison panels show the same breakdown.
+  support interface is a line type, not a material switch; when imported G-code selects more than one
+  tool, `byTool` says which tool printed it. The toolpath legend and the slice and comparison panels show the same breakdown.
 - **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
@@ -293,8 +292,7 @@ What print-review needs from a slicer is checked when it is found, not a version
 Limits to state when they matter:
 
 - macOS only. Other hosts get `engine_unavailable`; nothing runs unsandboxed.
-- Bambu Studio slicing and export: one model, one plate, one filament. OrcaSlicer slicing can use
-  several filaments; there the toolpath records which tool printed each move.
+- Bambu Studio slicing and export: one model, one plate, one filament.
 - G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
   control codes such as `T1000` are not tools, a raft reads as support and support interface, and
   per-tool figures exist only when more than one tool extruded.

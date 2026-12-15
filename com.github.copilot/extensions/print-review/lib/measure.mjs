@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Measurements over indexed meshes: snapping, distances, planes, clearance, angles, circle fits,
 // mass properties, wall thickness and section loops with minimum wall width. Pure functions with
-// no I/O; every result is in model (export) millimetres. Evidence, never a pass/fail verdict.
+// no I/O; distances are in model (export) millimetres.
 
 import { MeshIndex, sub, add, scale, dot, cross, length, normalize, dist2, closestOnSegment } from "./mesh.mjs";
 import { sectionCoordinate } from "./stl.mjs";

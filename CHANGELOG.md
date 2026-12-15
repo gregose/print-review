@@ -31,8 +31,11 @@ into a shared Copilot canvas. The changes below are relative to 0.3.0.
 - The **Line types** and **Section** controls sit together below the view. A single Z control
   follows the layer midpoint by default when a matching placed slice is visible. Unlink it in
   Section to move the cut independently ([#21](https://github.com/gregose/print-review/pull/21)).
-- Updated the agent guide, action descriptions and development notes. New README screenshots
-  use project fixtures and real OrcaSlicer paths.
+- Updated the agent guide and action descriptions. New README examples show the Copilot mascot
+  with real OrcaSlicer paths and include a [screenshot guide](docs/screenshots.md).
+- Measurement results, findings and saved reviews drop the generic `notice` field. Slice
+  overviews drop the `measured` text and keep the estimates and sources. The agent guide
+  now pairs measured risks with specific changes to try.
 
 ### Fixed
 - Faces on the section plane no longer break into stripes when the camera moves

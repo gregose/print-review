@@ -59,6 +59,7 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     assert.deepEqual(status.slices.map((s) => [s.id, s.loaded, s.parent]), [["slice:base", false, status.versions[0].id], ["slice:walls4", false, status.versions[0].id]]);
 
     const loaded = await api.act(ctx, "load_gcode", { slice: "base" });
+    assert.match(loaded.notice, /statistics come from the G-code/);
     assert.equal(loaded.sliceKey, "slice:base");
     assert.equal(loaded.section.applied, false, "the section doesn't follow the layer by default");
     status = await api.act(ctx, "status");
@@ -573,6 +574,7 @@ test("one model per canvas: other files are listed apart with a warning, version
 
     // diff replaces the scene and adds its own geometry comparison, opened as an overlay.
     const diff = await first.act(ctx, "diff", { baseline: ws.ladder, candidate: ws.tube, summary: "Swapped part" });
+    assert.match(diff.diff.notice, /diff report and region meshes/);
     status = await first.act(ctx, "status");
     assert.deepEqual(status.comparisons.map((x) => [x.id, x.kind, x.open, x.summary]), [[diff.comparisonId, "geometry", true, "Swapped part"]]);
     assert.equal(status.compare.mode, "overlay");

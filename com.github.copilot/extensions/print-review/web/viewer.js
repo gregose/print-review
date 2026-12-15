@@ -1301,7 +1301,7 @@ function facts(rows) {
 
 // A section heading with the one source its facts come from.
 const SOURCES = {
-    stl: ["STL", "Computed from the mesh"], gcode: ["G-code", "Read from the slice's G-code"], estimate: ["Slicer estimate", "The slicer's estimate, not a measured print"],
+    stl: ["STL", "Computed from the mesh"], gcode: ["G-code", "Read from the slice's G-code"], estimate: ["Slicer estimate", "Reported by the slicer"],
     source: ["Source", "Where the file was read from"], report: ["Report", "Quoted from the saved report"], diff: ["Diff report", "Quoted verbatim from the diff tool"],
 };
 function heading(text, source) {
@@ -1910,7 +1910,7 @@ function renderCompareBar() {
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    const finished = el("span", { class: "finished-note muted", role: "status", title: "Past this print's top, nothing more of it is printed" });
+    const finished = el("span", { class: "finished-note muted", role: "status", title: "The rail is above this slice's last layer" });
     bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
     renderFinished();
     if (plan.mode === "side") sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));

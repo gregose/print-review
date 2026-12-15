@@ -533,7 +533,7 @@ export class ToolpathLayer {
     renderingNote() {
         const d = this.dimensions;
         return {
-            extrusions: "nominal beads: the slicer's stated line width, and its layer height hanging below the nozzle; not a simulation of the printed shape",
+            extrusions: "Nominal beads use the slicer's line width and extend one layer height below the nozzle.",
             beads: d.beads,
             heightFromLayer: d.heightFromLayer,
             linesOnlyWidthUnknown: d.widthUnknown,

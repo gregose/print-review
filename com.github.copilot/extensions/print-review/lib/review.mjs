@@ -94,7 +94,7 @@ export function lineFor(result) {
             const t = tapers[0];
             const warn = !tapers.length ? "" : `; ${tapers.length} taper warning${tapers.length === 1 ? "" : "s"} (${t.scope.minOpposingAngleDeg}-${t.scope.maxOpposingAngleDeg}°, sampled), thinnest ${t.widthMm} mm at [${t.midMm.join(", ")}], ${t.printHeightMm} mm print height`;
             if (v === null) return `${what}: none found within ${deg}°${warn}`;
-            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg}° only, steeper tapers and knife edges excluded; not a proven global minimum${warn}`;
+            return `${what} ${v} mm at [${result.at.midMm.join(", ")}], ${result.at.printHeightMm} mm print height; walls within ${deg}° only, steeper tapers and knife edges excluded${warn}`;
         }
         default: return result.kind;
     }
@@ -382,7 +382,6 @@ export class ReviewDocument {
             models: this.models,
             units: "mm",
             coordinates: "model (export) coordinates; printHeightMm is measured from the lowest loaded point",
-            notice: "Measurements are evidence for review, not an acceptance result.",
             createdAt: this.createdAt,
             updatedAt: this.updatedAt,
             revision: this.revision,

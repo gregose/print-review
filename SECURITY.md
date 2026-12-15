@@ -56,10 +56,8 @@ in the extension under `com.github.copilot/extensions/print-review/`.
 
 ## Limits
 
-- The slicers are trusted, vendor-signed applications. The sandbox is defence in depth, not a
-  guarantee: `sandbox-exec` is deprecated by Apple, the profile allows file metadata reads and the
-  system's standard allowances, and macOS writes its own crash reports for a crashed slicer outside
-  the sandbox.
+- Apple has deprecated `sandbox-exec`. The profile allows file metadata reads and the system's
+  standard allowances. If a slicer crashes, macOS writes its crash report outside the sandbox.
 - Slicing and its sandbox are macOS only. On other hosts, slicing is refused rather than run
   unsandboxed.
 - print-review does not contact printers or submit print jobs. Canvas rendering is local;

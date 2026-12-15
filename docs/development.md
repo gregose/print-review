@@ -11,10 +11,11 @@ plugin.json                                 # closed-schema manifest, no compone
 LICENSE                                     # MIT (first-party code and documentation)
 CHANGELOG.md                                # release history (Keep a Changelog)
 SECURITY.md                                 # security architecture and its limits
-THIRD_PARTY_NOTICES.md                      # vendored three.js; slicers are user-installed
+THIRD_PARTY_NOTICES.md                      # vendored three.js, screenshot credits, slicers and fixtures
 assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
 skills/print-review/SKILL.md                # how agents use the canvas
 docs/images/                                # full-panel README captures
+docs/screenshots.md                         # maintainer recipe for README captures
 .github/plugin/marketplace.json             # marketplace entry; keep in sync with plugin.json
 com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
@@ -168,7 +169,7 @@ project-scoped extension shadows the installed one.
   Scene edits and panel interactions share one queue. Profile queries, slicer runs, export and
   evidence reads don't hold that queue. `slice` snapshots placement before slicing and refreshes
   the catalogue afterwards. `compare_slices` attempts to register the report on the scene queue;
-  a successful report alone doesn't guarantee a `comparisonId` or an open comparison.
+  check the returned `comparisonId` and `status.compare` for the listing and open view.
 
 ### Panel layout
 
@@ -347,8 +348,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   data identity. A browser preview can follow its browser colour scheme, but does not receive the
   native canvas's theme injection merely by being opened as a web page.
 
-The slice overview is computed once when G-code loads (`sliceOverview` in `lib/evidence.mjs`). It
-reads the G-code's own config block and the slice folder's `job.json` and statistics. The slice list
+When G-code loads, `sliceOverview` in `lib/evidence.mjs` reads the G-code's own config block
+and the slice folder's `job.json` and statistics once. The overview's `estimates` contains
+the values and their sources; the former `measured` text is omitted. The slice list
 comes from `lib/catalogue.mjs`, which scans the session workspace's slice folders. A toolpath
 comparison of two slice folders runs the same computation as `compare_slices` and keeps its
 report path. A plain G-code file has no slice folder; the comparison is visual only and
@@ -421,7 +423,7 @@ Measurements run on the exact STL triangles (vertices welded at 1e-5 mm). Wall t
 the surface along the inward normal and follows signed crossings over all shells, so cavities count
 and overlapping shells don't. Hits on a wall tilted more than `maxOpposingAngleDeg` (default 30°) from
 opposing are knife edges, not walls, and are counted separately. Chamfers and tapers fall in the same
-bucket, so `min_wall` is the thinnest sampled roughly parallel wall, not a proven global minimum. Every
+bucket, so `min_wall` reports the thinnest sampled roughly parallel wall. Every
 wall result (`min_wall` and `section` `minWallWidth`) carries a `scope` object: `estimate: "sampled"`,
 `provenGlobalMinimum: false`, the sampling, `maxOpposingAngleDeg`, `excludedSamples` and what is
 excluded. Labels and summaries say "sampled min wall", "sampled min section width" or "section width"
@@ -528,8 +530,6 @@ lines stay distinct from above.
   seam is split by a wipe or travel) is joined to it, so a closed loop has no end caps.
 - **Free ends** get rounded caps reaching half a width past the endpoint, as previews show them.
   Slicers often stop a perimeter just short of its start, and the caps cover that seam gap.
-
-This is the stated geometry, not a simulation of how the plastic flows.
 - **Height** is the move's `;HEIGHT` marker. Without one, it's the layer's Z step (the first layer's Z
   above the bed). A step over 2 mm leaves it unknown.
 - **Unknown dimensions** aren't invented: a move with no stated width is a centre line, and one with
@@ -565,6 +565,11 @@ untouched: later section, camera and visibility changes don't rewrite it while
 `status.scene.recordKept` explains why. A deliberate `load` or `diff` clears that and saves again.
 The workspace comes from the callback's `ctx.session`, which the runtime provides even while
 retained canvases rehydrate. Records are kept when a panel closes.
+
+`measure`, `list_findings` and saved reviews omit the old `notice` field. Older reviews with
+that field still load. Visual overlay notices explain how to highlight changes; diff reports
+and toolpaths name their data source. Slice notes identify the slicer and export notes describe
+the re-slice and thumbnails.
 
 Measurements and annotations live in a review file (`print-review/review@1`). It is keyed by the sha256
 of the loaded models, autosaved to `files/print-review/<key>.json` in the session workspace, and
@@ -636,8 +641,7 @@ Results are cached per app, keyed by the device, inode, size and times of `Info.
 every preset cache, so an update, reinstall or replaced app is checked again and the profile catalog
 rebuilt. A failed `--help` probe is not cached. Not installed, or not macOS, is `engine_unavailable`;
 a malformed location is `invalid_input`. Tested: OrcaSlicer 2.5.3 on macOS (Apple silicon, Node 22),
-including a copy at a non-standard path; other versions are covered only by unit tests with a fake
-app, so that is evidence, not a promise for every release.
+including a copy at a non-standard path. Unit tests use a fake app for other versions.
 
 **Other hosts.** Only discovery's version, profile and capability checks are portable. Running is
 macOS specific: the `.app` layout and `plutil`, `codesign` identity checks, and `sandbox-exec`
@@ -675,9 +679,9 @@ kept as `orca.log`. The temp folder is deleted afterwards.
 
 **Typed settings.** `lib/typed-settings.mjs` describes layers, walls and shells, infill, speeds and
 accelerations, cooling, seams, bridges and overhangs, brim and skirt, ironing, supports and raft layers.
-Types, units, bounds and enums follow the engines' `PrintConfig.cpp` and sandboxed slices. Limits
-are for tuning (including finite caps for unbounded options), not a guarantee a particular nozzle,
-combination or future version accepts a value. Per-tool lists are checked element by element.
+Types, units, bounds and enums follow the engines' `PrintConfig.cpp` and sandboxed slices.
+The tuning ranges cap unbounded options. Check combinations against the selected nozzle and
+installed slicer. Per-tool lists are checked element by element.
 Where the nozzle diameter is unambiguous it caps both layer heights and absolute bridge width;
 `maxPercent` gives the separate limit for relative bridge width.
 The same table is applied in
@@ -795,8 +799,8 @@ On macOS (Apple silicon) with Bambu Studio 02.09.02.62, repeat exports of a 20 m
 On the X1 Carbon 0.4 mm preset with supports enabled, the same Bambu Studio version
 intermittently produced a different re-slice of `fixtures/overhang-tee.stl` rotated 25° about X,
 20° about Y and 8° about Z. The placement check passed, but settings, toolpath and estimates
-differed on one run. Later runs verified. Each export must pass independently: `export_unverified`
-keeps the project for inspection only, even if another run matches.
+differed on one run. Later runs verified. `export_unverified` keeps the project and records
+the failed checks in `export.json`.
 
 Opening a project in the app is confirmed only through the replayed reset above. The app's "reversed
 faces" warning on `fixtures/hollow-cube.stl` comes from the fixture: Bambu Studio's detector
@@ -880,7 +884,9 @@ pose before slicing and does not read a verified replacement transform. The tran
   they existed) may still have `statistics.json`, which is bound to the hash it has when read. `engine.id`
   (`orca` or `bambu`) is optional; without it the engine is inferred from `engine.name`. These fields are
   additive to `print-review/slice@1`.
-- **Metrics** are normalized at this boundary, and each value names its source. Totals come from
+- **Metrics** are normalized at this boundary, and each value names its source. `estimatedPrintS`
+  is the slicer's estimate, `sliceRunMs` is elapsed slicing time and `measuredPrintS` is
+  unavailable. Totals come from
   `statistics.json`, then `result.json`, then the G-code header, and extrusion and travel are counted
   from the G-code moves. OrcaSlicer's per-filament model/support/prime tower/flush splits are used as
   reported. Bambu's `main_used_g` and `total_used_g` are kept as reported, and their difference isn't
@@ -924,8 +930,8 @@ pose before slicing and does not read a verified replacement transform. The tran
 - **Override effect.** `settings.effect` compares SHA-256 hashes of command lines, excluding comments,
   blank lines and surrounding whitespace. All commands count, including fan and speed changes. Requires
   controlled inputs, complete config blocks, toolpaths and matching overrides with at least one changed
-  request. Otherwise the effect is unavailable. This is combined command evidence, not a prediction
-  about another model or physical print.
+  request. Otherwise the effect is unavailable. To isolate one setting's effect on this model,
+  change only that setting between runs.
 - **Layers.** Per-layer deltas need identical layer Z and heights. Otherwise the result says where the
   schedules first differ and gives none.
 - **Reports.** `files/print-review/reports/settings-<hash>.json` and `compare-<hash>.json` in the session
@@ -1003,23 +1009,13 @@ This summary is drawn from the Copilot SDK extension docs, the canvas authoring 
 ## Current canvas checks and README captures
 
 Check discovery against `extension.json` and the registered actions. Use `status` to distinguish
-provider readiness from a connected renderer. For README images capture the **whole panel** in
-a browser, not the `screenshot` action (3D view with optional overlays and caption). Use only
-synthetic models and real slicer runs. Inspect the rendered text, including inspector paths,
-before publishing. The current examples use OrcaSlicer 2.5.3:
+provider readiness from a connected renderer. Follow the [README screenshot guide](screenshots.md)
+for the pinned mascot, variant, installed-slicer presets, full-panel captures and publication checks.
 
-1. **Linked cut:** slice `tube.stl` upright for Prusa MK4S 0.4 nozzle with `layer_height: 0.2`.
-   Show layer index 29 with `syncSection: true`; check the 5.9 mm midpoint, circle fit and
-   Review entry. Unlink, step, hide and restore the cut, then relink. Only relinking should
-   snap it back to the layer. Orbit a cut coincident with a flat face and check it stays solid.
-2. **Geometry:** shorten the flat arm of `overhang-tee.stl` by moving its X = 0 vertices to
-   X = 6 mm. Supply both meshes and a synthetic report with matching input hashes and
-   `removed.stl` spanning (0, 0, 10) to (6, 20, 18) mm. Attach a comparison note at (6, 10, 18).
-3. **Poses:** slice the original tee upright and at X 90° with the X1 Carbon 0.4 mm preset,
-   Textured PEI Plate, `enable_support: true`, `support_type: "normal(auto)"` and two top
-   and bottom interface layers. Compare through 9.6 mm with the lower handle at the bottom.
-   Check Side by side, the support totals and line types, then Overlay over the same window.
-   Above 18 mm the upright side should be finished; the rotated side reaches 20 mm.
+For a quick check with bundled fixtures, slice `tube.stl` upright at 0.2 mm on the Prusa MK4S
+0.4 mm preset. Open layer index 29 with `syncSection: true` and check the 5.9 mm midpoint
+and 6 mm hole. Unlink, step, hide and restore the cut, then relink. Only relinking should snap
+it back to the layer. Orbit a cut coincident with a flat face and check it stays solid.
 
 ## Historical canvas results
 
@@ -1039,7 +1035,7 @@ Run on CLI 1.0.119 with Node 22. The fixtures are small synthetic STLs and a han
 | 8 | `load` of a non-STL file is rejected | Pass (`path_invalid`) |
 | 9 | `load` with `replace: false` adds an ASCII STL | Pass (format ascii, 12 triangles) |
 | 10 | `diff` with `diffDir` quotes the report status verbatim; input hashes are checked | Pass. Both hashes match; added material is shown. |
-| 11 | `diff` with baseline and candidate but no report gives a visual overlay with an "evidence only" notice | Pass |
+| 11 | `diff` with baseline and candidate but no report gives a visual overlay | Pass |
 | 12 | `section` at a height | Pass. A 40 × 1.2 mm wall gives an 82.4 mm outline, which matches the analytic value. |
 | 13 | `section` with conflicting inputs is rejected by the schema | Pass |
 | 14 | `screenshot` with no attached view | Pass (`view_not_attached`) |

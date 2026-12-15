@@ -1,0 +1,122 @@
+# Regenerate the README screenshots
+
+Use the release build in a fresh session, with an empty review and the dark theme. Check
+`status.provider.build` against the version being released. Capture the **whole panel**, including
+the toolbar and inspector. The `screenshot` action captures just the 3D view.
+
+## Prepare the model and the comparison
+
+The examples use [Copilot by Martin Woodward](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl)
+under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Keep all STLs, reports
+and slice jobs outside the checkout. From the repository root, in one shell:
+
+```sh
+work=$(mktemp -d)
+rev=d5c2b0d7807463a1a559c8f97f907ceaaf3426fe
+curl -fsS "https://raw.githubusercontent.com/martinwoodward/octoprints/$rev/models/copilot/copilot.stl" -o "$work/copilot.stl"
+echo "26dad79fa9c74ff682e72f46619460d75f6d73d51c71677723a629dd9c3c6dde  $work/copilot.stl" | shasum -a 256 -c -
+```
+
+Stop on a hash mismatch. The following Node command uses the repository's STL reader and
+writer. It stretches one earpiece by up to 2 mm, keeping Y, Z and all vertices at or below
+X = 16.5 mm unchanged. For this outward-facing patch, the new faces and the reversed old
+faces meet along an unchanged rim and enclose the added material. This shortcut is specific
+to the pinned mesh. The canvas reads the [supplied report](development.md#diff-report-format).
+
+```sh
+node --input-type=module - "$work" <<'JS'
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { parseStl } from "./com.github.copilot/extensions/print-review/lib/stl.mjs";
+import { binaryStl } from "./fixtures/analytic.mjs";
+
+const dir = process.argv[2];
+const hash = bytes => createHash("sha256").update(bytes).digest("hex");
+const original = readFileSync(join(dir, "copilot.stl"));
+if (hash(original) !== "26dad79fa9c74ff682e72f46619460d75f6d73d51c71677723a629dd9c3c6dde") {
+    throw new Error("Unexpected model");
+}
+const { positions, bounds } = parseStl(original);
+const revision = [], added = [];
+for (let i = 0; i < positions.length; i += 9) {
+    const face = [0, 3, 6].map(j => Array.from(positions.subarray(i + j, i + j + 3)));
+    const next = face.map(([x, y, z]) => [x + 2 * Math.max(0, x - 16.5) / (bounds.max[0] - 16.5), y, z]);
+    revision.push(next);
+    if (face.some(([x]) => x > 16.5)) added.push(next, face.reverse());
+}
+const revised = binaryStl(revision, "extended earpiece");
+const inputs = { baseline: { sha256: hash(original) }, candidate: { sha256: hash(revised) } };
+mkdirSync(join(dir, "diff"));
+writeFileSync(join(dir, "copilot-earpiece.stl"), revised);
+writeFileSync(join(dir, "diff", "added.stl"), binaryStl(added, "added earpiece material"));
+writeFileSync(join(dir, "diff", "report.json"), JSON.stringify({ inputs }));
+JS
+```
+
+## Slice the original twice
+
+Use the installed OrcaSlicer on macOS (2.5.3 for these captures). Check the exact preset
+names with `list_profiles`. Load `copilot.stl`, select **Upright**, and slice. Then use
+**+ Add placement** to rotate by **−45° about X** and slice the same file again. Leave XY
+on automatic centring. Use these inputs for both runs, adding `files` with the original STL:
+
+```json
+{
+  "engine": "orca",
+  "machine": "Prusa MK4S 0.4 nozzle",
+  "process": "0.20mm SPEED @MK4S 0.4",
+  "filaments": ["Generic PLA @Prusa MK4S"],
+  "overrides": {
+    "layer_height": 0.2,
+    "enable_support": true,
+    "support_type": "tree(auto)",
+    "support_interface_top_layers": 0,
+    "support_interface_bottom_layers": 0
+  }
+}
+```
+
+Keep both slice IDs. Check the recorded rotations and `inspect_settings` for mismatches.
+Use the actual new figures if profiles, layer schedules or estimates change.
+
+## Frame the three panels
+
+Use a fresh panel for each shot in the same session. Set the viewport before opening the
+view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
+The framing below uses CSS pixels from the panel's top left. Drag with the left button to
+orbit, scroll to zoom, then drag with the right button to pan. Wheel values are pixel
+`deltaY` (negative zooms in). Adjust framing if the controls move in a later release.
+
+1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
+   Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
+   Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]` to
+   `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Open **Review**.
+   Orbit from (450, 340) by (−36, 56), wheel −520, pan by (44, −10). Check the 18.22 mm span,
+   layer 58 at 11.6 mm, linked 11.5 mm cut and alignment of the colored walls with the mesh.
+2. **`docs/images/geometry-comparison.png`** — 1280 × 754, title **Copilot · Earpiece clearance**.
+   Run `diff` with `copilot.stl` as baseline, `copilot-earpiece.stl` as candidate and `diff`
+   as `diffDir`. Check both `inputHashCheck` values are `match`. Use `annotate` with the
+   returned `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm
+   farther. Check clearance on this side.” Open **Review** in **Overlay**. Orbit from
+   (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Keep the whole model and amber tip visible.
+3. **`docs/images/toolpath-comparison.png`** — 1600 × 984, title **Copilot · Print orientation**.
+   Load the original. Use `compare_slices` with upright as baseline, tilted as candidate,
+   `show: true` and summary “Same support settings, different orientations.” Confirm
+   `pose comparison` and **Side by side**. Set `goto_layer` to `height: 12.2`, `below: 100`
+   to include all layers up to 61. Leave **Model** and **Line types** open. Orbit from
+   (280, 470) by (−52, 78), wheel −280, pan by (0, −132). Check that neither green support
+   base is obscured and the inspector shows the estimates and support rows.
+
+## Before publishing
+
+- Wait for all paths and labels to render. Capture just the panel as PNG, without browser
+  chrome or desktop. Inspect each at full size, including panel titles, paths, tooltips and
+  report links. Check PNG metadata too. Exclude account names, hostnames, local paths,
+  addresses, tokens and session IDs. Reframe and recapture if any are visible.
+- Check the [README](../README.md) prompts, alt text, measurements, layer heights, weights
+  and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots)
+  current, including the source revision, checksum, edits and license for each model and
+  derived screenshot. Update release notes that refer to the examples.
+- Review the staged filenames and PNG sizes. Commit only the three captures and related
+  documentation, never the model, comparison data, browser profile or slicer output.

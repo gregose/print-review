@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Scene state for one canvas instance: layers, diff report, section and camera.
-// The canvas only displays diff reports (format in docs/development.md); it never decides acceptance itself.
+// External diff report format: docs/development.md.
 
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -24,12 +24,11 @@ const REMOVED = [0.95, 0.15, 0.1];
 const CANDIDATE = [0.33, 0.55, 0.95];
 const PALETTE = [[0.72, 0.75, 0.8], [0.33, 0.55, 0.95], [0.95, 0.6, 0.2], [0.65, 0.4, 0.9], [0.2, 0.75, 0.75]];
 const CAMERAS = ["iso", "top", "bottom", "front", "back", "left", "right"];
-const VISUAL_NOTICE = "Visual overlay only - not an acceptance result. Use a geometric diff report for a verdict.";
-const MEASURE_NOTICE = "Measurements are evidence for review, not an acceptance result.";
+const VISUAL_NOTICE = "Overlay fades A behind B. Supply a diff report and region meshes to highlight added or removed material.";
 const ANNOTATION_KINDS = ["note", "finding"];
-const TOOLPATH_NOTICE = "Toolpaths are shown as written in the G-code; statistics are parsed from it. Evidence for review, not an acceptance result.";
+const TOOLPATH_NOTICE = "Toolpaths and statistics come from the G-code.";
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-const REPORT_NOTICE = "Overlay is a visual aid. The status shown is the diff report's, quoted verbatim.";
+const REPORT_NOTICE = "Any status shown comes directly from the supplied diff report.";
 // Parsed toolpaths kept in memory; others stay listed and are read again when shown.
 const MAX_TOOLPATHS = 3;
 const COMPARE_MODES = ["flip", "overlay", "side"];
@@ -1683,7 +1682,6 @@ export class Review {
             shown: entry.visible,
             ...entry.result,
             models: this.doc.models.map((m) => ({ label: m.label, sha256: m.sha256 })),
-            notice: MEASURE_NOTICE,
         };
     }
 
@@ -1706,7 +1704,7 @@ export class Review {
     }
 
     listFindings(filter = {}) {
-        return { ...this.doc.findings(filter), saveError: this.saveError ?? undefined, notice: MEASURE_NOTICE };
+        return { ...this.doc.findings(filter), saveError: this.saveError ?? undefined };
     }
 
     async saveReview({ to = "session", path: rel, checkout }, workingDirectory) {
@@ -1871,7 +1869,7 @@ export class Review {
     statusText() {
         if (this.error) return `Error: ${this.error}`;
         if (this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
-        if (this.diff?.mode === "visual") return "Visual overlay (not a verdict)";
+        if (this.diff?.mode === "visual") return "Visual overlay";
         const models = `${this.layers.length} model${this.layers.length === 1 ? "" : "s"}`;
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }

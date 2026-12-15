@@ -4,7 +4,7 @@
 
 # print-review
 
-print-review is a Copilot plugin for reviewing 3D models and preparing prints in a shared canvas. You and your agent can inspect the same model, measure features, compare revisions and print settings, and export an editable Bambu Studio project.
+Catch a tight fit, see where supports will land and compare print settings before you use any filament. **print-review** is a GitHub Copilot plugin that puts you and your agent in the same 3D view, from the first STL measurement to an editable Bambu Studio project.
 
 ## What it does
 
@@ -53,33 +53,33 @@ Reload extensions in any open session, or resume the session, to use the updated
 
 ## Example prompts
 
-These examples use the [tube](fixtures/tube.stl) and [overhang tee](fixtures/overhang-tee.stl) from this repository. The toolpaths come from OrcaSlicer 2.5.3.
+These examples use the [Copilot mascot STL](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) by Martin Woodward and real OrcaSlicer 2.5.3 toolpaths. The model and derived screenshots are [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). See [credits and changes](THIRD_PARTY_NOTICES.md#readme-example-screenshots) and [how to reproduce these views](docs/screenshots.md).
 
-### Measure a hole at a print layer
+### Measure the model and look inside a layer
 
-> Open `fixtures/tube.stl`. Slice it in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 30, link the Z section and measure the hole in that section.
+> Open `copilot.stl`. Measure across the earpieces and pin the overall dimensions. Slice it upright in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 58 and link the Z section so I can see the walls and infill.
 
-![The section through the tube shows the infill between its walls. Review lists the 6.00 mm hole as measurement 1.](docs/images/model-measurement.png)
+![Copilot with an 18.22 mm measurement across the earpieces and colored extrusion paths on the section above the goggles.](docs/images/model-measurement.png)
 
-The rail shows where the layer **ends** (6 mm). The linked section cuts the model at the layer's **midpoint** (5.9 mm). The 6.00 mm diameter is measured on the model, not a prediction of the printed hole.
+The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
 Use **Line types** to hide or show paths. **Section** turns the cut on or off. With a matching placed slice visible, the chain button beside Z unlinks the cut so you can move it independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
 ### Compare revisions and leave a note
 
-> Compare the original tee with my shorter version. Use my diff report to highlight removed material and pin a note on the new edge asking for a clearance check.
+> Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.
 
-![Geometry Overlay shows a blue strip at the end of the grey tee and a comparison note pinned to the new edge.](docs/images/geometry-comparison.png)
+![Geometry Overlay highlights the extended earpiece in amber with a numbered note at its outer edge.](docs/images/geometry-comparison.png)
 
-Here the flat arm was shortened from 12 to 6 mm. The example uses a synthetic revision and a [supplied diff report](docs/development.md#diff-report-format). Blue is only in A, amber only in B and grey in both. Without a report, Overlay fades A under B and shows volume differences, not classified regions. Geometry comparisons use the original STL coordinates, regardless of print placement.
+The revised earpiece extends **2 mm** farther on one side. With a [supplied diff report and region meshes](docs/development.md#diff-report-format), amber is only in B, blue only in A and grey in both. Without a report, Overlay fades A under B and shows volume differences. Geometry comparisons use the original STL coordinates, regardless of print placement.
 
 ### Compare orientations and support material
 
-> Slice `fixtures/overhang-tee.stl` upright and rotated 90° about X. Use OrcaSlicer, the X1 Carbon 0.4 mm preset, Textured PEI Plate and automatic normal supports with two top and bottom interface layers for both. Compare support material and show the paths through 9.6 mm.
+> Slice `copilot.stl` upright and tilted −45° about X. Use OrcaSlicer, Prusa MK4S 0.4 mm, 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers for both. Show the paths side by side through 12.2 mm. Which placement uses less support?
 
-![Upright tee with green support on the left, rotated tee without support on the right, and the estimates and support breakdown beside them.](docs/images/toolpath-comparison.png)
+![Upright and tilted Copilot toolpaths at layer 61. Green tree supports branch up to the goggles and earpieces. The inspector compares print time, filament and support.](docs/images/toolpath-comparison.png)
 
-This is a **pose comparison**. Across the full print, the upright paths account for 0.77 g of support including interface, versus none observed after rotation. OrcaSlicer estimated 3.70 g and 2.92 g of total filament respectively. Don't add the path counts to the estimates. A base shared by raft and support is reported separately, not counted twice.
+**Upright saves 0.12 g of support** on this print. Across all layers, the G-code accounts for 0.32 g of support upright and 0.44 g tilted. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. A base shared by raft and support is reported separately so it counts only once.
 
 In **Versions**, expand a version and choose **+ Add placement** to rotate it or put a face down.
 Expanding a version doesn't switch models. Select a placement to see its **Slices**. The line below
@@ -102,7 +102,7 @@ When you're ready to take a reviewed Bambu slice back to the slicer, ask:
 
 > Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
 
-Settings discovered only by a sample slice can be used for slicing but not project export. Keep an unverified project for inspection only. Do the final preview and send to the printer in Bambu Studio; print-review never submits a print job.
+Settings discovered only by a sample slice work for slicing but can't be saved as project overrides. If verification fails, the project stays in the session with an `export.json` report showing which checks failed.
 
 ## Requirements and support
 
@@ -117,8 +117,6 @@ The plugin checks the installed slicer's identity, command-line capabilities and
 
 Slicers are found in `/Applications` or `~/Applications`. For another location, set `PRINT_REVIEW_BAMBUSTUDIO` or `PRINT_REVIEW_ORCASLICER` to the app path, or give that path to the agent. See the [agent guide](skills/print-review/SKILL.md) for supported inputs and file formats.
 
-Toolpaths show nominal extrusion paths, not a simulation of the printed shape. Measurements and estimates are evidence for review, not a printability verdict.
-
 ## More information
 
 - [Agent guide](skills/print-review/SKILL.md): supported operations and examples.
@@ -128,6 +126,6 @@ Toolpaths show nominal extrusion paths, not a simulation of the printed shape. M
 
 ## License
 
-[MIT](LICENSE) for first-party code and documentation. Third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for first-party code and documentation. The example screenshots, third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 print-review is an independent project. It is not affiliated with or endorsed by Bambu Lab, OrcaSlicer or GitHub. Bambu Studio and OrcaSlicer are installed by you and are not bundled.

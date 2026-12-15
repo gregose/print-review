@@ -5,11 +5,12 @@ description: Use the print-review canvas to inspect, measure, section, orient or
 
 # Print review
 
-The `print-review` canvas is a shared 3D review space. You and the user look
-at the same scene. It produces **evidence, not verdicts**. Report what you saw and
-measured, and do not call a model "accepted" or "printable" from the canvas alone.
-A diff is an acceptance result only when a diff report says so, and even then quote
-its status verbatim.
+Use the shared `print-review` canvas to show the user where a part needs work and how
+to improve it. Lead with a recommendation, point to the measurement or layer that
+supports it and flag the risk plainly. For example, after checking the paths:
+“The 0.6 mm rib gets a single line with this 0.4 mm nozzle. For a stronger rib, try
+0.9 mm and re-slice to check for two lines.” Check the actual line count before
+claiming it; nozzle diameter alone won't tell you. Quote a supplied diff status verbatim.
 
 ## Open
 
@@ -76,7 +77,7 @@ else the face.
 
 | `kind` | Input | Returns |
 |---|---|---|
-| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) | Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. Thin tapers outside the filter are listed in `taperWarnings` (`taperMaxAngleDeg`, default 60). |
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) | Thinnest sampled wall between roughly parallel faces, its location (`at.midMm`, `printHeightMm`) and the next lowest separated spots. Report the sampled minimum. Check `scope` for the method, angle filter and excluded samples, and `taperWarnings` for thin slopes. |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
 | `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
@@ -102,7 +103,7 @@ which can be thinner in a layer than any parallel wall, so they're listed separa
 `stepMm`, and `requestedStepMm` if it was coarsened), even when it found nothing. Report them as sampled taper warnings, separate from the
 minimum; a warning near zero is usually a feather edge at the tip of a slope. Check suspect areas with `section`,
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
-`heightRangeMm`. Neither method guarantees a fixed accuracy.
+`heightRangeMm`. For a critical fit, measure the suspect spot directly.
 
 ## Slicing
 
@@ -177,15 +178,14 @@ on the chosen printer. An incompatible process or filament is refused before sli
   combine `faceNormal` with X or Y angles. There is no automatic orientation.
 - Either form can include `center: [x, y]` in bed mm. The original bounding-box centre goes
   there (default: bed centre) and the lowest rotated vertex touches the bed. `model_outside_bed`
-  means the pose exceeds the printable polygon or build height. Fit does not guarantee a
-  usable first layer or clearance for supports, skirts or tool-specific exclusions.
+  means the pose exceeds the printable polygon or build height. Check first-layer contact
+  and clearance for supports, skirts and tool-specific exclusion zones in the slice.
 
 The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
 `plate_1.gcode`, and `statistics.json` for OrcaSlicer or `result.json` for Bambu Studio); `job.json` holds the placement matrices that map the G-code back
-onto the STL. Always say the numbers come from the slicer and version in the result's `engine` (for example
-"OrcaSlicer 2.5.3" or "Bambu Studio 02.09.02.62"), and for Bambu printers that the final
-check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
+onto the STL. Attribute estimates to the slicer and version in `engine` (for example
+"OrcaSlicer 2.5.3" or "Bambu Studio 02.09.02.62").
 If the slice fails, quote the error, which includes the slicer's reason when it logged one.
 
 With `engine: "bambu"`, Bambu Studio slices with its own system presets and machine G-code, as the
@@ -198,9 +198,6 @@ user would get in Bambu Studio, but from the command line. Differences to say pl
   in `job.json` `artifacts`) instead of `statistics.json`. If unavailable, report the warning;
   export requires this recorded summary and the reviewed plain G-code with its hash.
 - Use Bambu Studio setting names. Probe-only settings work for slicing, not export.
-- To hand the reviewed settings to Bambu Studio, use `export_project` (below) rather than asking the
-  user to copy presets and overrides by hand. Say that the final preview and the send to the
-  printer belong in Bambu Studio (the result's `note`).
 
 `export_project` takes a reviewed Bambu slice and has the installed Bambu Studio write an editable
 project with the same model, placement, presets and overrides, in the same sandbox as slicing. The
@@ -212,20 +209,18 @@ the reviewed slice. `verified: true` means the settings block, toolpath and esti
 tolerated differences are Bambu Studio's own project handling, each listed in `explained` with the
 reason: the object label number, the overrides listed as preset edits, the prime tower switched off for a single filament (none is printed),
 the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
-and the project is kept for inspection, not for printing. Tell the user:
+and keeps the project. Report which checks failed and link to `export.json`.
 
 - The project is under `files/print-review/projects/<exportId>/` with `export.json` (all checks) and
-  the round-trip G-code; open the `.3mf` in Bambu Studio to edit, re-slice or print.
-- It is saved sliced (Bambu Studio's command line only records the nozzle layout while slicing), so it
-  also contains its plate G-code; editing anything in Bambu Studio invalidates that, as usual.
+  the round-trip G-code. The `.3mf` includes plate G-code because Bambu Studio's command line
+  records the nozzle layout while slicing.
 - The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
 - It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
   Bambu Studio version or its presets changed since the slice: slice again, review, then export.
-- One model, one filament, macOS. Opening it in the Bambu Studio app is checked by replaying the
-  app's load rule, not yet by the app itself.
-- A "reversed faces" warning on the hollow-cube fixture comes from its cavity. Don't assume
-  the same cause on other models. Each export must verify independently; a tilted tee with
-  supports has produced inconsistent round trips even with matching placement.
+- The GUI load check replays Bambu Studio's load rule without launching the app.
+- A "reversed faces" warning on the hollow-cube fixture comes from its cavity. Check the
+  indicated faces on other models. A tilted tee with supports has produced inconsistent
+  round trips even with matching placement.
 
 print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
 or only the app named by the `orcaslicer` input (an absolute `.app` path) or the
@@ -238,7 +233,7 @@ print-review needs; the message names it).
 
 ## Toolpaths
 
-Toolpath layers are evidence about the slice, not a verdict on it. Typical loop:
+Check whether the slicer kept a thin feature, bridged a gap or added support:
 
 1. Load the model first (`load` replaces the scene by default). Pass the returned `sliceId` as
    `load_gcode.slice`, not a `status.slices` key. In the load result, `slice.inputs[].loadedAs`
@@ -272,13 +267,13 @@ fails and says so.
 `compare_slices` also registers a comparison and can open it with `show: true`.
 
 - **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
-  for). `effective` comes from the G-code config block, not the command stream or a physical print.
+  for). `effective` comes from the G-code config block. Use `settings.effect` to check the commands.
   `source: "override"` means the key was requested, not that it matched. Check `overrides` and
   `effective.warning` for an incomplete block. Report every entry in
   `mismatches` (a requested override or preset the G-code doesn't show) and say which important
   settings are in `unavailable`.
-- **Time.** `estimatedPrintS` is the slicer's estimate. `measuredPrintS` is always unavailable: a slice
-  never records a physical print, and `sliceRunMs` is how long the slicer ran, not print time.
+- **Time.** `estimatedPrintS` is the slicer's estimate. `sliceRunMs` is the time the slicer
+  took to run. `measuredPrintS` is unavailable.
 - **Comparability first.** Quote `comparability.kind` before any delta. A `controlled settings comparison`
   has the same model hash, placement, engine and version, and presets, so the deltas come from the
   settings. A `pose comparison` means the same model has a different orientation or bed position,
@@ -318,8 +313,8 @@ fails and says so.
 
 A typical settings test: slice the baseline, slice a candidate with one override changed, then
 `compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing
-unexpected, then quote the totals and per-role deltas. Physical results (mass, fit, time) are recorded
-separately from these estimates, and the choice stays with the user.
+unexpected. Recommend the better option for the user's goal and quantify the tradeoff
+with the totals and per-role deltas.
 
 ## Comparisons the user sees
 
@@ -371,10 +366,8 @@ The complete loop for a print-settings review, with the canvas's own actions:
    that the pair wasn't listed. Use `screenshot` when a view is attached,
    otherwise report `status.renderer.diagnosis`.
 6. **Record:** `annotate` the findings and `save_review`.
-7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Only hand off a
-   `.3mf` for printing if `verified: true`. Final preview and sending happen in Bambu Studio.
-
-The user decides; the loop gives evidence and estimates, not a print result.
+7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Share the `.3mf`
+   path and the verification result.
 
 ## Support and limits
 
@@ -394,11 +387,8 @@ Limits to state when they matter:
 - G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
   control codes such as `T1000` are not tools, separating raft and draft shield needs effective settings and toolpath evidence, and
   per-tool figures exist only when more than one tool extruded.
-- Toolpaths are nominal beads from the G-code's widths and layer heights, not a simulation of the
-  printed shape.
-- Distinguish slicer estimates from values derived from G-code. Neither measures a physical print.
-- An exported project's GUI load is checked by replaying Bambu Studio's load rule; opening it in the
-  app is the user's check.
+- Use the G-code widths and layer heights to check line placement. For a tight fit, compare
+  the clearance with the printer's measured tolerances.
 
 ## Review workflow
 
@@ -416,8 +406,8 @@ Limits to state when they matter:
    rather than reloading.
 6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),
    then screenshot so the overlays and pins show the location.
-7. Report your findings with the screenshots, section heights and numbers. State any
-   uncertainty, and leave the acceptance decision to the user.
+7. Rank the findings by impact. For each risk, show the location, measurement and relevant
+   layer, recommend a change and say what to check after re-slicing.
 
 ## Where to save files
 

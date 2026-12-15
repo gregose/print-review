@@ -5,7 +5,7 @@
         {
             "id": "print-review",
             "displayName": "Print review",
-            "description": "Review STL geometry and G-code with the user: place, section, measure, annotate and capture views; slice with OrcaSlicer or Bambu Studio on macOS, compare settings, supports and toolpaths, and export editable Bambu Studio projects. Evidence, not a printability verdict.",
+            "description": "Find thin walls, check clearances and compare print orientations with the user. Measure and section STLs, pin findings and inspect G-code layer by layer. On macOS, slice with OrcaSlicer or Bambu Studio, compare support material and settings, and export editable Bambu Studio projects.",
             "icon": "assets/icon.png",
             "inputSchema": {
                 "type": "object",
@@ -162,7 +162,7 @@
                 },
                 {
                     "name": "diff",
-                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) for a visual comparison, A faded under B. With diffDir, read an external report.json and optional removed (blue, Only A) and added (amber, Only B) STLs; candidate is then optional. Check diff.inputHashCheck before quoting the report. Returns comparisonId. Does not compute difference meshes or decide acceptance.",
+                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) for a visual comparison, A faded under B. To highlight changed regions, supply diffDir with an external report.json and the removed (blue, Only A) or added (amber, Only B) STLs; candidate is then optional. Check diff.inputHashCheck before quoting the report. Returns comparisonId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -458,7 +458,7 @@
                 },
                 {
                     "name": "measure",
-                    "description": "Measure in STL coordinates (mm, Z up; printHeightMm is above the lowest loaded point, not tilted bed Z). kind: distance {from,to}; point_plane {point,plane}; clearance {a,b} between layers or shells; angle with 3 points, 2 faces or 2 edges; circle {at,section?} on a rim or STL section; extents {layer?,material?} for bounds, volume, area and solid mass; thickness {at} along the inward normal; min_wall {layer?,method: ray|sections} for a sampled, angle-filtered minimum, not a proven global minimum (see scope and separate taperWarnings). Points are [x,y,z] or {at,snap}. clear deletes measurements by ids, including hidden ones; omitting ids deletes all measurements.",
+                    "description": "Measure in STL coordinates (mm, Z up; printHeightMm is above the lowest loaded point, not tilted bed Z). kind: distance {from,to}; point_plane {point,plane}; clearance {a,b} between layers or shells; angle with 3 points, 2 faces or 2 edges; circle {at,section?} on a rim or STL section; extents {layer?,material?} for bounds, volume, area and solid mass; thickness {at} along the inward normal; min_wall {layer?,method: ray|sections} for the thinnest sampled wall (see scope for the angle filter and taperWarnings for thin slopes). Points are [x,y,z] or {at,snap}. clear deletes measurements by ids, including hidden ones; omitting ids deletes all measurements.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1099,7 +1099,7 @@
                                 "type": "number",
                                 "minimum": 0,
                                 "maximum": 89,
-                                "description": "min_wall: also list taperWarnings, section widths thinner than the reported minimum whose walls are parallel in the plane but tilt between maxOpposingAngleDeg and this angle (default 60; 0 turns them off). Sampled, not a proven minimum."
+                                "description": "min_wall: also list taperWarnings, sampled section widths thinner than the reported minimum whose walls are parallel in the plane but tilt between maxOpposingAngleDeg and this angle (default 60; 0 turns them off)."
                             },
                             "featureAngleDeg": {
                                 "type": "number",
@@ -2111,7 +2111,7 @@
                 },
                 {
                     "name": "export_project",
-                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. An export_unverified project is for inspection only. The session project folder includes export.json and round-trip G-code. Final preview and printer send belong in Bambu Studio.",
+                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, inspect the failed checks in export.json beside the retained project.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

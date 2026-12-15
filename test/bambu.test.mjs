@@ -156,7 +156,7 @@ test("a Bambu slice passes expanded system presets and overrides, and writes the
     assert.deepEqual(presets[2].nozzle_temperature, ["240", "245"]);
 
     assert.equal(result.engine, "Bambu Studio 02.09.02.62");
-    assert.match(result.note, /command line \(no GUI\).*Bambu Studio/);
+    assert.equal(result.note, `Sliced by ${result.engine} from the command line (no GUI).`);
     assert.deepEqual([result.layers, result.maxZ, result.timeS, result.estimated], [100, 20, 1468.1, true]);
     assert.deepEqual(result.filament, { lengthMm: null, weightG: 4.621, perFilament: [{ id: 1, filamentId: "GFG90", lengthMm: null, weightG: 4.621, volumeMm3: null }] });
     assert.deepEqual(result.features["Outer wall"], { timeS: 190.5, weightG: null });

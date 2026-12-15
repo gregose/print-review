@@ -183,6 +183,11 @@ test("compare_slices does not call a different placement or unknown model a cont
     assert.equal(sameOutput.comparability.kind, "pose comparison");
     assert.match(sameOutput.comparability.reasons.join(), /orientation differs/);
 
+    const otherModel = copy(BASE, "other-model", (job) => { job.inputs[0].sha256 = "1".repeat(64); });
+    const identical = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: otherModel } }, ctx);
+    assert.equal(identical.comparability.kind, "identical output");
+    assert.equal(identical.comparability.controlled, false, "identical paths do not prove that the geometry was held constant");
+
     const anonymous = copy(WALLS, "anonymous", (job) => { delete job.inputs[0].sha256; });
     const u = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: anonymous } }, ctx);
     assert.equal(u.comparability.kind, "uncontrolled");

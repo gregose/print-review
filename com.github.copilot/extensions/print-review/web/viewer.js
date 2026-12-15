@@ -60,8 +60,8 @@ controls.addEventListener("end", () => {
     postJson("client", { kind: "used", view: viewId }).catch(() => undefined);
 });
 
-// Models, the section, measurements and pins are in the STL's own coordinates. While a placed slice is on
-// screen they are drawn as printed, through its model-to-bed placement: the bed level at Z 0, print Z up.
+// Models, sections, measurements and pins stay in STL coordinates, drawn through the selected
+// placement on a level bed. Each slice uses its own recorded transform.
 // Only the drawing moves; picks are mapped back, so everything recorded stays in model coordinates.
 const modelSpace = new THREE.Group();
 modelSpace.matrixAutoUpdate = false;
@@ -153,24 +153,21 @@ function comparePlan() {
 
 const splitView = () => comparePlan()?.mode === "side";
 
-// ---------- Frames: models as modelled, slices as printed ----------
+// ---------- Frames: one bed, source-space geometry ----------
 
-// A toolpath's model-to-bed placement (row-major from the extension), or null if it has none: a slice
-// without a placement stays in the bed coordinates it was written in, and the models stay as they are.
+// A model or toolpath's model-to-bed placement (row-major from the extension).
 function placementOf(tp) {
     const m = tp?.toBed;
     return Array.isArray(m) && m.length === 16 ? new THREE.Matrix4().set(...m) : null;
 }
 
-// Slice view: a placed slice is on screen, so models and toolpaths are drawn as printed.
-const sliceView = () => toolpathOnScreen() && Boolean(placementOf(state.toolpath));
-
 // What model coordinates are drawn through. In side by side each half shows its own slice as printed.
 function modelMatrix(half = null) {
-    if (!sliceView()) return IDENTITY;
     const plan = comparePlan();
-    const tp = half === 1 && plan?.kind === "toolpath" && plan.mode === "side" && state.partner ? state.partner : state.toolpath;
-    return placementOf(tp) ?? IDENTITY;
+    if (plan?.kind === "geometry") return IDENTITY;
+    const tp = half === 1 && plan?.kind === "toolpath" && plan.mode === "side" && state.partner ? state.partner : state?.toolpath;
+    const asPrinted = toolpathOnScreen() && tp?.toBed && (plan?.kind === "toolpath" || tp.matchesModel);
+    return (asPrinted ? placementOf(tp) : placementOf(state?.placement)) ?? IDENTITY;
 }
 
 // Sets modelSpace (and the clipping plane, which three.js takes in world coordinates) to a frame.
@@ -376,10 +373,9 @@ function placedBox(entry, m) {
     return entry.placedBox;
 }
 
-// Toolpath extrusion as drawn: on the bed in slice view; in model view a placed slice is over the STL
-// (its model coordinates) and a plain G-code file stays on the bed (its bounds are bed coordinates).
+// Toolpath extrusion as drawn, including loose files already in bed coordinates.
 const toolpathBox = (tp) => {
-    const b = sliceView() ? tp.bedBounds ?? tp.bounds : tp.bounds;
+    const b = tp.bedBounds ?? tp.bounds;
     return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
 };
 
@@ -750,7 +746,7 @@ function updateGrid() {
     const size = Math.ceil((span * 1.4) / step) * step;
     grid = new THREE.GridHelper(size, size / step);
     grid.rotation.x = Math.PI / 2;
-    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, sliceView() ? 0 : minZ - 0.05);
+    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, comparePlan()?.kind === "geometry" ? minZ - 0.05 : 0);
     grid.material.transparent = true;
     grid.material.opacity = 0.3;
     grid.material.depthWrite = false;
@@ -1043,13 +1039,17 @@ async function applyToolpath() {
 
 // ---------- State ----------
 
-let frameKind = null; // "modelled" or "printed", as last applied
+let frameKind = null;
 let gridKey = "";
 
 async function applyState(next) {
     const previous = state;
     state = next;
     localSection = null;
+    if (next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id) {
+        planeDrag = null;
+        if (!next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
+    }
     const wanted = new Set(next.layers.map((layer) => layer.id));
     for (const [id, entry] of layers) {
         if (!wanted.has(id)) {
@@ -1076,9 +1076,8 @@ async function applyState(next) {
     localToolpathLayer = null;
     localBelow = null;
     await applyToolpath();
-    // Entering or leaving slice view moves what is drawn (models as modelled, or slices as printed), so the
-    // camera keeps its direction and frames the scene again. Switching slices or sides on the bed doesn't.
-    const kind = sliceView() ? "printed" : "modelled";
+    // Refit when the model moves, never on Flip or a rail change within the same comparison.
+    const kind = next.compare?.id ?? modelMatrix().elements.map((v) => v.toFixed(7)).join();
     const reframe = frameKind !== null && kind !== frameKind;
     frameKind = kind;
     setFrame(modelMatrix());
@@ -1141,7 +1140,6 @@ const ICONS = {
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
     link: "M6.5 9.5l3-3M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5",
-    unlink: "M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5M2 2l12 12",
     keepBelow: "M2.5 3.5h11M8 6v7M5 10l3 3 3-3",
     keepAbove: "M2.5 12.5h11M8 10V3M5 6l3-3 3 3",
     keepMinus: "M12.5 2.5v11M10 8H3M6 5L3 8l3 3",
@@ -1303,19 +1301,31 @@ function versionName(layer) {
 
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
 
+function sliceSource(sl, includeVersion = true) {
+    const version = versionsOf().find((v) => v.id === sl.parent);
+    const placement = state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
+    return [version && includeVersion ? versionName(version) : "", placement?.label,
+        sl.engine?.replace(/ [\d.]+$/, ""), placement ? sl.settingsLabel ?? sl.label : sl.label].filter(Boolean).join(" · ");
+}
+
 function sideName(c, side) {
     const id = c[side];
     if (c.kind === "geometry") {
         const layer = state.layers.find((l) => l.id === id);
         return layer ? versionName(layer) : c.labels?.[side] ?? "?";
     }
-    return sliceById(id)?.label ?? c.labels?.[side] ?? "?";
+    const slice = sliceById(id);
+    return slice ? sliceSource(slice, versionsOf().length > 1) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
 // A row title that says what differs: a toolpath comparison's first settings, else the two sides.
 function comparisonTitle(c) {
+    if (c.detail?.pose) {
+        const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
+        if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
+    }
     const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
     if (!changes.length) return comparisonName(c);
     const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
@@ -1396,7 +1406,7 @@ function eyeButton(label, on, onClick) {
 
 // One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, remove, onOpen, title }) {
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, add, remove, onOpen, title }) {
     const selected = id === selectedId;
     const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
     if (inert) {
@@ -1409,11 +1419,13 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, rem
     // Clicking the selected row again clears the selection, back to the model.
     select.addEventListener("click", () => {
         if (selected && !onOpen) return selectObject("model");
-        onOpen?.();
+        if (onOpen?.() === false) return;
         selectObject(id);
     });
     row.append(lead ?? el("span", { class: "icon-space" }), select);
-    row.append(remove ? iconButton("close", remove.title, remove.fn, { class: "icon rm" }) : el("span", { class: "icon-space rm-space" }));
+    if (add) row.append(add);
+    if (remove) row.append(iconButton("close", remove.title, remove.fn, { class: "icon rm" }));
+    else if (!add) row.append(el("span", { class: "icon-space rm-space" }));
     return row;
 }
 
@@ -1476,29 +1488,49 @@ function renderObjects() {
     for (const v of versions) {
         const shown = v.visible;
         const name = versionName(v);
+        const poses = state.placements.filter((p) => p.version === v.id);
+        const show = (visible) => submit({ kind: "show_version", id: v.id, visible }, () => selectObject(v.id));
         rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown, inert: plan?.kind === "toolpath",
-            lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => postUi({ kind: "show_version", id: v.id, visible: !shown })),
+            lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => show(!shown)),
             swatch: swatchOf(plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id) ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
-            name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+            name, meta: `${poses.length === 1 ? `${poses[0].label} · ` : ""}${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+            onOpen: () => {
+                if (plan || (shown && state.placement.version === v.id)) return;
+                show(true);
+                return false;
+            },
+            add: !plan && iconButton("plus", "Add placement", () => openPop("place", { version: v.id }), { class: "icon add", "aria-label": `Add placement to ${name}` }),
             remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
+        if (poses.length < 2) continue;
+        for (const p of poses) {
+            const active = !plan && state.placement.id === p.id && state.placement.version === v.id;
+            const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), title: `Show ${p.label} without toolpaths`, ...(plan ? { disabled: "" } : {}) },
+                el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
+            button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
+            rows.push(el("li", { class: "pose-row" }, button));
+        }
     }
 
-    if (slices.length) {
-        rows.push(listHead("Slices"));
-        for (const sl of slices) {
-            // A slice of another version says which; slices of the base version don't repeat it.
-            const of = sl.parent && base && sl.parent !== base.id ? versionsOf().find((v) => v.id === sl.parent) : null;
-            // The name says what differs; the preset it started from leads the details.
-            const est = Number.isFinite(sl.printTimeS) ? sl : sl.estimates ?? {};
-            // One shape for every slice: [version ·] preset · time · weight. The slicer is in the inspector.
-            const meta = [of ? versionName(of) : "", sl.preset && sl.preset !== sl.label ? sl.preset : "",
-                Number.isFinite(est.printTimeS) ? formatSeconds(est.printTimeS).replace(/ \d+ s$/, "") : "", Number.isFinite(est.filamentWeightG) ? `${fmt(est.filamentWeightG, 1)} g` : ""]
-                .filter(Boolean).join(" · ");
-            rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown, inert: plan?.kind === "geometry",
-                lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => postUi({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
-                swatch: sliceSwatch(), name: sl.label, meta,
-                remove: { title: `Remove ${sl.label}`, fn: () => removeItem(sl.id, sl.label) } }));
-        }
+    // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
+    const comparing = plan?.kind === "toolpath";
+    const listed = slices.filter((sl) => comparing ? sl.id === plan.a || sl.id === plan.b
+        : (!sl.parent || sl.parent === state.placement?.version) && (!sl.placementId || sl.placementId === state.placement?.id));
+    rows.push(listHead("Slices"));
+    if (!listed.length) rows.push(el("li", { class: "none muted", text: "None" }));
+    for (const sl of listed) {
+        const meta = [!comparing && sl.engine?.replace(/ [\d.]+$/, ""), sl.preset && sl.preset !== sl.label ? sl.preset : "",
+            Number.isFinite(sl.printTimeS) ? formatSeconds(sl.printTimeS).replace(/ \d+ s$/, "") : "",
+            Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ");
+        const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
+        rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
+            lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => show(!sl.shown)),
+            swatch: sliceSwatch(), name: comparing ? sliceSource(sl, versions.length > 1) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
+            onOpen: () => {
+                if (plan || sl.shown) return;
+                show(true);
+                return false;
+            },
+            remove: { title: `Remove ${sl.label}`, fn: () => removeItem(sl.id, sl.label) } }));
     }
 
     // Comparisons come last: they're made from two versions or two slices.
@@ -1512,7 +1544,11 @@ function renderObjects() {
         const kindName = `${KIND_NAMES[c.kind]} comparison`;
         rows.push(rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
             meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no report" : ""].filter(Boolean).join(" · "),
-            onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
+            onOpen: () => {
+                if (open) return;
+                submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
+                return false;
+            },
             remove: { title: `Remove ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
     }
 
@@ -1626,6 +1662,10 @@ function comparisonInspector(c) {
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
+        if (d.comparability) {
+            out.push(el("p", { class: "status",
+                title: d.meaning ?? d.comparability, text: comparisonScope(d) }));
+        }
         const totals = Object.entries(d.totals ?? {});
         if (totals.length) {
             const formats = { estimatedPrintS: ["Print time", formatSeconds], filamentWeightG: ["Filament", (v) => `${fmt(v)} g`], filamentLengthMm: ["Length", (v) => `${fmt(v / 1000)} m`] };
@@ -1647,10 +1687,6 @@ function comparisonInspector(c) {
         }
         if (d.changes?.length) {
             out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
-        }
-        if (d.comparability) {
-            out.push(el("p", { class: `status${d.controlled ? "" : " warn"}`, title: d.meaning ?? d.comparability,
-                text: d.controlled ? "✓ Only settings differ" : d.comparability === "pose comparison" ? poseLabel(d) : "Model, slicer, printer or filament differ" }));
         }
         if (c.layers && state.toolpath && state.partner) {
             const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
@@ -1691,11 +1727,17 @@ function comparisonInspector(c) {
     return out;
 }
 
-// A pose comparison: the same model placed differently, and anything else that differs too.
-function poseLabel(d) {
-    const what = /orientation/.test(d.pose ?? "") ? "orientation" : /position/.test(d.pose ?? "") ? "position on the bed" : "pose";
-    const also = (d.differs ?? []).filter((name) => name !== "placement");
-    return `Same model, different ${what}${also.length ? `; ${also.join(", ")} also differ` : ""}`;
+function comparisonScope(d) {
+    if (d.comparability === "controlled settings comparison") return "Same model, placement, slicer and presets. Settings comparison.";
+    const names = { model: "geometry", engine: "slicer", placement: /orientation/.test(d.pose) ? "orientation" : /position/.test(d.pose) ? "position on the bed" : "placement" };
+    const label = (name) => names[name] ?? name;
+    const changed = (d.differs ?? []).map(label);
+    if (d.changes?.length) changed.push("settings");
+    const parts = [];
+    if (d.comparability === "identical output") parts.push("Identical G-code");
+    if (changed.length) parts.push(`${d.comparability === "pose comparison" ? "Same model, different" : "Differences:"} ${changed.join(", ")}`);
+    if (d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+    return parts.join(". ") || d.meaning || d.comparability;
 }
 
 // ---------- Toolpath inspector ----------
@@ -1704,7 +1746,7 @@ function toolpathInspector(tp) {
     const ov = tp.overview ?? {};
     const out = [
         el("h2", { text: tp.label }),
-        el("p", { class: "sub", text: [tp.frame === "model" ? "Placed on the model" : "Bed coordinates; no placement",
+        el("p", { class: "sub", text: [tp.frame !== "model" ? "Bed coordinates; no placement" : tp.matchesModel === false ? "Sliced model not loaded" : "Placed on the model",
             tp.parent ? `sliced from ${versionName(state.layers.find((l) => l.id === tp.parent))}` : ""].filter(Boolean).join(", ") }),
     ];
 
@@ -1802,7 +1844,8 @@ function renderCompareBar() {
 
 // A side's tag and name, in its colour.
 function sideLabel(c, side) {
-    return el("span", { class: "ab" }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: sideName(c, side) }));
+    const name = sideName(c, side);
+    return el("span", { class: "ab", title: name }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: name }));
 }
 
 // What the colours mean in an overlay; one rule for both kinds.
@@ -1833,12 +1876,12 @@ function flipSides() {
     return true;
 }
 
-// ---------- Popovers: new comparison, add version ----------
+// ---------- Popovers ----------
 
-let pop = null; // { kind: "compare" | "version", draft }
+let pop = null;
 
-function openPop(kind) {
-    pop = { kind, draft: {} };
+function openPop(kind, draft = {}) {
+    pop = { kind, draft };
     renderPop();
     $("pop").querySelector("button[aria-pressed=true], select, input")?.focus();
 }
@@ -1861,7 +1904,7 @@ function comparePop(d) {
     const versions = versionsOf();
     const can = { toolpath: slices.length > 1, geometry: versions.length > 1 };
     d.kind ??= can.toolpath ? "toolpath" : "geometry";
-    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, s.label]) : versions.map((v) => [v.id, versionName(v)]);
+    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, sliceSource(s)]) : versions.map((v) => [v.id, versionName(v)]);
     if (!items.some(([id]) => id === d.a)) d.a = items[0]?.[0];
     if (!items.some(([id]) => id === d.b)) d.b = items[1]?.[0] ?? items[0]?.[0];
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });
@@ -1876,8 +1919,12 @@ function comparePop(d) {
     }
     const pick = (side) => {
         const select = el("select", { "aria-label": side.toUpperCase() });
-        for (const [id, label] of items) select.append(el("option", { value: id, text: label }));
+        for (const [id, label] of items) {
+            const duplicate = items.some(([other, name]) => id !== other && name === label);
+            select.append(el("option", { value: id, text: duplicate ? `${label} · ${id}` : label }));
+        }
         select.value = d[side];
+        select.title = select.selectedOptions[0]?.textContent ?? "";
         select.addEventListener("change", () => {
             d[side] = select.value;
             renderPop();
@@ -1889,8 +1936,7 @@ function comparePop(d) {
     const add = () => {
         closePop();
         if (existing) {
-            postUi({ kind: "compare", op: "show", id: existing.id });
-            selectObject(existing.id);
+            submit({ kind: "compare", op: "show", id: existing.id }, () => selectObject(existing.id));
             return;
         }
         submit({ kind: "compare", op: "add", comparisonKind: d.kind, a: d.a, b: d.b }, (result) => {
@@ -1946,12 +1992,65 @@ function versionPop(d) {
     ];
 }
 
+function placementPop(d) {
+    d.version ??= state.placement.version;
+    const version = versionsOf().find((v) => v.id === d.version);
+    const rows = [el("h3", { text: "Add placement" })];
+    if (versionsOf().length > 1) rows.push(el("p", { class: "hint", text: version ? versionName(version) : "Version no longer loaded" }));
+    const modes = el("div", { class: "seg", role: "group", "aria-label": "Orientation" });
+    for (const [face, label] of [[false, "Rotate"], [true, "Face down"]]) {
+        const mode = el("button", { type: "button", text: label, "aria-pressed": String(Boolean(d.face) === face) });
+        mode.addEventListener("click", () => {
+            d.face = face;
+            renderPop();
+        });
+        modes.append(mode);
+    }
+    rows.push(modes);
+    const fields = (label, keys, unit, defaults = []) => {
+        const row = el("div", { class: "row pose-fields" }, el("span", { text: label }));
+        for (const [i, key] of keys.entries()) {
+            const axis = key.at(-1);
+            const input = el("input", { type: "number", step: "any", "aria-label": `${label} ${axis}`, placeholder: axis,
+                value: d[key] ?? defaults[i] ?? "", ...(unit === "°" ? { min: "-360", max: "360" } : {}) });
+            input.addEventListener("input", () => { d[key] = input.value; });
+            row.append(el("label", {}, axis, input));
+        }
+        rows.push(row);
+    };
+    if (d.face) {
+        fields("Normal", ["nX", "nY", "nZ"], "", [0, 1, 0]);
+        fields("Spin °", ["Z"], "°", [0]);
+    } else fields("Turn °", ["X", "Y", "Z"], "°", [0, 0, 0]);
+    fields("XY mm", ["cX", "cY"], "");
+    rows.push(el("p", { class: "hint", text: `${d.face ? "Use the face’s outward STL normal. " : ""}Leave XY blank to centre on the printer bed.` }));
+    const add = () => {
+        const inputs = [...$("pop").querySelectorAll("input")];
+        if (!inputs.every((input) => input.reportValidity())) return;
+        const values = inputs.map((input) => input.valueAsNumber);
+        const center = values.splice(-2);
+        if (center.some(Number.isFinite) && !center.every(Number.isFinite)) return showToast("Enter both X and Y or leave both blank", true);
+        if (!values.every(Number.isFinite)) return showToast("Enter all orientation values", true);
+        const placement = d.face ? { faceNormal: values.slice(0, 3), rotateZDeg: values[3] }
+            : { rotateXDeg: values[0], rotateYDeg: values[1], rotateZDeg: values[2] };
+        if (center.every(Number.isFinite)) placement.center = center;
+        submit({ kind: "place", version: d.version, placement }, () => {
+            closePop();
+            selectObject("model");
+        });
+    };
+    rows.push(popFoot("Place", add, !version));
+    return rows;
+}
+
 function renderPop() {
     const host = $("pop");
     host.hidden = !pop;
     if (!pop) return;
-    host.setAttribute("aria-label", pop.kind === "compare" ? "New comparison" : "Add version");
-    host.replaceChildren(...(pop.kind === "compare" ? comparePop(pop.draft) : versionPop(pop.draft)));
+    const render = { compare: comparePop, version: versionPop, place: placementPop }[pop.kind];
+    const rows = render(pop.draft);
+    host.setAttribute("aria-label", rows[0].textContent);
+    host.replaceChildren(...rows);
 }
 
 function postJson(route, body) {
@@ -2083,12 +2182,6 @@ function railLabel(node, index) {
 }
 
 // A tilted section's position is in bed Z, not model Z.
-function slicePlane(index) {
-    const tp = state.toolpath;
-    const [bedZ, height, top] = tp.layers[index];
-    return (tp.alignedZ ? top : bedZ) - height / 2;
-}
-
 function renderRail() {
     const tp = railTp();
     const n = tp.layers.length;
@@ -2162,8 +2255,8 @@ function railMove(handle, index, { commit = true } = {}) {
     localBelow = layer - low;
     if (handle === "top" && sectionLinked()) {
         const section = effectiveSection();
-        const [lo, hi] = sectionRange("z", section?.plane);
-        localSection = { ...section, enabled: true, axis: "z", keep: "below", position: Math.min(hi, Math.max(lo, slicePlane(windowOf(state.toolpath).layer))) };
+        const [bedZ, height] = tp.layers[layer];
+        localSection = { ...section, position: bedZ - height / 2 };
         applySection();
         renderSectionCard();
     }
@@ -2175,9 +2268,11 @@ function railMove(handle, index, { commit = true } = {}) {
 let railTimer;
 function commitRail() {
     clearTimeout(railTimer);
+    const tp = railTp();
+    const layer = shownLayer(), below = shownBelow();
     railTimer = setTimeout(() => {
-        if (!state?.toolpath) return;
-        postUi({ kind: "toolpath", layer: shownLayer(), below: shownBelow(), slice: railTp().key });
+        if (!tp || railTp()?.id !== tp.id || !toolpathOnScreen()) return;
+        postUi({ kind: "toolpath", layer, below, slice: tp.key });
     }, 120);
 }
 
@@ -2239,9 +2334,7 @@ $("layer-rail").addEventListener("wheel", (event) => {
 }, { passive: false });
 
 // ---------- Section ----------
-// The section cuts the model only, never a toolpath. One card with the same controls on every axis:
-// Position in mm and which side to keep (− or +). Z reads as print height above the lowest point; the
-// agent API's section report gives the same figure as `height`. Dragging the plane handle moves it.
+// The section cuts the model only. With a placed slice, the layer rail owns Z.
 
 function sectionRange(axis, plane) {
     if (plane) return plane.range;
@@ -2263,19 +2356,13 @@ function shownPosition(section) {
 
 function sectionMessage(overrides = {}) {
     const section = effectiveSection();
-    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below",
-        position: section?.position ?? midSection(section?.axis ?? "z"), printPlane: Boolean(section?.plane && !overrides.axis), ...overrides };
+    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below", ...overrides };
 }
 
-function midSection(axis) {
-    const [lo, hi] = sectionRange(axis);
-    return (lo + hi) / 2;
-}
-
-// Moves the section locally (while dragging) and, on commit, tells the extension. Moving it by hand unlinks it.
+// Moves the section locally while dragging and, on commit, tells the extension.
 function sectionMove(position, { commit = true } = {}) {
     const section = effectiveSection();
-    if (!section?.enabled) return;
+    if (!section?.enabled || sectionLinked()) return;
     const [lo, hi] = sectionRange(section.axis, section.plane);
     const p = Math.min(hi, Math.max(lo, position));
     localSection = { ...section, position: p };
@@ -2298,7 +2385,8 @@ function renderSectionCard() {
     card.classList.toggle("collapsed", !on);
     if (card.hidden) return;
     // Don't rebuild under a field being typed in.
-    if (card.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+    if (!sectionLinked() && card.contains(document.activeElement) && document.activeElement.tagName === "INPUT"
+        && document.activeElement.dataset.axis === section?.axis) return;
     const axis = section?.axis ?? "z";
     const A = section?.plane ? "Print Z" : axis.toUpperCase();
     const linked = sectionLinked();
@@ -2311,19 +2399,19 @@ function renderSectionCard() {
     }
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
-        const b = el("button", { type: "button", "aria-pressed": String(!section.plane && axis === a), text: a.toUpperCase() });
+        const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
         b.addEventListener("click", () => {
-            if (a !== axis || section.plane) postUi(sectionMessage({ axis: a, position: midSection(a) }));
+            if (a !== axis) postUi(sectionMessage({ axis: a }));
         });
         axes.append(b);
     }
     let where;
     if (linked) {
         where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${section.plane ? "Print Z " : ""}${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${windowOf(state.toolpath).layer + 1}` }));
+            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: " mid-layer" }));
     } else {
         const [lo] = sectionRange(axis);
-        const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
+        const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "data-axis": axis, "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
             title: axis === "z" ? "Print height: mm above the model's lowest point" : `${A} in model coordinates` });
         input.addEventListener("change", () => {
             const n = Number(input.value);
@@ -2332,7 +2420,7 @@ function renderSectionCard() {
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
         });
-        where = el("label", { class: "pos" }, section.plane ? "Print Z" : "", input, el("span", { class: "muted", text: "mm" }));
+        where = el("label", { class: "pos" }, input, el("span", { class: "muted", text: "mm" }));
     }
     const keep = el("div", { class: "seg keep-side", role: "group", "aria-label": "Side to keep" });
     for (const k of ["below", "above"]) {
@@ -2341,17 +2429,7 @@ function renderSectionCard() {
         b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
         keep.append(b);
     }
-    const parts = [toggle, axes, where, keep];
-    if (axis === "z" && toolpathOnScreen()) {
-        const link = state.layerLink;
-        const can = Boolean(link?.available);
-        const lk = el("button", { type: "button", class: `link-toggle${linked ? " on" : ""}`, "aria-pressed": String(linked), ...(can ? {} : { disabled: "" }),
-            title: can ? (linked ? "Stop following the layer" : "Follow the layer slider (mid-layer)") : `Can't follow the layer: ${link?.reason ?? "unavailable"}` },
-            icon(linked ? "link" : "unlink"), el("span", { class: "btn-label", text: "Follow layer" }));
-        lk.addEventListener("click", () => postUi({ kind: "section", layerLink: !linked }));
-        parts.push(lk);
-    }
-    card.replaceChildren(...parts);
+    card.replaceChildren(toggle, axes, where, keep);
 }
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
@@ -2366,7 +2444,8 @@ function axisOnScreen(cam, at, section, width, height) {
 function placePlaneHandle() {
     const handle = $("plane-handle");
     const section = effectiveSection();
-    if (!planeHandleAt || !section?.enabled || !state) {
+    if (!planeHandleAt || !section?.enabled || !state || sectionLinked()) {
+        planeDrag = null;
         handle.hidden = true;
         return;
     }
@@ -2390,14 +2469,13 @@ function placePlaneHandle() {
     // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
     const room = avail - p.x;
     handle.classList.toggle("flip", room < $("plane-label").offsetWidth + 24);
-    handle.classList.toggle("linked", sectionLinked());
-    handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}${sectionLinked() ? ", follows the layer" : ""}`);
+    handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}`);
 }
 
 let planeDrag = null;
 $("plane-handle").addEventListener("pointerdown", (event) => {
     const section = effectiveSection();
-    if (!section?.enabled || !planeHandleAt) return;
+    if (!section?.enabled || !planeHandleAt || sectionLinked()) return;
     event.preventDefault();
     event.stopPropagation();
     const width = glCanvas.clientWidth;
@@ -2406,7 +2484,7 @@ $("plane-handle").addEventListener("pointerdown", (event) => {
     if (!s) return;
     const len2 = s.dx * s.dx + s.dy * s.dy;
     if (len2 < 1e-6) return; // looking straight down the axis: type a position instead
-    planeDrag = { x: event.clientX, y: event.clientY, start: section.position, dx: s.dx, dy: s.dy, len2, linked: sectionLinked() };
+    planeDrag = { x: event.clientX, y: event.clientY, start: section.position, dx: s.dx, dy: s.dy, len2 };
     $("plane-handle").setPointerCapture(event.pointerId);
 });
 $("plane-handle").addEventListener("pointermove", (event) => {
@@ -2418,10 +2496,8 @@ $("plane-handle").addEventListener("pointermove", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
     $("plane-handle").addEventListener(type, () => {
         if (!planeDrag) return;
-        const { linked } = planeDrag;
         planeDrag = null;
-        postUi(sectionMessage());
-        if (linked) showToast("The section no longer follows the layer");
+        if (!sectionLinked()) postUi(sectionMessage({ position: effectiveSection().position }));
     });
 }
 $("plane-handle").addEventListener("keydown", (event) => {

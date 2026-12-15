@@ -165,6 +165,116 @@ function poseWorkspace(t) {
     return ws;
 }
 
+test("a placed tee recalls historical slices and replaces stale tilted cuts at the same rail height", async (t) => {
+    const dir = tempDir(t);
+    const tee = path.join(fixtures, "overhang-tee.stl");
+    const modelSha = createHash("sha256").update(readFileSync(tee)).digest("hex");
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "tee", { files: [tee] });
+    const { url } = await api.open(ctx);
+    const upright = await api.act(ctx, "place", { placement: { center: [100, 100] } });
+    const tilted = await api.act(ctx, "place", { placement: { rotateXDeg: 30, center: [100, 100] } });
+    writeLayeredSlice(dir, "tilt", { n: 127, h: 0.2, modelSha, modelToBed: tilted.toBed });
+    writeLayeredSlice(dir, "skirt", { n: 90, h: 0.2, modelSha, modelToBed: upright.toBed });
+    const cut = await api.act(ctx, "section", { height: 14.57 });
+    assert.equal(cut.positionMm, 14.57);
+    assert.ok(Math.abs(cut.plane.normal[1] - 0.5) < 1e-8);
+    await api.act(ctx, "load_gcode", { slice: "skirt", layer: 89 });
+    await api.act(ctx, "load_gcode", { slice: "tilt", layer: 99 });
+    const toggle = async (id, visible) => assert.ok((await post(url, { kind: "show_slice", id: `slice:${id}`, visible })).ok);
+    await toggle("skirt", true);
+    const check = (state) => {
+        assert.equal(state.placement.id, upright.id);
+        assert.equal(state.toolpath.view.layer, 89);
+        assert.equal(state.toolpath.view.syncSection, true);
+        assert.equal(state.section.positionMm, 17.9);
+        assert.deepEqual(state.section.plane.normal, [0, 0, 1]);
+        assert.equal(state.slices.find((s) => s.sliceId === "tilt").placementId, tilted.id);
+    };
+    check(await api.act(ctx, "status"));
+
+    const file = path.join(dir, "files", "print-review", "canvases", "tee.json");
+    const stale = JSON.parse(readFileSync(file));
+    stale.section = { ...stale.section, plane: cut.plane, position: 14.57 };
+    stale.toolpath.syncSection = false;
+    writeFileSync(file, JSON.stringify(stale));
+    const next = await provider(t);
+    const restored = ctxFor(dir, "tee", {});
+    await next.open(restored);
+    check(await next.act(restored, "status"));
+
+    await toggle("tilt", true);
+    await toggle("tilt", false);
+    assert.deepEqual((await api.act(ctx, "status")).placement.toBed, tilted.toBed);
+    assert.equal((await api.act(ctx, "section", { height: 14.57 })).positionMm, 14.57);
+    await toggle("tilt", true);
+    assert.equal((await api.act(ctx, "status")).section.positionMm, 17.9);
+    await api.act(ctx, "place", { placement: { faceNormal: [0, 1, 0] } });
+    const face = await api.act(ctx, "status");
+    assert.equal(face.toolpath.visible, false);
+    assert.deepEqual(face.section.plane.normal, [0, -1, 0]);
+    assert.equal(face.slices.length, 2);
+    await api.act(ctx, "set_visibility", { objects: ["toolpath"], visible: true });
+    assert.equal((await api.act(ctx, "status")).placement.id, tilted.id);
+});
+
+test("a matching hash with another source key does not associate a slice with this placement", async (t) => {
+    const ws = poseWorkspace(t);
+    const file = path.join(ws.dir, "files", "print-review", "slices", "tipped", "job.json");
+    const job = JSON.parse(readFileSync(file));
+    job.inputs[0].sourceKey = "a".repeat(64);
+    writeFileSync(file, JSON.stringify(job));
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "scope", { files: [ws.cube] });
+    await api.open(ctx);
+    const before = await api.act(ctx, "status");
+    assert.ok(before.slices.some((s) => s.sliceId === "upright"));
+    assert.ok(!before.slices.some((s) => s.sliceId === "tipped"));
+    const loaded = await api.act(ctx, "load_gcode", { slice: "tipped", syncSection: true });
+    assert.equal(loaded.slice.inputs[0].loadedAs, null);
+    assert.equal(loaded.section.applied, false);
+    const after = await api.act(ctx, "status");
+    assert.deepEqual(after.placement, before.placement);
+    assert.equal(after.slices.find((s) => s.sliceId === "tipped").placementId, null);
+});
+
+test("switching disjoint pairs protects both incoming slices, keeps height and rolls back on a failed read", async (t) => {
+    const ws = poseWorkspace(t);
+    const folders = path.join(ws.dir, "files", "print-review", "slices");
+    for (const name of ["c", "d", "e", "f", "bad"]) cpSync(path.join(folders, "tipped"), path.join(folders, name), { recursive: true });
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "switch", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    const add = (a, b) => api.act(ctx, "compare", { op: "add", kind: "toolpath", a, b });
+    const first = await add("upright", "tipped");
+    const second = await add("c", "d");
+    const third = await add("e", "f");
+    const broken = await add("upright", "bad");
+    writeFileSync(path.join(folders, "bad", "plate_1.gcode"), "changed");
+    const show = (id) => post(url, { kind: "compare", op: "show", id, mode: "side" });
+    assert.ok((await show(first.id)).ok);
+    await api.act(ctx, "goto_layer", { height: 20, syncSection: true });
+    const check = async (pair) => {
+        const state = await (await fetch(`${url}state`)).json();
+        assert.equal(state.compare.id, pair.id);
+        assert.deepEqual([state.toolpath.key, state.partner.key], [pair.a, pair.b]);
+        assert.equal(state.rail.heightMm, 20);
+        assert.equal(state.slices.filter((s) => s.loaded).length, 3);
+        assert.equal(state.section.position, 19.9);
+    };
+    for (const pair of [second, third]) {
+        assert.ok((await show(pair.id)).ok);
+        await check(pair);
+    }
+    assert.equal((await show(broken.id)).status, 400);
+    await check(third);
+    assert.ok((await show(first.id)).ok);
+    await api.act(ctx, "compare", { op: "exit" });
+    const status = await api.act(ctx, "status");
+    assert.deepEqual(status.section.plane.normal, [0, 0, 1]);
+    assert.equal(status.section.positionMm, 17.9);
+});
+
 test("a pose comparison opens side by side as printed, and one print-height rail runs through the taller print in either order", async (t) => {
     const ws = poseWorkspace(t);
     const api = await provider(t);

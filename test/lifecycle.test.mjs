@@ -275,7 +275,7 @@ test("a toolpath, its current layer and the synced section are restored after a 
     const first = await provider(t);
     const base = ctxFor(ws.dir, "slice", { title: "Sliced cube", files: [ws.cube] });
     await first.open(base);
-    // The section follows the layer only when asked (off by default).
+    // The section is off until enabled.
     const loaded = await first.act(base, "load_gcode", { slice: "square", syncSection: true });
     assert.equal(loaded.frame, "model");
     assert.equal(loaded.layers, 5);
@@ -361,8 +361,8 @@ test("a tipped slice links the section, measurements and path picks in the STL f
     await next.open(restored);
     assert.deepEqual((await next.act(restored, "status")).section.plane, section.plane);
     const manual = await next.act(restored, "section", { axis: "z", position: 0.7 });
-    assert.equal(manual.layerLink.unlinked, true);
-    assert.equal(manual.plane, undefined);
+    assert.equal(manual.layerLink.linked, true);
+    assert.deepEqual(manual.plane, section.plane);
 });
 
 test("load_gcode reads plain files in bed coordinates and rejects ambiguous or unsafe input", async (t) => {
@@ -423,7 +423,7 @@ test("set_visibility shows and hides models, the toolpath and the cut, and a res
     assert.equal(status.toolpath.view.syncSection, false, "an unlinked cut stays unlinked after a restart");
 });
 
-test("moving the cut by hand unlinks it from the toolpath layer; goto_layer with syncSection links it again", async (t) => {
+test("Z has one control while a placed slice is shown; native X and Y stay independent", async (t) => {
     const ws = sliceWorkspace(t);
     const api = await provider(t);
     const ctx = ctxFor(ws.dir, "unlink", { files: [ws.cube] });
@@ -431,22 +431,91 @@ test("moving the cut by hand unlinks it from the toolpath layer; goto_layer with
     await api.act(ctx, "load_gcode", { slice: "square", layer: 3, syncSection: true });
     assert.equal((await api.act(ctx, "status")).section.positionMm, 0.7);
 
-    // The panel's cut controls post a section message; a new position clears the link.
+    // A stale drag from an older view must not create a second Z control.
     const posted = await fetch(`${url}ui`, { method: "POST", body: JSON.stringify({ kind: "section", enabled: true, axis: "z", keep: "below", position: 3.6 }) });
     assert.ok(posted.ok);
     let status = await api.act(ctx, "status");
-    assert.equal(status.toolpath.view.syncSection, false);
+    assert.equal(status.toolpath.view.syncSection, true);
     await api.act(ctx, "goto_layer", { layer: 1 });
     status = await api.act(ctx, "status");
-    assert.equal(status.section.positionMm, 3.6, "an unlinked cut stays where it was put");
+    assert.equal(status.section.positionMm, 0.3);
+    const moved = await api.act(ctx, "section", { position: 0.45, keep: "above" });
+    assert.equal(moved.positionMm, 0.5);
+    assert.equal(moved.keep, "above");
+    assert.equal((await api.act(ctx, "status")).toolpath.view.layer, 2);
+    await assert.rejects(api.act(ctx, "section", { position: 2 }), { code: "layer_out_of_range" });
+    for (const axis of ["x", "y"]) {
+        await api.act(ctx, "section", { axis, position: 3.6 });
+        const next = await api.act(ctx, "goto_layer", { layer: 4 });
+        assert.equal(next.section.positionMm, 3.6);
+        assert.equal(next.section.plane, undefined);
+        assert.equal(next.view.syncSection, false);
+    }
+    const relinked = await api.act(ctx, "section", { axis: "z" });
+    assert.equal(relinked.layerLink.linked, true);
+    assert.equal(relinked.positionMm, 0.9);
+    assert.equal(relinked.keep, "above");
+    assert.equal((await api.act(ctx, "goto_layer", { syncSection: false })).section.enabled, false);
+});
 
-    const relinked = await api.act(ctx, "goto_layer", { layer: 1, syncSection: true });
-    assert.equal(relinked.section.sync.applied, true);
-    // An agent section move with an explicit position also unlinks, and says so.
-    const moved = await api.act(ctx, "section", { position: 2 });
-    assert.equal(moved.layerLink.unlinked, true);
-    assert.equal(moved.layerLink.linked, false);
-    assert.equal((await api.act(ctx, "status")).toolpath.view.syncSection, false);
+test("unsliced placements survive model and panel restore, but never migrate to another source", async (t) => {
+    const ws = workspace(t);
+    const first = await provider(t);
+    const ctx = ctxFor(ws.dir, "placements", { files: [ws.ladder] });
+    const { url } = await first.open(ctx);
+    const upright = (await first.act(ctx, "status")).placement;
+    const face = await first.act(ctx, "place", { placement: { faceNormal: [0, 1, 0], center: [40, 50] } });
+    const section = await first.act(ctx, "section", { fraction: 0.5 });
+    assert.deepEqual(section.plane.normal, [0, -1, 0]);
+    assert.equal(section.loadedRangeMm[0], 0);
+    assert.equal(section.layerLink.linked, false);
+    assert.equal((await first.act(ctx, "place", { placement: face.options })).id, face.id);
+    await assert.rejects(first.act(ctx, "place", { placement: { faceNormal: [0, 1, 0], rotateXDeg: 0 } }), /instead of/);
+    const saved = await first.act(ctx, "save_review", {});
+    assert.ok(saved.key);
+    const second = await provider(t);
+    const next = ctxFor(ws.dir, "placements", {});
+    await second.open(next);
+    const state = await second.act(next, "status");
+    assert.equal(state.placements.length, 2);
+    assert.deepEqual(state.placement.toBed, face.toBed);
+    assert.deepEqual(state.section.plane, section.plane);
+    const reopened = ctxFor(ws.dir, "new-panel", ctx.input);
+    await second.open(reopened);
+    assert.equal((await second.act(reopened, "status")).placement.id, face.id);
+
+    const copy = path.join(ws.dir, "copy.stl");
+    copyFileSync(ws.ladder, copy);
+    const { added } = await first.act(ctx, "load", { files: [copy], version: true });
+    await assert.rejects(first.act(ctx, "place", { version: added[0].id, id: face.id }), { code: "not_found" });
+    const switched = await fetch(`${url}ui`, { method: "POST", body: JSON.stringify({ kind: "show_version", id: added[0].id, visible: true }) });
+    assert.ok(switched.ok);
+    assert.deepEqual((await first.act(ctx, "status")).placement.options, {});
+    await first.act(ctx, "place", { id: upright.id });
+    assert.deepEqual((await first.act(ctx, "status")).section.plane.normal, [0, 0, 1]);
+    await first.act(ctx, "load", { files: [copy] });
+    assert.deepEqual((await first.act(ctx, "status")).placements.map((p) => p.options), [{}]);
+    copyFileSync(ws.tube, ws.ladder);
+    await first.act(ctx, "load", { files: [ws.ladder] });
+    assert.deepEqual((await first.act(ctx, "status")).placement.options, {});
+});
+
+test("shared placement choices survive repeated saves from a second panel and late workspace attachment", async (t) => {
+    const ws = workspace(t);
+    const api = await provider(t);
+    const panel = (name) => ctxFor(ws.dir, name, { files: [ws.ladder] });
+    const first = panel("first"), second = panel("second"), late = panel("late");
+    await api.open(first);
+    await api.open(second);
+    await api.open({ ...late, session: {} });
+    const tilt = await api.act(first, "place", { placement: { rotateXDeg: 30 } });
+    const face = await api.act(second, "place", { placement: { faceNormal: [0, 1, 0] } });
+    await api.act(second, "save_review");
+    const saved = await api.act(late, "status");
+    assert.equal(saved.placement.id, face.id);
+    assert.ok(saved.placements.some((p) => p.id === tilt.id));
+    assert.equal(saved.placements.filter((p) => p.selected).length, 1);
+    assert.equal((await api.act(first, "status")).placement.id, tilt.id);
 });
 
 test("the cut applies per model, a toolpath names the model it was sliced from, and both survive a restart", async (t) => {

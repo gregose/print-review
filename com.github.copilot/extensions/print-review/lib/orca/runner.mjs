@@ -235,9 +235,10 @@ export function runSlice(job) {
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }
 
-/** Validates the placement input, places the model on the printer's bed and checks that it fits. */
-export function planPlacement({ bounds, positions }, machineConfig, overrides, options = {}) {
-    const placementOptions = options ?? {};
+export function validatePlacement(placementOptions) {
+    if (!placementOptions || typeof placementOptions !== "object" || Array.isArray(placementOptions)) {
+        throw new CanvasError("invalid_input", "placement must be an object");
+    }
     for (const key of ["rotateXDeg", "rotateYDeg", "rotateZDeg"]) {
         const deg = placementOptions[key];
         if (deg !== undefined && (!Number.isFinite(deg) || Math.abs(deg) > 360)) throw new CanvasError("invalid_input", `placement.${key} must be a number from -360 to 360`);
@@ -252,8 +253,15 @@ export function planPlacement({ bounds, positions }, machineConfig, overrides, o
     if (placementOptions.center !== undefined && !(Array.isArray(placementOptions.center) && placementOptions.center.length === 2 && placementOptions.center.every(Number.isFinite))) {
         throw new CanvasError("invalid_input", "placement.center must be [x, y] in bed millimetres");
     }
+}
+
+/** Validates the placement input, places the model on the printer's bed and checks that it fits. */
+export function planPlacement({ bounds, positions }, machineConfig, overrides, options = {}) {
+    validatePlacement(options);
     const bed = bedFromPrintableArea(overrides.printable_area ?? machineConfig.printable_area);
-    const placement = computePlacement(bounds, bed, placementOptions, positions);
+    const placement = computePlacement(bounds, bed, options, positions);
+    // Keep automatic centring distinct from an explicit XY when reusing a pose on another printer.
+    if (options.center === undefined) placement.autoCenter = true;
     checkFits(positions, placement, bed, Number(overrides.printable_height ?? machineConfig.printable_height));
     return { placement, bed };
 }
@@ -305,7 +313,7 @@ async function execute(job) {
             sliceId,
             createdAt: new Date().toISOString(),
             engine: { id: "orca", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
-            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
+            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model", sourceKey: model.sourceKey }],
             profiles: {
                 machine: { ...profiles.machine, vendor: presets.machine.vendor },
                 process: { ...profiles.process, vendor: presets.process.vendor },

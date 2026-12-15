@@ -19,6 +19,19 @@ const withUser = (entry) => (entry && typeof entry === "object"
     : entry);
 const MAX_OVERLAY_POINTS = 400;
 
+// A panel only knows its own versions. Retain choices for the other panels sharing this review.
+function mergePlacements(local, saved) {
+    const ids = new Set(local.map((p) => p.id));
+    const selected = new Set(local.filter((p) => p.active).map((p) => p.source));
+    const merged = [...local];
+    for (const p of saved) {
+        if (!p?.id || ids.has(p.id) || !p.source || !p.options || typeof p.options !== "object" || Array.isArray(p.options)) continue;
+        ids.add(p.id);
+        merged.push(selected.has(p.source) ? { id: p.id, source: p.source, options: p.options } : p);
+    }
+    return merged;
+}
+
 const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
 const now = () => new Date().toISOString();
 const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
@@ -223,6 +236,7 @@ export class ReviewDocument {
         this.revision = null;
         this.mergeNote = null;
         this.comparisons = undefined;
+        this.placements = [];
     }
 
     get sessionFile() {
@@ -236,6 +250,7 @@ export class ReviewDocument {
         if (!saved) return false;
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
+        this.placements = saved.placements;
         this.nextNo = saved.nextNo;
         this.numberEntries();
         this.createdAt = saved.createdAt ?? this.createdAt;
@@ -273,7 +288,7 @@ export class ReviewDocument {
         if (this.workspacePath || !workspacePath) return false;
         this.workspacePath = workspacePath;
         const saved = await this.readSaved();
-        const unsaved = this.measurements.length + this.annotations.length;
+        const unsaved = this.measurements.length + this.annotations.length + this.placements.length;
         if (!saved) {
             // Nothing to merge. Write the entries made so far when there was no saved copy or it was moved
             // aside; on other read errors leave the file alone rather than risk replacing it.
@@ -287,6 +302,7 @@ export class ReviewDocument {
         const local = [...this.measurements, ...this.annotations];
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
+        this.placements = mergePlacements(this.placements, saved.placements);
         // Saved entries came first, so they keep their numbers; entries made here move on a clash.
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
@@ -329,6 +345,7 @@ export class ReviewDocument {
         return {
             measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            placements: Array.isArray(saved.placements) ? saved.placements : [],
             nextNo: isNo(saved.nextNo) ? saved.nextNo : 1,
             createdAt: saved.createdAt,
             updatedAt: saved.updatedAt,
@@ -351,6 +368,7 @@ export class ReviewDocument {
             nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.placements.length ? { placements: this.placements } : {}),
             ...(this.comparisons ? { comparisons: this.comparisons } : {}),
         };
     }
@@ -363,6 +381,7 @@ export class ReviewDocument {
         const file = this.sessionFile;
         if (!file) return null;
         const saved = await this.readSaved();
+        if (saved) this.placements = mergePlacements(this.placements, saved.placements);
         if (saved && saved.revision && saved.revision !== this.syncedAt) {
             let added = 0;
             let clashes = 0;

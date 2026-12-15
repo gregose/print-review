@@ -383,6 +383,32 @@ async function sliceSetup(t) {
     return { root, engine, workspace, model, detect: async () => engine };
 }
 
+test("slice takes the matching source's placement snapshot unless explicitly overridden", async (t) => {
+    const { workspace, model, detect, root } = await sliceSetup(t);
+    const { Review } = await import(`${lib}/scene.mjs`);
+    const r = new Review({ workspacePath: workspace, workingDirectory: root });
+    await r.load({ files: [model] });
+    await r.place({ placement: { rotateXDeg: 30 } });
+    const placements = r.slicePlacements();
+    await r.place({ placement: { rotateYDeg: 45 } });
+    const checkout = await r.checkout();
+    const run = (file, placement) => slice({ files: [file], machine: "Acme One 0.4 nozzle", placement },
+        { workspace, checkout, detect, spawn: fakeEngine().spawn, placements });
+    const tilt = await run(model);
+    assert.equal(tilt.placement.rotateXDeg, 30);
+    assert.deepEqual(tilt.placement.center, [100, 90]);
+    assert.equal((await run(model, {})).placement.rotateXDeg, undefined);
+    const copy = path.join(root, "unrelated.stl");
+    writeFileSync(copy, readFileSync(model));
+    assert.equal((await run(copy)).placement.rotateXDeg, undefined);
+    writeFileSync(model, binaryStl(boxTriangles([0, 0, 0], [2, 3, 4])));
+    assert.equal((await run(model)).placement.rotateXDeg, undefined);
+    await r.refreshCatalogue();
+    assert.equal(r.sliceStatus().length, 2);
+    assert.equal(r.sliceStatus().find((s) => s.sliceId === tilt.sliceId).placementId,
+        r.placementStatus().placements.find((p) => p.options.rotateXDeg === 30).id);
+});
+
 test("slice writes the artifact contract from a fake engine run in the sandbox", async (t) => {
     const { engine, workspace, model, detect, root } = await sliceSetup(t);
     const { spawn, calls } = fakeEngine();
@@ -421,7 +447,7 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     // engine.id, profile vendor/source and the placement rotation/centre are the additive fields).
     assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
         "placement", "profiles", "schema", "sliceId"]);
-    assert.deepEqual(Object.keys(job.placement).sort(), ["bedToModel", "center", "modelToBed", "rotateZDeg"]);
+    assert.deepEqual(Object.keys(job.placement).sort(), ["autoCenter", "bedToModel", "center", "modelToBed", "rotateZDeg"]);
     assert.deepEqual([job.placement.rotateZDeg, job.placement.center], [90, [100, 90]]);
     for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name", "vendor"]);
     assert.deepEqual(job.profiles.source, { format: "orca-opc", vendor: "Acme", version: job.profiles.source.version });
@@ -429,7 +455,7 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.deepEqual(job.artifacts, [{ kind: "orca-statistics", file: "statistics.json", sha256: createHash("sha256").update(stats).digest("hex"), bytes: stats.length }]);
     assert.equal(job.sliceId, result.sliceId);
     assert.deepEqual(job.engine, { id: "orca", name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
-    assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256"]);
+    assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256", "sourceKey"]);
     assert.equal(job.inputs[0].role, "model");
     assert.equal(job.profiles.machine.inherits, "Acme One 0.4 nozzle");
     assert.equal(job.profiles.process.inherits, "0.20mm Acme");

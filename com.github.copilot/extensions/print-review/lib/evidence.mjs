@@ -608,7 +608,7 @@ function comparability(a, b, va, vb) {
         "pose comparison": "the same model was placed differently; deltas are not attributable to settings alone",
         uncontrolled: "the inputs differ or can't be verified; output deltas are not attributable to settings alone",
     }[kind];
-    return { kind, controlled: kind === "identical output" || kind === "controlled settings comparison", meaning, reasons, checks: boundedData(checks) };
+    return { kind, controlled: verified && inputsSame && presetsSame, meaning, reasons, checks: boundedData(checks) };
 }
 
 function delta(ma, mb) {

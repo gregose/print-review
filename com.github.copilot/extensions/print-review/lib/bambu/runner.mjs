@@ -129,7 +129,7 @@ async function execute(job) {
             sliceId,
             createdAt: new Date().toISOString(),
             engine: { id: "bambu", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
-            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
+            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model", sourceKey: model.sourceKey }],
             profiles: {
                 machine: provenance(presets.machine),
                 process: provenance(presets.process),

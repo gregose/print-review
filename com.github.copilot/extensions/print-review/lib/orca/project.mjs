@@ -132,10 +132,14 @@ export function fitsPolygon(positions, m, polygon) {
     return true;
 }
 
+export function placementRotation({ rotateXDeg = 0, rotateYDeg = 0, rotateZDeg = 0, faceNormal }) {
+    const tilt = faceNormal ? faceDown(faceNormal) : multiply(rotation("y", rotateYDeg), rotation("x", rotateXDeg));
+    return multiply(rotation("z", rotateZDeg), tilt);
+}
+
 /** Rotate around the STL bounding-box centre, move that centre to the bed target, then drop the lowest vertex. */
 export function computePlacement(bounds, bed, { rotateXDeg = 0, rotateYDeg = 0, rotateZDeg = 0, faceNormal, center } = {}, positions) {
-    const tilt = faceNormal ? faceDown(faceNormal) : multiply(rotation("y", rotateYDeg), rotation("x", rotateXDeg));
-    const modelToBed = multiply(rotation("z", rotateZDeg), tilt);
+    const modelToBed = placementRotation({ rotateXDeg, rotateYDeg, rotateZDeg, faceNormal });
     const c = apply(modelToBed, bounds.min.map((v, k) => (v + bounds.max[k]) / 2));
     const target = center ?? [0, 1].map((k) => (bed.min[k] + bed.max[k]) / 2);
     modelToBed[3] = target[0] - c[0];

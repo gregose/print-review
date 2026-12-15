@@ -31,14 +31,14 @@ export function slicePreset(job) {
  * job records none, then how the placement turned the model, if it did. A slice whose job doesn't record
  * overrides keeps its own id unless the id is generated. The preset is listed separately (slicePreset).
  */
-export function sliceLabel(job, name) {
+export function sliceLabel(job, name, includePose = true) {
     const id = typeof job?.sliceId === "string" ? job.sliceId : name;
     const recorded = job?.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides);
     if (!recorded && !GENERATED_ID.test(id)) return id;
     const overrides = recorded ? Object.entries(job.overrides) : [];
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
     const settings = overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
-    const pose = poseLabel(job?.placement);
+    const pose = includePose && poseLabel(job?.placement);
     return pose ? `${settings}; ${pose}` : settings;
 }
 
@@ -168,15 +168,18 @@ export async function findSlices(workspace, hashes) {
             continue;
         }
         const inputs = Array.isArray(job?.inputs) ? job.inputs : [];
-        const parent = inputs.map((i) => i?.sha256).find((sha) => typeof sha === "string" && hashes.has(sha));
+        const parent = inputs.find((i) => typeof i?.sha256 === "string" && hashes.has(i.sha256));
         if (!parent) continue;
         out.push(boundedData({
             key: `slice:${name}`,
             sliceId: name,
             label: sliceLabel(job, name),
+            settingsLabel: sliceLabel(job, name, false),
             preset: slicePreset(job),
             estimates: await sliceEstimates(path.join(dir, name), job),
-            parentSha: parent,
+            parentSha: parent.sha256,
+            sourceKey: parent.sourceKey,
+            placement: job.placement,
             createdAt: typeof job.createdAt === "string" ? job.createdAt : null,
             engine: job.engine ? [job.engine.name, job.engine.version].filter((v) => typeof v === "string").join(" ") : null,
             dir: path.join(dir, name),
@@ -224,7 +227,8 @@ export function compareDetail(result) {
         comparability: result?.comparability?.kind ?? null,
         meaning: result?.comparability?.meaning ?? null,
         // Why it isn't controlled: the checks that differ or can't be verified, and how the pose differs.
-        differs: checks.filter((c) => c?.status === "different" || c?.status === "unavailable").map((c) => String(c.name)).slice(0, 12),
+        differs: checks.filter((c) => c?.status === "different").map((c) => String(c.name)).slice(0, 12),
+        unverified: checks.filter((c) => c?.status === "unavailable" || c?.status === "unverified").map((c) => String(c.name)).slice(0, 12),
         pose: checks.find((c) => c?.name === "placement" && c.status === "different")?.reason ?? null,
         settingCount: changes.length,
         changes: changes.slice(0, 12),

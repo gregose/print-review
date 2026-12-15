@@ -160,6 +160,12 @@ export function normalizeSource(source) {
     return typeof source === "string" ? { path: source } : { ...source };
 }
 
+// A copy at another path, another revision, or new bytes at the same path owns its own poses.
+export function placementSource(origin, checkout) {
+    const identity = [path.resolve(checkout ?? ".", origin.path), origin.kind, origin.commit, origin.sha256];
+    return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
 async function readRef(checkout, ref, relPath) {
     if (!REF_PATTERN.test(ref)) throw new CanvasError("ref_invalid", `Unsupported git ref: ${ref}`);
     let commit;

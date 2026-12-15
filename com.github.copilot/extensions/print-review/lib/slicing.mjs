@@ -14,7 +14,7 @@ import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
 import { newSliceId, runSlice } from "./orca/runner.mjs";
 import { readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { readSliceFolder } from "./toolpath.mjs";
-import { readSource } from "./sources.mjs";
+import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 
 // Each engine: its detector, catalog builder, runner and the action input that names a non-standard app location.
@@ -157,7 +157,7 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
  * Slices one STL. `input`: { files: [source], engine?, machine, process?, filaments?, overrides?, placement?,
  * orcaslicer? | bambustudio? }; a source is anything `load` takes.
  */
-export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify } = {}) {
+export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
@@ -165,6 +165,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
     const catalog = await catalogFor(engine);
     const { buffer, label, origin } = await readSource(source, checkout);
+    const sourceKey = placementSource(origin, checkout);
     let mesh;
     try {
         mesh = parseStl(buffer);
@@ -174,12 +175,12 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     const result = await selected.run({
         engine,
         catalog,
-        model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256 },
+        model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256, sourceKey },
         machine: input.machine,
         process: input.process,
         filaments: input.filaments,
         overrides: input.overrides,
-        placement: input.placement,
+        placement: input.placement === undefined ? placements?.get(sourceKey) : input.placement,
         artifactRoot: path.join(workspace, "files", "print-review", "slices"),
         spawn,
         timeoutMs,

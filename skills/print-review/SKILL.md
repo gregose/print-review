@@ -53,10 +53,10 @@ and check `status` before relying on the current view.
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
-| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (upright only) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
+| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
 | `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
-| `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the user sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
+| `screenshot` | Capture the 3D view, not the controls. The PNG includes measurements and pins unless `overlays: false` and a caption unless `caption: false`. The text result still includes the caption. Pass `saveTo` to also write the file. A `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) affects only this capture. To move the shared view, use `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. The most recently used attached view renders it (otherwise the most recently connected). If none is attached, check `status.renderer` for the reason (`view_not_attached`). |
 | `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `type: "setting"` discovers typed overrides for `machine`, optional `process` and `filaments`. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
@@ -331,8 +331,8 @@ Unmatched G-code and the two sides of an open toolpath comparison have separate 
 for toolpaths, or any loaded version for geometry in the original STL frame. The user
 adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
 one the user removed unless asked. To hand over a review, add the comparison that matters with
-`show: true` and a one-line `summary`, and file findings on it with `annotate` `comparisonId`: the
-canvas opens on that comparison with its findings listed first. A geometry comparison without a
+`show: true` and a one-line `summary`. Confirm the comparison is open in `status` and pass its
+`comparisonId` to `annotate` so its findings are listed first. A geometry comparison without a
 `diffDir` gives volumes and a visual comparison, not classified regions.
 
 - **Geometry:** Overlay fades A under B. With a diff report and region meshes, removed
@@ -366,12 +366,13 @@ The complete loop for a print-settings review, with the canvas's own actions:
    `settings.requestedChanges`, `settings.changes` and `settings.effect`, then the totals and per-role deltas, with
    unavailable metrics named as unavailable.
 5. **View:** `load_gcode` the candidate, then `goto_layer` with `syncSection: true` for a linked
-   cut, `layer_stats` and `inspect_path` where it matters. Reopen the pair with `compare`
-   (`op: "show"`, `id` from `comparisonId`) for handoff. Use `screenshot` when a view is attached,
+   cut, `layer_stats` and `inspect_path` where it matters. If `comparisonId` was returned,
+   reopen the pair with `compare` (`op: "show"`, `id` from `comparisonId`); otherwise report
+   that the pair wasn't listed. Use `screenshot` when a view is attached,
    otherwise report `status.renderer.diagnosis`.
 6. **Record:** `annotate` the findings and `save_review`.
-7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Give the user the verified
-   `.3mf` path and say the final preview and the send to the printer happen in Bambu Studio.
+7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Only hand off a
+   `.3mf` for printing if `verified: true`. Final preview and sending happen in Bambu Studio.
 
 The user decides; the loop gives evidence and estimates, not a print result.
 

@@ -407,7 +407,7 @@
                 },
                 {
                     "name": "screenshot",
-                    "description": "Capture the 3D view, not panel controls, as a PNG with a separate text caption. A camera preset affects only this capture. Check status.renderer.ready; with several views the most recently used view renders it, otherwise the most recently connected.",
+                    "description": "Capture the 3D view, not panel controls, as a PNG with optional overlays and caption. The text result always includes the caption. A camera preset affects only this capture. Check status.renderer.ready; with several views the most recently used view renders it, otherwise the most recently connected.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

@@ -226,6 +226,9 @@ function ghosted(layer) {
 
 function applyVisibility(half = null) {
     for (const entry of layers.values()) entry.group.visible = layerShown(entry.layer, half);
+    for (const child of overlayGroup.children) {
+        child.visible = half === null || child.userData.half === undefined || child.userData.half === half;
+    }
     const plan = comparePlan();
     const on = toolpathOnScreen();
     const tpCompare = plan?.kind === "toolpath";
@@ -452,10 +455,14 @@ function setView(preset, { refitOnly = false } = {}) {
         ? camera.position.clone().sub(controls.target)
         : new THREE.Vector3(...PRESETS[preset]);
     if (!refitOnly) currentPreset = preset;
+    frameView(direction, visibleBounds());
+}
+
+function frameView(direction, box) {
     resize();
     const aspect = camera.aspect || 1;
     // Side by side frames for one half; the camera keeps the full view's aspect for drawing.
-    const center = frame(camera, direction, visibleBounds(), splitView() ? halfWidth() / (glCanvas.clientHeight || 1) : aspect);
+    const center = frame(camera, direction, box, splitView() ? halfWidth() / (glCanvas.clientHeight || 1) : aspect);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
     if (center) controls.target.copy(center);
@@ -1068,6 +1075,7 @@ let gridKey = "";
 async function applyState(next) {
     const previous = state;
     state = next;
+    if (next.compare?.id !== previous?.compare?.id && previous?.annotations.some((a) => a.id === selectedFinding && a.analysis)) selectedFinding = null;
     if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
         expandedVersions.add(next.placement.version);
@@ -1123,6 +1131,10 @@ async function applyState(next) {
         setView(currentPreset, { refitOnly: true });
     }
     appliedVersion = next.version;
+    if (pendingFocus && selectedFinding === pendingFocus) {
+        const item = next.annotations.find((a) => a.id === pendingFocus);
+        if (item && pinShown(item)) focusRegion(item);
+    }
     renderPanels();
     showMessage(next.error, Boolean(next.error));
 }
@@ -1291,7 +1303,7 @@ function facts(rows) {
     for (const row of rows) {
         if (!row) continue;
         const [term, value, extra = {}] = row;
-        const dd = el("dd", { text: value });
+        const dd = value instanceof Node ? el("dd", {}, value) : el("dd", { text: value });
         if (extra.cls) dd.className = extra.cls;
         if (extra.title) dd.title = extra.title;
         dl.append(el("dt", { text: term }), dd);
@@ -1369,11 +1381,29 @@ function pinNo(id) {
 }
 // A note made in a comparison pins only while that comparison is open.
 // During a comparison only its own findings pin; the model's measurements and notes wait until it closes.
-const pinShown = (a) => Boolean(a.position) && a.status === "open" && a.visible !== false && (a.comparisonId ?? null) === (state?.compare?.id ?? null);
+function analysisLayer(a) {
+    const matching = state.layers.filter((l) => l.group !== "diff" && l.info.source.sha256 === a.analysis.inputHash);
+    return matching.find((l) => layerShown(l)) ?? matching[0];
+}
+
+function pinShown(a) {
+    if (!a.position || a.status !== "open") return false;
+    if (a.visible === false && !(a.analysis && state.compare && selectedFinding === a.id)) return false;
+    if (!a.analysis) return (a.comparisonId ?? null) === (state?.compare?.id ?? null);
+    const layer = analysisLayer(a);
+    const plan = comparePlan();
+    if (!plan) return layer?.visible;
+    return a.id === selectedFinding && plan.kind === "geometry" && layer && [plan.a, plan.b].includes(layer.id)
+        && (plan.mode !== "flip" || plan[plan.showing] === layer.id);
+}
 // The finding picked in the Review list or on screen: its pin shows its text and its features stay lit.
 let selectedFinding = null;
+let pendingFocus = null;
 function selectFinding(id) {
+    pendingFocus = null;
     selectedFinding = selectedFinding === id ? null : id;
+    const a = state.annotations.find((item) => item.id === selectedFinding);
+    if (a?.analysis && a.position) focusRegion(a);
     renderOverlays();
     renderReview();
 }
@@ -1662,6 +1692,49 @@ function renderInspector() {
     else host.replaceChildren();
 }
 
+function reviewLink(text, match) {
+    const row = state.annotations.find(match);
+    if (!row) return el("span", { text });
+    const link = el("button", { type: "button", class: "review-link", text: `${text} ›` });
+    link.addEventListener("click", () => {
+        showTab("review");
+        $(`finding-${row.id}`)?.focus();
+    });
+    return link;
+}
+
+function preflightFact(layer) {
+    const { findings, incomplete } = layer.preflight;
+    const slot = el("div", { class: "preflight", role: "status" });
+    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === layer.info.source.sha256));
+    if (!incomplete.length && !findings) slot.append("No findings");
+    const pending = incomplete.filter((r) => r.reason === "Pending deep checks");
+    const interrupted = incomplete.find((r) => r.status === "interrupted");
+    if (pending.length) slot.append(el("span", { text: `${pending.length} checks pending` }));
+    else if (incomplete.length && (interrupted || !findings)) {
+        const label = interrupted ? "Interrupted" : "Skipped";
+        slot.append(el("span", { class: "muted", text: `${label} · ${(interrupted ?? incomplete[0]).reason}` }));
+    }
+    if (pending.length || interrupted?.rule === "mesh.intersection") {
+        const run = el("button", { type: "button", text: interrupted ? "Retry" : "Run deep checks" });
+        run.addEventListener("click", async () => {
+            run.disabled = true;
+            run.textContent = "Checking…";
+            try {
+                await postAction({ kind: "analyze", version: layer.id });
+            } catch (error) {
+                run.disabled = false;
+                run.textContent = "Retry";
+                showToast(error.message, true);
+            }
+        });
+        slot.append(run);
+    }
+    return slot;
+}
+
+const volumeText = (v, reason) => Number.isFinite(v) ? `${fmt(v)} mm³` : `Unavailable · ${reason === "Pending deep checks" ? "Pending" : reason}`;
+
 function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;
     const source = layer.info.source;
@@ -1672,8 +1745,9 @@ function modelInspector(layer) {
         facts([
             ["Size", `${size.map((v) => fmt(v)).join(" × ")} mm`],
             ["Lowest point", `z ${fmt(min[2])} mm`],
-            Number.isFinite(layer.volume) ? ["Volume", `${fmt(layer.volume, 2)} mm³`] : null,
+            layer.preflight ? ["Volume", volumeText(layer.volume, layer.preflight.volumeReason)] : null,
             ["Triangles", layer.info.triangles.toLocaleString()],
+            layer.preflight ? ["Preflight", preflightFact(layer)] : null,
         ]),
         heading("Source", "source"),
         facts([
@@ -1700,9 +1774,22 @@ function sliceInspector(slice) {
     ];
 }
 
+const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
+
 function findingsFor(id) {
     const items = (state.annotations ?? []).filter((a) => a.comparisonId === id);
-    if (!items.length) return [];
+    const changes = comparisonById(id)?.findingChanges;
+    const out = [];
+    if (changes) {
+        const labels = CHANGE_TYPES.filter((k) => k !== "unverified" || changes[k].length).map((k) => `${changes[k].length} ${k}`);
+        const ids = new Set(CHANGE_TYPES.flatMap((k) => changes[k].flatMap(({ a, b }) => [a, b])));
+        out.push(reviewLink(labels.join(" · "), (a) => ids.has(a.id)));
+        if (changes.incomplete.length) {
+            const checks = changes.incomplete.map((rule) => rule.replace(/^mesh\./, ""));
+            out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
+        }
+    }
+    if (!items.length && !out.length) return [];
     const list = el("ol", { class: "findings" });
     for (const a of items) {
         const no = pinNo(a.id);
@@ -1710,7 +1797,7 @@ function findingsFor(id) {
             a.kind === "finding" ? el("span", { class: "sev-line" }, el("span", { class: `sev-dot ${a.severity}`, "aria-hidden": "true" }), el("span", { text: titleCase(a.severity) })) : "",
             el("span", { class: "what", text: a.text })));
     }
-    return [heading(`Findings (${items.length})`), list];
+    return [heading(changes ? "Findings" : `Findings (${items.length})`), ...out, ...(items.length ? [list] : [])];
 }
 
 function deltaTable(columns, rows) {
@@ -1721,7 +1808,13 @@ function deltaTable(columns, rows) {
 
 function signed(delta, format) {
     if (!Number.isFinite(delta)) return "";
-    return `${delta > 0 ? "+" : delta < 0 ? "−" : "±"}${format(Math.abs(delta))}`;
+    const value = format(Math.abs(delta));
+    return `${value === format(0) ? "±" : delta > 0 ? "+" : "−"}${value}`;
+}
+
+function deltaCell(delta, format, reason = "") {
+    const text = signed(delta, format);
+    return el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "", text: text || "Unavailable", title: reason });
 }
 
 function comparisonInspector(c) {
@@ -1744,7 +1837,7 @@ function comparisonInspector(c) {
             out.push(heading("Estimates", "estimate"), deltaTable(["", "A", "B", "Δ"], totals.map(([key, t]) => {
                 const [label, f] = formats[key];
                 const ok = Number.isFinite(t.a) && Number.isFinite(t.b);
-                const delta = el("span", { class: t.delta > 0 ? "up" : t.delta < 0 ? "down" : "", text: ok ? signed(t.delta, f) : "Unavailable" });
+                const delta = deltaCell(ok ? t.delta : null, f);
                 return [label, ok ? f(t.a) : "–", ok ? f(t.b) : "–", delta];
             })));
         }
@@ -1753,7 +1846,7 @@ function comparisonInspector(c) {
             const grams = (v) => `${fmt(v)} g`;
             const row = (s) => {
                 const ok = Number.isFinite(s.a) && Number.isFinite(s.b) && Number.isFinite(s.delta);
-                const delta = el("span", { class: s.delta > 0 ? "up" : s.delta < 0 ? "down" : "", title: s.reason ?? "", text: ok ? signed(s.b - s.a, grams) : "Unavailable" });
+                const delta = deltaCell(ok ? s.b - s.a : null, grams, s.reason ?? "");
                 return [s.role === "total" ? "Total" : roleName(s.role), Number.isFinite(s.a) ? grams(s.a) : "–", Number.isFinite(s.b) ? grams(s.b) : "–", delta];
             };
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
@@ -1776,7 +1869,8 @@ function comparisonInspector(c) {
     }
     if (c.volumesMm3) {
         const v = c.volumesMm3;
-        out.push(heading("Volumes", "stl"), facts([["A", `${fmt(v.a, 2)} mm³`], ["B", `${fmt(v.b, 2)} mm³`], ["Δ", `${signed(v.delta, (x) => fmt(x, 2))} mm³`]]));
+        out.push(heading("Volumes", "stl"), facts([["A", volumeText(v.a, v.reasonA)], ["B", volumeText(v.b, v.reasonB)],
+            ["Δ", Number.isFinite(v.delta) ? `${signed(v.delta, (x) => fmt(x, 2))} mm³` : "Unavailable"]]));
     }
     const diff = c.diffReport;
     if (diff?.mode === "report") {
@@ -2760,11 +2854,34 @@ function renderOverlays() {
         for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label", liveHidden: Boolean(anchor) && !cutAway(anchor) && !lit });
     }
     for (const a of state?.annotations ?? []) {
-        if (!pinShown(a) || cutAway(a.position)) continue;
+        if (!pinShown(a)) continue;
         const lit = a.id === selectedFinding;
-        overlayGroup.add(pointsObject([a.position], SEVERITY_COLORS[a.severity] ?? 0x0969da, lit ? 14 : 11));
+        const layer = a.analysis && analysisLayer(a);
+        const half = layer && splitView() ? Number(layer.id === comparePlan().b) : undefined;
+        const add = (object) => {
+            object.userData.half = half;
+            overlayGroup.add(object);
+        };
+        const color = SEVERITY_COLORS[a.severity] ?? 0x0969da;
+        const clipped = !layer || (layer.cut !== false && layer.group !== "other");
+        if (lit && layer) {
+            const { faces, edges } = a.analysis.location;
+            if (edges?.length) {
+                const lines = segmentsObject(edges.flat(), edges.map((_, i) => [2 * i, 2 * i + 1]), color);
+                if (sectionCutting && clipped) lines.material.onBeforeCompile = clipSection;
+                add(lines);
+            }
+            if ((!edges?.length || a.analysis.rule === "mesh.junction") && faces?.length && layers.has(layer.id)) {
+                const region = regionObject(layers.get(layer.id), faces, clipped);
+                region.material.color.setHex(color);
+                region.material.depthTest = false;
+                add(region);
+            }
+        }
+        if (clipped && cutAway(a.position)) continue;
+        add(pointsObject([a.position], color, lit ? 14 : 11));
         const tag = a.kind === "finding" ? `${a.severity}: ` : "";
-        items.push({ id: a.id, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
+        items.push({ id: a.id, half, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
     }
     const host = $("labels");
     // Pins and measurement labels are their number until hovered or selected; screenshots draw the full text.
@@ -2817,6 +2934,7 @@ function placeLabels() {
         });
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? project(toWorld(item.position), cam, w, h) : null;
+        if (xy && item.half === 1) xy[0] += w;
         item.node.hidden = !xy || Boolean(item.liveHidden);
         if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
@@ -3126,13 +3244,13 @@ function snapTarget(pick, snap) {
     return { kind: "face", point: p, region };
 }
 
-function regionObject(entry, region) {
+function regionObject(entry, region, clipped = true) {
     const flat = new Float32Array(region.length * 9);
     region.forEach((t, i) => flat.set(entry.positions.subarray(t * 9, t * 9 + 9), i * 9));
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(flat, 3));
     const object = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: HOVER_COLOR, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false,
         polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
-    if (sectionCutting) {
+    if (sectionCutting && clipped) {
         geometry.computeVertexNormals();
         object.material.onBeforeCompile = clipSection;
     }
@@ -3334,18 +3452,14 @@ for (const button of document.querySelectorAll("[data-tool]")) button.addEventLi
 const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", clearance: "Clearance", angle: "Angle", circle: "Circle", extents: "Size and volume", thickness: "Thickness", min_wall: "Thinnest wall" };
 
 // Frames the camera on a measurement's overlay or a pin, keeping the current viewing direction.
-function focusOn(points) {
+function focusOn(points, padding = 0.6) {
     if (!points?.length) return;
     const box = new THREE.Box3();
     for (const p of points) box.expandByPoint(toWorld(p));
     const size = box.getSize(new THREE.Vector3()).length();
     const scene = visibleBounds().getSize(new THREE.Vector3()).length() || 50;
-    box.expandByScalar(Math.max(size * 0.6, scene * 0.08, 1));
-    const direction = camera.position.clone().sub(controls.target);
-    const center = frame(camera, direction, box, camera.aspect || 1);
-    if (center) controls.target.copy(center);
-    controls.update();
-    requestRender();
+    box.expandByScalar(Math.max(size * padding, scene * 0.08, 1));
+    frameView(camera.position.clone().sub(controls.target), box);
 }
 
 const MEASURE_ICONS = { distance: "distance", point_plane: "distance", clearance: "distance", angle: "angle", circle: "circle", extents: "fit", thickness: "thickness", min_wall: "thickness" };
@@ -3355,13 +3469,68 @@ function measureText(m) {
     return degrees([m.label, m.headline ?? m.summary].filter(Boolean).join(": "));
 }
 
+function focusRegion(a) {
+    const layer = analysisLayer(a);
+    if (!layer) return;
+    const plan = comparePlan();
+    if (plan && (plan.kind !== "geometry" || ![plan.a, plan.b].includes(layer.id))) return;
+    if (!plan && !layer.visible) {
+        pendingFocus = a.id;
+        postUi(layer.group === "version" ? { kind: "show_version", id: layer.id, visible: true }
+            : { kind: "visibility", object: layer.id, visible: true });
+    } else if (plan?.mode === "flip" && plan[plan.showing] !== layer.id && plan.kind === "geometry") {
+        postUi({ kind: "compare", op: "show", id: plan.id, showing: plan.a === layer.id ? "a" : "b" });
+    }
+    if (!plan && !a.visible && a.status === "open") postUi({ kind: "annotation", id: a.id, visible: true });
+    if (pendingFocus) {
+        if (!layer.visible && !plan) return;
+        pendingFocus = null;
+    }
+    const box = a.analysis.location.boundsMm;
+    const points = box ? Array.from({ length: 8 }, (_, i) => box.min.map((x, k) => i & (1 << k) ? box.max[k] : x)) : [a.position];
+    focusOn(points, 0.1);
+    if (narrow.matches) setDrawer(false);
+}
+
+function analysisDetails(a, text) {
+    const { label, inputHash, observed } = a.analysis;
+    const changes = comparePlan()?.c.findingChanges;
+    let source = `Preflight · ${label}`;
+    if (changes) {
+        for (const type of CHANGE_TYPES) {
+            const link = changes[type].find((x) => x.a === a.id || x.b === a.id);
+            if (!link) continue;
+            const side = link.a === a.id ? "A" : "B";
+            const other = link.a === a.id ? link.b : link.a;
+            source += ` · ${side} · ${titleCase(type)}`;
+            if (other && pinNo(other)) source += ` #${pinNo(other)}`;
+        }
+    }
+    text.append(el("span", { class: "in-compare", text: source, title: inputHash }));
+    if (a.id !== selectedFinding) return;
+    const values = [];
+    for (const [key, value] of Object.entries(observed)) {
+        if (key === "spanSampleStep" || Array.isArray(value) || (key === "edges" && observed.loop !== undefined)) continue;
+        const name = key.replace(/Mm2?$/, "").replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
+        const unit = key.endsWith("Mm2") ? " mm²" : key.endsWith("Mm") ? " mm" : "";
+        const number = typeof value === "number" ? Number(value.toPrecision(4)) : value;
+        if (key === "loop") values.push(value ? "Loop" : "Branched border");
+        else values.push(`${key === "spanMm" && observed.spanSampleStep > 1 ? "Sampled " : ""}${name} ${number}${unit.replace(" ", "\u00a0")}`);
+    }
+    const layer = analysisLayer(a);
+    if (a.position && layer?.cut && layer.group !== "other" && cutAway(a.position)) values.push("Pin outside section");
+    text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+}
+
 function noteLine(a) {
     const sev = a.kind === "finding" ? a.severity : "note";
     // Every row's eye sits in the same column (third from the right), so slots without a button are kept.
     const actions = el("span", { class: "row-actions" });
     if (a.position) {
-        const shown = a.visible !== false;
-        actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () => submit({ kind: "annotation", id: a.id, visible: !shown })));
+        const reference = a.analysis && state.compare;
+        const shown = reference ? pinShown(a) : a.visible !== false;
+        actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
+            reference ? selectFinding(a.id) : submit({ kind: "annotation", id: a.id, visible: !shown })));
     } else actions.append(el("span", { class: "icon-space" }));
     if (a.kind === "finding" && a.status === "open") {
         actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
@@ -3375,7 +3544,10 @@ function noteLine(a) {
             el("span", { text: a.status === "open" ? titleCase(sev) : `${titleCase(sev)}, ${a.status}` })),
         el("span", { text: a.text }),
         c ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
+    text.id = `finding-${a.id}`;
+    if (a.analysis) analysisDetails(a, text);
     text.addEventListener("click", () => {
+        if (a.analysis) return selectFinding(a.id);
         // A comparison's finding opens that comparison, where its pin is.
         if (c && state.compare?.id !== c.id) postUi({ kind: "compare", op: "show", id: c.id });
         if (a.position) {
@@ -3497,7 +3669,7 @@ function drawLabels(ctx, cam, width, height) {
         const text = item.text.length > 60 ? `${item.text.slice(0, 57)}...` : item.text;
         const w = ctx.measureText(text).width + 10;
         const h = fontSize + 6;
-        const x = Math.min(width - w - 2, Math.max(2, xy[0] - w / 2));
+        const x = (item.half === 1 ? width : 0) + Math.min(width - w - 2, Math.max(2, xy[0] - w / 2));
         // Pins label below their point, measurements above, so a finding on a measurement doesn't hide it.
         const pin = item.cls.includes("pin");
         const y0 = pin ? Math.min(height - h - 2, xy[1] + 8) : Math.max(2, xy[1] - h - 6);

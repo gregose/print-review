@@ -4,6 +4,7 @@
 
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource } from "./sources.mjs";
@@ -14,7 +15,9 @@ import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { analysisSummary, compareAnalysis } from "./analysis.mjs";
+import { AUTO_DEEP, MAX_FACES, preflight } from "./preflight.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -66,6 +69,22 @@ export async function readCanvasRecord(file) {
         throw new Error(`the saved scene record has schema ${JSON.stringify(record?.schema ?? null)}, not ${CANVAS_SCHEMA}`);
     }
     return record;
+}
+
+// Keep the loopback server and other canvases responsive during large or explicit deep runs.
+function runPreflight(positions, options) {
+    const faces = positions.length / 9;
+    if (faces > MAX_FACES || (!options.deep && faces <= AUTO_DEEP)) return preflight(positions, options);
+    return new Promise((resolve, reject) => {
+        const worker = new Worker(new URL("./preflight-worker.mjs", import.meta.url), {
+            workerData: { positions, options }, execArgv: [],
+        });
+        worker.once("message", resolve);
+        worker.once("error", reject);
+        worker.once("exit", (code) => {
+            if (code !== 0) reject(new Error(`Mesh preflight interrupted (exit ${code})`));
+        });
+    });
 }
 
 export class Review {
@@ -121,6 +140,9 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "analyze") {
+            return this.run(async (r) => analysisSummary(await r.analyze({ version: message.version })));
+        }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
         }
@@ -320,6 +342,8 @@ export class Review {
         try {
             mesh = parseStl(buffer);
         } catch (error) {
+            const failure = { message: error.message, location: error.location, observed: { bytes: buffer.length, ...error.observed } };
+            this.invalidInput = preflight([], { inputHash: origin.sha256, failure });
             throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
         }
         return {
@@ -330,7 +354,8 @@ export class Review {
             group: "version",
             spec: normalizeSpec(source),
             root: checkout ?? undefined,
-            volume: meshVolume(mesh.positions),
+            exactPositions: mesh.exactPositions,
+            trailingBytes: mesh.trailingBytes,
             visible: true,
             // Whether the section cut applies to this model (the cut itself is on or off for the scene).
             cut: true,
@@ -370,6 +395,7 @@ export class Review {
         for (const id of this.positions.keys()) if (!live.has(id)) this.positions.delete(id);
         for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
         this.error = null;
+        this.invalidInput = undefined;
     }
 
     async load({ files, replace = true, checkout, camera, version = false }, workingDirectory) {
@@ -407,7 +433,7 @@ export class Review {
         await this.refreshCatalogue();
         this.changed({ fit: true, camera });
         await this.persistScene();
-        return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()),
+        return { review: restored, loaded: this.layers.slice(offset).map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()),
             ...(warnings.length ? { warnings } : {}) };
     }
 
@@ -427,12 +453,13 @@ export class Review {
         }
         this.replaceLayers(layers, true);
         this.restorePlacements(this.doc.placements, layers.map((l) => l.id));
+        await this.checkLayers(this.layers.slice(-layers.length));
         this.sceneSpec = { ...this.sceneSpec, loads: [...this.sceneSpec.loads, { files, checkout: root ?? undefined, version: true }] };
         this.warnings = warnings;
         await this.refreshCatalogue();
         this.changed({ camera });
         await this.persistScene();
-        return { added: layers.map(summarizeLayer), versions: this.versionStatus(), ...(warnings.length ? { warnings } : {}) };
+        return { added: this.layers.slice(-layers.length).map(summarizeLayer), versions: this.versionStatus(), ...(warnings.length ? { warnings } : {}) };
     }
 
     // The panel's "Add version": the base model's file at a git ref, or another file in the checkout.
@@ -797,7 +824,7 @@ export class Review {
 
     versionStatus() {
         return this.versions().map((l, i) => ({ id: l.id, label: l.label, source: publicSource(l.info.source), sha256: l.info.source.sha256,
-            shown: l.visible, base: i === 0, volumeMm3: round(l.volume, 3) }));
+            shown: l.visible, base: i === 0, volumeMm3: l.volume, preflight: l.preflight }));
     }
 
     // Re-reads the session's slice folders made from a loaded version. Folders that are gone drop out of the list.
@@ -984,7 +1011,7 @@ export class Review {
             if (ref === null) return { id: null, label: "diff report" };
             if (c.kind === "geometry") {
                 const v = versionOf(ref);
-                return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v ? round(v.volume, 3) : null };
+                return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v?.volume ?? null };
             }
             return { id: ref, label: this.slices.get(ref)?.label ?? ref };
         };
@@ -992,8 +1019,12 @@ export class Review {
         const b = side(c.b);
         const out = { id: c.id, kind: c.kind, a: a.id, b: b.id, labels: { a: a.label, b: b.label }, by: c.by, report: c.report, summary: c.summary ?? undefined,
             open: this.compareView?.id === c.id, diff: c.diff || undefined };
-        if (c.kind === "geometry" && Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3)) {
-            out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: round(b.volumeMm3 - a.volumeMm3, 3), source: "computed from the STL meshes" };
+        if (c.kind === "geometry" && a.id && b.id) {
+            const first = versionOf(c.a), second = versionOf(c.b);
+            const valid = Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3);
+            out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: valid ? round(b.volumeMm3 - a.volumeMm3, 3) : null,
+                reasonA: first.preflight.volumeReason, reasonB: second.preflight.volumeReason, source: "computed from the STL meshes" };
+            out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
         if (c.detail) out.detail = c.detail;
         if (out.open && c.kind === "toolpath") {
@@ -1561,7 +1592,7 @@ export class Review {
                 index = buildIndex(this.positions.get(layer.id));
                 this.indexes.set(layer.id, index);
             }
-            return { id: layer.id, label: layer.label, role: layer.role, sha256: layer.info.source.sha256, visible: layer.visible, position, index };
+            return { id: layer.id, label: layer.label, role: layer.role, sha256: layer.info.source.sha256, visible: layer.visible, position, index, analysis: layer.analysis };
         });
     }
 
@@ -1578,12 +1609,45 @@ export class Review {
         });
         const restored = await this.doc.open(models);
         this.restorePlacements(this.doc.placements);
+        await this.checkLayers(this.layers);
         return {
             restored,
             measurements: this.doc.measurements.length,
             annotations: this.doc.annotations.length,
             sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
         };
+    }
+
+    async checkLayers(layers, deep) {
+        let changed = false;
+        for (const layer of layers) {
+            if (layer.group === "diff") continue;
+            const inputHash = layer.info.source.sha256;
+            const { exactPositions, trailingBytes } = layer;
+            const analysis = await runPreflight(this.positions.get(layer.id), { inputHash, exactPositions, trailingBytes,
+                deep: deep || this.doc.deepChecks.has(inputHash) || undefined });
+            layer.analysis = analysis;
+            layer.preflight = analysisSummary(analysis);
+            const volume = analysis.solid.volumeMm3;
+            layer.volume = volume === null ? null : round(volume, 3);
+            if (this.doc.recordAnalysis(analysis, layer.label)) changed = true;
+            if (this.doc.refreshExtents(layer)) changed = true;
+            if (deep) this.doc.deepChecks.add(inputHash);
+        }
+        if (changed || deep) await this.saveSession();
+    }
+
+    async analyze({ version, deep = true } = {}) {
+        const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : this.currentVersion();
+        if (!target) throw new CanvasError("not_found", "Select a loaded model version");
+        if (deep) {
+            await this.checkLayers(this.layers.filter((l) => l.info.source.sha256 === target.info.source.sha256), true);
+            this.changed();
+        }
+        const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
+        return { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
+            ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
+        })) };
     }
 
     async saveSession() {
@@ -1617,6 +1681,7 @@ export class Review {
             try {
                 if (await this.doc.attachWorkspace(workspacePath)) {
                     this.restorePlacements(this.doc.placements);
+                    await this.checkLayers(this.layers.filter((l) => this.doc.deepChecks.has(l.info.source.sha256)));
                     if (this.toolpath?.view.visible && !this.compareView) this.recallPlacement();
                     this.changed();
                     await this.persistScene();
@@ -1635,7 +1700,7 @@ export class Review {
             throw new CanvasError("input_invalid", "Preview a distance, point_plane, clearance, angle, circle, extents or thickness measurement");
         }
         const result = this.runMeasure(input);
-        const same = this.doc.findSameMeasurement(input);
+        const same = this.sameMeasurement(input);
         return {
             preview: true,
             kind: result.kind,
@@ -1658,6 +1723,12 @@ export class Review {
         }
     }
 
+    sameMeasurement(input) {
+        const hashes = input.kind === "extents" && input.layer === undefined
+            ? this.layers.filter((l) => l.visible).map((l) => l.info.source.sha256) : undefined;
+        return this.doc.findSameMeasurement(input, hashes);
+    }
+
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
     async measure(input, createdBy = "agent", { reuse = false } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
@@ -1667,7 +1738,7 @@ export class Review {
             await this.saveSession();
             return { removed };
         }
-        const same = reuse ? this.doc.findSameMeasurement(input) : null;
+        const same = reuse ? this.sameMeasurement(input) : null;
         if (same) return { id: same.id, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
         const result = this.runMeasure(input);
         const entry = this.doc.addMeasurement(input, result, createdBy);
@@ -1817,6 +1888,7 @@ export class Review {
         return {
             title: this.title,
             layers: this.layers.map(summarizeLayer),
+            invalidInput: this.invalidInput,
             boundsMm: bounds ? describeBounds(bounds) : null,
             diff: this.diff,
             section: this.sectionReport(),
@@ -1885,6 +1957,7 @@ export class Review {
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,
+                preflight: layer.preflight,
                 color: layer.color,
                 opacity: layer.opacity,
                 visible: layer.visible,
@@ -2282,6 +2355,7 @@ function summarizeLayer(layer) {
         cut: layer.cut,
         format: layer.info.format,
         triangles: layer.info.triangles,
+        preflight: layer.preflight,
         boundsMm: layer.info.boundsMm,
         source: layer.info.source,
     };

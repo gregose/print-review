@@ -5,6 +5,7 @@
 
 import { MeshIndex, sub, add, scale, dot, cross, length, normalize, dist2, closestOnSegment } from "./mesh.mjs";
 import { sectionCoordinate } from "./stl.mjs";
+import { preflight } from "./preflight.mjs";
 
 export const AXES = { x: 0, y: 1, z: 2 };
 const NAMES = ["x", "y", "z"];
@@ -30,23 +31,24 @@ export const buildIndex = (positions) => new MeshIndex(positions);
 
 // ---------- Mass properties ----------
 
-export function massProperties(index) {
-    const { V, T, triangleCount } = index;
-    let volume = 0;
-    let area = 0;
-    const c = [0, 0, 0];
-    for (let t = 0; t < triangleCount; t++) {
-        const a = index.vertex(T[t * 3]);
-        const b = index.vertex(T[t * 3 + 1]);
-        const d = index.vertex(T[t * 3 + 2]);
-        const v = dot(a, cross(b, d)) / 6;
-        volume += v;
-        for (let k = 0; k < 3; k++) c[k] += v * (a[k] + b[k] + d[k]) / 4;
-        area += index.A[t];
+export function solidProperties({ volumeMm3, centroidMm, reason }, { material, densityGcm3 } = {}) {
+    const density = densityGcm3 ?? (material ? MATERIALS[material] : undefined);
+    if (material && density === undefined) {
+        throw new MeasureError("material_unknown", `Unknown material ${material}; known: ${Object.keys(MATERIALS).join(", ")}, or pass densityGcm3`);
     }
-    void V;
-    const centroid = Math.abs(volume) > 1e-12 ? c.map((x) => x / volume) : null;
-    return { volume, area, centroid };
+    if (reason) return {
+        volumeMm3: null, centroidMm: null, mass: null, volumeReason: reason, note: `Volume and mass unavailable: ${reason}`,
+    };
+    const result = { volumeMm3: round(volumeMm3, 3), centroidMm: r3(centroidMm) };
+    if (density !== undefined) {
+        result.mass = {
+            grams: round((volumeMm3 / 1000) * density, 3),
+            densityGcm3: density,
+            material: material ?? null,
+            basis: "solid body (100% infill), no supports or purge",
+        };
+    }
+    return result;
 }
 
 export function extents(model, { material, densityGcm3 } = {}) {
@@ -59,32 +61,17 @@ export function extents(model, { material, densityGcm3 } = {}) {
             max[k] = Math.max(max[k], index.V[i + k]);
         }
     }
-    const { volume, area, centroid } = massProperties(index);
-    const density = densityGcm3 ?? (material ? MATERIALS[material] : undefined);
-    if (material && density === undefined) {
-        throw new MeasureError("material_unknown", `Unknown material ${material}; known: ${Object.keys(MATERIALS).join(", ")}, or pass densityGcm3`);
-    }
-    const result = {
+    const analysis = model.analysis ?? preflight(index.positions, { grid: index });
+    return {
         boundsMm: { min: r3(min), max: r3(max), size: r3(max.map((v, k) => v - min[k])) },
-        volumeMm3: round(volume, 3),
-        surfaceAreaMm2: round(area, 3),
-        centroidMm: centroid ? r3(centroid) : null,
+        ...solidProperties(analysis.solid, { material, densityGcm3 }),
+        surfaceAreaMm2: round(index.A.reduce((a, b) => a + b, 0), 3),
+        exactTopology: analysis.exact,
         triangles: index.triangleCount,
         shells: index.shellCount,
         openEdges: index.boundaryEdges,
         nonManifoldEdges: index.nonManifoldEdges,
     };
-    if (volume < 0) result.note = "Negative signed volume: the triangles are probably wound inside out.";
-    else if (index.boundaryEdges || index.nonManifoldEdges) result.note = "Mesh is not closed, so volume and mass are approximate.";
-    if (density !== undefined) {
-        result.mass = {
-            grams: round((Math.abs(volume) / 1000) * density, 3),
-            densityGcm3: density,
-            material: material ?? null,
-            basis: "solid body (100% infill), no supports or purge",
-        };
-    }
-    return result;
 }
 
 // ---------- Snapping ----------

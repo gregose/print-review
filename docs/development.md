@@ -23,7 +23,11 @@ com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
   extension.mjs                             # wiring only: spreads the manifest and adds handlers
   lib/stl.mjs                               # binary and ASCII STL parser, bounds, section stats
-  lib/mesh.mjs                              # welded mesh index, BVH, closest point, raycasts
+  lib/mesh.mjs                              # grid or exact mesh index, BVH, closest point, raycasts
+  lib/analysis.mjs                          # rule results, region identity and comparison
+  lib/preflight.mjs                         # topology checks and solid properties
+  lib/preflight-worker.mjs                  # large models and explicit deep checks
+  lib/solid.mjs                             # intersections and shell containment
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
@@ -252,7 +256,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Removing an active choice selects Upright on that version. Undo restores the placement.
   Neither operation changes the source or slice files.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
-  triangles) and source; a slice's read-only overview (engine, presets used against requested, key
+  triangles, preflight) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates, support material by line type and time by line type; unavailable
   values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
@@ -420,9 +424,47 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 or both to show the candidate with the supplied differences. Check `diff.inputHashCheck`
 for missing or mismatched inputs before relying on a report.
 
+### Mesh preflight
+
+`load` and `status` summarize each model's findings, incomplete rules and volume reason.
+`analyze` returns the current version's full results; pass `version` to target another id or
+`deep: false` to read without recomputing. Mesh positions are in STL millimetres, before placement.
+Unreadable files leave the scene intact and set `status.invalidInput`. Readable trailing binary
+data gets a file finding at the first extra byte.
+
+`ruleResult` records a name, version, input hash, scope, method, tolerance, coverage and category
+(`defect`, `process risk`, `requirement violation` or `unavailable`). Each rule completes, skips or
+is interrupted. Nearby elements sharing a vertex form a patch. Findings carry observations, exact
+bounds and coordinates, zero-based source faces, edge endpoints or representative triangles.
+Review stores this evidence under `analysis` on a normal numbered finding. The pin starts hidden.
+Its number, user edits and deletion persist independently of the computation.
+
+The exact index preserves distinct coordinates, including ASCII values lost in Float32 conversion.
+The measurement index groups coordinates by rounding each axis to a 0.00001 mm grid. Preflight
+reuses the index only where the vertices coincide. Each edge connects **all** incident triangles.
+`analyze` returns both topologies; `extents` reports grid counts alongside `exactTopology`.
+Zero-area faces and nonzero areas below 1e-8 mm² are counted separately. Long borders sample
+the span at `spanSampleStep` while measuring the whole perimeter.
+
+Up to 5,000 faces, load also tests BVH candidate pairs and computes containment for disjoint,
+closed, consistently wound shells. Larger models defer those checks to **Run deep checks**.
+Nesting alternates solid, cavity and island. Open borders, reversed or embedded shells, intersections,
+other defects and incomplete checks withhold volume, centroid, mass and dependent deltas. The
+surface area and bounds stay available. Slicer estimates are independent.
+
+Analysis skips meshes above 500,000 faces. A run stops the affected rule at 500 regions or
+100,000 face/edge references, 50,000 intersecting pairs, or 5 million containment work units
+(shell comparisons plus triangles tested). Pair testing allows 300,000 candidates on load
+and 10 million on an explicit run. Incomplete rules report the limit instead of a clean result.
+
+Geometry comparisons match completed rules at the same version, scope and tolerance by
+STL region, independent of face order. `findingChanges` references the original ids: `resolved`
+on A, `remaining` on both, `new` on B. Changed overlapping regions, frame warnings and
+incomplete coverage stay unverified. Review disposition never changes these results.
+
 ### Measurement accuracy
 
-Measurements run on the exact STL triangles (vertices welded at 1e-5 mm). Wall thickness casts from
+Measurements use the grid index described above. Wall thickness casts from
 the surface along the inward normal and follows signed crossings over all shells, so cavities count
 and overlapping shells don't. Hits on a wall tilted more than `maxOpposingAngleDeg` (default 30°) from
 opposing are knife edges, not walls, and are counted separately. Chamfers and tapers fall in the same

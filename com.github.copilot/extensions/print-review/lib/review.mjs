@@ -84,7 +84,7 @@ export function lineFor(result) {
         case "clearance": return `clearance ${result.clearanceMm} mm between ${result.between.join(" and ")}`;
         case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg}° (${result.mode})`;
         case "circle": return `${result.type} D ${result.diameterMm} mm at [${result.centerMm.join(", ")}]`;
-        case "extents": return result.layers.map((l) => `${l.layer}: ${l.boundsMm.size.join(" x ")} mm, ${l.volumeMm3} mm3`).join("; ");
+        case "extents": return result.layers.map((l) => `${l.layer}: ${l.boundsMm.size.join(" x ")} mm, ${l.volumeReason ? l.note : `${l.volumeMm3} mm3`}`).join("; ");
         case "thickness": return `thickness ${result.thicknessMm} mm at [${result.fromMm.join(", ")}]`;
         case "min_wall": {
             const v = result.minThicknessMm ?? result.minWidthMm;
@@ -115,7 +115,8 @@ export function headlineFor(kind, result) {
             const l = result.layers?.[0];
             if (!l) return null;
             const mass = l.mass ? `, ${f2(l.mass.grams)} g` : "";
-            return `${l.boundsMm.size.map(f2).join(" × ")} mm, ${f2(l.volumeMm3 / 1000)} cm³${mass}${result.layers.length > 1 ? ` (+${result.layers.length - 1})` : ""}`;
+            const volume = l.volumeReason ? `Volume unavailable · ${l.volumeReason}` : `${f2(l.volumeMm3 / 1000)} cm³`;
+            return `${l.boundsMm.size.map(f2).join(" × ")} mm, ${volume}${mass}${result.layers.length > 1 ? ` (+${result.layers.length - 1})` : ""}`;
         }
         case "min_wall": {
             const v = result.minThicknessMm ?? result.minWidthMm;
@@ -181,7 +182,7 @@ export function runMeasurement(models, input, frame) {
         }
         case "extents": {
             const targets = M.pickModels(models, input.layer);
-            const layers = targets.map((m) => ({ layer: m.label, ...M.extents(m, { material: input.material, densityGcm3: input.densityGcm3 }) }));
+            const layers = targets.map((m) => ({ layer: m.label, inputHash: m.sha256, ...M.extents(m, { material: input.material, densityGcm3: input.densityGcm3 }) }));
             const min = [0, 1, 2].map((k) => Math.min(...layers.map((l) => l.boundsMm.min[k])));
             const max = [0, 1, 2].map((k) => Math.max(...layers.map((l) => l.boundsMm.max[k])));
             const size = max.map((v, k) => M.round(v - min[k]));
@@ -230,6 +231,8 @@ export class ReviewDocument {
         this.restoreWarning = null;
         // Ids removed here, so a merge with a copy another panel saved doesn't bring them back.
         this.removedIds = new Set();
+        this.dismissedFindings = new Set();
+        this.deepChecks = new Set();
         // Revision of the saved copy this document last read or wrote; another value means another writer.
         // A random token rather than the time, so two writes in the same millisecond still differ.
         this.syncedAt = null;
@@ -252,6 +255,7 @@ export class ReviewDocument {
         if (!saved) return false;
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
+        this.mergeAnalysis(saved);
         this.mergePlacementRecords(saved);
         this.nextNo = saved.nextNo;
         this.numberEntries();
@@ -283,6 +287,52 @@ export class ReviewDocument {
         return this.nextNo++;
     }
 
+    mergeAnalysis(saved) {
+        for (const id of saved.dismissedFindings) this.dismissedFindings.add(id);
+        for (const hash of saved.deepChecks) this.deepChecks.add(hash);
+        this.annotations = this.annotations.filter((a) => !this.dismissedFindings.has(a.id));
+    }
+
+    recordAnalysis(result, label) {
+        const existing = new Map(this.annotations.map((a) => [a.id, a]));
+        let added = false;
+        for (const { findings, observed: totals, ...rule } of result.rules) {
+            for (const { id, text, severity, location, observed } of findings) {
+                if (this.dismissedFindings.has(id)) continue;
+                let entry = existing.get(id);
+                if (!entry) {
+                    entry = this.annotate({ text, severity, show: false }, "analysis");
+                    entry.id = id;
+                    entry.position = location.at ?? null;
+                    existing.set(id, entry);
+                    added = true;
+                }
+                entry.analysis = { ...rule, label, location, observed };
+            }
+        }
+        return added;
+    }
+
+    // Older reviews stored unchecked volumes. Refresh those and pending measurements in place.
+    refreshExtents({ analysis, label }) {
+        let changed = false;
+        for (const entry of this.measurements) {
+            if (entry.kind !== "extents") continue;
+            for (const layer of entry.result.layers) {
+                if (layer.inputHash ? layer.inputHash !== analysis.inputHash : layer.layer !== label) continue;
+                const values = M.solidProperties(analysis.solid, entry.input);
+                if (layer.inputHash && layer.volumeReason === values.volumeReason && layer.volumeMm3 === values.volumeMm3) continue;
+                delete layer.note;
+                delete layer.volumeReason;
+                delete layer.mass;
+                Object.assign(layer, values, { inputHash: analysis.inputHash, exactTopology: analysis.exact });
+                entry.summary = lineFor(entry.result);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
     // The session workspace can become known after the document was opened (a canvas reopened while the
     // extension is still joining its session). Merge the saved copy in before anything is written, so the
     // next save can't replace earlier work with only the entries made since. Entries already in memory win.
@@ -303,7 +353,9 @@ export class ReviewDocument {
         };
         const local = [...this.measurements, ...this.annotations];
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
-        this.annotations = merge(saved.annotations, this.annotations);
+        const restored = new Set(saved.annotations.map((a) => a.id));
+        this.annotations = merge(saved.annotations, this.annotations.filter((a) => !a.analysis || a.updatedAt || !restored.has(a.id)));
+        this.mergeAnalysis(saved);
         this.mergePlacementRecords(saved);
         // Saved entries came first, so they keep their numbers; entries made here move on a clash.
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
@@ -365,6 +417,8 @@ export class ReviewDocument {
         return {
             measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            dismissedFindings: Array.isArray(saved.dismissedFindings) ? saved.dismissedFindings : [],
+            deepChecks: Array.isArray(saved.deepChecks) ? saved.deepChecks : [],
             placements: Array.isArray(saved.placements) ? saved.placements : [],
             removedPlacements: Array.isArray(saved.removedPlacements) ? saved.removedPlacements.filter((id) => typeof id === "string") : [],
             nextNo: isNo(saved.nextNo) ? saved.nextNo : 1,
@@ -388,6 +442,8 @@ export class ReviewDocument {
             nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.dismissedFindings.size ? { dismissedFindings: [...this.dismissedFindings] } : {}),
+            ...(this.deepChecks.size ? { deepChecks: [...this.deepChecks] } : {}),
             ...(this.placements.length ? { placements: this.placements } : {}),
             ...(this.removedPlacements.size ? { removedPlacements: [...this.removedPlacements] } : {}),
             ...(this.comparisons ? { comparisons: this.comparisons } : {}),
@@ -428,6 +484,7 @@ export class ReviewDocument {
             };
             this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
             this.annotations = merge(this.annotations, saved.annotations);
+            this.mergeAnalysis(saved);
             // Saved entries keep their numbers; an entry not saved yet whose number another panel took moves.
             this.nextNo = Math.max(this.nextNo, saved.nextNo);
             this.numberEntries([...this.measurements, ...this.annotations].filter((e) => inFile.has(e.id)));
@@ -463,8 +520,9 @@ export class ReviewDocument {
     }
 
     // A shown measurement made from the same request, if any.
-    findSameMeasurement(input) {
-        return this.measurements.find((m) => m.visible && m.kind === input?.kind && sameMeasurementInput(m.input, input)) ?? null;
+    findSameMeasurement(input, hashes) {
+        return this.measurements.find((m) => m.visible && m.kind === input?.kind && sameMeasurementInput(m.input, input)
+            && (!hashes || sameValue(m.result.layers.map((l) => l.inputHash), hashes))) ?? null;
     }
 
     // Shows or hides every measurement and annotation.
@@ -482,6 +540,7 @@ export class ReviewDocument {
 
     annotate(input, createdBy) {
         if (input.remove) {
+            if (this.annotations.some((a) => a.id === input.remove && a.analysis)) this.dismissedFindings.add(input.remove);
             const before = this.annotations.length + this.measurements.length;
             this.removedIds.add(input.remove);
             this.annotations = this.annotations.filter((a) => a.id !== input.remove);
@@ -524,9 +583,10 @@ export class ReviewDocument {
         return entry;
     }
 
-    findings({ status, severity, kind, includeMeasurements = true } = {}) {
+    findings({ status, severity, kind, rule, inputHash, category, includeMeasurements = true } = {}) {
         const rank = (s) => SEVERITIES.indexOf(s);
         const annotations = this.annotations
+            .filter((a) => (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash) && (!category || a.analysis?.category === category))
             .filter((a) => (!kind || a.kind === kind) && (!status || a.status === status) && (!severity || rank(a.severity) >= rank(severity)))
             .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt));
         const counts = {};

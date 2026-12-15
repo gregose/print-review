@@ -4,7 +4,8 @@ import test from "node:test";
 import { box, CUBE, hollowCube } from "../fixtures/analytic.mjs";
 import { asciiStl, binaryStl, boxTriangles } from "./support/fixtures.mjs";
 import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
-import { preflight } from "../com.github.copilot/extensions/print-review/lib/preflight.mjs";
+import { MAX_FACES, preflight } from "../com.github.copilot/extensions/print-review/lib/preflight.mjs";
+import { intersections } from "../com.github.copilot/extensions/print-review/lib/solid.mjs";
 import { compareAnalysis } from "../com.github.copilot/extensions/print-review/lib/analysis.mjs";
 import { buildIndex, extents } from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
 
@@ -113,7 +114,8 @@ test("an island inside a cavity adds its volume back; pending checks withhold it
     assert.deepEqual(rule(a, "components").observed.components.map((s) => s.role), ["solid", "cavity", "island"]);
     const pending = inspect(faces, { deep: false });
     assert.equal(pending.solid.volumeMm3, null);
-    assert.equal(rule(pending, "intersection").status, "skipped");
+    assert.equal(rule(pending, "intersection").status, "pending");
+    assert.equal(pending.solid.reason, "Pending");
     assert.deepEqual(compareAnalysis(pending, a, true).incomplete, ["mesh.intersection", "mesh.nesting"]);
 });
 
@@ -129,11 +131,41 @@ test("matches regions by geometry, not face ids, and separates disjoint changes"
     assert.equal(compareAnalysis(old, inspect(cube.toSpliced(3, 1)), true).unverified.length, 2);
 });
 
-test("interrupted pairs and readable trailing bytes have explicit coverage and withhold volume", () => {
-    const a = inspect(Array(800).fill(cube[0]));
-    assert.equal(rule(a, "intersection").status, "interrupted");
-    assert.equal(rule(a, "intersection").coverage.candidatePairs, 300000);
+test("candidate and intersection limits keep the pairs already located", () => {
+    const faces = Array.from({ length: 317 }, (_, i) => [[i / 2000, 0, 0], [1, 0, 0], [0, 1, 0]]);
+    const index = buildIndex(parseStl(binaryStl(faces)).positions);
+    const partial = intersections(index, 3, 10);
+    assert.equal(partial.reason, "Face pair limit reached");
+    assert.equal(partial.pairs.length, 3);
+    const a = inspect(faces);
+    const r = rule(a, "intersection");
+    assert.equal(r.status, "interrupted");
+    assert.equal(r.findings[0].observed.pairs, 50000);
+    assert.equal(r.category, "defect");
+    assert.equal(rule(inspect(faces, { retry: true }), "intersection").coverage.intersectingPairs, 50086);
     assert.equal(a.solid.volumeMm3, null);
+});
+
+test("large sets retain deterministic regions, retry completes and partial comparisons stay unverified", () => {
+    const faces = Array.from({ length: 2049 }, (_, i) => [[i, 0, 0], [i + 0.5, 0, 0], [i, 1, 0]]);
+    const a = inspect(faces);
+    assert.equal(rule(a, "border").status, "interrupted");
+    assert.deepEqual(regions(a), regions(inspect(faces.toReversed())));
+    const b = inspect(faces, { retry: true });
+    assert.equal(rule(b, "border").findings.length, faces.length);
+    const changes = compareAnalysis(a, b, true);
+    assert.equal(changes.unverified.length, 2048 + 2049);
+    assert.deepEqual(changes.new, []);
+});
+
+test("an oversized mesh is interrupted before indexing and never reports volume", () => {
+    const result = preflight({ length: (MAX_FACES + 1) * 9 }, { inputHash: "oversize" });
+    assert.equal(rule(result, "components").status, "interrupted");
+    assert.match(result.solid.reason, /faces/);
+    assert.equal(result.solid.volumeMm3, null);
+});
+
+test("readable trailing bytes have explicit coverage and withhold volume", () => {
     const b = inspect(cube, { trailingBytes: 4 });
     assert.deepEqual(rule(b, "file").findings[0].location, { byteOffset: 684 });
     assert.equal(b.solid.reason, "Trailing data");

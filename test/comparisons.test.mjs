@@ -37,6 +37,16 @@ async function provider(t) {
 const ctxFor = (dir, instanceId, input) => ({ instanceId, input, session: { workspacePath: dir }, workingDirectory: dir });
 const post = (url, body) => fetch(`${url}ui`, { method: "POST", body: JSON.stringify(body) });
 
+async function automaticResult(api, ctx, version) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+        const result = await api.act(ctx, "analyze", { version, deep: false });
+        if (!result.rules.some((r) => r.status === "pending")) return result;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("Automatic preflight did not finish");
+}
+
 test("preflight shares Review numbers, preserves user choices and compares evidence by version", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "part.stl"), revision = path.join(dir, "revision.stl");
@@ -67,6 +77,7 @@ test("preflight shares Review numbers, preserves user choices and compares evide
     const [before, after] = added.versions;
     assert.equal(before.preflight.findings, 1);
     assert.equal(after.preflight.findings, 0);
+    await automaticResult(api, ctx, after.id);
     const c = await act("compare", { op: "add", kind: "geometry", a: before.id, b: after.id });
     assert.deepEqual(c.findingChanges.resolved, [{ a: a.id }]);
     assert.equal(c.volumesMm3.a, null);
@@ -108,27 +119,45 @@ test("switching versions never reuses the previous version's volume", async (t) 
     assert.match(second.headline, /unavailable/);
 });
 
-test("deep checks in the inspector update existing extents and survive reopening", async (t) => {
+test("automatic deep checks update existing extents and run again on reopen", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "array.stl");
     const boxes = Array.from({ length: 420 }, (_, i) => boxTriangles([12 * i, 0, 0], [12 * i + 10, 10, 10]));
     writeFileSync(file, binaryStl(boxes.flat()));
     const ctx = ctxFor(dir, "deep", { files: [file] });
     const api = await provider(t);
-    const { url } = await api.open(ctx);
-    const [before] = (await api.act(ctx, "status")).versions;
-    assert.equal(before.preflight.incomplete.length, 2);
-    assert.equal(before.volumeMm3, null);
+    await api.open(ctx);
     const m = await api.act(ctx, "measure", { kind: "extents", material: "pla" });
-    assert.equal(m.layers[0].mass, null);
-    const response = await post(url, { kind: "analyze", version: before.id });
-    assert.equal(response.ok, true);
-    assert.deepEqual((await response.json()).incomplete, []);
+    assert.equal(m.no, 1);
+    assert.ok(Math.abs((await automaticResult(api, ctx)).solid.volumeMm3 - 420000) < 1e-6);
     assert.equal((await api.act(ctx, "status")).versions[0].volumeMm3, 420000);
     assert.match((await api.act(ctx, "list_findings")).measurements[0].summary, /420000 mm3/);
     const reopened = await provider(t);
     await reopened.open(ctx);
+    await automaticResult(reopened, ctx);
     assert.equal((await reopened.act(ctx, "status")).versions[0].volumeMm3, 420000);
+});
+
+test("an interrupted containment check retries in place and keeps the extended budget on reopen", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "tiles.stl");
+    const boxes = Array.from({ length: 2237 }, (_, i) => boxTriangles([12 * i, 0, 0], [12 * i + 10, 10, 10]));
+    writeFileSync(file, binaryStl(boxes.flat()));
+    const ctx = ctxFor(dir, "tiles", { files: [file] });
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const partial = await automaticResult(api, ctx);
+    const nesting = partial.rules.find((r) => r.rule === "mesh.nesting");
+    assert.equal(nesting.status, "interrupted");
+    assert.ok(nesting.coverage.shellsChecked < boxes.length);
+    assert.equal(partial.solid.volumeMm3, null);
+    const [version] = (await api.act(ctx, "status")).versions;
+    const response = await post(url, { kind: "analyze", version: version.id });
+    assert.deepEqual((await response.json()).incomplete, []);
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    const complete = await automaticResult(reopened, ctx);
+    assert.equal(Math.round(complete.solid.volumeMm3), boxes.length * 1000);
 });
 
 // The 10 mm cube and two of its slices (default, and 4 walls with 30% infill) in the session's slice folder.
@@ -691,6 +720,7 @@ test("one model per canvas: other files are listed apart with a warning, version
     await assert.rejects(first.act(ctx, "compare", { op: "add", kind: "geometry", a: "wall-ladder.stl", b: "ladder-copy.stl" }), { code: "invalid_input" });
     const added = await first.act(ctx, "load", { files: [ws.cube], version: true });
     assert.equal(added.added.length, 1);
+    await automaticResult(first, ctx, added.added[0].id);
     const g = await first.act(ctx, "compare", { op: "add", kind: "geometry", a: "wall-ladder.stl", b: "cube-10mm.stl" });
     assert.equal(g.volumesMm3.source, "computed from the STL meshes");
     assert.ok(Math.abs(g.volumesMm3.b - 1000) < 0.01, "the 10 mm cube encloses 1000 mm³");

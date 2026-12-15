@@ -12,6 +12,65 @@ const { Review } = await import("../com.github.copilot/extensions/print-review/l
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
+test("topology publishes first; automatic completion updates a pending measurement in place", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "cube.stl");
+    writeFileSync(file, binaryStl(boxTriangles()));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    const measurement = await review.run(async () => {
+        const { loaded } = await review.load({ files: [file] }, dir);
+        assert.equal(loaded[0].preflight.volumeReason, "Pending");
+        const m = await review.measure({ kind: "extents", material: "pla" });
+        assert.equal(m.layers[0].mass, null);
+        await review.workerTail;
+        return m;
+    });
+    const [version] = (await review.run(() => review.status())).versions;
+    assert.equal(version.volumeMm3, 1000);
+    assert.deepEqual(version.preflight.incomplete, []);
+    const [saved] = review.doc.measurements;
+    assert.equal(saved.no, measurement.no);
+    assert.ok(saved.result.layers[0].mass.grams > 0);
+});
+
+test("a replaced model cannot receive a previous worker's findings", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "model.stl");
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    await review.run(async () => {
+        writeFileSync(file, binaryStl([...boxTriangles(), ...boxTriangles([5, 5, 5], [15, 15, 15])]));
+        await review.load({ files: [file] }, dir);
+        await review.workerTail;
+        writeFileSync(file, binaryStl(boxTriangles()));
+        await review.load({ files: [file] }, dir);
+    });
+    await review.workerTail;
+    await review.queue;
+    assert.equal(review.status().versions[0].volumeMm3, 1000);
+    assert.deepEqual(review.doc.annotations, []);
+});
+
+test("a worker startup failure is interrupted, and the inspector can retry", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "cube.stl");
+    writeFileSync(file, binaryStl(boxTriangles()));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    const make = review.makeLayer.bind(review);
+    // A non-cloneable worker input deterministically fails before the first message.
+    review.makeLayer = async (...args) => ({ ...await make(...args), exactPositions: () => {} });
+    await review.run(() => review.load({ files: [file] }, dir));
+    const [layer] = review.layers;
+    assert.equal(layer.preflight.incomplete[0].status, "interrupted");
+    assert.equal(layer.volume, null);
+    delete layer.exactPositions;
+    const result = await review.handleUi({ kind: "analyze", version: layer.id });
+    assert.deepEqual(result.incomplete, []);
+    assert.equal(layer.volume, 1000);
+});
+
 test("a preset screenshot renders from that preset without moving the shared or saved camera", async (t) => {
     const dir = tempDir(t);
     writeFileSync(path.join(dir, "part.stl"), binaryStl(boxTriangles()));
@@ -19,6 +78,7 @@ test("a preset screenshot renders from that preset without moving the shared or 
     t.after(() => review.close());
     await review.load({ files: [path.join(dir, "part.stl")] }, dir);
     await review.handleUi({ kind: "camera", preset: "left" });
+    await Promise.all([...review.checks.values()].map((job) => job.done));
     await review.sceneWrite;
     const record = path.join(dir, "files", "print-review", "canvases", "shot.json");
     const savedBefore = readFileSync(record, "utf8");

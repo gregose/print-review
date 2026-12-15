@@ -1708,15 +1708,15 @@ function preflightFact(layer) {
     const slot = el("div", { class: "preflight", role: "status" });
     if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === layer.info.source.sha256));
     if (!incomplete.length && !findings) slot.append("No findings");
-    const pending = incomplete.filter((r) => r.reason === "Pending deep checks");
+    const pending = incomplete.some((r) => r.status === "pending");
     const interrupted = incomplete.find((r) => r.status === "interrupted");
-    if (pending.length) slot.append(el("span", { text: `${pending.length} checks pending` }));
-    else if (incomplete.length && (interrupted || !findings)) {
+    if (pending) slot.append(el("span", { text: "Checking…" }));
+    if (interrupted || (!pending && incomplete.length && !findings)) {
         const label = interrupted ? "Interrupted" : "Skipped";
         slot.append(el("span", { class: "muted", text: `${label} · ${(interrupted ?? incomplete[0]).reason}` }));
     }
-    if (pending.length || interrupted?.rule === "mesh.intersection") {
-        const run = el("button", { type: "button", text: interrupted ? "Retry" : "Run deep checks" });
+    if (interrupted && !pending) {
+        const run = el("button", { type: "button", text: "Retry" });
         run.addEventListener("click", async () => {
             run.disabled = true;
             run.textContent = "Checking…";
@@ -1733,7 +1733,7 @@ function preflightFact(layer) {
     return slot;
 }
 
-const volumeText = (v, reason) => Number.isFinite(v) ? `${fmt(v)} mm³` : `Unavailable · ${reason === "Pending deep checks" ? "Pending" : reason}`;
+const volumeText = (v, reason) => Number.isFinite(v) ? `${fmt(v)} mm³` : `Unavailable · ${reason}`;
 
 function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;

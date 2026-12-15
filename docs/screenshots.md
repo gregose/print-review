@@ -39,6 +39,14 @@ Add `revision.stl` as a version and compare the two versions side by side.
 
 ![The comparison marks the border resolved, reports 1000 mm³ for B and withholds the delta.](images/preflight-geometry.png)
 
+For the automatic checks, arrange 10 mm cubes 11 mm apart in X and Y. Use a 21 × 21
+array with eight subdivisions along each triangle edge (`array.stl`, 338,688 faces).
+Capture Geometry while checking and again when volume appears, without clicking.
+Then open a 48 × 48 array of plain cubes (`tiles.stl`, 27,648 faces). Its 2,304 shells
+exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³.
+
+![Geometry while checking, after automatic completion and when interrupted with Retry.](images/preflight-automatic.png)
+
 ## Prepare the model and the comparison
 
 Use the release build in a fresh session, with an empty review and the dark theme. Check

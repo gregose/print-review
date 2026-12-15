@@ -1210,7 +1210,7 @@
                 },
                 {
                     "name": "analyze",
-                    "description": "Run mesh preflight including intersections and shell nesting for a loaded version. Returns rule results, exact locations in STL coordinates, coverage and solid properties. Use deep: false to read the current results.",
+                    "description": "Wait for automatic mesh preflight or rerun it for a loaded version. Returns rule results, exact locations in STL coordinates, coverage and solid properties. Use deep: false to read current results immediately.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

@@ -65,7 +65,7 @@ function intersects(index, i, j) {
     return shared ? overlap > 0 : overlap >= 0;
 }
 
-export function intersections(index, limit) {
+export function intersections(index, limit, hitLimit) {
     const { box, left, count, order, start } = index.bvh;
     const stack = [[0, 0]];
     const pairs = [];
@@ -82,7 +82,8 @@ export function intersections(index, limit) {
         else if (left[b] >= 0) stack.push([a, left[b]], [a, left[b] + 1]);
         else for (let i = start[a]; i < start[a] + count[a]; i++) {
             for (let j = a === b ? i + 1 : start[b]; j < start[b] + count[b]; j++) {
-                if (tested >= limit || pairs.length >= 50000) return { tested, interrupted: true };
+                if (tested >= limit) return { tested, pairs, reason: "Face pair limit reached" };
+                if (pairs.length >= hitLimit) return { tested, pairs, reason: "Intersection limit reached" };
                 tested++;
                 if (intersects(index, order[i], order[j])) pairs.push([order[i], order[j]]);
             }
@@ -103,17 +104,21 @@ function contains(index, shell, point) {
     return Math.abs(sum) > 2 * Math.PI;
 }
 
-export function nesting(index, shells) {
-    let work = 0;
+export function nesting(index, shells, limit, coverage) {
+    coverage.work = 0;
+    coverage.shellsChecked = 0;
     for (const s of shells) {
-        s.depth = 0;
+        let depth = 0;
         for (const other of shells) {
-            if (++work > 5000000) return false;
+            if (coverage.work >= limit) return false;
+            coverage.work++;
             if (s === other || s.min.some((x, k) => x < other.min[k] || s.max[k] > other.max[k])) continue;
-            work += other.faces.length;
-            if (work > 5000000) return false;
-            if (contains(index, other, index.vertex(index.T[s.faces[0] * 3]))) s.depth++;
+            if (coverage.work + other.faces.length > limit) return false;
+            coverage.work += other.faces.length;
+            if (contains(index, other, index.vertex(index.T[s.faces[0] * 3]))) depth++;
         }
+        s.depth = depth;
+        coverage.shellsChecked++;
     }
     return true;
 }

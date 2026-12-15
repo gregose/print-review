@@ -5,8 +5,9 @@ import { ruleResult, finding, unavailable } from "./analysis.mjs";
 import { intersections, nesting } from "./solid.mjs";
 
 const MIN_AREA = 1e-8;
-export const AUTO_DEEP = 5000;
-export const MAX_FACES = 500000;
+// Worker and review payload measurements: docs/development.md, Mesh preflight.
+export const MAX_FACES = 2 ** 20;
+const PAIRS = 20_000_000, HITS = 50_000, CONTAINMENT = 5_000_000;
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 const unique = (values) => [...new Set(values)];
 const corners = (m, t) => [m.T[3 * t], m.T[3 * t + 1], m.T[3 * t + 2]];
@@ -25,7 +26,7 @@ function sets(n) {
 }
 
 // Join only the offending elements, not the entire connected surface.
-function groups(items, vertices) {
+function groups(m, items, vertices) {
     const { root, join } = sets(items.length);
     const owner = new Map(), parts = new Map();
     items.forEach((item, i) => {
@@ -39,20 +40,33 @@ function groups(items, vertices) {
         if (!parts.has(key)) parts.set(key, []);
         parts.get(key).push(item);
     });
-    return parts.values();
+    if (parts.size <= 2048) return parts.values();
+    // When only some patches fit, keep the same ones after a face reorder.
+    const anchors = new Map();
+    for (const [v, i] of owner) {
+        const patch = parts.get(root(i));
+        const point = m.vertex(v);
+        if (!anchors.has(patch) || cmp(point, anchors.get(patch)) < 0) anchors.set(patch, point);
+    }
+    return [...parts.values()].sort((a, b) => cmp(anchors.get(a), anchors.get(b)));
 }
 
 function locate(m, rule, text, faces, observed, { edges, at, severity } = {}) {
     if (rule.status === "interrupted") return;
     const references = (rule.coverage.references ?? 0) + faces.length + (edges?.length ?? 0);
-    if (rule.findings.length >= 500 || references > 100000) {
-        // Do not keep an arbitrary prefix of the traversal as if it were representative.
-        rule.findings = [];
-        rule.coverage.references = 0;
+    if (rule.findings.length >= rule.coverage.regionLimit) {
         unavailable(rule, "interrupted", "Region limit reached");
         return;
     }
-    rule.coverage.references = references;
+    const truncated = references > rule.coverage.referenceLimit;
+    if (truncated) {
+        const remaining = rule.coverage.referenceLimit - (rule.coverage.references ?? 0);
+        if (remaining < 2) return unavailable(rule, "interrupted", "Reference limit reached");
+        faces = faces.slice(0, edges ? Math.floor(remaining / 2) : remaining);
+        edges = edges?.slice(0, remaining - faces.length);
+        observed = { ...observed, partialLocation: true };
+    }
+    rule.coverage.references = (rule.coverage.references ?? 0) + faces.length + (edges?.length ?? 0);
     const points = unique(edges ? edges.flat() : faces.flatMap((t) => corners(m, t))).map((v) => m.vertex(v)).sort(cmp);
     const min = [...points[0]], max = [...min];
     for (const p of points) for (let k = 0; k < 3; k++) {
@@ -63,6 +77,7 @@ function locate(m, rule, text, faces, observed, { edges, at, severity } = {}) {
     const location = { at: at ?? points[0], boundsMm: { min, max }, faces: unique(faces).sort((a, b) => a - b), edges: lines };
     if (!edges) location.sampleTriangles = location.faces.slice(0, 16).map((t) => m.triangle(t));
     finding(rule, { text, severity, location, observed, region: lines ?? [at, points] });
+    if (truncated) unavailable(rule, "interrupted", "Reference limit reached");
 }
 
 function triangles(m, exact, small, duplicate) {
@@ -80,14 +95,14 @@ function triangles(m, exact, small, duplicate) {
     }
     exact.observed = { zeroAreaFaces: collapsed.length };
     small.observed = { nonzeroFacesBelowThreshold: near.length };
-    for (const faces of groups(collapsed, (t) => corners(m, t))) {
+    for (const faces of groups(m, collapsed, (t) => corners(m, t))) {
         const repeated = faces.filter((t) => unique(corners(m, t)).length < 3).length;
         locate(m, exact, "Zero-area triangles", faces, { repeatedCorners: repeated, collinear: faces.length - repeated, areaMm2: 0 });
     }
-    for (const faces of groups(near, (t) => corners(m, t))) {
+    for (const faces of groups(m, near, (t) => corners(m, t))) {
         locate(m, small, "Small triangles", faces, { faces: faces.length, minAreaMm2: faces.reduce((v, t) => Math.min(v, m.A[t]), Infinity) }, { severity: "low" });
     }
-    for (const patch of groups([...copies.values()], (fs) => corners(m, fs[0]))) {
+    for (const patch of groups(m, [...copies.values()], (fs) => corners(m, fs[0]))) {
         let same = 0, reversed = 0;
         for (const fs of patch) {
             const forward = fs.filter((t) => {
@@ -103,7 +118,8 @@ function triangles(m, exact, small, duplicate) {
 }
 
 function borders(m, rule, open) {
-    for (const ids of groups(open, (e) => ends(m, e))) {
+    for (const ids of groups(m, open, (e) => ends(m, e))) {
+        if (rule.status === "interrupted") break;
         const edges = ids.map((e) => ends(m, e));
         const degree = new Map();
         for (const v of edges.flat()) degree.set(v, (degree.get(v) ?? 0) + 1);
@@ -145,7 +161,7 @@ function topology(m, border, junction, pinch, winding) {
     }
     borders(m, border, open);
     for (const [ids, rule, label] of [[multiple, junction, "Non-manifold edge"], [inconsistent, winding, "Inconsistent winding"]]) {
-        for (const patch of groups(ids, (e) => ends(m, e))) {
+        for (const patch of groups(m, ids, (e) => ends(m, e))) {
             const faces = unique(patch.flatMap((e) => m.incident(e)));
             locate(m, rule, label, faces, { edges: patch.length, faces: faces.length }, { edges: patch.map((e) => ends(m, e)) });
         }
@@ -159,7 +175,7 @@ function topology(m, border, junction, pinch, winding) {
     }
     if (split.size) {
         for (let i = 0; i < m.T.length; i++) split.get(m.T[i])?.push(i);
-        for (const [v, indices] of split) {
+        for (const [v, indices] of [...split].sort(([a], [b]) => cmp(m.vertex(a), m.vertex(b)))) {
             locate(m, pinch, "Pinched vertex", indices.map((i) => Math.floor(i / 3)), { fans: unique(indices.map(fans.root)).length }, { at: m.vertex(v) });
         }
     }
@@ -194,12 +210,15 @@ function components(m) {
 
 const counts = (m) => ({ vertices: m.vertexCount, shells: m.shellCount, openEdges: m.boundaryEdges, nonManifoldEdges: m.nonManifoldEdges });
 
-export function preflight(positions, { inputHash, exactPositions, grid, trailingBytes = 0, failure, deep } = {}) {
+export function preflight(positions, { inputHash, exactPositions, grid, trailingBytes = 0, failure, deep = true,
+    retry = false, onTopology, queued = false } = {}) {
     const total = positions.length / 9;
     inputHash ??= createHash("sha256").update(positions).digest("hex");
     const rules = [];
+    const budget = retry ? 2 : 1;
     function check(name, method, tolerance = { mm: 0 }, category = "defect") {
-        const r = ruleResult({ rule: `mesh.${name}`, version: 1, inputHash, scope: "STL", method, tolerance, category, coverage: { triangles: total } });
+        const coverage = { triangles: total, regionLimit: 2048 * budget, referenceLimit: 100_000 * budget };
+        const r = ruleResult({ rule: `mesh.${name}`, version: 1, inputHash, scope: "STL", method, tolerance, category, coverage });
         rules.push(r);
         return r;
     }
@@ -220,10 +239,11 @@ export function preflight(positions, { inputHash, exactPositions, grid, trailing
     const nested = check("nesting", "Containment by solid angle and alternating shell orientation");
     const solid = { volumeMm3: null, centroidMm: null, reason: null };
     const result = { inputHash, rules, solid };
-    if (failure || total > MAX_FACES) {
+    if (failure || queued || total > MAX_FACES) {
         if (failure) finding(file, { text: failure.message, observed: failure.observed, location: { file: inputHash, ...failure.location }, region: "file" });
-        solid.reason = failure?.message ?? "Mesh analysis limit exceeded";
-        for (const r of rules.slice(1)) unavailable(r, "skipped", solid.reason);
+        const waiting = queued && total <= MAX_FACES;
+        solid.reason = failure?.message ?? (waiting ? "Queued" : `Exceeded ${MAX_FACES.toLocaleString("en-US")} faces`);
+        for (const r of rules.slice(1)) unavailable(r, failure ? "skipped" : waiting ? "pending" : "interrupted", solid.reason);
         return result;
     }
     grid ??= new MeshIndex(positions, { spatial: false });
@@ -237,22 +257,38 @@ export function preflight(positions, { inputHash, exactPositions, grid, trailing
         for (const f of border.findings) Object.assign(f.observed, { exactOpenEdges: result.exact.openEdges, gridOpenEdges: result.grid.openEdges, gridMm: GRID_MM });
     }
     const { shells, volume, centroid } = components(m);
-    if (!(deep ?? total <= AUTO_DEEP)) {
-        for (const r of [crossing, nested]) unavailable(r, "skipped", "Pending deep checks");
-    } else {
-        if (!m.bvh) m.buildBvh();
-        const { tested, interrupted, pairs } = intersections(m, deep ? 10000000 : 300000);
-        crossing.coverage.candidatePairs = tested;
-        if (interrupted) unavailable(crossing, "interrupted", "Face pair limit reached");
-        else {
-            for (const patch of groups(pairs, ([a, b]) => [...corners(m, a), ...corners(m, b)])) {
-                locate(m, crossing, "Intersecting faces", patch.flat(), { pairs: patch.length, facePairs: patch.slice(0, 32) });
-            }
+    function finish() {
+        component.observed.components = shells.slice(0, 500).map(({ faces, signedVolumeMm3, ...s }) => ({ ...s, triangles: faces.length }));
+        component.coverage.componentsShown = component.observed.components.length;
+        for (const r of rules) r.findings.sort((a, b) => a.key.localeCompare(b.key));
+        const defect = rules.find((r) => r !== small && r.findings.length);
+        solid.reason = defect?.findings[0].text.split(" · ")[0] ?? rules.find((r) => r.status !== "completed")?.reason ?? null;
+        if (!solid.reason && volume > 0) Object.assign(solid, { volumeMm3: volume, centroidMm: centroid });
+        else solid.reason ??= "No enclosed volume";
+        return result;
+    }
+    if (!deep || onTopology) {
+        for (const r of [crossing, nested]) Object.assign(r, { status: "pending", reason: "Pending" });
+        if (!deep) return finish();
+        onTopology(finish());
+        for (const r of [crossing, nested]) {
+            r.status = "completed";
+            delete r.reason;
         }
-        if ([exact, duplicate, border, junction, pinch, winding, crossing].some((r) => r.findings.length || r.status !== "completed")) {
-            unavailable(nested, "skipped", "Requires closed, consistent, disjoint shells");
-        } else if (!nesting(m, shells)) unavailable(nested, "interrupted", "Containment limit reached");
-        else for (const s of shells) {
+    }
+    if (!m.bvh) m.buildBvh();
+    const { tested, pairs, reason } = intersections(m, PAIRS * budget, HITS * budget);
+    Object.assign(crossing.coverage, { candidatePairs: tested, intersectingPairs: pairs.length });
+    for (const patch of groups(m, pairs, ([a, b]) => [...corners(m, a), ...corners(m, b)])) {
+        locate(m, crossing, "Intersecting faces", unique(patch.flat()), { pairs: patch.length, facePairs: patch.slice(0, 32) });
+    }
+    if (reason) unavailable(crossing, "interrupted", reason);
+    if ([exact, duplicate, border, junction, pinch, winding, crossing].some((r) => r.findings.length || r.status !== "completed")) {
+        unavailable(nested, "skipped", "Requires closed, consistent, disjoint shells");
+    } else {
+        const complete = nesting(m, shells, CONTAINMENT * budget, nested.coverage);
+        for (const s of shells) {
+            if (s.depth === undefined) break;
             const voidShell = s.depth % 2 === 1;
             s.role = voidShell ? "cavity" : s.depth ? "island" : "solid";
             if (!s.signedVolumeMm3 || (s.signedVolumeMm3 < 0) !== voidShell) {
@@ -260,13 +296,7 @@ export function preflight(positions, { inputHash, exactPositions, grid, trailing
                 locate(m, nested, voidShell ? "Embedded outward shell" : "Reversed component", s.faces, { depth: s.depth, role: s.role });
             }
         }
+        if (!complete) unavailable(nested, "interrupted", "Containment limit reached");
     }
-    component.observed.components = shells.slice(0, 500).map(({ faces, signedVolumeMm3, ...s }) => ({ ...s, triangles: faces.length }));
-    component.coverage.componentsShown = component.observed.components.length;
-    for (const r of rules) r.findings.sort((a, b) => a.key.localeCompare(b.key));
-    const defect = rules.find((r) => r !== small && r.findings.length);
-    solid.reason = defect?.findings[0].text.split(" · ")[0] ?? rules.find((r) => r.status !== "completed")?.reason ?? null;
-    if (!solid.reason && volume > 0) Object.assign(solid, { volumeMm3: volume, centroidMm: centroid });
-    else solid.reason ??= "No enclosed volume";
-    return result;
+    return finish();
 }

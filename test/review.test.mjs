@@ -23,7 +23,9 @@ function tempDir(t) {
 async function open(t, workspacePath) {
     const review = new Review({ title: "Ladder check", workspacePath });
     t.after(() => review.close());
-    await review.load({ files: [path.join(fixtures, "wall-ladder.stl")] });
+    await review.run(() => review.load({ files: [path.join(fixtures, "wall-ladder.stl")] }));
+    // These tests edit saved reviews directly, outside the canvas action queue.
+    await Promise.all([...review.checks.values()].map((job) => job.done));
     return review;
 }
 

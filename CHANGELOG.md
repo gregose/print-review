@@ -8,7 +8,8 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
-- Mesh preflight locates defects in numbered Review findings. Geometry comparisons track
+- Mesh preflight checks topology on load, then intersections and nesting automatically in the background.
+  Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Fixed

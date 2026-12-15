@@ -16,8 +16,8 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
-import { analysisSummary, compareAnalysis } from "./analysis.mjs";
-import { AUTO_DEEP, MAX_FACES, preflight } from "./preflight.mjs";
+import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
+import { MAX_FACES, preflight } from "./preflight.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -71,18 +71,21 @@ export async function readCanvasRecord(file) {
     return record;
 }
 
-// Keep the loopback server and other canvases responsive during large or explicit deep runs.
-function runPreflight(positions, options) {
-    const faces = positions.length / 9;
-    if (faces > MAX_FACES || (!options.deep && faces <= AUTO_DEEP)) return preflight(positions, options);
+function runWorker(job, positions, options, onTopology) {
     return new Promise((resolve, reject) => {
         const worker = new Worker(new URL("./preflight-worker.mjs", import.meta.url), {
-            workerData: { positions, options }, execArgv: [],
+            workerData: { positions, options }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 768 },
         });
-        worker.once("message", resolve);
+        job.worker = worker;
+        let result;
+        worker.on("message", (message) => {
+            if (message.rules.some((r) => r.status === "pending")) onTopology(message);
+            else result = message;
+        });
         worker.once("error", reject);
         worker.once("exit", (code) => {
-            if (code !== 0) reject(new Error(`Mesh preflight interrupted (exit ${code})`));
+            if (code || !result) reject(new Error(`Worker stopped (exit ${code})`));
+            else resolve(result);
         });
     });
 }
@@ -96,6 +99,8 @@ export class Review {
         this.layers = [];
         this.positions = new Map();
         this.indexes = new Map();
+        this.checks = new Map();
+        this.workerTail = Promise.resolve();
         this.doc = new ReviewDocument({ title: this.title, workspacePath });
         this.diff = null;
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
@@ -141,7 +146,7 @@ export class Review {
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
         if (message.kind === "analyze") {
-            return this.run(async (r) => analysisSummary(await r.analyze({ version: message.version })));
+            return this.analyze({ version: message.version }).then(analysisSummary);
         }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
@@ -311,6 +316,10 @@ export class Review {
     }
 
     async close() {
+        this.closed = true;
+        for (const layer of this.checks.keys()) this.cancelCheck(layer);
+        await this.workerTail;
+        await this.queue;
         await this.sceneWrite;
         for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
         return this.server.close();
@@ -370,6 +379,7 @@ export class Review {
 
     replaceLayers(layers, append = false) {
         if (!append) {
+            for (const layer of this.checks.keys()) this.cancelCheck(layer);
             for (const layer of this.layers) this.server.unregisterMesh(layer.meshId);
             for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
             this.toolpaths.clear();
@@ -1284,6 +1294,7 @@ export class Review {
 
     // Takes a layer out of the scene, keeping what an undo needs to put it back.
     takeLayer(layer) {
+        this.cancelCheck(layer);
         const index = this.layers.indexOf(layer);
         const mesh = this.positions.get(layer.id);
         this.server.unregisterMesh(layer.meshId);
@@ -1321,6 +1332,7 @@ export class Review {
             this.positions.set(layer.id, mesh);
             this.layers.splice(Math.min(index, this.layers.length), 0, layer);
         }
+        await this.checkLayers(undo.layers.map(({ layer }) => layer).filter((l) => l.preflight?.incomplete.some((r) => r.status === "pending")));
         for (const entry of undo.slices) {
             this.slices.set(entry.key, entry);
             this.dismissedSlices.delete(entry.key);
@@ -1618,32 +1630,106 @@ export class Review {
         };
     }
 
-    async checkLayers(layers, deep) {
+    cancelCheck(layer) {
+        const job = this.checks.get(layer);
+        this.checks.delete(layer);
+        job?.cancel();
+        job?.worker?.terminate();
+    }
+
+    applyCheck(layer, analysis) {
+        layer.analysis = analysis;
+        layer.preflight = analysisSummary(analysis);
+        const volume = analysis.solid.volumeMm3;
+        layer.volume = volume === null ? null : round(volume, 3);
+        const added = this.doc.recordAnalysis(analysis, layer.label);
+        return this.doc.refreshExtents(layer) || added;
+    }
+
+    // One index at a time per canvas. Only the first topology result gates load;
+    // later updates join the scene queue, never the worker queue they came from.
+    startCheck(layer, retry = false) {
+        const positions = this.positions.get(layer.id);
+        const inputHash = layer.info.source.sha256;
+        const options = { inputHash, exactPositions: layer.exactPositions, trailingBytes: layer.trailingBytes,
+            retry: retry || this.doc.deepChecks.has(inputHash) };
+        const initial = preflight(positions, { ...options, queued: true });
+        if (positions.length / 9 > MAX_FACES || this.closed) return { first: initial };
+        const wait = !retry && !this.checks.size;
+        const first = Promise.withResolvers();
+        const job = { first: wait ? first.promise : initial, cancel: () => first.resolve(initial) };
+        this.checks.set(layer, job);
+        const current = () => this.checks.get(layer) === job;
+        let partial;
+        const deliver = (result, final) => {
+            if (!current()) return;
+            if (wait && !partial) {
+                first.resolve(result);
+                if (final) this.checks.delete(layer);
+                return;
+            }
+            return this.run(async () => {
+                if (!current()) return;
+                if (final) this.checks.delete(layer);
+                const extended = retry && final;
+                if (extended) this.doc.deepChecks.add(inputHash);
+                const changed = this.applyCheck(layer, result);
+                if (extended) {
+                    for (const other of this.layers) {
+                        if (other === layer || other.group === "diff" || other.info.source.sha256 !== inputHash) continue;
+                        this.cancelCheck(other);
+                        this.applyCheck(other, result);
+                    }
+                }
+                this.changed();
+                if (changed || extended) await this.saveSession();
+            });
+        };
+        this.workerTail = this.workerTail.then(async () => {
+            if (!current()) return;
+            try {
+                return await runWorker(job, positions, options, (result) => {
+                    deliver(result, false);
+                    partial = result;
+                });
+            } catch (error) {
+                if (!current()) return;
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : "Preflight worker failed";
+                const final = structuredClone(partial ?? initial);
+                for (const r of final.rules) if (r.status === "pending") unavailable(r, "interrupted", reason);
+                if (["Queued", "Pending"].includes(final.solid.reason)) final.solid.reason = reason;
+                return final;
+            }
+        });
+        job.done = this.workerTail.then((result) => deliver(result, true));
+        return job;
+    }
+
+    async checkLayers(layers) {
         let changed = false;
         for (const layer of layers) {
             if (layer.group === "diff") continue;
-            const inputHash = layer.info.source.sha256;
-            const { exactPositions, trailingBytes } = layer;
-            const analysis = await runPreflight(this.positions.get(layer.id), { inputHash, exactPositions, trailingBytes,
-                deep: deep || this.doc.deepChecks.has(inputHash) || undefined });
-            layer.analysis = analysis;
-            layer.preflight = analysisSummary(analysis);
-            const volume = analysis.solid.volumeMm3;
-            layer.volume = volume === null ? null : round(volume, 3);
-            if (this.doc.recordAnalysis(analysis, layer.label)) changed = true;
-            if (this.doc.refreshExtents(layer)) changed = true;
-            if (deep) this.doc.deepChecks.add(inputHash);
+            if (this.checks.has(layer) || (layer.analysis && !layer.preflight.incomplete.some((r) => r.status === "pending"))) {
+                changed = this.applyCheck(layer, layer.analysis) || changed;
+                continue;
+            }
+            const job = this.startCheck(layer);
+            changed = this.applyCheck(layer, await job.first) || changed;
         }
-        if (changed || deep) await this.saveSession();
+        if (changed) await this.saveSession();
     }
 
     async analyze({ version, deep = true } = {}) {
-        const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : this.currentVersion();
-        if (!target) throw new CanvasError("not_found", "Select a loaded model version");
-        if (deep) {
-            await this.checkLayers(this.layers.filter((l) => l.info.source.sha256 === target.info.source.sha256), true);
-            this.changed();
-        }
+        const { target, job } = await this.run(() => {
+            const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : this.currentVersion();
+            if (!target) throw new CanvasError("not_found", "Select a loaded model version");
+            if (!deep) return { target };
+            const job = this.checks.get(target) ?? this.startCheck(target, true);
+            if (!job.done) this.changed();
+            return { target, job };
+        });
+        await job?.done;
+        if (!this.layers.includes(target)) throw new CanvasError("not_found", "Model version was removed");
         const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
         return { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
             ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
@@ -1681,7 +1767,7 @@ export class Review {
             try {
                 if (await this.doc.attachWorkspace(workspacePath)) {
                     this.restorePlacements(this.doc.placements);
-                    await this.checkLayers(this.layers.filter((l) => this.doc.deepChecks.has(l.info.source.sha256)));
+                    await this.checkLayers(this.layers);
                     if (this.toolpath?.view.visible && !this.compareView) this.recallPlacement();
                     this.changed();
                     await this.persistScene();

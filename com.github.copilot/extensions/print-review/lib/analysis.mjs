@@ -9,7 +9,8 @@ export function ruleResult({ rule, version, inputHash, scope, method, tolerance,
 }
 
 export function unavailable(result, status, reason) {
-    Object.assign(result, { status, reason, category: "unavailable" });
+    Object.assign(result, { status, reason });
+    if (!result.findings.length) result.category = "unavailable";
 }
 
 export function finding(result, { text, location, observed, region, severity = "high" }) {

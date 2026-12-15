@@ -14,6 +14,18 @@ const PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/;
 // Longer values are text: no setting's number or enum is this long, and it keeps the regexes cheap.
 const MAX_SCALAR_CHARS = 256;
 
+// Studio's filament_dev_options: a project keeps the preset's entire device list,
+// while a single-filament mesh slice writes its first entry.
+const FILAMENT_DEV = new Set([
+    "filament_dev_ams_drying_ams_limitations", "filament_dev_ams_drying_temperature", "filament_dev_ams_drying_time",
+    "filament_dev_ams_drying_heat_distortion_temperature", "filament_dev_chamber_drying_bed_temperature", "filament_dev_chamber_drying_time",
+    "filament_dev_drying_softening_temperature", "filament_dev_drying_cooling_temperature",
+]);
+
+export function sameDryingValue(key, mesh, project) {
+    return FILAMENT_DEV.has(key) && mesh != null && project != null && project.split(/[;,]/, 1)[0] === mesh;
+}
+
 const BLOCKS = [
     { format: "config-block", start: "; CONFIG_BLOCK_START", end: "; CONFIG_BLOCK_END" },
     { format: "prusaslicer-config", start: "; prusaslicer_config = begin", end: "; prusaslicer_config = end" },

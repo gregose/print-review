@@ -59,6 +59,7 @@ try {
                 assert.equal(compared.modifiers[0].status, "observed", compared.modifiers[0].reason);
                 assert.equal(compared.settings.effect.status, "commands changed");
                 if (engine === "bambu") {
+                    if (c.id === "band" || c.id === "box") assert.deepEqual(compared.settings.changes, []);
                     const tower = control.config.entries.get("enable_prime_tower");
                     assert.ok(tower !== undefined);
                     assert.equal(candidate.config.entries.get("enable_prime_tower"), tower);

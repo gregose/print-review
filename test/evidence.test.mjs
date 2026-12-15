@@ -122,6 +122,37 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     assert.equal(r.layers.changedLayers, 0);
 });
 
+test("Studio mesh vs modifier compares the active filament without hiding real changes", async (t) => {
+    const { copy, ctx } = setup(t);
+    const { recordModifier } = await import("../com.github.copilot/extensions/print-review/lib/modifiers.mjs");
+    const sliceDir = "fixtures/slices/h2d-cube-10mm-bambu";
+    const project = (name, changed = false) => copy(sliceDir, name, (job, dir) => {
+        const file = path.join(dir, job.gcode.file);
+        const gcode = readFileSync(file, "utf8")
+            .replace("; filament_dev_ams_drying_ams_limitations = 1", "; filament_dev_ams_drying_ams_limitations = 1;0;2;3")
+            .replace("; filament_dev_ams_drying_temperature = 65", `; filament_dev_ams_drying_temperature = ${changed ? 60 : 65},65,55,55`)
+            .replace("; flush_multiplier = 1", `; flush_multiplier = 1,${changed ? 2 : 1}`)
+            .replace("; flush_multiplier_fast = 1.2", "; flush_multiplier_fast = 1.2,1.2")
+            .replace(/; flush_volumes_matrix = .*/, "; flush_volumes_matrix = 0,0");
+        writeFileSync(file, gcode);
+        job.gcode.sha256 = sha(gcode);
+        job.gcode.bytes = Buffer.byteLength(gcode);
+        if (changed) job.overrides.flush_volumes_matrix = "0,0";
+        const overrides = { layer_height: "0.1" };
+        recordModifier(job, { version: 1, id: "band", kind: "settings", frame: "print", target: { shape: "height", fromMm: 4, toMm: 8 },
+            heightRangeMm: [4, 8], requested: overrides, overrides, meshSha256: null }, "fixture");
+    });
+    const mesh = { sliceDir }, native = { sliceDir: project("native") };
+    for (const [baseline, candidate] of [[mesh, native], [native, mesh]]) {
+        const result = await compareSlices({ baseline, candidate }, ctx);
+        assert.deepEqual(result.settings.changes, []);
+        assert.equal(result.settings.requestedChanges[0].key, "modifiers");
+    }
+    const edits = await compareSlices({ baseline: mesh, candidate: { sliceDir: project("edited", true) } }, ctx);
+    assert.deepEqual(edits.settings.changes.map((c) => c.key).sort(),
+        ["filament_dev_ams_drying_temperature", "flush_multiplier", "flush_volumes_matrix"]);
+});
+
 test("an accepted override can leave commands unchanged; a fan command still counts even with identical moves", async (t) => {
     const { copy, ctx } = setup(t);
     const compare = (name, command, request = "3") => {

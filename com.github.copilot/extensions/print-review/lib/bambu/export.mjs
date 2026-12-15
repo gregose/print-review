@@ -28,7 +28,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { readConfigBlock } from "../settings.mjs";
+import { readConfigBlock, sameDryingValue } from "../settings.mjs";
 import { placedBounds } from "../orca/project.mjs";
 import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
@@ -133,15 +133,6 @@ export function compareBodies(a, b) {
     return { same: true, labels: [...forward], first: null };
 }
 
-// Bambu Studio's filament options stored as a variable-length list per filament (PrintConfig.cpp
-// filament_dev_options): a project keeps the preset's whole list, a slice from a mesh keeps its first value.
-const FILAMENT_DEV = new Set([
-    "filament_dev_ams_drying_ams_limitations", "filament_dev_ams_drying_temperature", "filament_dev_ams_drying_time",
-    "filament_dev_ams_drying_heat_distortion_temperature", "filament_dev_chamber_drying_bed_temperature", "filament_dev_chamber_drying_time",
-    "filament_dev_drying_softening_temperature", "filament_dev_drying_cooling_temperature",
-]);
-const list = (v) => String(v ?? "").split(/[;,]/);
-
 /** A G-code config block string list (`"a;b";"";c`): entries separated by `;`, optionally quoted with C escapes. */
 export function stringList(text) {
     const out = [];
@@ -186,7 +177,7 @@ export function explainDifference({ key, reviewed, roundTrip }, { filaments, bod
             return "lists the overrides (and any prime tower change above) as edits of the system presets, as Bambu Studio saves them";
         }
     }
-    if (FILAMENT_DEV.has(key) && filaments === 1 && reviewed !== null && roundTrip !== null && list(roundTrip)[0] === reviewed) {
+    if (filaments === 1 && sameDryingValue(key, reviewed, roundTrip)) {
         return "a filament device (drying) list: the project keeps the filament preset's whole list, the reviewed slice its first value; not used in the G-code";
     }
     return null;

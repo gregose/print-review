@@ -13,7 +13,7 @@ import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier } from "./modifiers.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
-import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameValue, specOf } from "./settings.mjs";
+import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameDryingValue, sameValue, specOf } from "./settings.mjs";
 
 export const SETTINGS_REPORT_SCHEMA = "print-review/settings-report@1";
 export const COMPARE_REPORT_SCHEMA = "print-review/compare-report@1";
@@ -685,13 +685,32 @@ function compareFields(a, b, fields, sourceA, sourceB) {
     return out;
 }
 
-function settingsChanges(va, vb, a, b) {
+function singleMaterialStudio(art) {
+    const plate = bambuPlate(art.raw.bambuResult);
+    return art.job.engine.id === "bambu" && art.job.profiles?.filaments?.length === 1 &&
+        plate?.filaments?.length === 1 && plate.filament_change_times === 0 && art.tp.usedTools.length === 1;
+}
+
+// Studio expands device lists and rewrites flush slots when it reads a project instead of a mesh.
+// With one filament there is no off-diagonal transition. Keep edits and unexpected values visible.
+function sameStudioSlots(key, mesh, project) {
+    if (sameDryingValue(key, mesh.raw, project.raw)) return true;
+    if (key === "flush_multiplier" || key === "flush_multiplier_fast") return sameValue(mesh, project);
+    if (key !== "flush_volumes_matrix" || mesh.itemType !== "number" || project.itemType !== "number") return false;
+    const size = Math.sqrt(mesh.value.length);
+    return Number.isInteger(size) && mesh.value.every((v, i) => i % (size + 1) !== 0 || v === 0) &&
+        project.value.every((v) => v === 0);
+}
+
+function settingsChanges(va, vb, a, b, comp) {
     if (!va || !vb) {
         const which = [!va ? "baseline" : null, !vb ? "candidate" : null].filter(Boolean).join(" and ");
         return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [], requestedChanges: [] };
     }
     const ea = a.config.entries, eb = b.config.entries;
     const oa = overridesOf(a.job), ob = overridesOf(b.job);
+    const meshAndProject = comp.controlled && Boolean(a.job.modifiers) !== Boolean(b.job.modifiers) &&
+        singleMaterialStudio(a) && singleMaterialStudio(b) && a.tp.usedTools[0] === b.tp.usedTools[0];
     const changes = [];
     for (const key of new Set([...ea.keys(), ...eb.keys()])) {
         const ra = ea.get(key), rb = eb.get(key);
@@ -699,6 +718,8 @@ function settingsChanges(va, vb, a, b) {
         const na = ra === undefined ? null : normalizeValue(key, ra);
         const nb = rb === undefined ? null : normalizeValue(key, rb);
         if (na && nb && na.type === nb.type && sameValue(na, nb)) continue;
+        if (meshAndProject && na && nb && !Object.hasOwn(oa, key) && !Object.hasOwn(ob, key) &&
+            (a.job.modifiers ? sameStudioSlots(key, nb, na) : sameStudioSlots(key, na, nb))) continue;
         const change = { key, group: specOf(key)?.group ?? null, baseline: na?.raw ?? null, candidate: nb?.raw ?? null };
         if (!na || !nb) change.note = `only in the ${na ? "baseline" : "candidate"} config`;
         if (na?.type === "number" && nb?.type === "number") change.delta = round(nb.value - na.value, 6);
@@ -850,7 +871,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     const va = settingsView(a), vb = settingsView(b);
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
-    const settings = settingsChanges(va, vb, a, b);
+    const settings = settingsChanges(va, vb, a, b, comp);
     const modifiers = regionChanges(a, b, comp);
     if (a.job.modifierDigest !== b.job.modifierDigest) {
         settings.requestedChanges.unshift({ key: "modifiers", baseline: a.job.modifiers ?? [], candidate: b.job.modifiers ?? [] });

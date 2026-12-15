@@ -1145,6 +1145,22 @@ walls and 60% sparse infill left two outside passes and added a seven-pass bound
 removed 936 mm (Studio) or 988.76 mm (Orca) of interface at the target while the opposite roof
 kept its interface. The blocker alone cannot establish that removal.
 
+**Why paths change outside a height range.** On the H2D PETG block, Studio kept two outside
+walls (9,848.67 mm of wall path), but sparse path outside fell from 10,426.68 to 10,169.88 mm.
+To maintain vertical shell thickness where the wall stack widens and narrows, Studio replaced
+some sparse fill with solid shell and bridge paths on layers 16–20 and 41–42 (print Z 3.2–4.0
+and 8.2–8.4 mm). The walls-only run reproduced the 256.80 mm decrease. Density alone and a
+range matching the global settings did not. In a diagnostic CLI pair with
+`ensure_vertical_shell_thickness` disabled, both slices had 10,426.68 mm outside. The outside
+totals include these transitions; the local density setting did not extend past the band.
+
+In a controlled Studio mesh-versus-modifier comparison, both jobs must show one filament, the
+same single extruding tool and zero filament changes before comparing only active slots.
+Ignore a device list expansion with the same first value, repeated flush multipliers and unused
+off-diagonal flush transitions. Explicit edits stay visible. Inspection retains the raw values;
+these comparison rules do not relax project verification. The outline label uses the layer's
+print Z like the rail; its geometry still intersects the target at the slab midpoint.
+
 Studio export rebuilds the input and checks its hash. Read back the actual build and component
 chain rather than applying source offsets a second time. Verify each leaf's transformed vertices
 and oriented triangles independent of numbering, part role, options and range ownership. Compare

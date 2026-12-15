@@ -1302,6 +1302,8 @@ function fmt(value, digits = 2) {
     return Number.isFinite(value) ? Number(value.toFixed(digits)).toString() : String(value);
 }
 
+const pathLength = (mm) => `${mm >= 1000 ? Math.round(mm).toLocaleString() : fmt(mm)} mm`;
+
 // ---------- Icons ----------
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -2168,10 +2170,10 @@ function modifierFacts(slice) {
     if (o.layers) lines.push(`Layers ${o.layers[0] + 1}–${o.layers[1] + 1}`);
     if (o.wallSample) lines.push(`${o.wallPasses} passes at Z ${fmt(o.wallSample.zMm)} mm`);
     if (o.boundary) lines.push(`${o.boundary.passes} passes at boundary`);
-    if (m.requested.sparse_infill_density && Number.isFinite(o.inside?.sparseMm)) lines.push(`${fmt(o.inside.sparseMm)} mm sparse path`);
+    if (m.requested.sparse_infill_density && Number.isFinite(o.inside?.sparseMm)) lines.push(`${pathLength(o.inside.sparseMm)} sparse path`);
     if (o.schedule && m.requested.layer_height) lines.push(`${o.schedule.objectLayers} object layers · ${o.schedule.mismatches} mismatches`);
     if (o.contact) {
-        lines.push(`${fmt(o.inside.supportMm)} mm support · ${fmt(o.inside.interfaceMm)} mm interface`);
+        lines.push(`${pathLength(o.inside.supportMm)} support · ${pathLength(o.inside.interfaceMm)} interface`);
         if (o.contact.crossing) lines.push(`Contact at Z ${fmt(o.contact.crossing.zMm)} mm · ${fmt(o.contact.gapMm)} mm gap`);
     }
     if (o.reason) lines.push(o.reason);
@@ -2314,8 +2316,8 @@ function comparisonInspector(c) {
                 out.push(el("p", { class: "sub", text: `${side} · ${titleCase(r.change)} · ${r.reason ?? r.status}` }));
                 if (!r.inside) continue;
                 const rows = [];
-                const add = (name, a, b, unit = "") => {
-                    const text = (v) => Number.isFinite(v) ? `${fmt(v)}${unit}` : "–";
+                const add = (name, a, b, format = fmt) => {
+                    const text = (v) => Number.isFinite(v) ? format(v) : "–";
                     if (Number.isFinite(a) || Number.isFinite(b)) rows.push([name, text(a), text(b)]);
                 };
                 add("Wall passes", ...r.passes);
@@ -2325,7 +2327,7 @@ function comparisonInspector(c) {
                 for (const [field, name] of [["sparseMm", "Sparse path"], ["wallMm", "Wall path"], ["supportMm", "Support"], ["transitionMm", "Transition"], ["interfaceMm", "Interface"]]) {
                     for (const [region, suffix] of [[r.inside, ""], [r.outside, " outside"]]) {
                         const d = region[field];
-                        if (d?.baseline || d?.candidate) add(name + suffix, d.baseline, d.candidate, " mm");
+                        if (d?.baseline || d?.candidate) add(name + suffix, d.baseline, d.candidate, pathLength);
                     }
                 }
                 if (rows.length) out.push(deltaTable(["", "A", "B"], rows));
@@ -3695,7 +3697,7 @@ function drawModifier(items) {
     lines.renderOrder = 1000;
     overlayGroup.add(lines);
     const subject = m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
-    items.push({ half, position: new THREE.Vector3().fromArray(cut), text: `${subject} · Z ${fmt(z, 3)} mm`, cls: "label" });
+    items.push({ half, position: new THREE.Vector3().fromArray(cut), text: `${subject} · Z ${fmt(top, 2)} mm`, cls: "label" });
 }
 
 function renderOverlays() {

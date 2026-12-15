@@ -2410,6 +2410,7 @@ function renderRail() {
     const selected = state.annotations.find((a) => a.id === selectedFinding);
     const source = findingPath(selected);
     bracket.hidden = !source;
+    bracket.className = source ? selected.severity ?? "" : "";
     if (source) {
         const [start, end] = selected.analysis.location.layerRange.map((i) => source === tp ? i : nearestLayer(tp.layers, source.layers[i][0]));
         bracket.style.top = `${at(end)}%`;

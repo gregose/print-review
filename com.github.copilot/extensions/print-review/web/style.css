@@ -283,10 +283,12 @@ main {
     right: 16px;
     width: 4px;
     min-height: 2px;
-    border: 1px solid var(--accent);
+    border: 1px solid var(--true-color-blue, #0969da);
     border-right: 0;
     pointer-events: none;
 }
+/* The selected Review item's range, in its pin and severity colour. */
+#finding-span.medium, #finding-span.high { border-color: var(--danger); }
 .handle {
     position: absolute;
     left: 50%;

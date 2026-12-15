@@ -218,6 +218,45 @@ test("a placed tee recalls historical slices and replaces stale tilted cuts at t
     assert.equal((await api.act(ctx, "status")).placement.id, tilted.id);
 });
 
+test("an explicit unlink keeps its bed height across placement and slice changes until it is relinked", async (t) => {
+    const dir = tempDir(t);
+    const tee = path.join(fixtures, "overhang-tee.stl");
+    const modelSha = createHash("sha256").update(readFileSync(tee)).digest("hex");
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "tee-unlink", { files: [tee] });
+    const { url } = await api.open(ctx);
+    const upright = await api.act(ctx, "place", { placement: { center: [100, 100] } });
+    const tilted = await api.act(ctx, "place", { placement: { rotateXDeg: 30, center: [100, 100] } });
+    writeLayeredSlice(dir, "tilt", { n: 127, h: 0.2, modelSha, modelToBed: tilted.toBed });
+    writeLayeredSlice(dir, "skirt", { n: 90, h: 0.2, modelSha, modelToBed: upright.toBed });
+    await api.act(ctx, "load_gcode", { slice: "tilt", layer: 99 });
+    await api.act(ctx, "load_gcode", { slice: "skirt", layer: 89, syncSection: true });
+    const show = async (id) => assert.ok((await post(url, { kind: "show_slice", id: `slice:${id}`, visible: true })).ok);
+    assert.equal((await api.act(ctx, "status")).section.positionMm, 17.9);
+
+    const unlinked = await api.act(ctx, "section", { layerLink: false, measure: false });
+    assert.deepEqual([unlinked.enabled, unlinked.positionMm, unlinked.layerLink.linked, unlinked.layerLink.unlinked], [true, 17.9, false, true]);
+    await api.act(ctx, "section", { position: 12 });
+    assert.equal((await api.act(ctx, "status")).toolpath.view.layer, 89, "moving the cut leaves the layer alone");
+
+    // The tilted slice brings its placement, but the unlinked cut keeps its bed height and a horizontal plane in it.
+    await show("tilt");
+    let state = await api.act(ctx, "status");
+    assert.equal(state.placement.id, tilted.id);
+    assert.deepEqual([state.section.positionMm, state.toolpath.view.layer, state.section.layerLink.linked], [12, 89, false]);
+    assert.ok(Math.abs(state.section.plane.normal[1]) > 0.49 && state.section.plane.bedZMm === 12);
+    await show("skirt");
+    state = await api.act(ctx, "status");
+    assert.deepEqual([state.placement.id, state.section.positionMm, state.toolpath.view.layer, state.section.layerLink.linked], [upright.id, 12, 89, false]);
+    assert.deepEqual(state.section.plane.normal, [0, 0, 1]);
+
+    // Relinking snaps to the shown layer's mid-plane and follows it again.
+    const relinked = await api.act(ctx, "section", { layerLink: true });
+    assert.deepEqual([relinked.positionMm, relinked.layerLink.linked, relinked.layerLink.unlinked], [17.9, true, undefined]);
+    await show("tilt");
+    assert.equal((await api.act(ctx, "goto_layer", { layer: 99 })).section.positionMm, 19.9);
+});
+
 test("a matching hash with another source key does not associate a slice with this placement", async (t) => {
     const ws = poseWorkspace(t);
     const file = path.join(ws.dir, "files", "print-review", "slices", "tipped", "job.json");

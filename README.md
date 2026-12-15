@@ -84,7 +84,9 @@ In **Versions**, expand a version and choose **+ Add placement** to rotate it or
 Expanding a version doesn't switch models. Select a placement to see its **Slices**. The line below
 **Slices** names the version and placement. Both slicers use that placement unless you specify another. Showing a
 saved slice recalls its placement; hiding its paths leaves the part in place. With paths visible,
-the layer rail moves the Z section to the middle of each layer. X and Y stay independent.
+the Z section follows the layer rail to the middle of each layer. The chain button in the Section
+controls unlinks them, so the cut and the layer move on their own, and links them again. X and Y
+stay independent.
 
 Use the trash icon to remove a custom placement after removing its slices from the list.
 Removing the active placement returns that version to **Upright**. **Undo** restores it.

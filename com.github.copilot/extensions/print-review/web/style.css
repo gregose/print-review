@@ -263,8 +263,6 @@ main {
     white-space: nowrap;
 }
 .rail-label strong { display: block; font-size: 12px; }
-.rail-link { color: var(--cut); margin-left: 2px; }
-.rail-link svg.i { width: 12px; height: 12px; vertical-align: -1px; }
 #layer-top, #layer-input { width: calc(100% - 2px); height: 32px; flex: none; padding: 1px; }
 .value-button { border: 1px solid transparent; cursor: text; }
 .value-button:hover:not(:disabled) { border-color: var(--line); background: transparent; }
@@ -351,7 +349,15 @@ main {
     white-space: nowrap;
 }
 #section-body > * { flex-shrink: 0; }
+#section-card .z-pos { display: inline-flex; align-items: center; gap: 4px; }
 #section-card .pos { display: inline-flex; align-items: center; gap: 4px; }
+#section-body .link-toggle { display: inline-grid; place-items: center; width: 28px; padding: 0; }
+#section-body .link-toggle[aria-pressed="true"] {
+    color: var(--cut);
+    background: color-mix(in srgb, var(--cut) 12%, transparent);
+    border-color: color-mix(in srgb, var(--cut) 55%, var(--line));
+}
+#section-body .link-toggle[aria-pressed="true"]:hover { background: color-mix(in srgb, var(--cut) 20%, transparent); }
 #section-card .pos input { width: 72px; font-variant-numeric: tabular-nums; }
 @container panels (min-width: 51em) {
     #legend:not([hidden]) + #section-card { left: calc(var(--palette-width) + var(--panel-gap)); }
@@ -391,6 +397,7 @@ main {
     }
     .linked-pos { text-align: center; line-height: 14px; }
     .linked-pos span { display: block; }
+    #section-body > .z-pos { flex-shrink: 1; max-width: 100%; flex-wrap: wrap; justify-content: center; }
 }
 .linked-pos { font-variant-numeric: tabular-nums; }
 .seg { display: inline-flex; }

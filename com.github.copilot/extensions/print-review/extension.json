@@ -326,7 +326,7 @@
                 },
                 {
                     "name": "section",
-                    "description": "Enable or adjust the cut. Z is horizontal in the current placement; a visible placed slice automatically drives it at the actual layer midpoint. Give one of position (bed Z or native X/Y in mm), height (mm above the lowest point) or fraction (0-1); with a linked Z cut this selects the containing layer. X/Y and geometry comparisons use STL axes. Returns outline stats and, unless measure is false, loops, area, circle fit and minimum in-plane wall width with location.",
+                    "description": "Enable or adjust the cut. Z is horizontal in the current placement. With a visible placed slice the Z cut is linked to the layer by default and follows its actual midpoint. Give one of position (bed Z or native X/Y in mm), height (mm above the lowest point) or fraction (0-1); with a linked Z cut this selects the containing layer, and with an unlinked one it moves the cut alone. X/Y and geometry comparisons use STL axes. Returns outline stats and, unless measure is false, loops, area, circle fit and minimum in-plane wall width with location.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -378,7 +378,7 @@
                             },
                             "layerLink": {
                                 "type": "boolean",
-                                "description": "Compatibility shortcut: true enables Z on a visible placed slice; false disables a linked Z cut. Use enabled for ordinary section toggles."
+                                "description": "Link or unlink the Z cut and the layer on a visible placed slice. true makes it a Z cut that follows the layer midpoint at once; false keeps the cut on where it is, so position and layer then move independently and neither relinks the other. The choice is kept until changed. Use enabled to turn the cut on or off."
                             }
                         },
                         "not": {
@@ -1277,7 +1277,7 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Show a slice and recall its placement on the matching model version. An enabled Z cut follows the layer midpoint automatically. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
+                    "description": "Show a slice and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1394,14 +1394,14 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Enable (true) or disable (false) the Z cut on a placed slice. Omit to preserve the current section."
+                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
                             }
                         }
                     }
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. In a toolpath comparison, height and step move the shared print-height rail. Also sets the layer window, role filters and travel toggle. An enabled Z section follows the visible placed slice at mid-layer. Returns layer statistics and the section report (measure true adds measurements).",
+                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. In a toolpath comparison, height and step move the shared print-height rail. Also sets the layer window, role filters and travel toggle. A linked Z section follows the visible placed slice at mid-layer; an unlinked one stays where it is. Returns layer statistics and the section report (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1462,7 +1462,7 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Enable (true) or disable (false) the Z cut on a placed slice. Omit to preserve the current section."
+                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
                             },
                             "measure": {
                                 "type": "boolean",
@@ -1718,7 +1718,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary: the base model and its versions, active placement, placements per version (selected, default and removable), other models, all slices (parent version, placementId and shown state), comparisons (open state, rail height and finished side), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
+                    "description": "Read-only summary: the base model and its versions, active placement, placements per version (selected, default and removable), other models, all slices (parent version, placementId and shown state), comparisons (open state, rail height and finished side), section (including layerLink: whether it follows the layer, and unlinked when that was chosen), toolpath, diff report, review counts, warnings and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

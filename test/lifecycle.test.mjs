@@ -455,7 +455,67 @@ test("Z has one control while a placed slice is shown; native X and Y stay indep
     assert.equal(relinked.layerLink.linked, true);
     assert.equal(relinked.positionMm, 0.9);
     assert.equal(relinked.keep, "above");
-    assert.equal((await api.act(ctx, "goto_layer", { syncSection: false })).section.enabled, false);
+    const unlinked = await api.act(ctx, "goto_layer", { syncSection: false });
+    assert.equal(unlinked.section.enabled, true, "unlinking keeps the cut on");
+    assert.equal(unlinked.section.positionMm, 0.9);
+});
+
+test("the Z cut follows the layer until it is unlinked, then moves on its own and relinks at the layer", async (t) => {
+    const ws = sliceWorkspace(t);
+    const first = await provider(t);
+    const ctx = ctxFor(ws.dir, "linkstate", { files: [ws.cube] });
+    const { url } = await first.open(ctx);
+    const state = async (api = first, c = ctx) => api.act(c, "status");
+    const ui = async (body) => assert.ok((await fetch(`${url}ui`, { method: "POST", body: JSON.stringify(body) })).ok);
+    await first.act(ctx, "load_gcode", { slice: "square", layer: 3, syncSection: true });
+    let status = await state();
+    assert.deepEqual([status.section.enabled, status.section.positionMm, status.section.layerLink.linked, status.section.layerLink.unlinked], [true, 0.7, true, undefined]);
+
+    // Unlink: the cut stays on at its plane and the toolpath stays visible.
+    await ui({ kind: "section", layerLink: false });
+    status = await state();
+    assert.deepEqual([status.section.enabled, status.section.positionMm, status.section.layerLink.available, status.section.layerLink.linked, status.section.layerLink.unlinked], [true, 0.7, true, false, true]);
+    assert.deepEqual([status.toolpath.visible, status.toolpath.view.layer, status.toolpath.view.syncSection], [true, 3, false]);
+
+    // Independent movement: neither control moves the other, and nothing relinks.
+    await ui({ kind: "section", enabled: true, axis: "z", keep: "below", position: 1.25 });
+    status = await state();
+    assert.deepEqual([status.section.positionMm, status.toolpath.view.layer, status.section.layerLink.linked], [1.25, 3, false]);
+    await first.act(ctx, "goto_layer", { layer: 1 });
+    status = await state();
+    assert.deepEqual([status.section.positionMm, status.toolpath.view.layer, status.section.layerLink.linked], [1.25, 1, false]);
+    assert.equal((await first.act(ctx, "section", { position: 1.5 })).positionMm, 1.5);
+    assert.equal((await state()).toolpath.view.layer, 1);
+
+    // Turning the cut off and on again is separate from the link.
+    await first.act(ctx, "set_visibility", { objects: ["section"], visible: false });
+    await first.act(ctx, "set_visibility", { objects: ["section"], visible: true });
+    status = await state();
+    assert.deepEqual([status.section.enabled, status.section.layerLink.linked, status.section.layerLink.unlinked], [true, false, true]);
+
+    // The explicit choice survives hiding and showing the toolpath and a restart.
+    await first.act(ctx, "set_visibility", { objects: ["toolpath"], visible: false });
+    assert.equal((await state()).section.layerLink.available, false);
+    await first.act(ctx, "set_visibility", { objects: ["toolpath"], visible: true });
+    assert.deepEqual([(await state()).section.layerLink.linked, (await state()).section.positionMm], [false, 1.5]);
+    await first.act(ctx, "save_review", {});
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "linkstate", {});
+    await second.open(restored);
+    status = await state(second, restored);
+    assert.deepEqual([status.section.enabled, status.section.positionMm, status.section.layerLink.linked, status.section.layerLink.unlinked], [true, 1.5, false, true]);
+
+    // X and Y have nothing to link to, and leave the choice alone.
+    const x = await second.act(restored, "section", { axis: "x", position: 3.6 });
+    assert.equal(x.layerLink.available, false);
+    assert.equal((await state(second, restored)).section.position, 3.6);
+    assert.equal((await second.act(restored, "section", { axis: "z", position: 1.5 })).layerLink.unlinked, true);
+
+    // Relinking follows the current layer at once; an unplaced request can't change it.
+    const relinked = await second.act(restored, "section", { layerLink: true });
+    assert.deepEqual([relinked.axis, relinked.positionMm, relinked.layerLink.linked, relinked.layerLink.unlinked], ["z", 0.3, true, undefined]);
+    await second.act(restored, "goto_layer", { layer: 4 });
+    assert.equal((await state(second, restored)).section.positionMm, 0.9);
 });
 
 test("unsliced placements survive model and panel restore, but never migrate to another source", async (t) => {

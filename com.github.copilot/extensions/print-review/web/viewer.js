@@ -1167,6 +1167,7 @@ const ICONS = {
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
     link: "M6.5 9.5l3-3M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5",
+    unlink: "M8 3.5l1.2-1.2a2.8 2.8 0 0 1 4 4L12 7.5M8 12.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L4 8.5",
     keepBelow: "M2.5 3.5h11M8 6v7M5 10l3 3 3-3",
     keepAbove: "M2.5 12.5h11M8 10V3M5 6l3-3 3 3",
     keepMinus: "M12.5 2.5v11M10 8H3M6 5L3 8l3 3",
@@ -2247,9 +2248,8 @@ function renderToolpathOverlays() {
 function railLabel(node, index) {
     const tp = railTp();
     const [bedZ] = tp.layers[index];
-    const link = node.id === "layer-top" && sectionLinked() ? el("span", { class: "rail-link", title: "The section follows this layer" }, icon("link")) : "";
-    if (comparingToolpaths()) node.replaceChildren(el("strong", {}, fmt(bedZ, 2), link), el("span", { text: "mm" }));
-    else node.replaceChildren(el("strong", {}, String(index + 1), link), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+    if (comparingToolpaths()) node.replaceChildren(el("strong", { text: fmt(bedZ, 2) }), el("span", { text: "mm" }));
+    else node.replaceChildren(el("strong", { text: String(index + 1) }), el("span", { text: `${fmt(bedZ, 2)} mm` }));
 }
 
 // A tilted section's position is in bed Z, not model Z.
@@ -2414,9 +2414,13 @@ function sectionRange(axis, plane) {
     return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
 }
 
+// A Z cut can follow the layer of a visible, placed slice that matches the model.
+function linkAvailable() {
+    return Boolean(state?.layerLink?.available && toolpathOnScreen());
+}
+
 function sectionLinked() {
-    const link = state?.layerLink;
-    return Boolean(link?.available && link.linked && toolpathOnScreen());
+    return linkAvailable() && state.layerLink.linked;
 }
 
 // Position as shown: print height for Z, model coordinate for X and Y.
@@ -2498,7 +2502,17 @@ function renderSectionCard() {
         b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
         keep.append(b);
     }
-    $("section-body").replaceChildren(axes, where, keep);
+    // The only link control and status: the chain follows the layer, the broken chain moves on its own.
+    let follow = "";
+    if (linkAvailable()) {
+        follow = el("button", { type: "button", class: "link-toggle", "aria-pressed": String(linked), "aria-label": "Link to layer",
+            title: linked ? "Following the layer's mid-plane. Press to move the section on its own." : "Moves on its own. Press to follow the layer's mid-plane." },
+        icon(linked ? "link" : "unlink"));
+        follow.addEventListener("click", () => postUi(sectionMessage({ layerLink: !linked })));
+    }
+    const refocus = document.activeElement?.classList?.contains("link-toggle") && follow;
+    $("section-body").replaceChildren(axes, el("span", { class: "z-pos" }, where, follow), keep);
+    if (refocus) follow.focus();
 }
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement

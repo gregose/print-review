@@ -118,9 +118,12 @@ project-scoped extension shadows the installed one.
   material is red.
 - **Section:** a clipping plane with a filled cap and cut outline. X and Y use STL axes. For a
   placed model, Z is bed height: `normal` dotted with the model point plus `offset` equals
-  `bedZMm`. With a matching slice visible this is the rail's print Z minus half the actual
-  layer height. Recompute the plane on every transition, including restore and same-index switches;
-  neither a saved plane nor an old `syncSection` flag overrides the current placement. The section
+  `bedZMm`. With a matching slice visible and the link on (the default) this is the rail's print Z
+  minus half the actual layer height. The link is one scene setting, `layerUnlinked`, saved with the
+  section and independent of Section on/off, the shown slice and the placement. Unlinked, the cut
+  and the layer move independently and neither relinks the other; relinking snaps the cut to the
+  current layer. Recompute the plane on every transition, including restore and same-index
+  switches; neither a saved plane nor an old `syncSection` flag overrides the current placement. The section
   report names the `bed` frame for its position; outline bounds, picks and measured points
   remain in the STL frame. Use `goto_layer.height`, not model `z`, when placement changes +Z.
   The mesh, stencil and face highlight interpolate signed distances from STL vertices, not
@@ -180,10 +183,14 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   off. In a narrow viewport, the buttons stack at the left, Line types above Section.
   Neither button moves when a palette opens or closes.
   Select Z/X/Y and the side to keep. In model view the position field and corner handle move
-  the plane continuously. With a matching placed slice visible, an enabled Z cut automatically
-  follows the layer rail. A read-only midpoint replaces the field and handle. X/Y stay independent.
+  the plane continuously. With a matching placed slice visible, an enabled Z cut follows the layer
+  rail by default and a read-only midpoint replaces the field and handle. A chain button beside the Z
+  position, the only link control and status, unlinks it: the cut stays where it is, the field and
+  handle return and each moves alone. Press it again to relink at the current layer. It shows
+  only for an enabled Z cut with a visible matching placed slice, never for X/Y. The layer rail has
+  no link mark.
   The plane cuts models only, never a toolpath. In a toolpath comparison the shared rail drives
-  a linked section even though the model and section controls are hidden.
+  a linked section, and an unlinked one keeps its plane, even though the model and section controls are hidden.
 - **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
   row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
   the inspector shows the model. Then, without counts:

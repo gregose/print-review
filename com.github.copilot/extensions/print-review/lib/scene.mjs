@@ -81,6 +81,8 @@ export class Review {
         this.doc = new ReviewDocument({ title: this.title, workspacePath });
         this.diff = null;
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
+        // The Z cut follows the layer rail unless it was explicitly unlinked. One scene setting, never per slice.
+        this.layerUnlinked = false;
         this.view = { preset: "iso", version: 0 };
         this.error = null;
         this.instanceId = instanceId ?? null;
@@ -259,9 +261,11 @@ export class Review {
                 || ((!shortcut || axis !== undefined) && !Object.hasOwn(AXES, axis))
                 || ((!shortcut || keep !== undefined) && !["below", "above"].includes(keep))
                 || (position !== undefined && !Number.isFinite(position))) throw new Error("bad section update");
-            // Older views posted a position with every toggle. A visible rail owns Z, never that stale value.
-            return this.run((r) => r.setSection({ enabled, axis, keep, layerLink, measure: false,
-                position: axis === "z" && r.layerLink("z").available ? undefined : position }));
+            // Older views posted a position with every toggle. While the rail owns Z, never use that stale value.
+            return this.run((r) => {
+                const follows = r.layerLink("z").available && (layerLink ?? !r.layerUnlinked);
+                return r.setSection({ enabled, axis, keep, layerLink, measure: false, position: axis === "z" && follows ? undefined : position });
+            });
         }
         if (message.kind === "layer") {
             const layer = this.layers.find((l) => l.id === message.id);
@@ -568,12 +572,17 @@ export class Review {
                 `${axis} = ${round(position)} mm is outside the loaded range ${round(lo)} to ${round(hi)} mm`);
         }
         const cutModels = input.objects === undefined ? null : this.resolveModels(input.objects);
-        if (link.available && given) {
+        // Linking follows the rail; unlinking keeps the cut where it is and lets Z move on its own. Only an
+        // available link can be changed, so a request with nothing to follow never leaves a stale choice.
+        const unlinked = input.layerLink === undefined || !link.available ? this.layerUnlinked : !input.layerLink;
+        const enabled = input.enabled ?? true;
+        if (link.available && given && enabled && !unlinked) {
             const rail = this.comparePair()?.rail ?? this.toolpath;
             this.applyToolpathView({ layer: rail.layerAt({ height: position }) }, rail);
         }
+        this.layerUnlinked = unlinked;
         this.section = {
-            enabled: input.layerLink === false && link.available ? false : input.enabled ?? true,
+            enabled,
             axis,
             position,
             keep: input.keep ?? this.section.keep,
@@ -630,7 +639,8 @@ export class Review {
         if (!this.matchesModel(t)) return { available: false, linked: false, reason: "the sliced model is not loaded" };
         if (!t.alignedZ && !t.printPlane) return { available: false, linked: false, reason: "the transform does not preserve print height in mm" };
         if (axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
-        return { available: true, linked: this.section.enabled && this.section.axis === "z" };
+        const on = this.section.enabled && this.section.axis === "z";
+        return { available: true, linked: on && !this.layerUnlinked, ...(this.layerUnlinked ? { unlinked: true } : {}) };
     }
 
     // Every object the panel lists: models (by role, with whether the cut applies) and the toolpath (with its source model).
@@ -640,7 +650,7 @@ export class Review {
         return objects;
     }
 
-    // Turns the cut on (mid-range if it has no position yet) or off; off unlinks it from the layer.
+    // Turns the cut on (mid-range if it has no position yet) or off. Whether Z follows the layer is separate.
     setCutEnabled(on) {
         this.section.enabled = on;
     }
@@ -1358,7 +1368,7 @@ export class Review {
             checkout: this.defaultCheckout,
             openInput: this.openInput,
             scene: this.recordScene(),
-            section: this.section,
+            section: { ...this.section, layerUnlinked: this.layerUnlinked },
             camera: this.view.preset,
             layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible, cut: layer.cut, sha256: layer.info.source.sha256 })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
@@ -1487,6 +1497,7 @@ export class Review {
         if (bounds && section && Object.hasOwn(AXES, section.axis) && ["below", "above"].includes(section.keep)
             && (section.position === null || Number.isFinite(section.position))) {
             this.section = { enabled: Boolean(section.enabled), axis: section.axis, keep: section.keep, position: section.position };
+            this.layerUnlinked = section.layerUnlinked === true;
             // Older unplaced Z cuts were stored in native coordinates.
             if (!record.placements && !section.plane && section.axis === "z" && section.position !== null) this.section.position -= bounds.min[2];
         }
@@ -2066,10 +2077,11 @@ export class Review {
         return this.toolpath;
     }
 
+    // syncSection: true links a Z cut to the layer (turning it on); false unlinks it and leaves the cut where it is.
     requestSection(on) {
         if (on === undefined || !this.layerLink("z").available) return;
+        this.layerUnlinked = !on;
         if (on) this.section = { ...this.section, enabled: true, axis: "z" };
-        else if (this.section.axis === "z") this.section.enabled = false;
     }
 
     // Derive the plane on every scene transition, including a same-index switch or a legacy restore.

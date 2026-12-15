@@ -387,6 +387,76 @@ test("a finer layer schedule limits both sides of the overlay window without los
     assert.equal(view.below, 196);
 });
 
+test("placement removal checks the whole catalogue, never deletes jobs and respects dismissals on restore", async (t) => {
+    const ws = poseWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "remove-pose", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    const start = await api.act(ctx, "status");
+    const tipped = start.slices.find((s) => s.sliceId === "tipped");
+    const id = tipped.placementId;
+    assert.equal(tipped.loaded, false);
+    assert.equal(start.placements.find((p) => p.id === id).removable, false);
+    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its slices first/);
+    await api.act(ctx, "load_gcode", { slice: "tipped" });
+    await api.act(ctx, "set_visibility", { objects: ["toolpath"], visible: false });
+    assert.equal((await post(url, { kind: "remove", id })).status, 400);
+
+    const slices = path.join(ws.dir, "files", "print-review", "slices");
+    const original = readFileSync(path.join(slices, "tipped", "plate_1.gcode"));
+    await api.act(ctx, "remove", { id: tipped.id });
+    assert.equal((await api.act(ctx, "status")).placements.find((p) => p.id === id).removable, true);
+    // A newly written folder not yet parsed or shown must also block removal.
+    cpSync(path.join(slices, "tipped"), path.join(slices, "another"), { recursive: true });
+    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its slices first/);
+    await api.act(ctx, "remove", { id: "slice:another" });
+    const removed = await api.act(ctx, "remove", { id });
+    assert.deepEqual(removed.removed, [id]);
+    assert.equal((await api.act(ctx, "status")).placement.id, start.placement.id);
+    assert.deepEqual(readFileSync(path.join(slices, "tipped", "plate_1.gcode")), original);
+
+    const next = await provider(t);
+    await next.open(ctx);
+    const restored = await next.act(ctx, "status");
+    assert.ok(!restored.placements.some((p) => p.id === id));
+    assert.deepEqual(restored.slices.map((s) => s.id), start.slices.filter((s) => s.id !== tipped.id).map((s) => s.id));
+    await next.act(ctx, "load_gcode", { slice: "tipped" });
+    const recalled = await next.act(ctx, "status");
+    assert.equal(recalled.placement.id, id);
+    assert.equal(recalled.placements.find((p) => p.id === id).removable, false);
+});
+
+test("Undo restores the selected version and both sides of a comparison when the partner was removed", async (t) => {
+    const ws = poseWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "undo-scope", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    await api.act(ctx, "load_gcode", { slice: "tipped", layer: 81 });
+    const { added: [version] } = await api.act(ctx, "load", { files: [ws.ladder], version: true });
+    const tilt = await api.act(ctx, "place", { version: version.id, placement: { rotateXDeg: 30 } });
+    await api.act(ctx, "remove", { id: "slice:tipped" });
+    assert.ok((await post(url, { kind: "undo" })).ok);
+    const hidden = await api.act(ctx, "status");
+    assert.equal(hidden.placement.id, tilt.id);
+    assert.equal(hidden.toolpath.visible, false);
+    assert.equal(hidden.toolpath.view.layer, 81);
+    await api.act(ctx, "remove", { id: version.id });
+    assert.ok((await post(url, { kind: "undo" })).ok);
+    const restored = await api.act(ctx, "status");
+    assert.deepEqual(restored.versions.map((v) => v.shown), [false, true]);
+    assert.equal(restored.placement.id, tilt.id);
+
+    const pair = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "upright", b: "tipped", show: true });
+    await api.act(ctx, "goto_layer", { height: 20, below: 4 });
+    await api.act(ctx, "remove", { id: pair.b });
+    assert.ok((await post(url, { kind: "undo" })).ok);
+    const again = await api.act(ctx, "status");
+    assert.equal(again.compare.id, pair.id);
+    assert.equal(again.comparisons[0].rail.heightMm, 20);
+    assert.equal(again.comparisons[0].rail.finished.side, "a");
+    for (const id of [pair.a, pair.b]) assert.ok(again.slices.find((s) => s.id === id)?.loaded);
+});
+
 test("removing a comparison moves its findings to the model, removing a slice takes its comparisons, and undo restores", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);

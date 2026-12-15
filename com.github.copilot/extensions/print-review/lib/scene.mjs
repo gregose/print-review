@@ -712,8 +712,10 @@ export class Review {
 
     placementStatus() {
         const version = this.currentVersion();
+        const attached = new Set([...this.slices.values()].map((s) => s.placementId));
         const placements = this.versions().flatMap((v) => [...v.poses.items.values()].map((p) => ({
             ...p, version: v.id, selected: v.poses.active === p,
+            default: p === v.poses.upright, removable: p !== v.poses.upright && !attached.has(p.id),
         })));
         const placement = version ? { ...version.poses.active, version: version.id, toBed: version.poses.transform.modelToBed } : null;
         return { placement, placements };
@@ -728,7 +730,7 @@ export class Review {
         for (const v of this.versions()) {
             if (ids && !ids.includes(v.id)) continue;
             for (const p of records) {
-                if (p?.source !== v.poses.source) continue;
+                if (p?.source !== v.poses.source || this.doc.removedPlacements.has(p.id)) continue;
                 try {
                     const item = v.poses.add(p.options);
                     if (p.active === true) v.poses.select(item, p.center);
@@ -747,6 +749,7 @@ export class Review {
         if (!layer) throw new CanvasError("not_found", "No matching model version or placement; load a model and check status.placements");
         const item = id === undefined ? layer.poses.add(placement) : layer.poses.items.get(id);
         if (!item) throw new CanvasError("not_found", "That placement does not belong to this version");
+        if (placement !== undefined) this.doc.setPlacementRemoved(item.id, false);
         this.closeCompare();
         this.showVersion(layer);
         for (const other of this.layers) if (other.group === "other") other.visible = false;
@@ -850,15 +853,12 @@ export class Review {
         throw new CanvasError("not_found", `No slice ${JSON.stringify(ref)}. Slices: ${[...this.slices.keys()].join(", ") || "none"}`);
     }
 
-    // Parses a listed slice if it isn't in memory. activate makes it the shown slice.
-    async ensureSlice(key, { activate = false, incoming } = {}) {
+    // Parse without selecting the slice or changing the current placement.
+    async ensureSlice(key, incoming = [key]) {
         const entry = this.slices.get(key);
         if (!entry) throw new CanvasError("not_found", `No slice ${key}`);
-        if (this.toolpaths.has(key)) {
-            if (activate) this.shownSlice = key;
-            return this.toolpaths.get(key);
-        }
-        await this.loadGcode(entry.spec, this.workingDirectory, { activate, incoming, expectedKey: key });
+        if (this.toolpaths.has(key)) return this.toolpaths.get(key);
+        await this.loadGcode(entry.spec, this.workingDirectory, { activate: false, incoming, expectedKey: key });
         const t = this.toolpaths.get(key);
         if (!t) throw new CanvasError("slice_mismatch", `Slice ${key} changed since it was listed`);
         return t;
@@ -866,7 +866,7 @@ export class Review {
 
     async showSlice(key) {
         const before = this.comparePair()?.rail ?? this.toolpath;
-        const t = await this.ensureSlice(key, { incoming: [key] });
+        const t = await this.ensureSlice(key);
         this.closeCompare();
         this.shownSlice = key;
         t.setView({ visible: true });
@@ -1109,8 +1109,8 @@ export class Review {
             const incoming = [c.a, c.b];
             let ta, tb;
             try {
-                ta = await this.ensureSlice(c.a, { incoming });
-                tb = await this.ensureSlice(c.b, { incoming });
+                ta = await this.ensureSlice(c.a, incoming);
+                tb = await this.ensureSlice(c.b, incoming);
             } catch (error) {
                 this.evictToolpaths();
                 throw error;
@@ -1150,12 +1150,14 @@ export class Review {
         await this.persistScene();
     }
 
-    // remove { id }: a version, an other model, a slice or a comparison. Comparisons that use a removed
+    // remove { id }: a version, placement, other model, slice or comparison. Comparisons that use a removed
     // version or slice go with it; findings on a removed comparison move to the model.
     async remove({ id }, by = "agent") {
-        if (typeof id !== "string" || !id) throw new CanvasError("input_invalid", "id must be a version, slice or comparison id");
+        if (typeof id !== "string" || !id) throw new CanvasError("input_invalid", "id must be a version, placement, model, slice or comparison id");
         const removed = [];
-        const undo = { layers: [], slices: [], comparisons: [], findings: [], compareView: this.compareView, shownSlice: this.shownSlice, diff: this.diff, sceneSpec: this.sceneSpec };
+        const undo = { layers: [], slices: [], comparisons: [], findings: [], compareView: this.compareView, shownSlice: this.shownSlice, diff: this.diff, sceneSpec: this.sceneSpec,
+            placedVersion: this.placedVersion, shownVersions: this.versions().filter((v) => v.visible).map((v) => v.id),
+            toolpathView: this.toolpath?.view, rail: this.railRecord() };
         const dropComparisons = (test) => {
             for (const c of this.comparisons.filter(test)) {
                 undo.comparisons.push(c);
@@ -1180,12 +1182,30 @@ export class Review {
         };
         const comparison = this.comparisons.find((c) => c.id === id);
         const layer = this.layers.find((l) => l.id === id && l.group !== "diff");
+        const owners = this.versions().filter((v) => v.poses.items.has(id));
         const sliceKey = this.slices.has(id) ? id : [...this.toolpaths].find(([, t]) => t.id === id)?.[0];
         if (comparison) {
             dropComparisons((c) => c.id === id);
+        } else if (owners.length) {
+            if (owners[0].poses.upright.id === id) throw new CanvasError("input_invalid", "The default Upright placement cannot be removed");
+            // A slice may have finished since the panel last listed this placement.
+            await this.refreshCatalogue();
+            if ([...this.slices.values()].some((s) => s.placementId === id)) {
+                this.changed();
+                throw new CanvasError("input_invalid", "Remove its slices first");
+            }
+            undo.placements = owners.map(({ poses }) => {
+                const item = poses.items.get(id);
+                const active = poses.active === item;
+                poses.items.delete(id);
+                if (active) poses.select(poses.upright);
+                return { poses, item, active };
+            });
+            this.doc.setPlacementRemoved(id, true);
+            removed.push(id);
         } else if (layer) {
-            if (layer.group === "version" && this.versions().length === 1) {
-                throw new CanvasError("input_invalid", "This is the only version of the model; load another model to replace it");
+            if (layer === this.versions()[0]) {
+                throw new CanvasError("input_invalid", "The base version cannot be removed; load another model to replace it");
             }
             undo.layers.push(this.takeLayer(layer));
             this.dropSpec(layer);
@@ -1202,12 +1222,12 @@ export class Review {
                 this.toolpaths.delete(sliceKey);
             }
             this.slices.delete(sliceKey);
-            if (entry.found) this.dismissedSlices.add(sliceKey);
+            if (entry.found || entry.spec?.slice) this.dismissedSlices.add(sliceKey);
             removed.push(sliceKey);
             if (this.shownSlice === sliceKey) this.shownSlice = null;
             dropComparisons((c) => c.kind === "toolpath" && (c.a === sliceKey || c.b === sliceKey));
         } else {
-            throw new CanvasError("not_found", `No version, slice or comparison ${JSON.stringify(id)}`);
+            throw new CanvasError("not_found", `No version, placement, model, slice or comparison ${JSON.stringify(id)}`);
         }
         if (this.compareView && !this.openComparison()) this.closeCompare();
         if (!this.toolpath) this.sceneSpec = { ...this.sceneSpec, gcode: null };
@@ -1238,6 +1258,24 @@ export class Review {
         const undo = this.lastRemoved;
         if (!undo) throw new Error("Nothing to undo");
         this.lastRemoved = null;
+        if (undo.placements) {
+            for (const { poses, item, active } of undo.placements) {
+                this.doc.setPlacementRemoved(item.id, false);
+                if (poses.items.has(item.id)) continue;
+                poses.items.set(item.id, item);
+                const showingSlice = this.toolpath?.view.visible && this.currentVersion()?.poses === poses;
+                if (active && poses.active === poses.upright && !showingSlice) poses.select(item);
+            }
+        } else {
+            await this.restoreRemovedObjects(undo);
+        }
+        this.changed();
+        await this.persistScene();
+        await this.saveSession();
+        return { restored: true };
+    }
+
+    async restoreRemovedObjects(undo) {
         for (const { layer, mesh, index } of undo.layers.sort((x, y) => x.index - y.index)) {
             layer.meshId = this.server.registerMesh(mesh);
             this.positions.set(layer.id, mesh);
@@ -1253,13 +1291,29 @@ export class Review {
             if (a) a.comparisonId = f.comparisonId;
         }
         if (undo.diff) this.diff = undo.diff;
+        const reopen = undo.comparisons.find((c) => c.id === undo.compareView?.id);
+        if (undo.layers.length || reopen) {
+            this.placedVersion = undo.placedVersion;
+            for (const v of this.versions()) v.visible = undo.shownVersions.includes(v.id);
+        }
         this.sceneSpec = { ...undo.sceneSpec, gcode: this.sceneSpec.gcode };
-        if (undo.shownSlice && this.slices.has(undo.shownSlice)) await this.ensureSlice(undo.shownSlice, { activate: true });
-        this.compareView = undo.compareView && this.comparisons.some((c) => c.id === undo.compareView.id) ? undo.compareView : this.compareView;
-        this.changed();
-        await this.persistScene();
-        await this.saveSession();
-        return { restored: true };
+        if (reopen?.kind === "toolpath") {
+            // Either side may have left the parsed cache, not just the one that was showing.
+            await this.openCompare(reopen, undo.compareView);
+            const rail = this.comparePair().rail;
+            if (rail.key === undo.rail?.key) {
+                rail.setView({ layer: undo.rail.layer, below: undo.rail.below });
+                this.syncPartner(null);
+            }
+        } else if (undo.shownSlice && (!this.shownSlice || this.shownSlice === undo.shownSlice)) {
+            const t = await this.ensureSlice(undo.shownSlice);
+            t.setView(undo.toolpathView);
+            this.shownSlice = undo.shownSlice;
+            this.sceneSpec.gcode = this.slices.get(this.shownSlice).spec;
+            if (t.view.visible && !undo.compareView) this.recallPlacement();
+            this.evictToolpaths();
+        }
+        if (reopen) this.compareView = undo.compareView;
     }
 
     sectionReport(detail = false) {
@@ -1396,13 +1450,14 @@ export class Review {
         // The record is only rewritten once the whole scene is back, so a failed restore keeps it.
         this.restoring = true;
         try {
+            // Loading a version discovers its slices and creates their placements immediately.
+            for (const key of Array.isArray(record.dismissedSlices) ? record.dismissedSlices : []) if (typeof key === "string") this.dismissedSlices.add(key);
             if (scene.diff) await this.diffScene(scene.diff, workingDirectory);
             for (const [i, load] of (scene.loads ?? []).entries()) {
                 await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 && !scene.diff, version: Boolean(load.version || scene.diff) }, workingDirectory);
             }
-            for (const key of Array.isArray(record.dismissedSlices) ? record.dismissedSlices : []) if (typeof key === "string") this.dismissedSlices.add(key);
             for (const entry of Array.isArray(record.slices) ? record.slices : []) {
-                if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key)) {
+                if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key) && !this.dismissedSlices.has(entry.key)) {
                     this.associatePlacement(entry);
                     this.slices.set(entry.key, { ...entry });
                 }
@@ -1970,7 +2025,11 @@ export class Review {
             if (!this.restoring) this.closeCompare();
             this.shownSlice = key;
             this.sceneSpec = { ...this.sceneSpec, gcode: spec };
-            if (!this.restoring) this.recallPlacement();
+            if (!this.restoring) {
+                this.recallPlacement();
+                const id = this.slices.get(key).placementId;
+                if (this.doc.removedPlacements.has(id)) this.doc.setPlacementRemoved(id, false);
+            }
         }
         this.evictToolpaths(incoming);
         if (incoming) return;

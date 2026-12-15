@@ -80,10 +80,15 @@ The example below compares the original with `copilot-earpiece.stl`, a copy with
 
 > Place `bracket.stl` at 30° about X. Show a section 5 mm above the bed, then slice it in that position.
 
-In **Versions**, use **+** beside a version to rotate it or put a face down. Select a placement to
-see its **Slices**. Both slicers use the selected placement unless you specify another. Showing a
+In **Versions**, expand a version and choose **+ Add placement** to rotate it or put a face down.
+Expanding a version doesn't switch models. Select a placement to see its **Slices**. The line below
+**Slices** names the version and placement. Both slicers use that placement unless you specify another. Showing a
 saved slice recalls its placement; hiding its paths leaves the part in place. With paths visible,
 the layer rail moves the Z section to the middle of each layer. X and Y stay independent.
+
+Use the trash icon to remove a custom placement after removing its slices from the list.
+Removing the active placement returns that version to **Upright**. **Undo** restores it.
+The STL and slice files stay on disk.
 
 **Comparisons** can use slices from any version or placement. For example: "Compare the upright
 slice with the tilt. How much support material does each use?" Different orientations open side

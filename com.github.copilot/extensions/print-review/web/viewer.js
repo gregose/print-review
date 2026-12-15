@@ -7,7 +7,6 @@ import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
-const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 // Direction from the target toward the camera. Z is up, as in a slicer.
 const PRESETS = {
@@ -33,6 +32,7 @@ const el = (tag, props = {}, ...children) => {
 };
 
 const glCanvas = $("gl");
+const RAIL_INSET = parseFloat(getComputedStyle($("viewport")).getPropertyValue("--rail-inset"));
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: true, stencil: true });
 renderer.setPixelRatio(window.devicePixelRatio || 1);
 renderer.localClippingEnabled = true;
@@ -1045,6 +1045,10 @@ let gridKey = "";
 async function applyState(next) {
     const previous = state;
     state = next;
+    if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
+    if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
+        expandedVersions.add(next.placement.version);
+    }
     localSection = null;
     if (next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id) {
         planeDrag = null;
@@ -1126,7 +1130,6 @@ const ICONS = {
     angle: "M2 13.5h12M2 13.5L10.5 3M7 13.5a5 5 0 0 0-1.7-3.8",
     circle: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 6.8v2.4M6.8 8h2.4",
     thickness: "M3 2v12M13 2v12M5.5 8h5M5.5 8L7 6.5M5.5 8L7 9.5M10.5 8L9 6.5M10.5 8L9 9.5",
-    section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
     plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
@@ -1229,6 +1232,7 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 
 // "model" (the base model row), a version, other model, slice or comparison id.
 let selectedId = "model";
+const expandedVersions = new Set();
 let lastOpenCompare = null;
 const expanded = new Set();
 let localBelow = null;
@@ -1406,9 +1410,9 @@ function eyeButton(label, on, onClick) {
 
 // One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, add, remove, onOpen, title }) {
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
     const selected = id === selectedId;
-    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
+    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
     if (inert) {
         row.inert = true;
         title = `${title ?? name} (not part of the open comparison)`;
@@ -1422,11 +1426,23 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, add
         if (onOpen?.() === false) return;
         selectObject(id);
     });
-    row.append(lead ?? el("span", { class: "icon-space" }), select);
-    if (add) row.append(add);
-    if (remove) row.append(iconButton("close", remove.title, remove.fn, { class: "icon rm" }));
-    else if (!add) row.append(el("span", { class: "icon-space rm-space" }));
+    if (disclosure) row.append(disclosure);
+    row.append(lead ?? el("span", { class: "icon-space" }), select, removeControl(remove));
     return row;
+}
+
+function removeControl(action) {
+    if (!action) return el("span", { class: "icon-space rm-space" });
+    const { title, fn, reason } = action;
+    return iconButton("trash", title, () => {
+        if (!reason) fn();
+    }, { class: "icon rm", ...(reason ? { "aria-disabled": "true", "aria-description": reason, title: reason } : {}) });
+}
+
+function addControl({ title, label = title, fn, disabled, disabledTitle }) {
+    const button = iconButton("plus", title, fn, { class: "add", ...(disabled ? { disabled: "", title: disabledTitle } : {}) });
+    button.append(el("span", { text: label }));
+    return button;
 }
 
 // Who added an item; reviews saved before "user" said "maintainer" or "you".
@@ -1434,7 +1450,7 @@ const byName = (by) => (by === "agent" ? "Agent" : "User");
 
 function listHead(title, add) {
     const head = el("li", { class: "group-head" }, el("span", { text: title }));
-    if (add) head.append(iconButton("plus", add.title, add.fn, { class: "icon add", ...(add.disabled ? { disabled: "", title: add.disabledTitle } : {}) }));
+    if (add) head.append(addControl(add));
     return head;
 }
 
@@ -1465,6 +1481,56 @@ function sideTag(plan, kind, id) {
     return tag;
 }
 
+function versionBranch(v, plan) {
+    const name = versionName(v);
+    const choices = el("ul", { id: `placements-${v.id}`, "aria-label": `Placements for ${name}` });
+    const disclosure = iconButton("down", "", () => {
+        if (choices.hidden) expandedVersions.add(v.id);
+        else expandedVersions.delete(v.id);
+        reflectDisclosure();
+    }, { class: "icon disclosure", "aria-controls": choices.id });
+    function reflectDisclosure() {
+        choices.hidden = !expandedVersions.has(v.id);
+        disclosure.title = `${choices.hidden ? "Expand" : "Collapse"} placements for ${name}`;
+        disclosure.setAttribute("aria-label", disclosure.title);
+        disclosure.setAttribute("aria-expanded", String(!choices.hidden));
+    }
+    reflectDisclosure();
+    const show = (visible) => submit({ kind: "show_version", id: v.id, visible }, () => selectObject(v.id));
+    const geometry = plan?.kind === "geometry";
+    const side = geometry && [plan.a, plan.b].includes(v.id);
+    const row = rowItem({ id: v.id, disclosure, off: geometry ? !side : !v.visible, inert: plan?.kind === "toolpath",
+        lead: sideTag(plan, "geometry", v.id) ?? eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
+        swatch: swatchOf(side ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
+        name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+        onOpen: () => {
+            if (plan || (v.visible && state.placement.version === v.id)) return;
+            show(true);
+            return false;
+        },
+        remove: v === baseModel() ? null : { title: `Remove version ${name}`, fn: () => removeItem(v.id, name) } });
+    for (const p of state.placements.filter((p) => p.version === v.id)) {
+        const active = !plan && state.placement.version === v.id && state.placement.id === p.id;
+        const title = `Show ${name} in ${p.label} without toolpaths`;
+        const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), "aria-label": title, title },
+            el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
+        button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
+        const remove = p.default ? null : { title: `Remove placement ${p.label} from ${name}`, fn: () => removeItem(p.id, p.label),
+            reason: p.removable ? null : "Remove its slices first" };
+        choices.append(el("li", { class: "pose-row" }, button, removeControl(remove)));
+    }
+    choices.append(el("li", { class: "pose-row" }, addControl({ title: `Add placement to ${name}`, label: "Add placement",
+        fn: () => openPop("place", { version: v.id }) })));
+    choices.inert = Boolean(plan);
+    return el("li", { class: "version-branch" }, row, choices);
+}
+
+function sliceScope(version, placement) {
+    const name = versionName(version);
+    return el("li", { class: "slice-scope", title: `${name} › ${placement.label}` },
+        el("span", { text: name }), " › ", el("span", { text: placement.label }));
+}
+
 function renderObjects() {
     const list = $("tree");
     const base = baseModel();
@@ -1485,52 +1551,33 @@ function renderObjects() {
 
     const versions = versionsOf();
     rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
-    for (const v of versions) {
-        const shown = v.visible;
-        const name = versionName(v);
-        const poses = state.placements.filter((p) => p.version === v.id);
-        const show = (visible) => submit({ kind: "show_version", id: v.id, visible }, () => selectObject(v.id));
-        rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown, inert: plan?.kind === "toolpath",
-            lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => show(!shown)),
-            swatch: swatchOf(plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id) ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
-            name, meta: `${poses.length === 1 ? `${poses[0].label} · ` : ""}${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
-            onOpen: () => {
-                if (plan || (shown && state.placement.version === v.id)) return;
-                show(true);
-                return false;
-            },
-            add: !plan && iconButton("plus", "Add placement", () => openPop("place", { version: v.id }), { class: "icon add", "aria-label": `Add placement to ${name}` }),
-            remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
-        if (poses.length < 2) continue;
-        for (const p of poses) {
-            const active = !plan && state.placement.id === p.id && state.placement.version === v.id;
-            const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), title: `Show ${p.label} without toolpaths`, ...(plan ? { disabled: "" } : {}) },
-                el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
-            button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
-            rows.push(el("li", { class: "pose-row" }, button));
-        }
-    }
+    for (const v of versions) rows.push(versionBranch(v, plan));
 
     // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
     const comparing = plan?.kind === "toolpath";
-    const listed = slices.filter((sl) => comparing ? sl.id === plan.a || sl.id === plan.b
-        : (!sl.parent || sl.parent === state.placement?.version) && (!sl.placementId || sl.placementId === state.placement?.id));
+    const current = versions.find((v) => v.id === state.placement?.version);
+    const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
+        : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
+    const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
     rows.push(listHead("Slices"));
-    if (!listed.length) rows.push(el("li", { class: "none muted", text: "None" }));
-    for (const sl of listed) {
+    if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
+    else if (current) rows.push(sliceScope(current, state.placement));
+    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No slices" }));
+    for (const sl of [...listed, ...unassigned]) {
+        if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
         const meta = [!comparing && sl.engine?.replace(/ [\d.]+$/, ""), sl.preset && sl.preset !== sl.label ? sl.preset : "",
             Number.isFinite(sl.printTimeS) ? formatSeconds(sl.printTimeS).replace(/ \d+ s$/, "") : "",
             Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ");
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
-            lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: comparing ? sliceSource(sl, versions.length > 1) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
+            lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
+            swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
                 return false;
             },
-            remove: { title: `Remove ${sl.label}`, fn: () => removeItem(sl.id, sl.label) } }));
+            remove: { title: `Remove slice ${sliceSource(sl)}`, fn: () => removeItem(sl.id, sl.label) } }));
     }
 
     // Comparisons come last: they're made from two versions or two slices.
@@ -1549,7 +1596,7 @@ function renderObjects() {
                 submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
                 return false;
             },
-            remove: { title: `Remove ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
+            remove: { title: `Remove ${kindName.toLowerCase()}: ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
     }
 
     const others = otherModels();
@@ -1557,7 +1604,7 @@ function renderObjects() {
         rows.push(listHead("Other models"));
         for (const m of others) {
             rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
-                swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
+                swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove model ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
         }
     }
     list.replaceChildren(...rows);
@@ -2214,8 +2261,8 @@ function renderRail() {
         top.setAttribute("aria-valuenow", String(layer + 1));
         top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
         top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
-        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number.`;
-        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number`);
+        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number or height in mm.`;
+        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number or height in mm`);
         bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
         bottom.title = `Lowest shown layer ${low + 1}`;
     }
@@ -2224,6 +2271,7 @@ function renderRail() {
     bottom.setAttribute("aria-valuenow", String(low + 1));
     railLabel($("layer-top"), layer);
     railLabel($("layer-bottom"), low);
+    $("layer-input").setAttribute("aria-label", sides.length ? "Go to print height in mm" : "Go to layer number, or a height in mm");
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
     renderFinished(sides);
@@ -2374,7 +2422,14 @@ function sectionMove(position, { commit = true } = {}) {
 // A model version is drawn (not only a toolpath).
 const modelOnScreen = () => versionsOf().some((v) => layerShown(v)) && comparePlan()?.kind !== "toolpath";
 
-// The Section card: one row at the bottom of the view whenever a model is drawn; just the toggle while off.
+for (const toggle of document.querySelectorAll(".panel-toggle")) toggle.prepend(icon("down"));
+function expandPanel(name, open) {
+    $(`${name}-toggle`).setAttribute("aria-expanded", String(open));
+    $(`${name}-body`).hidden = !open;
+}
+
+$("section-toggle").addEventListener("click", () => postUi(sectionMessage({ enabled: !effectiveSection()?.enabled })));
+
 function renderSectionCard() {
     const card = $("section-card");
     if (!state) return;
@@ -2382,21 +2437,15 @@ function renderSectionCard() {
     const on = Boolean(section?.enabled && section.position !== null);
     card.hidden = !modelOnScreen();
     $("viewport").classList.toggle("has-section", !card.hidden);
-    card.classList.toggle("collapsed", !on);
-    if (card.hidden) return;
+    expandPanel("section", on);
+    $("section-toggle").title = on ? "Turn the section off" : "Section the model";
+    if (card.hidden || !on) return;
     // Don't rebuild under a field being typed in.
     if (!sectionLinked() && card.contains(document.activeElement) && document.activeElement.tagName === "INPUT"
         && document.activeElement.dataset.axis === section?.axis) return;
     const axis = section?.axis ?? "z";
     const A = section?.plane ? "Print Z" : axis.toUpperCase();
     const linked = sectionLinked();
-    const toggle = el("button", { type: "button", class: "section-toggle", "aria-pressed": String(on), title: on ? "Turn the section off" : "Section the model" },
-        icon("section"), el("span", { text: "Section" }));
-    toggle.addEventListener("click", () => postUi(sectionMessage({ enabled: !on })));
-    if (!on) {
-        card.replaceChildren(toggle);
-        return;
-    }
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
         const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
@@ -2429,7 +2478,7 @@ function renderSectionCard() {
         b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
         keep.append(b);
     }
-    card.replaceChildren(toggle, axes, where, keep);
+    $("section-body").replaceChildren(axes, where, keep);
 }
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
@@ -2567,7 +2616,6 @@ editValue($("layer-top"), $("layer-input"), {
 
 // The legend starts folded where it would cover much of a small view.
 let legendOpen = !window.matchMedia("(max-width: 720px), (max-height: 560px)").matches;
-$("legend-toggle").prepend(icon("down"));
 $("legend-toggle").addEventListener("click", () => {
     legendOpen = !legendOpen;
     renderLegend();
@@ -2582,11 +2630,9 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
 }
 
 function renderLegend() {
-    $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
-    $("legend-body").hidden = !legendOpen;
+    expandPanel("legend", legendOpen);
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
-    $("legend-toggle").lastChild.textContent = "Line types";
     // Side by side draws both slices, so a line type that only the other half has is listed too and
     // hides on both halves; Flip and Overlay list what the main slice has.
     const partner = comparePlan()?.mode === "side" ? state.partner : null;
@@ -2726,7 +2772,7 @@ function placeLabels() {
     const cam = viewCamera();
     // Labels move off the view's own controls rather than under them.
     const origin = glCanvas.getBoundingClientRect();
-    const placed = ["legend", "section-card", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
+    const placed = ["legend-toggle", "legend-body", "section-toggle", "section-body", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
         .map((n) => {
             const r = n.getBoundingClientRect();
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };

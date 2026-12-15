@@ -1700,7 +1700,7 @@
                 },
                 {
                     "name": "remove",
-                    "description": "Remove a version (not the only one), an other model, a slice or a comparison by id (status lists them). Comparisons that use a removed version or slice are removed with it; findings on a removed comparison move to the model. Files on disk are not touched. Returns removed ids.",
+                    "description": "Remove an added version, custom placement, other model, slice or comparison by id from status. The base version and default Upright are protected. A placement must have no attached slices, including hidden and unparsed slices. Removing the selected placement returns that version to Upright. Removing a version or slice also removes comparisons using it; their findings move to the model. Never deletes source or slice files. Returns removed ids.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1718,7 +1718,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary: the base model and its versions, active placement, placements per version, other models, slices (placementId and shown state), comparisons (open state, rail height and finished side), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
+                    "description": "Read-only summary: the base model and its versions, active placement, placements per version (selected, default and removable), other models, all slices (parent version, placementId and shown state), comparisons (open state, rail height and finished side), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

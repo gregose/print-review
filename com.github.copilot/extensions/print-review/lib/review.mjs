@@ -237,6 +237,8 @@ export class ReviewDocument {
         this.mergeNote = null;
         this.comparisons = undefined;
         this.placements = [];
+        this.removedPlacements = new Set();
+        this.placementEdits = new Set();
     }
 
     get sessionFile() {
@@ -250,7 +252,7 @@ export class ReviewDocument {
         if (!saved) return false;
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
-        this.placements = saved.placements;
+        this.mergePlacementRecords(saved);
         this.nextNo = saved.nextNo;
         this.numberEntries();
         this.createdAt = saved.createdAt ?? this.createdAt;
@@ -302,7 +304,7 @@ export class ReviewDocument {
         const local = [...this.measurements, ...this.annotations];
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
-        this.placements = mergePlacements(this.placements, saved.placements);
+        this.mergePlacementRecords(saved);
         // Saved entries came first, so they keep their numbers; entries made here move on a clash.
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
@@ -311,6 +313,24 @@ export class ReviewDocument {
         this.restoredFrom = "session";
         if (unsaved) await this.persist();
         return true;
+    }
+
+    // Placement ids are deterministic. Only an explicit edit (including Undo) can supersede
+    // a removal, not a stale panel's copy of the same placement or removal.
+    setPlacementRemoved(id, removed) {
+        this.placementEdits.add(id);
+        if (removed) this.removedPlacements.add(id);
+        else this.removedPlacements.delete(id);
+    }
+
+    mergePlacementRecords(saved) {
+        const removed = new Set(saved.removedPlacements);
+        for (const id of this.placementEdits) {
+            if (this.removedPlacements.has(id)) removed.add(id);
+            else removed.delete(id);
+        }
+        this.removedPlacements = removed;
+        this.placements = mergePlacements(this.placements, saved.placements).filter((p) => !removed.has(p.id));
     }
 
     // The saved session copy for this key, or null. An unreadable copy is kept aside, never overwritten.
@@ -346,6 +366,7 @@ export class ReviewDocument {
             measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
             placements: Array.isArray(saved.placements) ? saved.placements : [],
+            removedPlacements: Array.isArray(saved.removedPlacements) ? saved.removedPlacements.filter((id) => typeof id === "string") : [],
             nextNo: isNo(saved.nextNo) ? saved.nextNo : 1,
             createdAt: saved.createdAt,
             updatedAt: saved.updatedAt,
@@ -369,6 +390,7 @@ export class ReviewDocument {
             measurements: this.measurements,
             annotations: this.annotations,
             ...(this.placements.length ? { placements: this.placements } : {}),
+            ...(this.removedPlacements.size ? { removedPlacements: [...this.removedPlacements] } : {}),
             ...(this.comparisons ? { comparisons: this.comparisons } : {}),
         };
     }
@@ -381,7 +403,7 @@ export class ReviewDocument {
         const file = this.sessionFile;
         if (!file) return null;
         const saved = await this.readSaved();
-        if (saved) this.placements = mergePlacements(this.placements, saved.placements);
+        if (saved) this.mergePlacementRecords(saved);
         if (saved && saved.revision && saved.revision !== this.syncedAt) {
             let added = 0;
             let clashes = 0;
@@ -417,6 +439,7 @@ export class ReviewDocument {
         }
         this.revision = randomUUID();
         await writeJson(file, this.toJSON());
+        this.placementEdits.clear();
         this.syncedAt = this.revision;
         return file;
     }

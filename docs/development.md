@@ -162,16 +162,19 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
   is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
-  number to type one. During a toolpath comparison the slider is the print-height rail: it steps the
+  number to type a layer or height in mm. The number and optional section link stay together
+  above the height or unit. During a toolpath comparison the slider is the print-height rail: it steps the
   taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
   it has finished, and typing takes a height. A "Line types" legend at the bottom left (the slicers' term) hides or shows
   each line type and travel; hidden types are dimmed. Both hide with the toolpath. In Side by side
   the legend lists the line types of both halves, so a type only the other slice has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the legend in favour of its A/B/Both key.
-- **Section:** one row at the bottom left of the view whenever a model is drawn (hidden in a
-  toolpath comparison), just the Section toggle while it's off; the Line types legend stacks above
-  it. Select Z/X/Y and the side to keep. In model view the position field and corner handle move
+- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line types and
+  Section share a bottom row. Line types opens upward with a scrolling list; Section turns the
+  cut on or off and shows its controls to the right. In a narrow viewport, the toggles stack
+  left, Line types above Section. Neither toggle moves when a panel opens or closes.
+  Select Z/X/Y and the side to keep. In model view the position field and corner handle move
   the plane continuously. With a matching placed slice visible, an enabled Z cut automatically
   follows the layer rail. A read-only midpoint replaces the field and handle. X/Y stay independent.
   The plane cuts models only, never a toolpath. In a toolpath comparison the shared rail drives
@@ -181,11 +184,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   the inspector shows the model. Then, without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
-    geometry comparison is open. The + on each version adds a placement (Rotate or Face down,
-    optional XY). One placement is shown inline. With several, selecting a placement below its
-    version shows that model without paths and filters the Slices list.
-  - **Slices:** a flat list for the selected version and placement, with the toolpath zigzag in the
-    swatch column. Unassociated G-code remains accessible. A toolpath comparison shows its two
+    geometry comparison is open. The current version expands by default. Disclosure doesn't
+    switch versions. A check marks the active placement; **+ Add placement** is the last child
+    even with just Upright. Selecting a placement shows that model without paths.
+  - **Slices:** a version and placement label above a flat, full-width list for that selection,
+    including when empty. Unassociated G-code appears under **No matching placement**.
+    A toolpath comparison replaces this scope with **Comparison sides** and shows its two
     sides with A/B tags. Every row has the same shape: the name
     says what differs from the preset, its overrides ("Walls 4, Infill 30%") or "Default" when the
     job records none (a slice whose job records no overrides keeps its folder name); the details line
@@ -195,7 +199,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
     summary time, else the G-code footer's estimated time, and the footer's filament grams, else
     statistics.json's weight.
-  - **Comparisons** (+ to add) stay global. Either picker can choose any listed slice, labelled
+  - **Comparisons** (+ New comparison) stay global. Either picker can choose any listed slice, labelled
     with version and placement, or any version for geometry. Browsing never removes a slice.
     Each row
     has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
@@ -208,8 +212,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   While a comparison is open, the other kind's rows are dimmed and inert (slices during a geometry
   comparison, versions during a toolpath one).
   All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
-  over details, a trailing remove that shows on hover, focus or selection; none on the base version)
-  and one selected style. The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
+  over details, a fixed trailing trash column; no trash on the base version or default Upright).
+  `remove` accepts a placement id only if no slice is attached, even hidden or unparsed.
+  Removing an active choice selects Upright on that version. Undo restores the placement.
+  Neither operation changes the source or slice files.
+  The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates, support material by line type and time by line type; unavailable
   values say so); or a comparison
@@ -498,7 +505,9 @@ Scene state is in memory, per panel, and each panel also keeps a scene record
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
 the section, camera preset, layer visibility, selected version and its placement choices. The review
 file keyed by the models holds findings and reusable placements. Additional choices from another
-panel are merged without changing this panel's selection.
+panel are merged without changing this panel's selection. Removed placement ids are recorded
+so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
+clears its removal. Dismissed slices are excluded before catalogue discovery during restore.
 
 The app can open a panel again without the provider holding it: after an extension reload, when a
 session is resumed, and after a focus that stored empty input. When `open` gets input that names no

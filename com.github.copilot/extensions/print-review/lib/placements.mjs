@@ -34,7 +34,8 @@ export class Placements {
         this.bounds = bounds;
         this.positions = positions;
         this.items = new Map();
-        this.active = this.add({});
+        this.upright = this.add({});
+        this.active = this.upright;
     }
 
     add(input) {

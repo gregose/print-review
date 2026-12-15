@@ -500,6 +500,52 @@ test("unsliced placements survive model and panel restore, but never migrate to 
     assert.deepEqual((await first.act(ctx, "status")).placement.options, {});
 });
 
+test("removing a placement falls back on its own version, supports Undo and rejects stale records until explicitly re-added", async (t) => {
+    const ws = workspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "choices", { files: [ws.ladder] });
+    const { url } = await api.open(ctx);
+    const post = (body) => fetch(`${url}ui`, { method: "POST", body: JSON.stringify(body) });
+    const status = () => api.act(ctx, "status");
+    const { added: [version] } = await api.act(ctx, "load", { files: [ws.tube], version: true });
+    const { versions, placements } = await status();
+    await assert.rejects(api.act(ctx, "remove", { id: versions[0].id }), /base version/);
+    for (const p of placements) {
+        assert.ok(p.default && !p.removable);
+        await assert.rejects(api.act(ctx, "remove", { id: p.id }), /Upright/);
+    }
+    const request = { version: version.id, placement: { rotateXDeg: 30 } };
+    const tilt = await api.act(ctx, "place", request);
+    const face = await api.act(ctx, "place", { placement: { faceNormal: [0, 1, 0] } });
+    await api.act(ctx, "remove", { id: tilt.id });
+    assert.equal((await status()).placement.id, face.id);
+    assert.ok((await post({ kind: "undo" })).ok);
+    assert.equal((await status()).placement.id, face.id);
+    assert.ok((await post({ kind: "remove", id: face.id })).ok);
+    assert.equal((await status()).placement.id, placements[1].id);
+    assert.ok((await post({ kind: "undo" })).ok);
+    assert.deepEqual((await status()).placement, face);
+
+    const stale = ctxFor(ws.dir, "stale", ctx.input);
+    await api.open(stale);
+    await api.act(stale, "load", { files: [ws.tube], version: true });
+    assert.ok((await api.act(stale, "status")).placements.some((p) => p.id === tilt.id));
+    await api.act(ctx, "remove", { id: tilt.id });
+    await api.act(stale, "save_review");
+    await api.act(stale, "save_review");
+    const next = await provider(t);
+    await next.open(stale);
+    const restored = await next.act(stale, "status");
+    assert.ok(!restored.placements.some((p) => p.id === tilt.id));
+    assert.ok(restored.placements.some((p) => p.id === face.id));
+    assert.equal((await api.act(ctx, "place", request)).id, tilt.id);
+    await next.act(stale, "save_review");
+    const fresh = ctxFor(ws.dir, "new", ctx.input);
+    await next.open(fresh);
+    await next.act(fresh, "load", { files: [ws.tube], version: true });
+    assert.equal((await next.act(fresh, "status")).placements.filter((p) => p.id === tilt.id).length, 1);
+});
+
 test("shared placement choices survive repeated saves from a second panel and late workspace attachment", async (t) => {
     const ws = workspace(t);
     const api = await provider(t);

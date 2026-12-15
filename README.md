@@ -49,7 +49,7 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
-**Geometry → Integrity** shows mesh problems on load. Intersections and nested shells are checked automatically in the background. Open the finding count, then select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
+**Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
 > Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.
 

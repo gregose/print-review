@@ -56,7 +56,7 @@ because each one changes the shared scene.
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
 | `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. |
 | `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the user sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
-| `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
+| `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `type: "setting"` discovers typed overrides for `machine`, optional `process` and `filaments`. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. It also adds a toolpath comparison to the Comparisons list and returns its `comparisonId`; `show: true` opens it, `summary` sets its one line. See below. |
@@ -114,11 +114,23 @@ user's own slicer profiles. It takes a few seconds for a large part. Pass the sa
 1. `list_profiles` with `type: "machine"` (filter with `search` or `nozzle`) to pick the printer.
 2. `list_profiles` with `type: "process"` and that `machine`, then `type: "filament"` with the
    `machine` and `process` (filter with `filamentType`, for example `PETG`).
-3. `slice` with `machine`, `process`, `filaments` and any `overrides`, for example
+3. For tuning, `list_profiles` with `type: "setting"`, the same `machine`, `process` and `filaments`,
+   and optionally `search` (e.g. `ironing`) or `offset` and `limit`. Choose `supported: true` entries.
+   Each has a key, type, unit, bounds or enum values, and `presetValue` (raw inherited value, possibly
+   per variant, or null if not specified). `source: "probe"` means the installed slicer round-tripped
+   a sample override absent from shipped presets. These keys work for slices, not editable project
+   export. A cold lookup can run two small sandboxed slices. Use `20` for a numeric fan speed in %,
+   `"20%"` for a `percent` setting, and a number or percentage for `numberOrPercent`.
+4. `slice` with `machine`, `process`, `filaments` and any `overrides`, for example
    `{"layer_height": 0.16, "wall_loops": 3, "sparse_infill_density": "15%"}`. Bambu printers usually
    need the build plate: `"curr_bed_type": "Textured PEI Plate"` (or `"High Temp Plate"`,
    `"Cool Plate"`, `"Engineering Plate"`). On the H2D, `"filament_map": 2` with
    `"filament_map_mode": "Manual"` prints from the right nozzle.
+
+Check `inspect_settings` for what took effect. Change one setting at a time to isolate its effect:
+`compare_slices` reports `settings.effect.status` as `commands unchanged`, `commands changed` or
+`unavailable`. Unchanged commands despite matching overrides mean no observed command change for
+this model and these presets, not that a setting is always ignored. Multiple changes are assessed together.
 
 **Supports** are ordinary `overrides`, so the same checks apply to every caller. Typed and
 range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`, `tree(auto)`,

@@ -114,6 +114,10 @@ test("Bambu discovery honours the bambustudio input and environment variable, an
     const again = await detectBambu({ location: app, env: {}, platform: "darwin", tools });
     assert.equal(calls.help, 2, "a changed profile folder is checked again");
     assert.notEqual(again.stamp, viaInput.stamp);
+    const preset = path.join(profilesDir, "BBL", "process", "fdm_process_common.json");
+    writeFileSync(preset, `${readFileSync(preset, "utf8")}\n`);
+    const edited = await detectBambu({ location: app, env: {}, platform: "darwin", tools });
+    assert.notEqual(edited.stamp, again.stamp, "editing a preset in place invalidates the catalog");
 });
 
 async function setup(t) {
@@ -242,6 +246,43 @@ test("list_profiles selects the engine and keeps OrcaSlicer the default", async 
     assert.deepEqual([listed.engine.id, listed.engine.name, listed.total, listed.presets[0].name], ["bambu", "Bambu Studio", 1, "Acme PETG @BBL A1 0.4 nozzle"]);
     await assert.rejects(listProfiles({ type: "machine", bambustudio: engine.path }), (e) => e.code === "invalid_input" && /bambustudio applies to engine bambu/.test(e.message));
     rmSync(engine.path, { recursive: true });
+});
+
+test("settings discovery uses only verified probe keys, caches per app state and shares authorization with slice", async (t) => {
+    const { engine, workspace, model, detect, verify } = await setup(t);
+    const { spawn, calls } = fakeBambuEngine("settings");
+    const ctx = { workspace, detect, spawn, verify };
+    const list = (extra) => listProfiles({ ...A1, type: "setting", ...extra }, ctx);
+    const run = (overrides) => slice({ ...A1, files: [model], overrides }, ctx);
+    await assert.rejects(run({ support_angle: 360 }), /support_angle/);
+    await assert.rejects(run({ layer_height: 0.5, support_angle: 1 }), /layer_height.*0.4/);
+    await assert.rejects(run({ initial_layer_print_height: 0.41 }), /initial_layer_print_height.*0.4/);
+    await assert.rejects(run({ support_angle: 5, machine_start_gcode: "text" }), /not allowed/);
+    assert.equal(calls.length, 0);
+    const [first, second] = await Promise.all([list({ search: "SUPPORT-ANGLE" }), list({ limit: 500 })]);
+    assert.equal(calls.length, 2, "one shared baseline and one batch of changed settings");
+    assert.ok(calls.every(({ argv }) => argv.includes("--curr-bed-type=Textured PEI Plate")));
+    assert.equal(first.total, 1);
+    assert.deepEqual(first.settings[0], { key: "support_angle", type: "number", min: 0, max: 359, unit: "°", source: "probe", supported: true, presetValue: null });
+    const byKey = (key) => second.settings.find((s) => s.key === key);
+    assert.deepEqual(byKey("outer_wall_speed").presetValue, ["200", "250"]);
+    assert.equal(byKey("wall_loops").presetValue, "2");
+    assert.equal(byKey("layer_height").max, 0.4);
+    assert.deepEqual(byKey("fan_max_speed").presetValue, ["80"]);
+    assert.equal(byKey("enforce_support_layers").supported, false, "ignored probe value");
+    for (const key of ["machine_start_gcode", "post_process", "unverified_option"]) {
+        assert.equal(byKey(key), undefined);
+        assert.ok(!calls[1].argv.some((arg) => arg.startsWith(`--${key.replaceAll("_", "-")}=`)));
+    }
+    await assert.rejects(run({ enforce_support_layers: 2 }), /unknown Bambu Studio setting: enforce_support_layers/);
+    await assert.rejects(run({ unverified_option: 1 }), /unknown Bambu Studio setting/);
+    await run({ "support-angle": 45 });
+    assert.equal(calls.length, 3);
+    assert.ok(calls[2].argv.includes("--support-angle=45"));
+    assert.ok(!calls[2].argv.some((arg) => arg.startsWith("--curr-bed-type=")));
+    engine.stamp += "-changed";
+    await list({ search: "support" });
+    assert.equal(calls.length, 5);
 });
 
 test("the committed real Bambu slice fixture matches the contract and the viewer reads it", async () => {

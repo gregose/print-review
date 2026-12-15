@@ -338,7 +338,7 @@ export function exportBambuProject(job) {
         }
     }
     if (presets.filaments.length !== 1) throw new CanvasError("invalid_input", "Project export takes a single-material slice for now");
-    const overrides = normalizeOverrides(record.overrides ?? {}, job.catalog.keys, "Bambu Studio");
+    const overrides = normalizeOverrides(record.overrides ?? {}, job.catalog.keys, "Bambu Studio", presets.machine);
     try {
         overrideSlots(presets, overrides);
     } catch (error) {

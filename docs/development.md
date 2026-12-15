@@ -30,7 +30,8 @@ com.github.copilot/extensions/print-review/
   lib/slicing.mjs                           # slice and list_profiles actions, slice summary
   lib/slicer/discovery.mjs                  # shared app discovery: locations, identity, --help probe, cache
   lib/settings.mjs                          # G-code config block: typed values, presets, overrides
-  lib/typed-settings.mjs                    # per-engine ranges and enums for support and raft overrides
+  lib/typed-settings.mjs                    # typed override ranges, units and enums by engine
+  lib/slicer/tuning.mjs                     # verified setting discovery and inherited values
   lib/evidence.mjs                          # inspect_settings and compare_slices, metrics, reports
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
@@ -90,6 +91,10 @@ layers, and on with interface layers, then reads each back through `inspect_sett
 through `compare_slices` (effective support settings, support and interface moves and grams from the
 G-code, deltas) and checks that out-of-range or mistyped support values, and a support filament the job does
 not load, are refused naming the setting.
+
+`node --import ./test/support/register.mjs scripts/check-settings.mjs` checks typed discovery,
+override readback for each tuning family and changed versus unchanged commands with both installed
+slicers. The reference printer is a test input only.
 
 `test/support/register.mjs` maps `@microsoft/copilot-sdk/extension` to a small stub. Test files that
 load SDK-dependent modules also register it themselves, so a plain `node --test` passes too. This lets the
@@ -564,8 +569,9 @@ anything runs.
 **Run.** Each slice gets a fresh temp folder that is the working directory, `TMPDIR`, `--outputdir`
 and `--datadir`. The datadir holds copies of only the needed vendor caches plus the filament library,
 and generated `from: User` presets that `inherit` the chosen system presets. Overrides are validated
-against the keys in the caches (plus `curr_bed_type`, `filament_map`, `filament_map_mode`), passed as
-kebab-case `--key=value` arguments, and `post_process` and `filename_format` are refused. The model
+against preset and verified tuning keys (plus `curr_bed_type`, `filament_map`, `filament_map_mode`),
+passed as kebab-case `--key=value` arguments. Scripts, G-code templates, profile inputs and output
+renaming are refused even if listed in presets. The model
 is written as a one-object 3MF with an explicit build transform and sliced with `--arrange 0
 --ensure-on-bed --slice 0 --export-statistics`. The binary is spawned directly with an argument
 array, never through a shell or `open`, under `sandbox-exec` with a deny-by-default profile: reads of
@@ -576,10 +582,14 @@ argument list must contain `--slice` (OrcaSlicer starts its GUI when there is no
 with a debug log, and its relevant lines (job paths replaced by placeholders) are reported and
 kept as `orca.log`. The temp folder is deleted afterwards.
 
-**Typed settings.** `lib/typed-settings.mjs` holds one table, per engine, for the support and raft keys
-agents reason about (`enable_support`, `support_type`, `support_style`, the base and interface patterns,
-threshold angle, interface layers, spacing, z and xy distances, `support_filament`,
-`support_interface_filament`, `raft_layers`). It is applied in
+**Typed settings.** `lib/typed-settings.mjs` describes layers, walls and shells, infill, speeds and
+accelerations, cooling, seams, bridges and overhangs, brim and skirt, ironing, supports and raft layers.
+Types, units, bounds and enums follow the engines' `PrintConfig.cpp` and sandboxed slices. Limits
+are for tuning (including finite caps for unbounded options), not a guarantee a particular nozzle,
+combination or future version accepts a value. Per-tool lists are checked element by element.
+Where the nozzle diameter is unambiguous it caps both layer heights and absolute bridge width;
+`maxPercent` gives the separate limit for relative bridge width.
+The same table is applied in
 `normalizeOverrides`, the one place every override passes through (the Orca runner, the Bambu runner
 and the Bambu project export), so there is no second settings contract. A value is refused when
 the slicer rejects it or, worse, silently truncates or reinterprets it (a fractional layer count, a
@@ -587,10 +597,20 @@ the slicer rejects it or, worse, silently truncates or reinterprets it (a fracti
 and enums were checked against both installed slicers, and the slicers' own range errors, which name
 no key, are reported with the overrides that were passed. Filament indexes must name a loaded
 filament, so with one filament only 0 and 1 are accepted (the same material; a different support or
-interface material is not part of this change). A key is accepted for writing only if a preset lists it
-(or it is one of the plate-level project keys); the other keys in a slicer's config block are candidates
-for a schema, not permission to write, and this table only checks values of keys that are already
-accepted. Bambu Studio multi-filament slicing stays refused (one filament per job).
+interface material is not part of this change). Bambu Studio multi-filament slicing stays refused.
+
+`list_profiles` with `type: "setting"` takes the same `machine`, optional `process` and `filaments`
+as `slice`, and filters typed settings by key with `search`, `offset` and `limit`. `presetValue` is
+the inherited value, not a slicer default or an effective result. `supported` requires evidence in
+installed presets (`source: "preset"`) or a verified tuning probe (`source: "probe"`).
+For settings discovery or the first slice requesting a typed key absent from presets, the regular
+runner slices a small built-in pyramid in a temporary folder, choosing a plate from the filament
+temperatures for the probe only. Only typed keys found in that complete
+config block are candidates. A second slice tries different values as a batch; only changed values
+that match the requests extend the catalog. Neither a user's slice nor an untyped config entry can
+grant write access. The result is cached per detected app, binary and profile stamp, not per model.
+No probe files enter the session. A Bambu project still needs a preset slot to record each edit:
+probe-only keys are for slicing, not project export.
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -617,7 +637,7 @@ in, nothing is translated from OrcaSlicer, and nothing is read from the user's o
 `job.json` records, per preset, the vendor, `settingId`, the `chain`, the `include` list and the
 sha256 of the expanded preset file the slicer read.
 
-Overrides are validated against the keys in Bambu Studio's presets, with the same refusals as
+Overrides are validated against Bambu Studio's preset and verified tuning keys, with the same refusals as
 OrcaSlicer, and passed as `--key=value`; filament keys such as `nozzle_temperature` apply this way
 too (checked in the G-code `CONFIG_BLOCK` by `scripts/check-bambu.mjs`). The run is slice only:
 `--arrange 0 --ensure-on-bed --slice 1 --outputdir … --debug 2`, under the same sandbox, timeout and
@@ -786,6 +806,11 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
 - **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`
   (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
   recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.
+- **Override effect.** `settings.effect` compares SHA-256 hashes of command lines, excluding comments,
+  blank lines and surrounding whitespace. All commands count, including fan and speed changes. Requires
+  controlled inputs, complete config blocks, toolpaths and matching overrides with at least one changed
+  request. Otherwise the effect is unavailable. This is combined command evidence, not a prediction
+  about another model or physical print.
 - **Layers.** Per-layer deltas need identical layer Z and heights. Otherwise the result says where the
   schedules first differ and gives none.
 - **Reports.** `files/print-review/reports/settings-<hash>.json` and `compare-<hash>.json` in the session

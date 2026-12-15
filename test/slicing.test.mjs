@@ -124,15 +124,16 @@ test("argv guard requires --slice and refuses GUI-less or project-writing action
 
 test("overrides are validated against the known keys and converted for the CLI", () => {
     const keys = new Set(["wall_loops", "layer_height", "post_process", "filename_format", "machine_start_gcode", "wall_filament"]);
-    const out = runner.normalizeOverrides({ "wall-loops": 3, layer_height: 0.16, curr_bed_type: "High Temp Plate", wall_filament: [1, 2], machine_start_gcode: "G28\\nG1 Z5" }, keys);
-    assert.deepEqual(out, { wall_loops: "3", layer_height: "0.16", curr_bed_type: "High Temp Plate", wall_filament: "1,2", machine_start_gcode: "G28\\nG1 Z5" });
+    const out = runner.normalizeOverrides({ "wall-loops": 3, layer_height: 0.16, curr_bed_type: "High Temp Plate", wall_filament: [1, 2] }, keys);
+    assert.deepEqual(out, { wall_loops: "3", layer_height: "0.16", curr_bed_type: "High Temp Plate", wall_filament: "1,2" });
     assert.deepEqual(runner.overrideArgs({ curr_bed_type: "High Temp Plate" }), ["--curr-bed-type=High Temp Plate"]);
     for (const [bad, pattern] of [
         [{ post_process: "/bin/sh x" }, /not allowed/],
         [{ filename_format: "x.gcode" }, /not allowed/],
         [{ no_such_key: 1 }, /unknown OrcaSlicer setting/],
         [{ "--slice": 1 }, /not a setting name/],
-        [{ machine_start_gcode: "G28\nM104" }, /control characters/],
+        [{ machine_start_gcode: "G28\\nG1 Z5" }, /not allowed/],
+        [{ wall_filament: "1\n2" }, /control characters/],
         [{ layer_height: Infinity }, /finite/],
         [{ wall_loops: { a: 1 } }, /string, number/],
         [{ wall_loops: 1, "wall-loops": 2 }, /twice/],
@@ -146,9 +147,9 @@ test("typed settings are checked for every override, per engine, before a slicer
         "support_interface_spacing", "support_object_xy_distance", "support_filament", "support_interface_filament", "raft_layers", "wall_loops"]);
     const orca = (o) => runner.normalizeOverrides(o, keys, "OrcaSlicer");
     const bambu = (o) => runner.normalizeOverrides(o, keys, "Bambu Studio");
-    // Accepted: booleans in any form become 1 or 0, numbers keep their text, untyped keys are untouched.
-    assert.deepEqual(orca({ enable_support: "true", support_type: "normal(auto)", support_interface_top_layers: 0, support_interface_bottom_layers: -1, support_interface_spacing: "0.2", wall_loops: "banana" }),
-        { enable_support: "1", support_type: "normal(auto)", support_interface_top_layers: "0", support_interface_bottom_layers: "-1", support_interface_spacing: "0.2", wall_loops: "banana" });
+    // Accepted: booleans in any form become 1 or 0, numbers keep their text.
+    assert.deepEqual(orca({ enable_support: "true", support_type: "normal(auto)", support_interface_top_layers: 0, support_interface_bottom_layers: -1, support_interface_spacing: "0.2", wall_loops: 3 }),
+        { enable_support: "1", support_type: "normal(auto)", support_interface_top_layers: "0", support_interface_bottom_layers: "-1", support_interface_spacing: "0.2", wall_loops: "3" });
     assert.equal(orca({ support_threshold_angle: 0 }).support_threshold_angle, "0", "OrcaSlicer takes 0");
     assert.equal(orca({ support_style: "organic" }).support_style, "organic");
     for (const [engine, bad, pattern] of [
@@ -173,6 +174,41 @@ test("typed settings are checked for every override, per engine, before a slicer
     // The slicers name no setting for a range error, so the failure lists the overrides that were given.
     assert.match(runner.rangeHint("Params in command line error:", { support_foo: "9" }), /does not say which setting.*support_foo=9/);
     assert.equal(runner.rangeHint("Invalid value for option --support-type", { a: 1 }), "");
+});
+
+test("tuning overrides respect engine-specific units, numeric types and enum spellings", () => {
+    const keys = new Set(["wall_loops", "layer_height", "wall_generator", "sparse_infill_density", "sparse_infill_pattern", "fan_min_speed",
+        "enable_overhang_speed", "overhang_1_4_speed", "default_acceleration", "seam_position", "brim_object_gap", "skirt_distance",
+        "ironing_pattern", "ironing_flow", "top_z_overrides_xy_distance", "bridge_flow", "slow_down_layer_time", "outer_wall_speed"]);
+    const orca = (o) => runner.normalizeOverrides(o, keys);
+    const bambu = (o) => runner.normalizeOverrides(o, keys, "Bambu Studio");
+    assert.deepEqual(orca({ overhang_1_4_speed: "30%", fan_min_speed: 35.5, sparse_infill_density: 15, seam_position: "aligned_back" }),
+        { overhang_1_4_speed: "30%", fan_min_speed: "35.5", sparse_infill_density: "15%", seam_position: "aligned_back" });
+    assert.deepEqual(bambu({ ironing_pattern: "zig-zag", enable_overhang_speed: [true, "false"], outer_wall_speed: [55, 90] }),
+        { ironing_pattern: "zig-zag", enable_overhang_speed: "1,0", outer_wall_speed: "55,90" });
+    for (const [engine, bad] of [
+        [orca, { wall_loops: 1.5 }], [bambu, { layer_height: 0 }], [orca, { wall_generator: "random" }],
+        [bambu, { sparse_infill_density: "101%" }], [bambu, { sparse_infill_pattern: "rectilinear" }],
+        [orca, { default_acceleration: -1 }], [orca, { outer_wall_speed: [20, "10%"] }], [bambu, { fan_min_speed: 35.5 }],
+        [bambu, { slow_down_layer_time: true }], [bambu, { overhang_1_4_speed: "30%" }], [bambu, { seam_position: "aligned_back" }],
+        [orca, { bridge_flow: 2.1 }], [orca, { brim_object_gap: 3 }], [bambu, { skirt_distance: 56 }],
+        [orca, { ironing_pattern: "zig-zag" }], [orca, { ironing_flow: "5%%" }], [orca, { top_z_overrides_xy_distance: true }],
+    ]) assert.throws(() => engine(bad), (e) => e.code === "invalid_input" && e.message.includes(`overrides.${Object.keys(bad)[0]}`));
+});
+
+test("profile and command inputs stay blocked even if present in the installed catalog", () => {
+    for (const key of ["machine_start_gcode", "filament_end_gcode", "template_custom_gcode", "post_process", "print_settings_id",
+        "default_print_profile", "load_settings", "load_filaments", "include", "plugins", "outputdir", "slice"]) {
+        assert.throws(() => runner.normalizeOverrides({ [key.replaceAll("_", "-")]: "text" }, new Set([key])), /not allowed/);
+    }
+});
+
+test("the selected nozzle limits absolute bridge width, but not relative width", () => {
+    const set = (width) => runner.normalizeOverrides({ bridge_line_width: width }, new Set(["bridge_line_width"]), "OrcaSlicer", { nozzleDiameters: [0.6] });
+    assert.equal(set("100%").bridge_line_width, "100%");
+    assert.equal(set(0.6).bridge_line_width, "0.6");
+    assert.throws(() => set("101%"), /bridge_line_width.*100/);
+    assert.throws(() => set(0.61), /bridge_line_width.*0.6/);
 });
 
 test("placement maps the model onto the bed and back", () => {

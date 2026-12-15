@@ -51,7 +51,7 @@ and check `status` before relying on the current view.
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed slice is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
-| `analyze` | Wait for active preflight or rerun it, including intersections and shell nesting. Optional `version` is an id from `status.versions`. Use `deep: false` to read current results immediately. |
+| `analyze` | Wait for active analysis or rerun it. Returns `version` and `meshIntegrity`, including intersections and shell nesting. Optional `version` is an id from `status.versions`. Use `deep: false` to read current results immediately. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`, `inputHash`, `rule` or `category`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
@@ -67,9 +67,9 @@ and check `status` before relying on the current view.
 | `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `slices`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
-## Mesh preflight
+## Mesh integrity
 
-Read `preflight` on each loaded model or `status.versions[]`. Topology runs first, then
+Read `meshIntegrity` on each loaded model or `status.versions[]`. Topology runs first, then
 intersections and nesting run automatically. `pending` updates in place. For an `interrupted`
 rule, report the retained findings, `coverage` and `reason`. **Retry** or `analyze` reruns
 with a larger work budget. The 1,048,576-face cap stays fixed. Check `reason` for skipped
@@ -81,10 +81,11 @@ the existing number and quote the perimeter and span. Use `analysis.location` fo
 in mm, zero-based face indices and edge endpoints. Pins start hidden; `annotate` with the existing
 `id` and `show: true` reveals one. The user can select the row to frame its region.
 
-Compare `exact` with `grid` when a small gap disappears in measurements. If `solid.volumeMm3`
-is null, report `solid.reason` instead of estimating volume or mass. After a change, `load`
-with `version: true` and compare the two versions. `findingChanges` links Review ids on A and B;
-report unresolved coverage (`incomplete`) and ambiguous matches (`unverified`) separately.
+In the `analyze` result, compare `meshIntegrity.exact` with `meshIntegrity.grid` when a small gap
+disappears in measurements. If `meshIntegrity.solid.volumeMm3` is null, report `solid.reason`
+instead of estimating volume or mass. After a change, `load` with `version: true` and compare
+the two versions. `findingChanges` links Review ids on A and B; report unresolved coverage
+(`incomplete`) and ambiguous matches (`unverified`) separately.
 
 ## Measuring
 
@@ -414,7 +415,7 @@ Limits to state when they matter:
 
 ## Review workflow
 
-1. Open the canvas with the model, and run `status` to read its size and preflight results.
+1. Open the canvas with the model, and run `status` to read its size and mesh integrity results.
 2. Take a screenshot from `iso`, then from `top` or `front` for whatever needs a closer look.
 3. Run `measure` with `kind: "min_wall"` and compare the result with the nozzle width and
    perimeter count (for example, under about two line widths is worth a finding). Check

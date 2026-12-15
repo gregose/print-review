@@ -17,7 +17,7 @@ import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, 
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
-import { MAX_FACES, preflight } from "./preflight.mjs";
+import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -73,7 +73,7 @@ export async function readCanvasRecord(file) {
 
 function runWorker(job, positions, options, onTopology) {
     return new Promise((resolve, reject) => {
-        const worker = new Worker(new URL("./preflight-worker.mjs", import.meta.url), {
+        const worker = new Worker(new URL("./integrity-worker.mjs", import.meta.url), {
             workerData: { positions, options }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 768 },
         });
         job.worker = worker;
@@ -146,7 +146,7 @@ export class Review {
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
         if (message.kind === "analyze") {
-            return this.analyze({ version: message.version }).then(analysisSummary);
+            return this.analyze({ version: message.version }).then((r) => analysisSummary(r.meshIntegrity));
         }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
@@ -352,7 +352,7 @@ export class Review {
             mesh = parseStl(buffer);
         } catch (error) {
             const failure = { message: error.message, location: error.location, observed: { bytes: buffer.length, ...error.observed } };
-            this.invalidInput = preflight([], { inputHash: origin.sha256, failure });
+            this.invalidInput = checkIntegrity([], { inputHash: origin.sha256, failure });
             throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
         }
         return {
@@ -834,7 +834,7 @@ export class Review {
 
     versionStatus() {
         return this.versions().map((l, i) => ({ id: l.id, label: l.label, source: publicSource(l.info.source), sha256: l.info.source.sha256,
-            shown: l.visible, base: i === 0, volumeMm3: l.volume, preflight: l.preflight }));
+            shown: l.visible, base: i === 0, volumeMm3: l.volume, meshIntegrity: l.meshIntegrity }));
     }
 
     // Re-reads the session's slice folders made from a loaded version. Folders that are gone drop out of the list.
@@ -1033,7 +1033,7 @@ export class Review {
             const first = versionOf(c.a), second = versionOf(c.b);
             const valid = Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3);
             out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: valid ? round(b.volumeMm3 - a.volumeMm3, 3) : null,
-                reasonA: first.preflight.volumeReason, reasonB: second.preflight.volumeReason, source: "computed from the STL meshes" };
+                reasonA: first.meshIntegrity.volumeReason, reasonB: second.meshIntegrity.volumeReason, source: "computed from the STL meshes" };
             out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
         if (c.detail) out.detail = c.detail;
@@ -1332,7 +1332,7 @@ export class Review {
             this.positions.set(layer.id, mesh);
             this.layers.splice(Math.min(index, this.layers.length), 0, layer);
         }
-        await this.checkLayers(undo.layers.map(({ layer }) => layer).filter((l) => l.preflight?.incomplete.some((r) => r.status === "pending")));
+        await this.checkLayers(undo.layers.map(({ layer }) => layer).filter((l) => l.meshIntegrity?.incomplete.some((r) => r.status === "pending")));
         for (const entry of undo.slices) {
             this.slices.set(entry.key, entry);
             this.dismissedSlices.delete(entry.key);
@@ -1639,7 +1639,7 @@ export class Review {
 
     applyCheck(layer, analysis) {
         layer.analysis = analysis;
-        layer.preflight = analysisSummary(analysis);
+        layer.meshIntegrity = analysisSummary(analysis);
         const volume = analysis.solid.volumeMm3;
         layer.volume = volume === null ? null : round(volume, 3);
         const added = this.doc.recordAnalysis(analysis, layer.label);
@@ -1653,7 +1653,7 @@ export class Review {
         const inputHash = layer.info.source.sha256;
         const options = { inputHash, exactPositions: layer.exactPositions, trailingBytes: layer.trailingBytes,
             retry: retry || this.doc.deepChecks.has(inputHash) };
-        const initial = preflight(positions, { ...options, queued: true });
+        const initial = checkIntegrity(positions, { ...options, queued: true });
         if (positions.length / 9 > MAX_FACES || this.closed) return { first: initial };
         const wait = !retry && !this.checks.size;
         const first = Promise.withResolvers();
@@ -1694,7 +1694,7 @@ export class Review {
                 });
             } catch (error) {
                 if (!current()) return;
-                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : "Preflight worker failed";
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : "Mesh integrity check failed";
                 const final = structuredClone(partial ?? initial);
                 for (const r of final.rules) if (r.status === "pending") unavailable(r, "interrupted", reason);
                 if (["Queued", "Pending"].includes(final.solid.reason)) final.solid.reason = reason;
@@ -1709,7 +1709,7 @@ export class Review {
         let changed = false;
         for (const layer of layers) {
             if (layer.group === "diff") continue;
-            if (this.checks.has(layer) || (layer.analysis && !layer.preflight.incomplete.some((r) => r.status === "pending"))) {
+            if (this.checks.has(layer) || (layer.analysis && !layer.meshIntegrity.incomplete.some((r) => r.status === "pending"))) {
                 changed = this.applyCheck(layer, layer.analysis) || changed;
                 continue;
             }
@@ -1731,9 +1731,9 @@ export class Review {
         await job?.done;
         if (!this.layers.includes(target)) throw new CanvasError("not_found", "Model version was removed");
         const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
-        return { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
+        return { version: target.id, meshIntegrity: { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
             ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
-        })) };
+        })) } };
     }
 
     async saveSession() {
@@ -2043,7 +2043,7 @@ export class Review {
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,
-                preflight: layer.preflight,
+                meshIntegrity: layer.meshIntegrity,
                 color: layer.color,
                 opacity: layer.opacity,
                 visible: layer.visible,
@@ -2441,7 +2441,7 @@ function summarizeLayer(layer) {
         cut: layer.cut,
         format: layer.info.format,
         triangles: layer.info.triangles,
-        preflight: layer.preflight,
+        meshIntegrity: layer.meshIntegrity,
         boundsMm: layer.info.boundsMm,
         source: layer.info.source,
     };

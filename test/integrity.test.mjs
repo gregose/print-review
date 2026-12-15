@@ -4,7 +4,7 @@ import test from "node:test";
 import { box, CUBE, hollowCube } from "../fixtures/analytic.mjs";
 import { asciiStl, binaryStl, boxTriangles } from "./support/fixtures.mjs";
 import { parseStl } from "../com.github.copilot/extensions/print-review/lib/stl.mjs";
-import { MAX_FACES, preflight } from "../com.github.copilot/extensions/print-review/lib/preflight.mjs";
+import { MAX_FACES, checkIntegrity } from "../com.github.copilot/extensions/print-review/lib/integrity.mjs";
 import { intersections } from "../com.github.copilot/extensions/print-review/lib/solid.mjs";
 import { compareAnalysis } from "../com.github.copilot/extensions/print-review/lib/analysis.mjs";
 import { buildIndex, extents } from "../com.github.copilot/extensions/print-review/lib/measure.mjs";
@@ -19,7 +19,7 @@ const split = (dx, t, k) => {
     triangles[t][k] = [x + dx, y, z];
     return triangles;
 };
-const inspect = (faces, options) => preflight(parseStl(binaryStl(faces)).positions, options);
+const inspect = (faces, options) => checkIntegrity(parseStl(binaryStl(faces)).positions, options);
 const rule = (result, name) => result.rules.find((r) => r.rule === `mesh.${name}`);
 const regions = (result) => result.rules.flatMap((r) => r.findings.map((f) => [f.key, f.text, f.location.at]));
 
@@ -39,7 +39,7 @@ for (const [name, faces, shells, volume, issue, gridEdges] of [
     ["5.1e-6 split", split(5.1e-6, 0, 0), 1, null, "border", 4],
     ["1e-4 split", split(1e-4, 3, 1), 1, null, "border", 4],
 ]) {
-    test(`preflight: ${name}, independent of triangle order`, () => {
+    test(`mesh integrity: ${name}, independent of triangle order`, () => {
         const a = inspect(faces);
         const b = inspect(faces.toReversed());
         assert.deepEqual(a.exact, b.exact);
@@ -79,7 +79,7 @@ test("bounds a hole as a loop; keeps ASCII corners distinct even at the same Flo
     assert.equal(observed.perimeterMm, 20 + Math.hypot(10, 10));
     assert.equal(observed.spanMm, Math.hypot(10, 10));
     const mesh = parseStl(asciiStl(split(1e-8, 3, 1)));
-    const a = preflight(mesh.positions, mesh);
+    const a = checkIntegrity(mesh.positions, mesh);
     assert.equal(a.grid.openEdges, 0);
     assert.equal(a.exact.openEdges, 4);
     assert.ok(rule(a, "border").findings[0].location.edges.flat().some(([x]) => x === 10 + 1e-8));
@@ -159,9 +159,9 @@ test("large sets retain deterministic regions, retry completes and partial compa
 });
 
 test("an oversized mesh is interrupted before indexing and never reports volume", () => {
-    const result = preflight({ length: (MAX_FACES + 1) * 9 }, { inputHash: "oversize" });
+    const result = checkIntegrity({ length: (MAX_FACES + 1) * 9 }, { inputHash: "oversize" });
     assert.equal(rule(result, "components").status, "interrupted");
-    assert.match(result.solid.reason, /faces/);
+    assert.equal(result.solid.reason, "Mesh integrity limit exceeded (1,048,576 faces)");
     assert.equal(result.solid.volumeMm3, null);
 });
 

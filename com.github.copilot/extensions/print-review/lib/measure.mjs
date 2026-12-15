@@ -5,7 +5,7 @@
 
 import { MeshIndex, sub, add, scale, dot, cross, length, normalize, dist2, closestOnSegment } from "./mesh.mjs";
 import { sectionCoordinate } from "./stl.mjs";
-import { preflight } from "./preflight.mjs";
+import { checkIntegrity } from "./integrity.mjs";
 
 export const AXES = { x: 0, y: 1, z: 2 };
 const NAMES = ["x", "y", "z"];
@@ -61,7 +61,7 @@ export function extents(model, { material, densityGcm3 } = {}) {
             max[k] = Math.max(max[k], index.V[i + k]);
         }
     }
-    const analysis = model.analysis ?? preflight(index.positions, { grid: index });
+    const analysis = model.analysis ?? checkIntegrity(index.positions, { grid: index });
     return {
         boundsMm: { min: r3(min), max: r3(max), size: r3(max.map((v, k) => v - min[k])) },
         ...solidProperties(analysis.solid, { material, densityGcm3 }),

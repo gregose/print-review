@@ -20,7 +20,7 @@ test("topology publishes first; automatic completion updates a pending measureme
     t.after(() => review.close());
     const measurement = await review.run(async () => {
         const { loaded } = await review.load({ files: [file] }, dir);
-        assert.equal(loaded[0].preflight.volumeReason, "Pending");
+        assert.equal(loaded[0].meshIntegrity.volumeReason, "Pending");
         const m = await review.measure({ kind: "extents", material: "pla" });
         assert.equal(m.layers[0].mass, null);
         await review.workerTail;
@@ -28,7 +28,7 @@ test("topology publishes first; automatic completion updates a pending measureme
     });
     const [version] = (await review.run(() => review.status())).versions;
     assert.equal(version.volumeMm3, 1000);
-    assert.deepEqual(version.preflight.incomplete, []);
+    assert.deepEqual(version.meshIntegrity.incomplete, []);
     const [saved] = review.doc.measurements;
     assert.equal(saved.no, measurement.no);
     assert.ok(saved.result.layers[0].mass.grams > 0);
@@ -63,7 +63,7 @@ test("a worker startup failure is interrupted, and the inspector can retry", asy
     review.makeLayer = async (...args) => ({ ...await make(...args), exactPositions: () => {} });
     await review.run(() => review.load({ files: [file] }, dir));
     const [layer] = review.layers;
-    assert.equal(layer.preflight.incomplete[0].status, "interrupted");
+    assert.equal(layer.meshIntegrity.incomplete[0].status, "interrupted");
     assert.equal(layer.volume, null);
     delete layer.exactPositions;
     const result = await review.handleUi({ kind: "analyze", version: layer.id });

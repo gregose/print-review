@@ -1703,9 +1703,9 @@ function reviewLink(text, match) {
     return link;
 }
 
-function preflightFact(layer) {
-    const { findings, incomplete } = layer.preflight;
-    const slot = el("div", { class: "preflight", role: "status" });
+function integrityFact(layer) {
+    const { findings, incomplete } = layer.meshIntegrity;
+    const slot = el("div", { class: "integrity", role: "status" });
     if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === layer.info.source.sha256));
     if (!incomplete.length && !findings) slot.append("No findings");
     const pending = incomplete.some((r) => r.status === "pending");
@@ -1745,9 +1745,9 @@ function modelInspector(layer) {
         facts([
             ["Size", `${size.map((v) => fmt(v)).join(" × ")} mm`],
             ["Lowest point", `z ${fmt(min[2])} mm`],
-            layer.preflight ? ["Volume", volumeText(layer.volume, layer.preflight.volumeReason)] : null,
+            layer.meshIntegrity ? ["Volume", volumeText(layer.volume, layer.meshIntegrity.volumeReason)] : null,
             ["Triangles", layer.info.triangles.toLocaleString()],
-            layer.preflight ? ["Preflight", preflightFact(layer)] : null,
+            layer.meshIntegrity ? ["Integrity", integrityFact(layer)] : null,
         ]),
         heading("Source", "source"),
         facts([
@@ -3495,7 +3495,7 @@ function focusRegion(a) {
 function analysisDetails(a, text) {
     const { label, inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
-    let source = `Preflight · ${label}`;
+    let source = `Mesh integrity · ${label}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
             const link = changes[type].find((x) => x.a === a.id || x.b === a.id);

@@ -5,7 +5,7 @@ import { ruleResult, finding, unavailable } from "./analysis.mjs";
 import { intersections, nesting } from "./solid.mjs";
 
 const MIN_AREA = 1e-8;
-// Worker and review payload measurements: docs/development.md, Mesh preflight.
+// Worker and review payload measurements: docs/development.md, Mesh integrity.
 export const MAX_FACES = 2 ** 20;
 const PAIRS = 20_000_000, HITS = 50_000, CONTAINMENT = 5_000_000;
 const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
@@ -210,7 +210,7 @@ function components(m) {
 
 const counts = (m) => ({ vertices: m.vertexCount, shells: m.shellCount, openEdges: m.boundaryEdges, nonManifoldEdges: m.nonManifoldEdges });
 
-export function preflight(positions, { inputHash, exactPositions, grid, trailingBytes = 0, failure, deep = true,
+export function checkIntegrity(positions, { inputHash, exactPositions, grid, trailingBytes = 0, failure, deep = true,
     retry = false, onTopology, queued = false } = {}) {
     const total = positions.length / 9;
     inputHash ??= createHash("sha256").update(positions).digest("hex");
@@ -242,7 +242,7 @@ export function preflight(positions, { inputHash, exactPositions, grid, trailing
     if (failure || queued || total > MAX_FACES) {
         if (failure) finding(file, { text: failure.message, observed: failure.observed, location: { file: inputHash, ...failure.location }, region: "file" });
         const waiting = queued && total <= MAX_FACES;
-        solid.reason = failure?.message ?? (waiting ? "Queued" : `Exceeded ${MAX_FACES.toLocaleString("en-US")} faces`);
+        solid.reason = failure?.message ?? (waiting ? "Queued" : `Mesh integrity limit exceeded (${MAX_FACES.toLocaleString("en-US")} faces)`);
         for (const r of rules.slice(1)) unavailable(r, failure ? "skipped" : waiting ? "pending" : "interrupted", solid.reason);
         return result;
     }

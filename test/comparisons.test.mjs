@@ -40,20 +40,20 @@ const post = (url, body) => fetch(`${url}ui`, { method: "POST", body: JSON.strin
 async function automaticResult(api, ctx, version) {
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
-        const result = await api.act(ctx, "analyze", { version, deep: false });
+        const { meshIntegrity: result } = await api.act(ctx, "analyze", { version, deep: false });
         if (!result.rules.some((r) => r.status === "pending")) return result;
         await new Promise((resolve) => setTimeout(resolve, 10));
     }
-    assert.fail("Automatic preflight did not finish");
+    assert.fail("Automatic mesh integrity checks did not finish");
 }
 
-test("preflight shares Review numbers, preserves user choices and compares evidence by version", async (t) => {
+test("mesh integrity shares Review numbers, preserves user choices and compares evidence by version", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "part.stl"), revision = path.join(dir, "revision.stl");
     const bytes = binaryStl(boxTriangles().toSpliced(2, 1));
     writeFileSync(file, bytes);
     writeFileSync(revision, binaryStl(boxTriangles()));
-    const ctx = ctxFor(dir, "preflight", { files: [file] });
+    const ctx = ctxFor(dir, "integrity", { files: [file] });
     const api = await provider(t);
     await api.open(ctx);
     const act = (name, input) => api.act(ctx, name, input);
@@ -70,13 +70,14 @@ test("preflight shares Review numbers, preserves user choices and compares evide
     assert.match(m.summary, /unavailable/);
     await act("measure", { kind: "clear" });
     await act("annotate", { id: a.id, status: "resolved" });
-    const rerun = await act("analyze");
+    const { version: rerunVersion, meshIntegrity: rerun } = await act("analyze");
     assert.equal(rerun.rules.find((r) => r.rule === "mesh.border").findings[0].no, 1);
     assert.equal(rerun.solid.volumeMm3, null);
     const added = await act("load", { files: [revision], version: true });
     const [before, after] = added.versions;
-    assert.equal(before.preflight.findings, 1);
-    assert.equal(after.preflight.findings, 0);
+    assert.equal(rerunVersion, before.id);
+    assert.equal(before.meshIntegrity.findings, 1);
+    assert.equal(after.meshIntegrity.findings, 0);
     await automaticResult(api, ctx, after.id);
     const c = await act("compare", { op: "add", kind: "geometry", a: before.id, b: after.id });
     assert.deepEqual(c.findingChanges.resolved, [{ a: a.id }]);
@@ -86,7 +87,7 @@ test("preflight shares Review numbers, preserves user choices and compares evide
     assert.equal((await act("list_findings")).annotations[0].status, "resolved");
     await act("annotate", { remove: a.id });
     await act("load", { files: [file] });
-    assert.equal((await act("analyze")).solid.volumeMm3, null);
+    assert.equal((await act("analyze")).meshIntegrity.solid.volumeMm3, null);
     assert.equal((await act("list_findings")).annotations.length, 0);
     writeFileSync(revision, Buffer.alloc(0));
     await assert.rejects(act("load", { files: [revision] }), { code: "stl_invalid" });

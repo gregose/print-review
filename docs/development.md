@@ -25,8 +25,8 @@ com.github.copilot/extensions/print-review/
   lib/stl.mjs                               # binary and ASCII STL parser, bounds, section stats
   lib/mesh.mjs                              # grid or exact mesh index, BVH, closest point, raycasts
   lib/analysis.mjs                          # rule results, region identity and comparison
-  lib/preflight.mjs                         # topology checks and solid properties
-  lib/preflight-worker.mjs                  # topology, then background intersections and nesting
+  lib/integrity.mjs                         # mesh integrity checks and solid properties
+  lib/integrity-worker.mjs                  # topology, then background intersections and nesting
   lib/solid.mjs                             # intersections and shell containment
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/review.mjs                            # measure dispatcher and the review file
@@ -256,7 +256,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Removing an active choice selects Upright on that version. Undo restores the placement.
   Neither operation changes the source or slice files.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
-  triangles, preflight) and source; a slice's read-only overview (engine, presets used against requested, key
+  triangles, integrity) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates, support material by line type and time by line type; unavailable
   values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
@@ -424,13 +424,14 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 or both to show the candidate with the supplied differences. Check `diff.inputHashCheck`
 for missing or mismatched inputs before relying on a report.
 
-### Mesh preflight
+### Mesh integrity
 
-`load` and `status` summarize each model's findings, incomplete rules and volume reason.
-`analyze` waits for active work or reruns preflight; pass `version` to target another id or
-`deep: false` to read without recomputing. Mesh positions are in STL millimetres, before placement.
-Unreadable files leave the scene intact and set `status.invalidInput`. Readable trailing binary
-data gets a file finding at the first extra byte.
+`load` and `status` summarize each model's findings, incomplete rules and volume reason under
+`meshIntegrity`. `analyze` waits for active work or reruns the checks and returns them under
+`meshIntegrity`. Pass `version` to target another id or `deep: false` to read without
+recomputing. Mesh positions are in STL millimetres, before placement. Unreadable files leave the
+scene intact and set `status.invalidInput`. Readable trailing binary data gets a file finding at
+the first extra byte.
 
 `ruleResult` records a name, version, input hash, scope, method, tolerance, coverage and category
 (`defect`, `process risk`, `requirement violation` or `unavailable`). Pending rules complete, skip or
@@ -440,7 +441,7 @@ Review stores this evidence under `analysis` on a normal numbered finding. The p
 Its number, user edits and deletion persist independently of the computation.
 
 The exact index preserves distinct coordinates, including ASCII values lost in Float32 conversion.
-The measurement index groups coordinates by rounding each axis to a 0.00001 mm grid. Preflight
+The measurement index groups coordinates by rounding each axis to a 0.00001 mm grid. Mesh integrity
 reuses the index only where the vertices coincide. Each edge connects **all** incident triangles.
 `analyze` returns both topologies; `extents` reports grid counts alongside `exactTopology`.
 Zero-area faces and nonzero areas below 1e-8 mm² are counted separately. Long borders sample

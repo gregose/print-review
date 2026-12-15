@@ -182,26 +182,24 @@ export function meshVolume(positions) {
 }
 
 const TOTALS = ["estimatedPrintS", "filamentWeightG", "filamentLengthMm"];
-const SUPPORT_ROLES = ["support", "support_interface", "support_transition"];
-
-// Support material per line type, counted from the G-code on both sides; a line type that neither side
-// extrudes is left out, and so is the whole block when neither slice has any support lines.
-function supportDetail(support) {
-    if (!support?.roles) return null;
+// Only list types extruded on at least one side.
+function materialDetail(block) {
+    if (!block?.roles) return null;
     const row = (role, moves, weight) => ({
         role, a: weight?.baseline ?? null, b: weight?.candidate ?? null, delta: weight?.delta ?? null,
         ...(weight?.status === "unavailable" ? { reason: weight.reason ?? null } : {}),
-        moves: { a: moves?.baseline ?? 0, b: moves?.candidate ?? 0 },
+        moves: { a: moves?.baseline ?? null, b: moves?.candidate ?? null },
     });
-    const rows = SUPPORT_ROLES.filter((role) => support.roles[role]?.moves?.baseline || support.roles[role]?.moves?.candidate)
-        .map((role) => row(role, support.roles[role].moves, support.roles[role].observed?.weightG));
+    const rows = Object.entries(block.roles).filter(([, r]) => r.moves?.baseline || r.moves?.candidate)
+        .map(([role, r]) => row(role, r.moves, r.observed?.weightG));
     if (!rows.length) return null;
-    return { rows, total: row("total", support.total?.moves, support.total?.observed?.weightG) };
+    return block.total ? { rows, total: row("total", block.total.moves, block.total.observed?.weightG) } : { rows };
 }
 
 /** What a toolpath comparison shows from a compare_slices result: estimates, settings that differ, comparability. */
 export function compareDetail(result) {
-    const support = supportDetail(result?.support);
+    const support = materialDetail(result?.support);
+    const auxiliary = materialDetail(result?.auxiliary);
     const changes = tidyChanges((Array.isArray(result?.settings?.changes) ? result.settings.changes : []).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })));
     return boundedData({
         controlled: result?.comparability?.controlled === true,
@@ -214,5 +212,6 @@ export function compareDetail(result) {
             return [k, { a: t.baseline ?? null, b: t.candidate ?? null, delta: t.delta ?? null, percent: t.percent ?? null, reason: t.reason ?? null }];
         })),
         ...(support ? { support } : {}),
+        ...(auxiliary ? { auxiliary } : {}),
     });
 }

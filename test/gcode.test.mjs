@@ -262,6 +262,76 @@ test("a real OrcaSlicer slice (10 mm cube on an MK4S, rotated 30°) matches its 
     near((bed.min[1] + bed.max[1]) / 2, 90, 0.01);
 });
 
+test("raft follows the contact extrusion height past interleaved supports and leaves a shared foundation separate", async () => {
+    const layer = (z, height, role, x) => `; CHANGE_LAYER\n; Z_HEIGHT: ${z}\n; LAYER_HEIGHT: ${height}\nG1 Z${z}\n${role ? `; FEATURE: ${role}\n` : ""}G1 X${x} E${x}\n`;
+    const text = "M83\n" + layer(0.2, 0.2, "Support", 1) + layer(0.475, 0.275, null, 2)
+        + layer(0.5, 0.025, "Support interface\n; LAYER_HEIGHT: 0.3", 3)
+        + layer(0.75, 0.25, "Support", 4) + layer(0.8, 0.2, "Outer wall", 5)
+        + layer(1, 0.2, "Support interface", 6)
+        + "; CONFIG_BLOCK_START\n; raft_layers = 2\n; raft_contact_distance = 0.1\n; enable_support = 1\n; CONFIG_BLOCK_END\n";
+    const tp = await parseGcode(text, { chunkBytes: 13 });
+    assert.deepEqual(tp.layers.map((l) => tp.inspect(l.endMove - 1).role),
+        ["raft_or_support", "support", "raft", "support", "outer_wall", "support_interface"]);
+    assert.equal(tp.totals.filamentMm, 21);
+    assert.equal(tp.totals.roles.support.filamentMm, 6);
+    assert.equal(tp.layerStats(2).roles.raft.filamentMm, 3);
+    assert.equal(tp.featureNames["Support interface"], "support_interface", "the source vocabulary is still available");
+    const broken = await parseGcode(text.replace("raft_contact_distance = 0.1", "raft_contact_distance = 0.4"));
+    assert.match(broken.auxiliary.raft.reason, /complete raft/);
+    assert.equal(broken.totals.roles.raft, undefined);
+    assert.equal(broken.totals.roles.support_interface.filamentMm, 9);
+    const truncated = await parseGcode(text.split("; CONFIG_BLOCK_END")[0]);
+    assert.match(truncated.auxiliary.raft.reason, /incomplete/);
+    assert.equal(truncated.totals.roles.raft, undefined);
+});
+
+test("a single-layer raft does not absorb support printed beside it; new line types can be hidden independently", async () => {
+    const text = `; CONFIG_BLOCK_START
+; raft_layers = 1
+; enable_support = 1
+; draft_shield = enabled
+; CONFIG_BLOCK_END
+M83
+; CHANGE_LAYER
+; Z_HEIGHT: 0.2
+G1 Z0.2
+; FEATURE: Skirt
+G1 X10 E1
+; FEATURE: Support interface
+G1 X20 E2
+; FEATURE: Support
+G1 X30 E3
+; CHANGE_LAYER
+; Z_HEIGHT: 0.5
+G1 Z0.5
+; FEATURE: Outer wall
+G1 X40 E4
+`;
+    const layer = await ToolpathLayer.parse(Buffer.from(text), { label: "raft" });
+    const roles = layer.publicState().roles;
+    assert.deepEqual(roles.map((r) => r.role), ["outer_wall", "support", "raft", "draft_shield"]);
+    assert.equal(new Set(roles.map((r) => r.color.join())).size, 4);
+    layer.setView({ hidden: ["raft", "draft_shield"] });
+    assert.deepEqual(layer.publicState().view.hidden, ["raft", "draft_shield"]);
+    assert.equal(layer.summary().totals.roles.support.filamentMm, 3);
+});
+
+test("a tall skirt is not evidence of a draft shield without an effective mode", async () => {
+    const moves = [1, 2, 3].map((z) => `; CHANGE_LAYER\n; Z_HEIGHT: ${z}\nG1 Z${z}\n; FEATURE: Skirt\nG1 X${z} E1\n; FEATURE: Brim\nG1 X0 E1`).join("\n");
+    const parse = (mode) => parseGcode(`M83\n; draft_shield = enabled\n${moves}\n; CONFIG_BLOCK_START\n; skirt_height = 2\n${mode}\n; CONFIG_BLOCK_END\n`);
+    for (const mode of ["", "; draft_shield = disabled", "; draft_shield = unknown"]) {
+        const tp = await parse(mode);
+        assert.equal(tp.totals.roles.skirt.moves, 3);
+        assert.equal(tp.totals.roles.draft_shield, undefined);
+    }
+    const limited = await parse("; draft_shield = limited");
+    assert.equal(limited.totals.roles.draft_shield.moves, 2);
+    assert.equal(limited.totals.roles.skirt.moves, 1);
+    const full = await parse("; draft_shield = enabled");
+    assert.equal(full.totals.roles.draft_shield.moves, 3);
+    assert.equal(full.totals.roles.brim.moves, 3);
+});
+
 // Two tools in Bambu/Orca dialect: tool 1 prints the support interface inside each layer, then tool 0 resumes.
 // T1001 and T65535 are firmware control codes, not materials. Per layer: outer wall 2 mm and support 3 mm on tool 0,
 // interface 1.5 mm on tool 1, an unlabelled "Mystery feature" 1 mm on tool 0.

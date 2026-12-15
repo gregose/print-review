@@ -1480,14 +1480,16 @@ function comparisonInspector(c) {
                 return [label, ok ? f(t.a) : "–", ok ? f(t.b) : "–", delta];
             })));
         }
-        if (d.support) {
+        for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
+            if (!block) continue;
             const grams = (v) => `${fmt(v)} g`;
             const row = (s) => {
                 const ok = Number.isFinite(s.a) && Number.isFinite(s.b) && Number.isFinite(s.delta);
                 const delta = el("span", { class: s.delta > 0 ? "up" : s.delta < 0 ? "down" : "", title: s.reason ?? "", text: ok ? signed(s.b - s.a, grams) : "Unavailable" });
-                return [s.role === "total" ? "Total" : roleName(s.role), ok ? grams(s.a) : "–", ok ? grams(s.b) : "–", delta];
+                return [s.role === "total" ? "Total" : roleName(s.role), Number.isFinite(s.a) ? grams(s.a) : "–", Number.isFinite(s.b) ? grams(s.b) : "–", delta];
             };
-            out.push(heading("Support material", "gcode"), deltaTable(["", "A", "B", "Δ"], [...d.support.rows, ...(d.support.rows.length > 1 ? [d.support.total] : [])].map(row)));
+            const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
+            out.push(heading(label, "gcode"), deltaTable(["", "A", "B", "Δ"], rows.map(row)));
         }
         if (d.changes?.length) {
             out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
@@ -1571,14 +1573,15 @@ function toolpathInspector(tp) {
     const weight = estimate(est.filamentWeightG, (v) => `${fmt(v)} g`);
     const length = estimate(est.filamentLengthMm, (v) => `${fmt(v / 1000)} m`);
     out.push(facts([["Print time", time.text, time], ["Filament", weight.text, weight], ["Length", length.text, length]]));
-    if (ov.support) {
-        out.push(heading("Support material", "gcode"));
+    for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
+        if (!block) continue;
+        out.push(heading(label, "gcode"));
         const grams = (v) => `${fmt(v)} g`;
-        if (!ov.support.rows.length) {
-            out.push(el("p", { class: "muted", text: "Supports are on, but the G-code has no support lines." }));
+        if (!block.rows.length) {
+            out.push(el("p", { class: "muted", text: block.reason ?? "Supports are on, but the G-code has no support lines." }));
         } else {
-            out.push(facts([...ov.support.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
-                ov.support.rows.length > 1 && ov.support.totalWeightG !== null ? ["Total", grams(ov.support.totalWeightG)] : null]));
+            out.push(facts([...block.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
+                block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? ["Total", grams(block.totalWeightG)] : null]));
         }
     }
     if (ov.featureTimes?.length) {

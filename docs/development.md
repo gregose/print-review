@@ -85,7 +85,8 @@ the input and the environment variable, through a symlink, and after reinstallin
 clone. Set `PRINT_REVIEW_ORCASLICER` to check an app elsewhere.
 
 `node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu]`
-slices `fixtures/overhang-tee.stl` with each installed slicer with supports off, on with zero interface
+slices `fixtures/overhang-tee.stl` with each installed slicer with ordinary skirt vs draft shield,
+raft with and without supports, supports off, on with zero interface
 layers, and on with interface layers, then reads each back through `inspect_settings` and compares them
 through `compare_slices` (effective support settings, support and interface moves and grams from the
 G-code, deltas) and checks that out-of-range or mistyped support values, and a support filament the job does
@@ -786,12 +787,22 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
   only, Bambu Studio (`result.json` `feature_type_times`). The two are never added together, a zero
   is reported only when the engine lists no such feature and the toolpath has no such extrusion, and
   `total` sums the observed roles only. `volumeCrossCheck` compares the derived volume with the
-  engine's. When the G-code selects more than one tool (an imported file), `byTool` gives tool, material and mass per role. A raft prints as
-  support and support interface and cannot be told apart by role; a draft shield is labelled skirt.
+  engine's. When the G-code selects more than one tool (an imported file), `byTool` gives tool, material and mass per role.
   `compare_slices` reports per-role deltas of the same fields (an estimate delta needs the same source on
   both sides) and, from `accounting`, `supportBaseWeightG` and `supportInterfaceWeightG` next to the
   existing `supportWeightG`, which in OrcaSlicer includes interface. The panel shows the observed weight
   per role for one slice and A/B/Δ for a comparison.
+- **Raft and draft shield.** `auxiliary.roles` uses the same observed/estimate split for `raft`,
+  `raft_or_support` and `draft_shield`. Both engines label raft as Support and Support interface.
+  Starting below the first model extrusion, use its height and `raft_contact_distance` when present
+  to find the contact interface. Trace down by extrusion height for `raft_layers`, not by layer
+  index: independent support layers may interleave. Count the interface as raft, but with supports
+  enabled keep indistinguishable base lines in `raft_or_support`, outside both identified amounts.
+  If the stack cannot be established, keep the original labels and mark the split unavailable.
+  With effective `draft_shield = enabled`, Skirt lines form the shield; `limited` uses `skirt_height`.
+  Height alone never establishes a shield. Missing settings or unsplit slicer estimates are not
+  inferred from requested overrides or from totals. The engine's combined features are labelled
+  separately so they do not compare to support-only or ordinary skirt estimates.
 - **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`
   (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
   recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.

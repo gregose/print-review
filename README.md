@@ -14,7 +14,8 @@ print-review is a Copilot plugin for reviewing 3D models and preparing prints in
 | Compare revisions | Keep versions of the same model together and compare their geometry using Overlay, Flip or Side by side. |
 | Place a model | Preview a rotation or put a face down on the level bed before slicing. Keep several placements per version without changing the STL. |
 | Slice | Choose compatible printer, nozzle, process and filament presets from your installed Bambu Studio or OrcaSlicer, then adjust settings such as walls, infill and supports (with or without interface layers, checked against what the slicer produced). Keep the saved slices with the model review. |
-| Inspect print settings | Check the settings actually used by the slicer against those requested. Compare slices to see which settings changed and how their estimated time, filament and toolpaths differ. |
+| Inspect print settings | Discover supported settings, units and ranges. Check requested overrides against the G-code and compare the resulting commands, estimated time and filament. |
+| Account for supports | Compare support, interface, transition, raft and draft shield material counted from the paths, separately from slicer estimates. |
 | View toolpaths | Browse sliced layers and extrusion paths, filter by feature type and inspect individual moves. Compare two slices using Overlay, Flip or Side by side. |
 | Export a project | Export a reviewed Bambu Studio slice as an editable `.3mf`. Bambu Studio writes the project; print-review re-slices it and checks the settings, model placement and toolpath. |
 
@@ -24,7 +25,7 @@ Ask for what you want to inspect. The bundled skill gives the agent the tools to
 
 You can explore the model yourself while the agent works in the same canvas. Measurements and notes have shared numbers, so "check finding 4" refers to the same item for both of you. Findings can belong to a particular comparison, keeping the explanation with the versions or slices it describes. Comparisons are labelled by their two versions or slices and can carry a short summary.
 
-The review saves to the session workspace, including measurements, notes, versions, placements, loaded slices and comparisons, so you can return to it later.
+The session saves the scene, comparisons and slice artifacts. **Save review to repo** writes a JSON copy of the findings and placements, not the models or slices. It doesn't commit anything.
 
 ## Quick start
 
@@ -52,64 +53,56 @@ Reload extensions in any open session, or resume the session, to use the updated
 
 ## Example prompts
 
-The screenshots use the [Copilot mascot STL](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) by Martin Woodward. The model and screenshots are [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/); see the [credits and changes](THIRD_PARTY_NOTICES.md#readme-example-screenshots).
+These examples use the [tube](fixtures/tube.stl) and [overhang tee](fixtures/overhang-tee.stl) from this repository. The toolpaths come from OrcaSlicer 2.5.3.
 
-**Measure and section a model**
+### Measure a hole at a print layer
 
-> Open `copilot.stl` in print-review. Pin its overall dimensions, then show a horizontal section 6.5 mm above the bottom of the model.
+> Open `fixtures/tube.stl`. Slice it in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 30, link the Z section and measure the hole in that section.
 
-![The section plane cuts through the mascot, and measurement 1 shows its overall dimensions.](docs/images/model-measurement.png)
+![The section through the tube shows the infill between its walls. Review lists the 6.00 mm hole as measurement 1.](docs/images/model-measurement.png)
 
-*The section is at 6.5 mm; the pinned measurement shows the full model: 18.22 × 15.60 × 14.42 mm.*
+The rail shows where the layer **ends** (6 mm). The linked section cuts the model at the layer's **midpoint** (5.9 mm). The 6.00 mm diameter is measured on the model, not a prediction of the printed hole.
 
-**Compare a design change**
+Use **Line types** to hide or show paths. **Section** turns the cut on or off. With a matching placed slice visible, the chain button beside Z unlinks the cut so you can move it independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
-The example below compares the original with `copilot-earpiece.stl`, a copy with one earpiece widened. Substitute any two revisions of your own model.
+### Compare revisions and leave a note
 
-> Overlay `copilot-earpiece.stl` on `copilot.stl` from the front. Make the revised model translucent so I can see where the earpiece extends past the original.
+> Compare the original tee with my shorter version. Use my diff report to highlight removed material and pin a note on the new edge asking for a clearance check.
 
-![Front overlay of both models, with a blue extension visible at the edge of one earpiece.](docs/images/geometry-comparison.png)
+![Geometry Overlay shows a blue strip at the end of the grey tee and a comparison note pinned to the new edge.](docs/images/geometry-comparison.png)
 
-*The blue earpiece extends 2 mm past the original. The rest of the model lines up.*
+Here the flat arm was shortened from 12 to 6 mm. The example uses a synthetic revision and a [supplied diff report](docs/development.md#diff-report-format). Blue is only in A, amber only in B and grey in both. Without a report, Overlay fades A under B and shows volume differences, not classified regions. Geometry comparisons use the original STL coordinates, regardless of print placement.
 
-**Leave a review for someone else**
+### Compare orientations and support material
 
-> Add a note at the widened earpiece asking the reviewer to check the clearance on that side. Save the review and capture a screenshot.
+> Slice `fixtures/overhang-tee.stl` upright and rotated 90° about X. Use OrcaSlicer, the X1 Carbon 0.4 mm preset, Textured PEI Plate and automatic normal supports with two top and bottom interface layers for both. Compare support material and show the paths through 9.6 mm.
 
-### Compare print settings and hand off a slice
+![Upright tee with green support on the left, rotated tee without support on the right, and the estimates and support breakdown beside them.](docs/images/toolpath-comparison.png)
 
-> Place `bracket.stl` at 30° about X. Show a section 5 mm above the bed, then slice it in that position.
+This is a **pose comparison**. Across the full print, the upright paths account for 0.77 g of support including interface, versus none observed after rotation. OrcaSlicer estimated 3.70 g and 2.92 g of total filament respectively. Don't add the path counts to the estimates. A base shared by raft and support is reported separately, not counted twice.
 
 In **Versions**, expand a version and choose **+ Add placement** to rotate it or put a face down.
 Expanding a version doesn't switch models. Select a placement to see its **Slices**. The line below
 **Slices** names the version and placement. Both slicers use that placement unless you specify another. Showing a
-saved slice recalls its placement; hiding its paths leaves the part in place. With paths visible,
-the Z section follows the layer rail to the middle of each layer. The chain button in the Section
-controls unlinks them, so the cut and the layer move on their own, and links them again. X and Y
-stay independent.
+saved slice recalls its placement; hiding its paths leaves the part in place.
 
 Use the trash icon to remove a custom placement after removing its slices from the list.
 Removing the active placement returns that version to **Upright**. **Undo** restores it.
 The STL and slice files stay on disk.
 
-**Comparisons** can use slices from any version or placement. For example: "Compare the upright
-slice with the tilt. How much support material does each use?" Different orientations open side
-by side on level beds, with one print-height rail through the taller print.
+**Comparisons** can use slices from any version or placement. Different orientations open **Side by side** on level beds; otherwise toolpaths open in **Flip**. One rail follows the taller print and marks the shorter one finished above its top. **Overlay** compares paths in bed coordinates across the displayed layer window, not just the top layer. Drag the lower handle to narrow it. The window includes at most 200 layers below the current one.
 
-Use the same model, placement and presets in both slices so the comparison isolates the settings:
+### Isolate one setting and hand off a slice
 
-1. **Slice:** "Slice `copilot.stl` with Bambu Studio for the H2D with the 0.4 mm right nozzle, Bambu PETG HF, the 0.20 mm Standard process and the High Temp Plate. Use 2 walls and 15% infill for the baseline, and 4 walls and 30% infill for the candidate."
-2. **Inspect:** "Check what wall count and infill both slices actually used."
-3. **Compare:** "Compare the two slices. Show the changed settings and the difference in estimated time and filament."
-4. **View:** "Show both toolpaths side by side from the first layer through 6.6 mm so I can compare the walls and infill in context."
+> Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 
-![Layers 1 through 33 of both slices, with denser infill and more walls in the candidate and estimated time and filament shown alongside.](docs/images/toolpath-comparison.png)
-
-*Both views show layers 1–33. At the top (6.6 mm), the extra walls and denser infill are visible. Bambu Studio estimated 1 min 13 s more time and 0.46 g more filament for the candidate.*
+An override can appear in the G-code settings without changing any commands for this model. If you change several settings, the comparison reports their combined effect. Different layer schedules can be viewed by height but don't get per-layer deltas.
 
 When you're ready to take a reviewed Bambu slice back to the slicer, ask:
 
 > Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
+
+Settings discovered only by a sample slice can be used for slicing but not project export. Keep an unverified project for inspection only. Do the final preview and send to the printer in Bambu Studio; print-review never submits a print job.
 
 ## Requirements and support
 
@@ -124,6 +117,8 @@ The plugin checks the installed slicer's identity, command-line capabilities and
 
 Slicers are found in `/Applications` or `~/Applications`. For another location, set `PRINT_REVIEW_BAMBUSTUDIO` or `PRINT_REVIEW_ORCASLICER` to the app path, or give that path to the agent. See the [agent guide](skills/print-review/SKILL.md) for supported inputs and file formats.
 
+Toolpaths show nominal extrusion paths, not a simulation of the printed shape. Measurements and estimates are evidence for review, not a printability verdict.
+
 ## More information
 
 - [Agent guide](skills/print-review/SKILL.md): supported operations and examples.
@@ -133,6 +128,6 @@ Slicers are found in `/Applications` or `~/Applications`. For another location, 
 
 ## License
 
-[MIT](LICENSE) for first-party code and documentation. The example screenshots, third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
+[MIT](LICENSE) for first-party code and documentation. Third-party components and upstream material in slicer-output fixtures retain their own licenses; see [third-party notices](THIRD_PARTY_NOTICES.md).
 
 print-review is an independent project. It is not affiliated with or endorsed by Bambu Lab, OrcaSlicer or GitHub. Bambu Studio and OrcaSlicer are installed by you and are not bundled.

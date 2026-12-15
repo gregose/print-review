@@ -5,7 +5,7 @@
         {
             "id": "print-review",
             "displayName": "Print review",
-            "description": "Shared 3D review space for agents and humans: load STLs, compare against an optional baseline with a diff overlay, move a section plane, measure, annotate and take screenshots. Visual and measured evidence only, never an acceptance result.",
+            "description": "Review STL geometry and G-code with the user: place, section, measure, annotate and capture views; slice with OrcaSlicer or Bambu Studio on macOS, compare settings, supports and toolpaths, and export editable Bambu Studio projects. Evidence, not a printability verdict.",
             "icon": "assets/icon.png",
             "inputSchema": {
                 "type": "object",
@@ -151,7 +151,7 @@
                                     "left",
                                     "right"
                                 ],
-                                "description": "Slicer-style preset in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X."
+                                "description": "Preset in the displayed frame (Z up): top looks down -Z, front looks along +Y, right looks along -X."
                             },
                             "version": {
                                 "type": "boolean",
@@ -162,7 +162,7 @@
                 },
                 {
                     "name": "diff",
-                    "description": "Optional baseline-vs-new comparison. With diffDir (a diff report folder: report.json plus added/removed STLs) it shows added (green) and removed (red) material and quotes the report's status, reason and volumes verbatim; with only candidate it is a visual-only overlay. Adds a geometry comparison (baseline A, candidate B) to the panel's Comparisons list, opens it as an overlay and returns its comparisonId. Never an acceptance result.",
+                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) for a visual comparison, A faded under B. With diffDir, read an external report.json and optional removed (blue, Only A) and added (amber, Only B) STLs; candidate is then optional. Check diff.inputHashCheck before quoting the report. Returns comparisonId. Does not compute difference meshes or decide acceptance.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -407,7 +407,7 @@
                 },
                 {
                     "name": "screenshot",
-                    "description": "Render the current view, or this capture only from a camera preset, and return it as a PNG image. A preset never moves the view anyone sees or the saved camera. With several views, the one a person used most recently renders it; requires an attached view.",
+                    "description": "Capture the 3D view, not panel controls, as a PNG with a separate text caption. A camera preset affects only this capture. Check status.renderer.ready; with several views the most recently used view renders it, otherwise the most recently connected.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -423,7 +423,7 @@
                                     "left",
                                     "right"
                                 ],
-                                "description": "Preset used for this capture only, in export coordinates (Z up): top looks down -Z, front looks along +Y, right looks along -X. The shared view and saved camera are not changed; omit it to capture the current view."
+                                "description": "Preset for this capture only in the displayed frame (Z up): top looks down -Z, front looks along +Y, right looks along -X. Omit to capture the current view."
                             },
                             "width": {
                                 "type": "integer",
@@ -458,7 +458,7 @@
                 },
                 {
                     "name": "measure",
-                    "description": "Measure the loaded models in mm (export coordinates, Z up; printHeightMm is above the lowest loaded point) and show the result in the view. kind: distance {from, to} with dx/dy/dz; point_plane {point, plane}; clearance {a, b} between layers or shells; angle {points: 3} | {faces: 2} | {edges: 2}; circle {at, section?} hole/boss diameter and centre from the edge loop or a section; extents {layer?, material?} bounds, volume, area, mass; thickness {at} along the inward normal; min_wall {layer?, method: ray|sections} thinnest sampled wall between roughly parallel faces and where it is; a sampled, angle-filtered estimate (see scope), not a proven global minimum, and chamfers or tapers beyond maxOpposingAngleDeg are excluded from it and listed separately in taperWarnings (up to taperMaxAngleDeg); clear removes shown measurements. Points are [x,y,z] or {at, snap}. Evidence only, not an acceptance result.",
+                    "description": "Measure in STL coordinates (mm, Z up; printHeightMm is above the lowest loaded point, not tilted bed Z). kind: distance {from,to}; point_plane {point,plane}; clearance {a,b} between layers or shells; angle with 3 points, 2 faces or 2 edges; circle {at,section?} on a rim or STL section; extents {layer?,material?} for bounds, volume, area and solid mass; thickness {at} along the inward normal; min_wall {layer?,method: ray|sections} for a sampled, angle-filtered minimum, not a proven global minimum (see scope and separate taperWarnings). Points are [x,y,z] or {at,snap}. clear deletes measurements by ids, including hidden ones; omitting ids deletes all measurements.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1057,7 +1057,7 @@
                                     "ray",
                                     "sections"
                                 ],
-                                "description": "min_wall: ray (default) casts from every face along the inward normal; sections measures in-plane width on stacked section planes (what a slicer sees per layer)."
+                                "description": "min_wall: ray (default) samples along inward face normals; sections samples in-plane widths on stacked STL-coordinate planes, not the slicer's actual layer schedule."
                             },
                             "axis": {
                                 "type": "string",
@@ -1248,7 +1248,7 @@
                 },
                 {
                     "name": "save_review",
-                    "description": "Save the review file (measurements and annotations as JSON). It already autosaves to the session workspace; to: checkout writes it into the repository working tree (default .print-review/<title>-<key>.json) and never commits.",
+                    "description": "Save the review JSON, including measurements, annotations and saved placements, not the models or slice artifacts. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1287,12 +1287,12 @@
                                 "minLength": 1,
                                 "maxLength": 128,
                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$",
-                                "description": "Slice ID under the session workspace's files/print-review/slices/."
+                                "description": "Use the sliceId returned by slice, not the prefixed sliceKey shown in the scene."
                             },
                             "sliceDir": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Checkout-relative or absolute slice artifact folder (job.json with schema print-review/slice@1, plate G-code, optional statistics.json)."
+                                "description": "Checkout-relative or absolute slice folder with job.json and plate G-code. Engine summaries are statistics.json (OrcaSlicer) or result.json (Bambu Studio)."
                             },
                             "file": {
                                 "anyOf": [
@@ -1394,14 +1394,14 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
+                                "description": "With a visible matching placed slice, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
                             }
                         }
                     }
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. In a toolpath comparison, height and step move the shared print-height rail. Also sets the layer window, role filters and travel toggle. A linked Z section follows the visible placed slice at mid-layer; an unlinked one stays where it is. Returns layer statistics and the section report (measure true adds measurements).",
+                    "description": "Show a toolpath layer by layer (0-based), height (bed Z in mm), model z (placement preserves +Z) or step. In a comparison use height or step to move the taller print's rail; rail.finished identifies a finished side. Set below, hidden roles and travel to adjust the view. A linked Z cut follows the layer midpoint. Returns layer statistics and, with a model, section data (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1426,7 +1426,7 @@
                                 "type": "integer",
                                 "minimum": 0,
                                 "maximum": 200,
-                                "description": "Also show this many layers below the current one (default 0)."
+                                "description": "Show up to this many layers below the current one. Omit to keep the window; use 0 for just the current layer."
                             },
                             "hidden": {
                                 "type": "array",
@@ -1461,11 +1461,11 @@
                             },
                             "travel": {
                                 "type": "boolean",
-                                "description": "Show travel moves (default false)."
+                                "description": "Show travel moves for the current layer. Omit to keep the existing choice."
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
+                                "description": "With a visible matching placed slice, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
                             },
                             "measure": {
                                 "type": "boolean",
@@ -1503,7 +1503,7 @@
                 },
                 {
                     "name": "inspect_path",
-                    "description": "Describe one toolpath move: the G-code line, feature role, kind (extrude, travel, wipe), line width, layer height, feedrate and speed, length, filament, volumetric flow (mm3/s) and flow ratio (filament used / filament a bead of that width and height needs). Pick it by at (model-coordinate point; nearest extrusion in the layer printed at that height, or in layer), by G-code line number (line) or by move index (move).",
+                    "description": "Inspect one move by at (nearest extrusion in the path's frame: STL when placed, bed otherwise), line (1-based G-code line) or move index. Returns role, kind, width, height, feedrate, speed, length, filament, volumetric flow (mm3/s) and flow ratio relative to a nominal bead.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1558,7 +1558,7 @@
                 },
                 {
                     "name": "set_visibility",
-                    "description": "Show or hide scene objects, as the eye buttons in the panel's Model tab do. objects names each by id or label (status lists them under objects); \"toolpath\" names the shown slice's toolpath, \"section\" (or \"cut\") the model section, which is a modifier on the models rather than a listed object, and \"all\" every object. Hiding the cut turns the section off and unlinks it from the toolpath layer. Visibility is saved with the scene and restored. Returns the changed objects and the full list.",
+                    "description": "Show or hide objects by id or label from status.objects, or use toolpath, section (alias cut) or all. Hiding paths keeps the placement. Turning off Section preserves the Z link preference; change it separately with section.layerLink. Visibility is restored with the scene.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1586,7 +1586,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, and one section applies to every version shown. Slices are drawn as printed (bed level, print Z up); one print-height rail runs through the taller print and the other side shows its layer at that height, or says it has finished. Toolpath Overlay matches the two on the bed. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
+                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry (visual and volume comparison; use diff for regions), or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Plain G-code is visual only. Returns id, reusing an existing ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Both keep toolpath line colours. A rail follows the taller print; the other follows by nearest print Z until finished. Toolpath Overlay matches paths in bed coordinates across the displayed window (blue only in A, amber only in B, grey in both); adjust below after opening. op exit closes it; op remove moves its findings to the model.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1721,7 +1721,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary: the base model and its versions, active placement, placements per version (selected, default and removable), other models, all slices (parent version, placementId and shown state), comparisons (open state, rail height and finished side), section (including layerLink: whether it follows the layer, and unlinked when that was chosen), toolpath, diff report, review counts, warnings and attached views.",
+                    "description": "Read the scene without changing it: versions, placement, placements per version (selected, default and removable), other models, slices (parent, placementId and shown state), comparisons (open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build, scene.restore and renderer.ready separately.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1730,7 +1730,7 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL with the installed OrcaSlicer (default) or Bambu Studio (engine \"bambu\"), found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles of that slicer, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, and OrcaSlicer's statistics.json or Bambu Studio's result.json unchanged) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Bambu Studio slices take one filament and are estimates from its command line, not a GUI export. Use list_profiles type setting for typed overrides and limits.",
+                    "description": "Slice one STL on macOS with installed OrcaSlicer (default) or Bambu Studio (engine bambu, one filament) in a sandbox without network or windows. Use compatible presets and typed overrides from list_profiles. Inherits the selected placement for the exact version unless placement is given. Returns sliceId, placement, layers, max Z, estimates and the session artifact folder with job.json, G-code and engine summary. Use inspect_settings for support and auxiliary material, load_gcode to show paths.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1910,7 +1910,7 @@
                 },
                 {
                     "name": "list_profiles",
-                    "description": "List OrcaSlicer (default) or Bambu Studio (engine \"bambu\") machine, process or filament presets, filtered by compatibility with machine and process. With type setting, give machine and optional process and filaments as for slice: discover typed overrides, units, ranges or enum values, inherited preset values and support for this installed engine. Uses cached sandboxed sample slices to verify settings absent from presets.",
+                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed sample slices and cannot be exported as preset edits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2007,7 +2007,7 @@
                 },
                 {
                     "name": "inspect_settings",
-                    "description": "Effective slicer settings of a slice, read from the config block in its own G-code, against what job.json requested. Returns the presets used (requested vs observed), important settings by group with raw and typed values and whether each came from an override or the preset, override mismatches, fields the G-code lacks, support (support, interface and transition) and auxiliary (raft, shared raft or support and draft shield) blocks with effective settings, observations and material counted from the G-code next to the slicer's own estimates. The tool that printed each role is listed when the G-code selects more than one. Print time is an estimate, not a physical measurement. keys returns any other config keys. The full config is saved as a report in the session workspace, bound to the job.json and G-code hashes.",
+                    "description": "Check requested presets and overrides in job.json against raw and typed settings in the slice's G-code config block. Check mismatches, unavailable fields and effective.warning; keys requests extra fields. An override match does not prove commands changed. support (support, interface, transition) and auxiliary (raft, shared raft or support, draft shield) separate G-code observations from engine estimates. Per-tool counts require multiple extruding tools. Saves the full config in a session report bound to the input hashes.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2038,7 +2038,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), settings.effect (whether matched overrides together changed G-code commands, when comparable), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, support and auxiliary (raft, shared raft or support and draft shield) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
+                    "description": "Compare saved slices without slicing. Read comparability.kind first: identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. A changed pose of the same model takes precedence even with identical G-code. Returns requested and effective changes, settings.effect (combined change to commands when comparable), estimates, material, feature, role, support and auxiliary deltas, and layer deltas only for matching schedules. Keep G-code counts separate from engine estimates; missing is unavailable, not zero. Full report saved in the session workspace. Also attempts to list the ordered pair in Comparisons; check comparisonId and status before assuming it opened.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2099,7 +2099,7 @@
                             },
                             "show": {
                                 "type": "boolean",
-                                "description": "Also open the comparison in the panel (both toolpaths drawn). Default false."
+                                "description": "Request opening the comparison (default false). Different orientations open side by side; otherwise Flip shows one side."
                             },
                             "summary": {
                                 "type": "string",
@@ -2111,7 +2111,7 @@
                 },
                 {
                     "name": "export_project",
-                    "description": "Exports a reviewed Bambu Studio slice (engine bambu) as an editable Bambu Studio project (.3mf) with the same presets, overrides, placement and model, written by the installed Bambu Studio itself in the slicing sandbox, then verifies it: the project is sliced again on its own (no presets or settings on the command line) and its G-code settings, toolpath and estimates must equal the reviewed slice's. Differences that are Bambu Studio's own project handling are listed with the reason; any other difference fails the export. Refuses when the model, installed presets or Bambu Studio version changed since the slice. Writes the project, export.json and the round-trip G-code under files/print-review/projects/<exportId>/ in the session workspace. Single model, single filament, macOS.",
+                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. An export_unverified project is for inspection only. The session project folder includes export.json and round-trip G-code. Final preview and printer send belong in Bambu Studio.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

@@ -2,12 +2,42 @@
 
 All notable changes to print-review are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Versions before 0.3.0 were not tagged;
-each entry links the pull requests it came from.
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release tags start with `v0.4.0`.
+Earlier versions were not tagged.
 
-## 0.3.0 - Unreleased
+## 0.4.0 - 2026-12-14
 
-<!-- The maintainer sets the release date when tagging v0.3.0. -->
+### Added
+- **Supports** ([#18](https://github.com/gregose/print-review/pull/18)): Generate supports
+  with or without same-material interface layers. Inspect support, interface and transition
+  material from G-code separately from slicer estimates. Imported paths track tool changes
+  and report commands that aren't applied.
+- **Raft and draft shield** ([#19](https://github.com/gregose/print-review/pull/19)):
+  Filter and compare these line types separately. Shared raft or support paths are counted
+  once, in their own category.
+- **Setting discovery** ([#20](https://github.com/gregose/print-review/pull/20)):
+  Find supported overrides, types, limits, units and inherited values for installed presets.
+  Check whether matched overrides together changed the G-code commands for this model.
+- **Model placements** ([#21](https://github.com/gregose/print-review/pull/21)): Save rotations
+  or place a face down per version without changing the STL. Both slicers inherit the selected
+  placement. Compare orientations as printed on level beds with a shared print-height rail.
+
+### Changed
+- Toolpath Overlay compares the full displayed layer window. Side by side offers line types
+  from both slices ([#18](https://github.com/gregose/print-review/pull/18)).
+- The **Line types** and **Section** controls sit together below the view. A single Z control
+  follows the layer midpoint by default when a matching placed slice is visible. Unlink it in
+  Section to move the cut independently ([#21](https://github.com/gregose/print-review/pull/21)).
+- Updated the agent guide, action descriptions and development notes. New README screenshots
+  use project fixtures and real OrcaSlicer paths.
+
+### Fixed
+- Faces on the section plane no longer break into stripes when the camera moves
+  ([#21](https://github.com/gregose/print-review/pull/21)).
+
+## 0.3.0 - 2026-12-14
+
+Release preparation merged in [#11](https://github.com/gregose/print-review/pull/11). This version was not tagged.
 
 Shared model review, slicing and print-settings comparison.
 
@@ -33,22 +63,6 @@ Shared model review, slicing and print-settings comparison.
 - **Verified editable Bambu Studio project export** (#10): `export_project` has Bambu Studio write a
   project with the reviewed presets, overrides and placement, then re-slices it on its own and
   checks the settings and toolpath before reporting it verified.
-
-- **Support layers and support material** (#13, #16): support and raft overrides are range-checked for
-  each slicer before slicing (a value the slicer would silently truncate is refused), for supports off,
-  on without interface layers and on with same-material interface layers. The toolpath records the tool
-  (`T<n>`) of every move and the tool changes, and reports commands it does not apply, so G-code that
-  selects several tools is not read as one material. `inspect_settings` and `compare_slices` return a
-  `support` block with the effective settings, what the toolpath shows, and support, interface and
-  transition material counted from the G-code next to the engine's own estimate, never added together.
-  The panel's legend lists both halves' line types in Side by side, and the slice and comparison panels
-  show support material per line type. A toolpath Overlay now draws the change map for every layer
-  shown, opening on all layers up to the current one like a geometry overlay, so support that exists
-  in one slice shows on each layer it occupies rather than only the current one. A different support or
-  interface material is not part of this change.
-- **Raft and draft shield:** Filter these line types separately and compare their G-code material
-  in the panel, `inspect_settings` and `compare_slices`. Shared raft or support lines are shown
-  separately, not counted twice. Unsplit slicer estimates are not support-only figures.
 
 ### Security
 - Slicers run as the installed apps after a code-signature check, under a macOS sandbox with no

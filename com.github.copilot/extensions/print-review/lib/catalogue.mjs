@@ -189,16 +189,6 @@ export async function findSlices(workspace, hashes) {
     return out;
 }
 
-/** Enclosed volume of a closed triangle soup in mm³ (divergence theorem); open meshes give an estimate. */
-export function meshVolume(positions) {
-    let v = 0;
-    for (let i = 0; i < positions.length; i += 9) {
-        const [ax, ay, az, bx, by, bz, cx, cy, cz] = positions.subarray(i, i + 9);
-        v += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
-    }
-    return Math.abs(v / 6);
-}
-
 const TOTALS = ["estimatedPrintS", "filamentWeightG", "filamentLengthMm"];
 // Only list types extruded on at least one side.
 function materialDetail(block) {

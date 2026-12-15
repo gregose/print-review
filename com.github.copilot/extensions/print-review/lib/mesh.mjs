@@ -3,20 +3,22 @@
 // areas, edge adjacency, feature edges, shells and a bounding volume hierarchy for ray casts,
 // closest-point and mesh-to-mesh distance queries. All values are in model (export) millimetres.
 
-const WELD = 1e5; // vertices closer than 1e-5 mm are the same vertex
+export const GRID_MM = 1e-5;
+const WELD = 1e5; // round each axis independently, not a distance tolerance
 const LEAF = 4;
 
 export class MeshIndex {
-    constructor(positions) {
-        this.weld(positions);
+    constructor(positions, { exact = false, spatial = true } = {}) {
+        this.positions = positions;
+        this.weld(positions, exact);
         this.triangleData();
         this.edgeData();
         this.shellData();
-        this.buildBvh();
+        if (spatial) this.buildBvh();
         this.featureCache = new Map();
     }
 
-    weld(positions) {
+    weld(positions, exact) {
         const lookup = new Map();
         const coords = [];
         const tris = new Uint32Array(positions.length / 3);
@@ -24,13 +26,13 @@ export class MeshIndex {
             const x = positions[i];
             const y = positions[i + 1];
             const z = positions[i + 2];
-            const key = `${Math.round(x * WELD)},${Math.round(y * WELD)},${Math.round(z * WELD)}`;
+            const key = exact ? `${x},${y},${z}` : `${Math.round(x * WELD)},${Math.round(y * WELD)},${Math.round(z * WELD)}`;
             let id = lookup.get(key);
             if (id === undefined) {
                 id = coords.length / 3;
                 lookup.set(key, id);
                 coords.push(x, y, z);
-            }
+            } else if (x !== coords[id * 3] || y !== coords[id * 3 + 1] || z !== coords[id * 3 + 2]) this.gridMerged = true;
             tris[i / 3] = id;
         }
         this.V = Float64Array.from(coords);
@@ -62,13 +64,14 @@ export class MeshIndex {
         }
     }
 
-    // Undirected edges with up to two incident triangles; edges with more are non-manifold.
+    // Keep the common two-face path packed, with overflow only at non-manifold edges.
     edgeData() {
         const { T, triangleCount: n, vertexCount: nv } = this;
         const ids = new Map();
         const ev = [];
         const et = [];
         const count = [];
+        this.extraFaces = new Map();
         this.triEdge = new Int32Array(n * 3);
         for (let t = 0; t < n; t++) {
             for (let e = 0; e < 3; e++) {
@@ -88,6 +91,8 @@ export class MeshIndex {
                     count.push(1);
                 } else {
                     if (count[id] === 1) et[id * 2 + 1] = t;
+                    else if (count[id] === 2) this.extraFaces.set(id, [t]);
+                    else this.extraFaces.get(id).push(t);
                     count[id]++;
                 }
                 this.triEdge[t * 3 + e] = id;
@@ -113,6 +118,11 @@ export class MeshIndex {
         return this.edgeIds.get(a < b ? a * nv + b : b * nv + a);
     }
 
+    incident(e) {
+        const a = this.ET[e * 2], b = this.ET[e * 2 + 1];
+        return b < 0 ? [a] : [a, b, ...(this.extraFaces.get(e) ?? [])];
+    }
+
     // Triangle across edge e of triangle t, or -1 for boundary and non-manifold edges.
     neighbor(t, e) {
         const id = this.triEdge[t * 3 + e];
@@ -132,14 +142,12 @@ export class MeshIndex {
             }
             return i;
         };
-        for (let e = 0; e < this.edgeCount; e++) {
-            const a = this.ET[e * 2];
-            const b = this.ET[e * 2 + 1];
-            if (b >= 0) {
-                const ra = find(a);
-                const rb = find(b);
-                if (ra !== rb) parent[ra] = rb;
-            }
+        for (let i = 0; i < this.triEdge.length; i++) {
+            const edge = this.triEdge[i];
+            if (edge < 0) continue;
+            const ra = find(this.ET[edge * 2]);
+            const rb = find(Math.floor(i / 3));
+            if (ra !== rb) parent[ra] = rb;
         }
         const label = new Map();
         this.shell = new Int32Array(n);

@@ -5,6 +5,18 @@ All notable changes to print-review are recorded here. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Release tags start with `v0.4.0`.
 Earlier versions were not tagged.
 
+## Unreleased
+
+### Added
+- Mesh integrity checks topology on load, then intersections and nesting automatically in the background.
+  Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
+  resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
+
+### Fixed
+- Withhold volume, centroid, solid mass and dependent deltas when the mesh has no verified solid interpretation.
+- Count all faces at shared edges so reordering triangles preserves shell counts.
+- Display comparison deltas that round to zero with a neutral sign and colour.
+
 ## 0.4.0 - 2026-12-14
 
 The first tagged release brings STL inspection, measurement, slicing and toolpath comparison

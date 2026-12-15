@@ -23,7 +23,11 @@ com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
   extension.mjs                             # wiring only: spreads the manifest and adds handlers
   lib/stl.mjs                               # binary and ASCII STL parser, bounds, section stats
-  lib/mesh.mjs                              # welded mesh index, BVH, closest point, raycasts
+  lib/mesh.mjs                              # grid or exact mesh index, BVH, closest point, raycasts
+  lib/analysis.mjs                          # rule results, region identity and comparison
+  lib/integrity.mjs                         # mesh integrity checks and solid properties
+  lib/integrity-worker.mjs                  # topology, then background intersections and nesting
+  lib/solid.mjs                             # intersections and shell containment
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
@@ -252,7 +256,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Removing an active choice selects Upright on that version. Undo restores the placement.
   Neither operation changes the source or slice files.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
-  triangles) and source; a slice's read-only overview (engine, presets used against requested, key
+  triangles, integrity) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates, support material by line type and time by line type; unavailable
   values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
@@ -420,9 +424,92 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 or both to show the candidate with the supplied differences. Check `diff.inputHashCheck`
 for missing or mismatched inputs before relying on a report.
 
+### Mesh integrity
+
+`load` and `status` summarize each model's findings, incomplete rules and volume reason under
+`meshIntegrity`. `analyze` waits for active work or reruns the checks and returns them under
+`meshIntegrity`. Pass `version` to target another id or `deep: false` to read without
+recomputing. Mesh positions are in STL millimetres, before placement. Unreadable files leave the
+scene intact and set `status.invalidInput`. Readable trailing binary data gets a file finding at
+the first extra byte.
+
+`ruleResult` records a name, version, input hash, scope, method, tolerance, coverage and category
+(`defect`, `process risk`, `requirement violation` or `unavailable`). Pending rules complete, skip or
+are interrupted. Nearby elements sharing a vertex form a patch. Findings carry observations, exact
+bounds and coordinates, zero-based source faces, edge endpoints or representative triangles.
+Review stores this evidence under `analysis` on a normal numbered finding. The pin starts hidden.
+Its number, user edits and deletion persist independently of the computation.
+
+The exact index preserves distinct coordinates, including ASCII values lost in Float32 conversion.
+The measurement index groups coordinates by rounding each axis to a 0.00001 mm grid. Mesh integrity
+reuses the index only where the vertices coincide. Each edge connects **all** incident triangles.
+`analyze` returns both topologies; `extents` reports grid counts alongside `exactTopology`.
+Zero-area faces and nonzero areas below 1e-8 mm² are counted separately. Long borders sample
+the span at `spanSampleStep` while measuring the whole perimeter.
+
+One worker per canvas returns topology first, then reuses the index to test BVH candidate pairs
+and compute containment for disjoint, closed, consistently wound shells. Other versions queue
+behind it. Completion updates Geometry, saved measurements, numbered findings and comparisons
+without moving the camera. Replacing or removing a model cancels its job.
+Nesting alternates solid, cavity and island. Open borders, reversed or embedded shells, intersections,
+other defects and incomplete checks withhold volume, centroid, mass and dependent deltas. The
+surface area and bounds stay available. Slicer estimates are independent.
+
+Geometry comparisons match completed rules at the same version, scope and tolerance by
+STL region, independent of face order. `findingChanges` references the original ids: `resolved`
+on A, `remaining` on both, `new` on B. Changed overlapping regions, frame warnings and
+incomplete coverage stay unverified. Review disposition never changes these results.
+
+#### Worker measurements and limits
+
+Apple M1 Max, 64 GiB, macOS, Node 22 arm64. One cold process per row, run sequentially.
+Use the [pinned README STL](screenshots.md#prepare-the-model-and-the-comparison). Copy its Float32
+positions side by side, adding `copyIndex * (width + 5)` mm to X. Start the clock after tiling,
+before worker construction. Topology includes worker startup and cloning; deep is the additional
+time to the final message. Peak is process `resourceUsage().maxRSS` in MiB, including the parent
+and worker, excluding the renderer. For the last row only, raise the face, candidate and region
+limits to 2,097,152, 40 million and 4,096. All rows finished intersection testing. Intersections
+preclude nesting. Translating Float32 coordinates can change small intersections.
+
+| Copies | Faces | Topology ms | Deep ms | Peak MiB | Candidates | Hits | Regions |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 14,136 | 87 | 217 | 85 | 243,646 | 64 | 17 |
+| 35 | 494,760 | 1,555 | 3,133 | 334 | 8,616,145 | 2,213 | 586 |
+| 71 | 1,003,656 | 3,188 | 7,002 | 563 | 17,470,538 | 4,488 | 1,197 |
+| 74 | 1,046,064 | 2,933 | 6,079 | 583 | 18,225,539 | 4,677 | 1,248 |
+| 142 | 2,007,312 | 5,814 | 13,142 | 963 | 34,940,695 | 9,032 | 2,420 |
+
+**Face cap: 1,048,576.** The two runs near that size used under 600 MiB and returned topology
+in about three seconds. Doubling size approached 1 GiB and six seconds before the first result.
+The worker also limits V8 old space to 768 MiB; typed arrays use separate memory.
+
+**Work limits.** A stopped rule reports `interrupted`, a reason and partial coverage. Retained
+regions remain numbered. **Retry** and explicit reruns double the following budgets once, not the
+face cap. Review remembers the larger budget for that input hash when the model reopens.
+
+- **20 million candidate pairs.** The old 300,000 and 10 million budgets miss the 35- and
+  71-copy workloads respectively. The new budget covers the 18.23 million near the face cap.
+  Coincident duplicates took 19 ms for 300,700 candidates and 317 ms for 10,001,628; real
+  triangle tests cost more, as the table shows.
+- **50,000 hits.** 316 overlapping coplanar triangles produced 49,770 pairs in 80 ms;
+  317 reached 50,000 in 82 ms. Keep the bound on stored pairs, over ten times the 74-copy count.
+- **5 million containment units** (shell comparisons plus triangles tested). Disjoint cubes
+  finished at 2,236 shells in 27 ms and stopped at 2,237. Concentric cubes finished at 845 in
+  673 ms and stopped at 846. The latter exercises the more expensive solid-angle calculation.
+- **2,048 regions per rule** instead of 500, enough for all 1,248 near the cap. Independent
+  open triangles produced 2,048 regions in 65 ms (1.01 MB JSON) and 4,096 in 107 ms (2.00 MB).
+  Limit face and edge references separately to 100,000 per rule; a truncated location carries
+  `observed.partialLocation`. Component summaries show the first 500 with the full count in `exact`.
+
+**README model.** All 17 regions contain genuine surface intersections. Independently clipping
+triangle edges against the opposite triangle with exact rational arithmetic on the stored Float32
+coordinates gave 56 nonzero segments (0.000872–0.294896 mm). Exact in-plane half-space tests
+confirmed six coplanar overlaps. Two additional point contacts outside shared vertices belong
+to a region with both segments and coplanar overlaps. No region was solely a shared boundary.
+
 ### Measurement accuracy
 
-Measurements run on the exact STL triangles (vertices welded at 1e-5 mm). Wall thickness casts from
+Measurements use the grid index described above. Wall thickness casts from
 the surface along the inward normal and follows signed crossings over all shells, so cavities count
 and overlapping shells don't. Hits on a wall tilted more than `maxOpposingAngleDeg` (default 30°) from
 opposing are knife edges, not walls, and are counted separately. Chamfers and tapers fall in the same

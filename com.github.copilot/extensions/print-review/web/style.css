@@ -655,6 +655,9 @@ ol.findings .sev-line { flex: none; }
 #toast button { min-height: 22px; padding: 0 6px; margin-left: 6px; color: var(--accent); font-weight: var(--font-weight-semibold, 600); }
 
 #inspector { border-top: 1px solid var(--line); padding-top: 8px; }
+.integrity { display: grid; justify-items: start; gap: 4px; }
+button.review-link { color: var(--kind-geometry); border: 0; min-height: 18px; padding: 0; text-align: left; }
+button.review-link:hover { text-decoration: underline; }
 #inspector h2, .empty h2 {
     font-size: var(--text-body-medium, 14px);
     font-weight: var(--font-weight-semibold, 600);

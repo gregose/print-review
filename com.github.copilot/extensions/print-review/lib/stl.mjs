@@ -3,23 +3,33 @@
 
 const AXES = { x: 0, y: 1, z: 2 };
 
+function invalid(message, location, observed) {
+    throw Object.assign(new Error(message), { location, observed });
+}
+
 export function parseStl(buffer) {
+    if (!buffer.length) throw new Error("Empty STL file (0 bytes)");
+    const head = buffer.subarray(0, 512).toString("latin1").trimStart();
     if (buffer.length >= 84) {
         const count = buffer.readUInt32LE(80);
-        if (84 + count * 50 === buffer.length) return parseBinary(buffer, count);
+        const expected = 84 + count * 50;
+        if (expected === buffer.length || head.includes("\0") || !/^solid\b/i.test(head)) {
+            if (expected > buffer.length) invalid(`Binary STL: ${count} triangles require ${expected} bytes, found ${buffer.length}`,
+                { byteOffset: 80 }, { declaredTriangles: count, expectedBytes: expected, completeTriangles: Math.floor((buffer.length - 84) / 50) });
+            return { ...parseBinary(buffer, count), trailingBytes: buffer.length - expected };
+        }
     }
-    const head = buffer.subarray(0, Math.min(buffer.length, 512)).toString("latin1").trimStart();
-    if (head.startsWith("solid")) {
-        const parsed = parseAscii(buffer.toString("latin1"));
-        if (parsed.triangles > 0) return parsed;
-    }
-    throw new Error("Not a recognizable STL: binary size does not match its triangle count and no ASCII facets were found");
+    if (/^solid\b/i.test(head)) return parseAscii(buffer.toString("latin1"));
+    throw new Error(`Not a recognizable STL: ${buffer.length} bytes, expected a binary header (84 bytes) or ASCII solid`);
 }
 
 function parseBinary(buffer, count) {
     const positions = new Float32Array(count * 9);
     for (let i = 0; i < count; i++) {
         const base = 84 + i * 50 + 12;
+        for (let k = base - 12; k < base; k += 4) {
+            if (!Number.isFinite(buffer.readFloatLE(k))) invalid(`STL contains a non-finite normal at byte ${k}`, { byteOffset: k, faces: [i] });
+        }
         for (let k = 0; k < 9; k++) positions[i * 9 + k] = buffer.readFloatLE(base + k * 4);
     }
     return finish(positions, "binary");
@@ -27,13 +37,37 @@ function parseBinary(buffer, count) {
 
 function parseAscii(text) {
     const values = [];
-    const pattern = /vertex\s+(\S+)\s+(\S+)\s+(\S+)/g;
-    let match;
-    while ((match = pattern.exec(text)) !== null) {
-        values.push(Number(match[1]), Number(match[2]), Number(match[3]));
+    const sequence = ["solid", "facet normal", "outer loop", "vertex", "vertex", "vertex", "endloop", "endfacet"];
+    const decimal = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+    let step = 0;
+    let line = 0;
+    for (const [raw] of text.matchAll(/[^\r\n]*(?:\r\n?|\n|$)/g)) {
+        if (!raw) break;
+        line++;
+        const row = raw.trim().replace(/\s+/g, " ").toLowerCase();
+        if (!row) continue;
+        if (step === 1 && /^endsolid\b/.test(row)) {
+            step = 0;
+            continue;
+        }
+        const want = sequence[step];
+        if (want === "vertex" || want === "facet normal") {
+            const fields = row.slice(want.length + 1).split(" ");
+            if (!row.startsWith(`${want} `) || fields.length !== 3) invalid(`ASCII STL line ${line}: expected ${want} and three numbers`, { line });
+            for (const field of fields) {
+                const value = Number(field);
+                if (!decimal.test(field) || !Number.isFinite(Math.fround(value))) invalid(`ASCII STL line ${line}: invalid or non-finite value`, { line });
+                if (want === "vertex") values.push(value);
+            }
+        } else if (step === 0 ? !/^solid\b/.test(row) : row !== want) {
+            invalid(`ASCII STL line ${line}: ${step === 0 ? "trailing data" : `expected ${want}`}`, { line });
+        }
+        step = step === 7 ? 1 : step + 1;
     }
-    if (values.length % 9 !== 0) throw new Error("ASCII STL vertex count is not a multiple of three");
-    return finish(Float32Array.from(values), "ascii");
+    if (step) invalid(`ASCII STL ended before ${step === 1 ? "endsolid" : sequence[step]}`, { line });
+    const mesh = finish(Float32Array.from(values), "ascii");
+    if (values.some((v, i) => v !== mesh.positions[i])) mesh.exactPositions = Float64Array.from(values);
+    return mesh;
 }
 
 function finish(positions, format) {
@@ -42,7 +76,7 @@ function finish(positions, format) {
     for (let i = 0; i < positions.length; i += 3) {
         for (let k = 0; k < 3; k++) {
             const v = positions[i + k];
-            if (!Number.isFinite(v)) throw new Error("STL contains non-finite coordinates");
+            if (!Number.isFinite(v)) invalid(`STL contains non-finite coordinates in facet ${Math.floor(i / 9) + 1}`, { faces: [Math.floor(i / 9)] });
             if (v < min[k]) min[k] = v;
             if (v > max[k]) max[k] = v;
         }

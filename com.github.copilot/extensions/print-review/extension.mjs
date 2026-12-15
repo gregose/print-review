@@ -77,6 +77,7 @@ async function startReview(ctx) {
 
 const actionHandlers = {
     load: async (ctx) => (await review(ctx)).run((r) => r.load(ctx.input, workingDirectory(ctx))),
+    analyze: async (ctx) => (await review(ctx)).analyze(ctx.input),
     place: async (ctx) => (await review(ctx)).run((r) => r.place(ctx.input)),
     diff: async (ctx) => (await review(ctx)).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
     section: async (ctx) => (await review(ctx)).run((r) => r.setSection(ctx.input ?? {})),

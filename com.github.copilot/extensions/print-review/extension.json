@@ -1209,6 +1209,18 @@
                     }
                 },
                 {
+                    "name": "analyze",
+                    "description": "Wait for automatic analysis of a loaded version or rerun it. Returns meshIntegrity: rule results, exact locations in STL coordinates, coverage and solid properties. Use deep: false to read current results immediately.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "version": { "type": "string", "description": "Version id from status. Defaults to the current version." },
+                            "deep": { "type": "boolean" }
+                        }
+                    }
+                },
+                {
                     "name": "list_findings",
                     "description": "Read the review: annotations (highest severity first) with optional filters, and a summary of saved measurements.",
                     "inputSchema": {
@@ -1240,6 +1252,9 @@
                                     "finding"
                                 ]
                             },
+                            "inputHash": { "type": "string", "description": "STL SHA-256." },
+                            "rule": { "type": "string", "description": "Analysis rule name, such as mesh.border." },
+                            "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
                             "includeMeasurements": {
                                 "type": "boolean"
                             }
@@ -1721,7 +1736,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read the scene without changing it: versions, placement, placements per version (selected, default and removable), other models, slices (parent, placementId and shown state), comparisons (open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build, scene.restore and renderer.ready separately.",
+                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, slices (parent, placementId and shown state), comparisons (findingChanges, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build, scene.restore and renderer.ready separately.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

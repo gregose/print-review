@@ -20,6 +20,33 @@ is 1280 × 640 and under 1 MB, and update the README heading's alt text if the w
 Commit the source and PNG together. The maintainer uploads the same PNG under
 **Settings → General → Social preview** on GitHub.
 
+## Mesh integrity
+
+Use a dark 1100 × 754 panel. Make a 10 mm cube with `boxTriangles()` and `binaryStl()` from
+`test/support/fixtures.mjs`. Save the complete cube as `revision.stl` and a copy without
+triangle 2 (zero-based) as `cube.stl`. These examples use the v0.4.0 inspector on the left
+and the current inspector on the right.
+
+Open `cube.stl`. The missing triangle leaves a three-edge opening.
+
+![The Geometry inspector replaces 833.33 mm³ with an open-border reason and a link to one finding.](images/mesh-integrity-model.png)
+
+Measure from `[0,0,0]` to `[10,0,0]`. Open the finding count and select the border in Review.
+
+![The three highlighted edges form a loop with a 34.14 mm perimeter and a 14.14 mm span.](images/mesh-integrity-review.png)
+
+Add `revision.stl` as a version and compare the two versions side by side.
+
+![The comparison marks the border resolved, reports 1000 mm³ for B and withholds the delta.](images/mesh-integrity-geometry.png)
+
+For the automatic checks, arrange 10 mm cubes 11 mm apart in X and Y. Use a 21 × 21
+array with eight subdivisions along each triangle edge (`array.stl`, 338,688 faces).
+Capture Geometry while checking and again when volume appears, without clicking.
+Then open a 48 × 48 array of plain cubes (`tiles.stl`, 27,648 faces). Its 2,304 shells
+exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³.
+
+![Geometry while checking, after automatic completion and when interrupted with Retry.](images/mesh-integrity-automatic.png)
+
 ## Prepare the model and the comparison
 
 Use the release build in a fresh session, with an empty review and the dark theme. Check

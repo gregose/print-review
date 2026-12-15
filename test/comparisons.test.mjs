@@ -8,7 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { joined } from "./support/sdk-stub.mjs";
-import { tempDir } from "./support/fixtures.mjs";
+import { tempDir, binaryStl, boxTriangles } from "./support/fixtures.mjs";
 
 await import("./support/register.mjs");
 
@@ -36,6 +36,130 @@ async function provider(t) {
 
 const ctxFor = (dir, instanceId, input) => ({ instanceId, input, session: { workspacePath: dir }, workingDirectory: dir });
 const post = (url, body) => fetch(`${url}ui`, { method: "POST", body: JSON.stringify(body) });
+
+async function automaticResult(api, ctx, version) {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+        const { meshIntegrity: result } = await api.act(ctx, "analyze", { version, deep: false });
+        if (!result.rules.some((r) => r.status === "pending")) return result;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("Automatic mesh integrity checks did not finish");
+}
+
+test("mesh integrity shares Review numbers, preserves user choices and compares evidence by version", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "part.stl"), revision = path.join(dir, "revision.stl");
+    const bytes = binaryStl(boxTriangles().toSpliced(2, 1));
+    writeFileSync(file, bytes);
+    writeFileSync(revision, binaryStl(boxTriangles()));
+    const ctx = ctxFor(dir, "integrity", { files: [file] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const inputHash = createHash("sha256").update(bytes).digest("hex");
+    const [a] = (await act("list_findings", { inputHash, rule: "mesh.border", category: "defect" })).annotations;
+    assert.equal(a.kind, "finding");
+    assert.equal(a.no, 1);
+    assert.equal(a.visible, false);
+    assert.equal(a.analysis.location.edges.length, 3);
+    assert.equal((await act("list_findings", { category: "process risk" })).annotations.length, 0);
+    const m = await act("measure", { kind: "extents", material: "pla" });
+    assert.equal(m.no, 2);
+    assert.equal(m.layers[0].mass, null);
+    assert.match(m.summary, /unavailable/);
+    await act("measure", { kind: "clear" });
+    await act("annotate", { id: a.id, status: "resolved" });
+    const { version: rerunVersion, meshIntegrity: rerun } = await act("analyze");
+    assert.equal(rerun.rules.find((r) => r.rule === "mesh.border").findings[0].no, 1);
+    assert.equal(rerun.solid.volumeMm3, null);
+    const added = await act("load", { files: [revision], version: true });
+    const [before, after] = added.versions;
+    assert.equal(rerunVersion, before.id);
+    assert.equal(before.meshIntegrity.findings, 1);
+    assert.equal(after.meshIntegrity.findings, 0);
+    await automaticResult(api, ctx, after.id);
+    const c = await act("compare", { op: "add", kind: "geometry", a: before.id, b: after.id });
+    assert.deepEqual(c.findingChanges.resolved, [{ a: a.id }]);
+    assert.equal(c.volumesMm3.a, null);
+    assert.equal(c.volumesMm3.b, 1000);
+    assert.equal(c.volumesMm3.delta, null);
+    assert.equal((await act("list_findings")).annotations[0].status, "resolved");
+    await act("annotate", { remove: a.id });
+    await act("load", { files: [file] });
+    assert.equal((await act("analyze")).meshIntegrity.solid.volumeMm3, null);
+    assert.equal((await act("list_findings")).annotations.length, 0);
+    writeFileSync(revision, Buffer.alloc(0));
+    await assert.rejects(act("load", { files: [revision] }), { code: "stl_invalid" });
+    const status = await act("status");
+    assert.equal(status.invalidInput.rules[0].findings[0].observed.bytes, 0);
+    assert.equal(status.versions[0].sha256, inputHash);
+    writeFileSync(revision, bytes.subarray(0, -1));
+    await assert.rejects(act("load", { files: [revision] }), { code: "stl_invalid" });
+    const [failure] = (await act("status")).invalidInput.rules[0].findings;
+    assert.equal(failure.location.byteOffset, 80);
+    assert.equal(failure.observed.completeTriangles, 10);
+    assert.equal(failure.observed.declaredTriangles, 11);
+});
+
+test("switching versions never reuses the previous version's volume", async (t) => {
+    const dir = tempDir(t);
+    const cube = path.join(dir, "whole.stl"), open = path.join(dir, "open.stl");
+    writeFileSync(cube, binaryStl(boxTriangles()));
+    writeFileSync(open, binaryStl(boxTriangles().slice(1)));
+    const ctx = ctxFor(dir, "extents", { files: [cube] });
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const measure = () => post(url, { kind: "measure", input: { kind: "extents" } }).then((r) => r.json());
+    const first = await measure();
+    assert.equal((await measure()).existing, first.id);
+    const { added } = await api.act(ctx, "load", { files: [open], version: true });
+    assert.ok((await post(url, { kind: "show_version", id: added[0].id, visible: true })).ok);
+    const second = await measure();
+    assert.notEqual(second.id, first.id);
+    assert.match(second.headline, /unavailable/);
+});
+
+test("automatic deep checks update existing extents and run again on reopen", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "array.stl");
+    const boxes = Array.from({ length: 420 }, (_, i) => boxTriangles([12 * i, 0, 0], [12 * i + 10, 10, 10]));
+    writeFileSync(file, binaryStl(boxes.flat()));
+    const ctx = ctxFor(dir, "deep", { files: [file] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const m = await api.act(ctx, "measure", { kind: "extents", material: "pla" });
+    assert.equal(m.no, 1);
+    assert.ok(Math.abs((await automaticResult(api, ctx)).solid.volumeMm3 - 420000) < 1e-6);
+    assert.equal((await api.act(ctx, "status")).versions[0].volumeMm3, 420000);
+    assert.match((await api.act(ctx, "list_findings")).measurements[0].summary, /420000 mm3/);
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    await automaticResult(reopened, ctx);
+    assert.equal((await reopened.act(ctx, "status")).versions[0].volumeMm3, 420000);
+});
+
+test("an interrupted containment check retries in place and keeps the extended budget on reopen", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "tiles.stl");
+    const boxes = Array.from({ length: 2237 }, (_, i) => boxTriangles([12 * i, 0, 0], [12 * i + 10, 10, 10]));
+    writeFileSync(file, binaryStl(boxes.flat()));
+    const ctx = ctxFor(dir, "tiles", { files: [file] });
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const partial = await automaticResult(api, ctx);
+    const nesting = partial.rules.find((r) => r.rule === "mesh.nesting");
+    assert.equal(nesting.status, "interrupted");
+    assert.ok(nesting.coverage.shellsChecked < boxes.length);
+    assert.equal(partial.solid.volumeMm3, null);
+    const [version] = (await api.act(ctx, "status")).versions;
+    const response = await post(url, { kind: "analyze", version: version.id });
+    assert.deepEqual((await response.json()).incomplete, []);
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    const complete = await automaticResult(reopened, ctx);
+    assert.equal(Math.round(complete.solid.volumeMm3), boxes.length * 1000);
+});
 
 // The 10 mm cube and two of its slices (default, and 4 walls with 30% infill) in the session's slice folder.
 function cubeWorkspace(t) {
@@ -597,6 +721,7 @@ test("one model per canvas: other files are listed apart with a warning, version
     await assert.rejects(first.act(ctx, "compare", { op: "add", kind: "geometry", a: "wall-ladder.stl", b: "ladder-copy.stl" }), { code: "invalid_input" });
     const added = await first.act(ctx, "load", { files: [ws.cube], version: true });
     assert.equal(added.added.length, 1);
+    await automaticResult(first, ctx, added.added[0].id);
     const g = await first.act(ctx, "compare", { op: "add", kind: "geometry", a: "wall-ladder.stl", b: "cube-10mm.stl" });
     assert.equal(g.volumesMm3.source, "computed from the STL meshes");
     assert.ok(Math.abs(g.volumesMm3.b - 1000) < 0.01, "the 10 mm cube encloses 1000 mm³");

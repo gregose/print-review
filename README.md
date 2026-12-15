@@ -49,6 +49,10 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
+**Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
+
+> Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.
+
 > Open `copilot.stl`. Measure across the earpieces and pin the overall dimensions. Slice it upright in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 58 and link the Z section so I can see the walls and infill.
 
 ![Copilot with an 18.22 mm measurement across the earpieces and colored extrusion paths on the section above the goggles.](docs/images/model-measurement.png)

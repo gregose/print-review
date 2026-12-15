@@ -33,6 +33,20 @@ test("rejects non-finite coordinates", () => {
     assert.throws(() => parseStl(binaryStl(bad)), /non-finite/);
 });
 
+test("file integrity distinguishes truncated, trailing, empty and malformed input", () => {
+    const bytes = binaryStl(box);
+    assert.throws(() => parseStl(bytes.subarray(0, -1)), /12 triangles require 684 bytes, found 683/);
+    assert.equal(parseStl(Buffer.concat([bytes, Buffer.alloc(5)])).trailingBytes, 5);
+    bytes.writeFloatLE(Infinity, 84);
+    assert.throws(() => parseStl(bytes), /non-finite normal/);
+    assert.throws(() => parseStl(Buffer.alloc(0)), /Empty/);
+    assert.throws(() => parseStl(binaryStl([])), /no triangles/);
+    const ascii = asciiStl(box).toString();
+    assert.throws(() => parseStl(Buffer.from(ascii.replace("endloop", "vertex 1 2 3"))), /expected endloop/);
+    assert.throws(() => parseStl(Buffer.from(ascii.replace("vertex 0", "vertex NaN"))), /non-finite/);
+    assert.throws(() => parseStl(Buffer.from(`${ascii}extra`)), /trailing data/);
+});
+
 test("section through a box gives its perimeter and bounds", () => {
     const { positions } = parseStl(binaryStl(box));
     const z = sectionStats(positions, "z", 2.5);

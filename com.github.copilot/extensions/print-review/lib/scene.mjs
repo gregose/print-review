@@ -4,6 +4,7 @@
 
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
 import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource } from "./sources.mjs";
@@ -14,7 +15,9 @@ import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
+import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -68,6 +71,25 @@ export async function readCanvasRecord(file) {
     return record;
 }
 
+function runWorker(job, positions, options, onTopology) {
+    return new Promise((resolve, reject) => {
+        const worker = new Worker(new URL("./integrity-worker.mjs", import.meta.url), {
+            workerData: { positions, options }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 768 },
+        });
+        job.worker = worker;
+        let result;
+        worker.on("message", (message) => {
+            if (message.rules.some((r) => r.status === "pending")) onTopology(message);
+            else result = message;
+        });
+        worker.once("error", reject);
+        worker.once("exit", (code) => {
+            if (code || !result) reject(new Error(`Worker stopped (exit ${code})`));
+            else resolve(result);
+        });
+    });
+}
+
 export class Review {
     constructor({ title, checkout, workingDirectory, workspacePath, instanceId, openInput }) {
         this.title = title || "Print review";
@@ -77,6 +99,8 @@ export class Review {
         this.layers = [];
         this.positions = new Map();
         this.indexes = new Map();
+        this.checks = new Map();
+        this.workerTail = Promise.resolve();
         this.doc = new ReviewDocument({ title: this.title, workspacePath });
         this.diff = null;
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
@@ -121,6 +145,9 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "analyze") {
+            return this.analyze({ version: message.version }).then((r) => analysisSummary(r.meshIntegrity));
+        }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
         }
@@ -289,6 +316,10 @@ export class Review {
     }
 
     async close() {
+        this.closed = true;
+        for (const layer of this.checks.keys()) this.cancelCheck(layer);
+        await this.workerTail;
+        await this.queue;
         await this.sceneWrite;
         for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
         return this.server.close();
@@ -320,6 +351,8 @@ export class Review {
         try {
             mesh = parseStl(buffer);
         } catch (error) {
+            const failure = { message: error.message, location: error.location, observed: { bytes: buffer.length, ...error.observed } };
+            this.invalidInput = checkIntegrity([], { inputHash: origin.sha256, failure });
             throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
         }
         return {
@@ -330,7 +363,8 @@ export class Review {
             group: "version",
             spec: normalizeSpec(source),
             root: checkout ?? undefined,
-            volume: meshVolume(mesh.positions),
+            exactPositions: mesh.exactPositions,
+            trailingBytes: mesh.trailingBytes,
             visible: true,
             // Whether the section cut applies to this model (the cut itself is on or off for the scene).
             cut: true,
@@ -345,6 +379,7 @@ export class Review {
 
     replaceLayers(layers, append = false) {
         if (!append) {
+            for (const layer of this.checks.keys()) this.cancelCheck(layer);
             for (const layer of this.layers) this.server.unregisterMesh(layer.meshId);
             for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
             this.toolpaths.clear();
@@ -370,6 +405,7 @@ export class Review {
         for (const id of this.positions.keys()) if (!live.has(id)) this.positions.delete(id);
         for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
         this.error = null;
+        this.invalidInput = undefined;
     }
 
     async load({ files, replace = true, checkout, camera, version = false }, workingDirectory) {
@@ -407,7 +443,7 @@ export class Review {
         await this.refreshCatalogue();
         this.changed({ fit: true, camera });
         await this.persistScene();
-        return { review: restored, loaded: layers.map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()),
+        return { review: restored, loaded: this.layers.slice(offset).map(summarizeLayer), layerCount: this.layers.length, sceneBoundsMm: describeBounds(this.sceneBounds()),
             ...(warnings.length ? { warnings } : {}) };
     }
 
@@ -427,12 +463,13 @@ export class Review {
         }
         this.replaceLayers(layers, true);
         this.restorePlacements(this.doc.placements, layers.map((l) => l.id));
+        await this.checkLayers(this.layers.slice(-layers.length));
         this.sceneSpec = { ...this.sceneSpec, loads: [...this.sceneSpec.loads, { files, checkout: root ?? undefined, version: true }] };
         this.warnings = warnings;
         await this.refreshCatalogue();
         this.changed({ camera });
         await this.persistScene();
-        return { added: layers.map(summarizeLayer), versions: this.versionStatus(), ...(warnings.length ? { warnings } : {}) };
+        return { added: this.layers.slice(-layers.length).map(summarizeLayer), versions: this.versionStatus(), ...(warnings.length ? { warnings } : {}) };
     }
 
     // The panel's "Add version": the base model's file at a git ref, or another file in the checkout.
@@ -797,7 +834,7 @@ export class Review {
 
     versionStatus() {
         return this.versions().map((l, i) => ({ id: l.id, label: l.label, source: publicSource(l.info.source), sha256: l.info.source.sha256,
-            shown: l.visible, base: i === 0, volumeMm3: round(l.volume, 3) }));
+            shown: l.visible, base: i === 0, volumeMm3: l.volume, meshIntegrity: l.meshIntegrity }));
     }
 
     // Re-reads the session's slice folders made from a loaded version. Folders that are gone drop out of the list.
@@ -984,7 +1021,7 @@ export class Review {
             if (ref === null) return { id: null, label: "diff report" };
             if (c.kind === "geometry") {
                 const v = versionOf(ref);
-                return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v ? round(v.volume, 3) : null };
+                return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v?.volume ?? null };
             }
             return { id: ref, label: this.slices.get(ref)?.label ?? ref };
         };
@@ -992,8 +1029,12 @@ export class Review {
         const b = side(c.b);
         const out = { id: c.id, kind: c.kind, a: a.id, b: b.id, labels: { a: a.label, b: b.label }, by: c.by, report: c.report, summary: c.summary ?? undefined,
             open: this.compareView?.id === c.id, diff: c.diff || undefined };
-        if (c.kind === "geometry" && Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3)) {
-            out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: round(b.volumeMm3 - a.volumeMm3, 3), source: "computed from the STL meshes" };
+        if (c.kind === "geometry" && a.id && b.id) {
+            const first = versionOf(c.a), second = versionOf(c.b);
+            const valid = Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3);
+            out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: valid ? round(b.volumeMm3 - a.volumeMm3, 3) : null,
+                reasonA: first.meshIntegrity.volumeReason, reasonB: second.meshIntegrity.volumeReason, source: "computed from the STL meshes" };
+            out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
         if (c.detail) out.detail = c.detail;
         if (out.open && c.kind === "toolpath") {
@@ -1253,6 +1294,7 @@ export class Review {
 
     // Takes a layer out of the scene, keeping what an undo needs to put it back.
     takeLayer(layer) {
+        this.cancelCheck(layer);
         const index = this.layers.indexOf(layer);
         const mesh = this.positions.get(layer.id);
         this.server.unregisterMesh(layer.meshId);
@@ -1290,6 +1332,7 @@ export class Review {
             this.positions.set(layer.id, mesh);
             this.layers.splice(Math.min(index, this.layers.length), 0, layer);
         }
+        await this.checkLayers(undo.layers.map(({ layer }) => layer).filter((l) => l.meshIntegrity?.incomplete.some((r) => r.status === "pending")));
         for (const entry of undo.slices) {
             this.slices.set(entry.key, entry);
             this.dismissedSlices.delete(entry.key);
@@ -1561,7 +1604,7 @@ export class Review {
                 index = buildIndex(this.positions.get(layer.id));
                 this.indexes.set(layer.id, index);
             }
-            return { id: layer.id, label: layer.label, role: layer.role, sha256: layer.info.source.sha256, visible: layer.visible, position, index };
+            return { id: layer.id, label: layer.label, role: layer.role, sha256: layer.info.source.sha256, visible: layer.visible, position, index, analysis: layer.analysis };
         });
     }
 
@@ -1578,12 +1621,119 @@ export class Review {
         });
         const restored = await this.doc.open(models);
         this.restorePlacements(this.doc.placements);
+        await this.checkLayers(this.layers);
         return {
             restored,
             measurements: this.doc.measurements.length,
             annotations: this.doc.annotations.length,
             sessionFile: this.doc.sessionFile ? "session workspace" : "not available",
         };
+    }
+
+    cancelCheck(layer) {
+        const job = this.checks.get(layer);
+        this.checks.delete(layer);
+        job?.cancel();
+        job?.worker?.terminate();
+    }
+
+    applyCheck(layer, analysis) {
+        layer.analysis = analysis;
+        layer.meshIntegrity = analysisSummary(analysis);
+        const volume = analysis.solid.volumeMm3;
+        layer.volume = volume === null ? null : round(volume, 3);
+        const added = this.doc.recordAnalysis(analysis, layer.label);
+        return this.doc.refreshExtents(layer) || added;
+    }
+
+    // One index at a time per canvas. Only the first topology result gates load;
+    // later updates join the scene queue, never the worker queue they came from.
+    startCheck(layer, retry = false) {
+        const positions = this.positions.get(layer.id);
+        const inputHash = layer.info.source.sha256;
+        const options = { inputHash, exactPositions: layer.exactPositions, trailingBytes: layer.trailingBytes,
+            retry: retry || this.doc.deepChecks.has(inputHash) };
+        const initial = checkIntegrity(positions, { ...options, queued: true });
+        if (positions.length / 9 > MAX_FACES || this.closed) return { first: initial };
+        const wait = !retry && !this.checks.size;
+        const first = Promise.withResolvers();
+        const job = { first: wait ? first.promise : initial, cancel: () => first.resolve(initial) };
+        this.checks.set(layer, job);
+        const current = () => this.checks.get(layer) === job;
+        let partial;
+        const deliver = (result, final) => {
+            if (!current()) return;
+            if (wait && !partial) {
+                first.resolve(result);
+                if (final) this.checks.delete(layer);
+                return;
+            }
+            return this.run(async () => {
+                if (!current()) return;
+                if (final) this.checks.delete(layer);
+                const extended = retry && final;
+                if (extended) this.doc.deepChecks.add(inputHash);
+                const changed = this.applyCheck(layer, result);
+                if (extended) {
+                    for (const other of this.layers) {
+                        if (other === layer || other.group === "diff" || other.info.source.sha256 !== inputHash) continue;
+                        this.cancelCheck(other);
+                        this.applyCheck(other, result);
+                    }
+                }
+                this.changed();
+                if (changed || extended) await this.saveSession();
+            });
+        };
+        this.workerTail = this.workerTail.then(async () => {
+            if (!current()) return;
+            try {
+                return await runWorker(job, positions, options, (result) => {
+                    deliver(result, false);
+                    partial = result;
+                });
+            } catch (error) {
+                if (!current()) return;
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : "Mesh integrity check failed";
+                const final = structuredClone(partial ?? initial);
+                for (const r of final.rules) if (r.status === "pending") unavailable(r, "interrupted", reason);
+                if (["Queued", "Pending"].includes(final.solid.reason)) final.solid.reason = reason;
+                return final;
+            }
+        });
+        job.done = this.workerTail.then((result) => deliver(result, true));
+        return job;
+    }
+
+    async checkLayers(layers) {
+        let changed = false;
+        for (const layer of layers) {
+            if (layer.group === "diff") continue;
+            if (this.checks.has(layer) || (layer.analysis && !layer.meshIntegrity.incomplete.some((r) => r.status === "pending"))) {
+                changed = this.applyCheck(layer, layer.analysis) || changed;
+                continue;
+            }
+            const job = this.startCheck(layer);
+            changed = this.applyCheck(layer, await job.first) || changed;
+        }
+        if (changed) await this.saveSession();
+    }
+
+    async analyze({ version, deep = true } = {}) {
+        const { target, job } = await this.run(() => {
+            const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : this.currentVersion();
+            if (!target) throw new CanvasError("not_found", "Select a loaded model version");
+            if (!deep) return { target };
+            const job = this.checks.get(target) ?? this.startCheck(target, true);
+            if (!job.done) this.changed();
+            return { target, job };
+        });
+        await job?.done;
+        if (!this.layers.includes(target)) throw new CanvasError("not_found", "Model version was removed");
+        const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
+        return { version: target.id, meshIntegrity: { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
+            ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
+        })) } };
     }
 
     async saveSession() {
@@ -1617,6 +1767,7 @@ export class Review {
             try {
                 if (await this.doc.attachWorkspace(workspacePath)) {
                     this.restorePlacements(this.doc.placements);
+                    await this.checkLayers(this.layers);
                     if (this.toolpath?.view.visible && !this.compareView) this.recallPlacement();
                     this.changed();
                     await this.persistScene();
@@ -1635,7 +1786,7 @@ export class Review {
             throw new CanvasError("input_invalid", "Preview a distance, point_plane, clearance, angle, circle, extents or thickness measurement");
         }
         const result = this.runMeasure(input);
-        const same = this.doc.findSameMeasurement(input);
+        const same = this.sameMeasurement(input);
         return {
             preview: true,
             kind: result.kind,
@@ -1658,6 +1809,12 @@ export class Review {
         }
     }
 
+    sameMeasurement(input) {
+        const hashes = input.kind === "extents" && input.layer === undefined
+            ? this.layers.filter((l) => l.visible).map((l) => l.info.source.sha256) : undefined;
+        return this.doc.findSameMeasurement(input, hashes);
+    }
+
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
     async measure(input, createdBy = "agent", { reuse = false } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
@@ -1667,7 +1824,7 @@ export class Review {
             await this.saveSession();
             return { removed };
         }
-        const same = reuse ? this.doc.findSameMeasurement(input) : null;
+        const same = reuse ? this.sameMeasurement(input) : null;
         if (same) return { id: same.id, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
         const result = this.runMeasure(input);
         const entry = this.doc.addMeasurement(input, result, createdBy);
@@ -1817,6 +1974,7 @@ export class Review {
         return {
             title: this.title,
             layers: this.layers.map(summarizeLayer),
+            invalidInput: this.invalidInput,
             boundsMm: bounds ? describeBounds(bounds) : null,
             diff: this.diff,
             section: this.sectionReport(),
@@ -1885,6 +2043,7 @@ export class Review {
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,
+                meshIntegrity: layer.meshIntegrity,
                 color: layer.color,
                 opacity: layer.opacity,
                 visible: layer.visible,
@@ -2282,6 +2441,7 @@ function summarizeLayer(layer) {
         cut: layer.cut,
         format: layer.info.format,
         triangles: layer.info.triangles,
+        meshIntegrity: layer.meshIntegrity,
         boundsMm: layer.info.boundsMm,
         source: layer.info.source,
     };

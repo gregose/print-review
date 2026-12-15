@@ -28,6 +28,7 @@ com.github.copilot/extensions/print-review/
   lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
+  lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
   lib/placements.mjs                        # version-scoped choices, previews and historical poses
   lib/catalogue.mjs                         # saved slices, estimates, labels and comparison summaries
   lib/build.mjs                             # plugin version and extension content hash
@@ -158,8 +159,8 @@ project-scoped extension shadows the installed one.
   Picks are converted back to STL coordinates
   before they are stored or sent; the picking plane is derived from the model-space section plane
   for each render. Entering or leaving slice view refits the camera in its current direction; the
-  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates unless
-  given a transform; without placement it cannot drive a model cut.
+  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates (G-code plus
+  the extruder offset) unless given a transform; without placement it cannot drive a model cut.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
@@ -494,11 +495,23 @@ log (the slicer's reason) and the log name. A `schema` field, if present, must b
 A successful slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the plate G-code,
 `job.json` (schema `print-review/slice@1`) and the engine summary (`statistics.json` for OrcaSlicer
 or `result.json` for Bambu Studio). The canvas reads `gcode.file` (a plain file name in the folder),
-checks `gcode.sha256` if present and applies `placement.bedToModel` when available
-so toolpaths are in model coordinates; the view draws a placed slice back on
-the bed with the inverse (see Slice view). Matrices are 4x4, row-major, acting on
+checks `gcode.sha256` if present and applies `placement.bedToModel` when available.
+The view draws a placed slice back on the bed with the inverse (`toBed` in the viewer state).
+Matrices are 4x4, row-major, acting on
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
+
+**Extruder offset.** Slicers subtract the printer profile's XY offset when writing G-code.
+For the X1 Carbon (`extruder_offset = 0x2`), Y 126 in G-code is Y 128 on the bed.
+The canvas reads `extruder_offset` and `filament_map` from the G-code config block and adds
+the mapped extruder's offset before calculating `bedBounds` or applying `bedToModel`.
+If the tools that extrude have different offsets, `load_gcode` reports `extruderOffsetNote`
+and uses the lowest-numbered extruding tool's offset for all moves.
+
+`inspect_path` returns `from`/`to` in the toolpath frame (model when placed, bed otherwise)
+and `fromBed`/`toBed` on the bed. For a nonzero offset, `load_gcode` and `inspect_path`
+return `extruderOffsetMm` as `[x, y]`, and `inspect_path` also returns the original
+`fromGcode`/`toGcode` coordinates.
 
 **Tools.** `T<n>` selects a tool (a 0-based filament index in Bambu Studio and OrcaSlicer output) and
 every move records the tool that was active. This keeps G-code that selects several tools, such as an
@@ -857,8 +870,9 @@ previews at the origin or the last automatic bed centre. Both runners resolve it
 printer. `slice` snapshots the choices before dispatch and inherits only the one matching the
 source actually read. An explicit `placement` replaces the entire request (`{}` for upright).
 
-Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
-coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
+Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres.
+A bed point (G-code XY plus the extruder offset, with the layer Z) maps to the STL as
+`bedToModel · [x y z 1]ᵀ`. The model's bounding-box
 centre moves to `placement.center` (default the centre of the printer's `printable_area` bounds).
 `slice` applies right-handed rotations in degrees around fixed X, Y and Z in that order, or
 turns a nonzero outward `faceNormal` to -Z by the shortest rotation (about X for +Z), then

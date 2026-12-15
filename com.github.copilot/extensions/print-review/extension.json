@@ -1277,7 +1277,7 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Show a slice and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
+                    "description": "Show a slice and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Reports extruderOffsetMm for a nonzero XY offset and extruderOffsetNote when extruding tools have different offsets. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1332,7 +1332,7 @@
                                 "description": "Plate number in a .gcode.3mf (default: the lowest)."
                             },
                             "transform": {
-                                "description": "4x4 bed-to-model matrix, row-major, acting on column vectors [x, y, z, 1]: four rows of four numbers or a flat list of 16. The last row must be 0 0 0 1.",
+                                "description": "4x4 bed-to-model matrix, row-major, acting on column vectors [x, y, z, 1]: four rows of four numbers or a flat list of 16. The last row must be 0 0 0 1. The canvas adds the G-code config's extruder_offset to XY before applying this matrix.",
                                 "anyOf": [
                                     {
                                         "type": "array",
@@ -1503,7 +1503,7 @@
                 },
                 {
                     "name": "inspect_path",
-                    "description": "Inspect one move by at (nearest extrusion in the path's frame: STL when placed, bed otherwise), line (1-based G-code line) or move index. Returns role, kind, width, height, feedrate, speed, length, filament, volumetric flow (mm3/s) and flow ratio relative to a nominal bead.",
+                    "description": "Inspect one move by at (nearest extrusion in the path's frame: STL when placed, bed otherwise), line (1-based G-code line) or move index. Returns role, kind, width, height, feedrate, speed, length, filament, volumetric flow (mm3/s) and flow ratio relative to a nominal bead. from/to use the path's frame; fromBed/toBed give bed coordinates. With a nonzero extruder_offset, extruderOffsetMm gives the applied XY offset and fromGcode/toGcode give the coordinates as written.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

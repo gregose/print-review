@@ -9,6 +9,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
 import { readZip } from "./zip.mjs";
+import { gcodeBedOffset, translationXY } from "./extruder-offset.mjs";
 
 export const SLICE_SCHEMA = "print-review/slice@1";
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
@@ -226,7 +227,14 @@ export class ToolpathLayer {
         this.tp = tp;
         this.label = label;
         this.source = source;
-        this.transform = transform ?? IDENTITY;
+        // G-code is written as bed - extruder offset; `transform` maps the bed to the model, so G-code reaches
+        // the model through the offset first. `inverse` is then model to G-code and `bedPlacement` model to bed.
+        const { offset, differs } = gcodeBedOffset(tp);
+        this.gcodeOffset = offset;
+        this.offsetsDiffer = differs;
+        this.shifted = offset[0] !== 0 || offset[1] !== 0;
+        this.bedPlacement = invertAffine(transform ?? IDENTITY);
+        this.transform = this.shifted ? multiply(transform ?? IDENTITY, translationXY(offset)) : transform ?? IDENTITY;
         this.inverse = invertAffine(this.transform);
         this.frame = frame; // "model" or "bed"
         this.alignedZ = zPreserving(this.transform);
@@ -315,15 +323,16 @@ export class ToolpathLayer {
             if (tp.kind[i] !== EXTRUDE) continue;
             for (const p of [tp.start(i), tp.end(i)]) {
                 const q = apply(this.transform, p);
+                const b = [p[0] + this.gcodeOffset[0], p[1] + this.gcodeOffset[1], p[2]];
                 for (let k = 0; k < 3; k++) {
                     if (q[k] < min[k]) min[k] = q[k];
                     if (q[k] > max[k]) max[k] = q[k];
-                    if (p[k] < bedMin[k]) bedMin[k] = p[k];
-                    if (p[k] > bedMax[k]) bedMax[k] = p[k];
+                    if (b[k] < bedMin[k]) bedMin[k] = b[k];
+                    if (b[k] > bedMax[k]) bedMax[k] = b[k];
                 }
             }
         }
-        // As written on the bed, for drawing a placed slice as printed.
+        // On the bed, for drawing a placed slice as printed.
         this.bedBounds = { min: bedMin, max: bedMax };
         return { min, max };
     }
@@ -466,11 +475,15 @@ export class ToolpathLayer {
 
     describeMove(i) {
         const info = this.tp.inspect(i);
+        const { fromBed: gcodeFrom, toBed: gcodeTo } = info;
+        const [dx, dy] = this.gcodeOffset;
+        const onBed = (p) => [round(p[0] + dx, 4), round(p[1] + dy, 4), p[2]];
         return {
             ...info,
+            ...(this.shifted ? { fromBed: onBed(gcodeFrom), toBed: onBed(gcodeTo), fromGcode: gcodeFrom, toGcode: gcodeTo, extruderOffsetMm: this.gcodeOffset } : {}),
             layer: this.tp.layerOf(i),
-            from: apply(this.transform, info.fromBed).map((v) => round(v, 4)),
-            to: apply(this.transform, info.toBed).map((v) => round(v, 4)),
+            from: apply(this.transform, gcodeFrom).map((v) => round(v, 4)),
+            to: apply(this.transform, gcodeTo).map((v) => round(v, 4)),
             frame: this.frame,
         };
     }
@@ -498,9 +511,9 @@ export class ToolpathLayer {
             label: this.label,
             source: this.source,
             frame: this.frame,
-            coordinates: this.frame === "model"
-                ? "model coordinates (bed coordinates mapped through the placement)"
-                : "bed coordinates as written in the G-code (no placement given)",
+            coordinates: this.coordinatesNote(),
+            ...(this.shifted ? { extruderOffsetMm: this.gcodeOffset } : {}),
+            ...(this.offsetsDiffer ? { extruderOffsetNote: "The tools that extrude use extruders with different offsets; positions use the first tool's." } : {}),
             sectionAlignment: this.frame === "model" && !this.alignedZ
                 ? this.printPlane ? "linked sections follow bed Z in model coordinates" : "the transform does not preserve print height in mm" : undefined,
             layers: tp.layers.length,
@@ -529,6 +542,11 @@ export class ToolpathLayer {
         };
     }
 
+    coordinatesNote() {
+        const bed = this.shifted ? "G-code coordinates plus the extruder offset" : "bed coordinates as written in the G-code";
+        return this.frame === "model" ? `model coordinates (${this.shifted ? bed : "bed coordinates"} mapped through the placement)` : `${this.shifted ? `bed coordinates (${bed})` : bed} (no placement given)`;
+    }
+
     // How extrusions are drawn: nominal beads where the G-code states width and height, lines elsewhere.
     renderingNote() {
         const d = this.dimensions;
@@ -550,7 +568,7 @@ export class ToolpathLayer {
             alignedZ: this.alignedZ,
             up: this.up,
             // Placed slices are drawn as printed: model-to-bed, row-major. Null in bed coordinates.
-            toBed: this.frame === "model" ? [...this.inverse] : null,
+            toBed: this.frame === "model" ? [...this.bedPlacement] : null,
             layers: tp.layers.map((layer, i) => {
                 const z = this.layerZ(i);
                 return [round(z.bedZ, 4), round(z.heightMm, 4), round(z.topZ, 4), layer.extrusionMoves];

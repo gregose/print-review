@@ -1332,7 +1332,7 @@
                                 "description": "Plate number in a .gcode.3mf (default: the lowest)."
                             },
                             "transform": {
-                                "description": "4x4 bed-to-model matrix, row-major, acting on column vectors [x, y, z, 1]: four rows of four numbers or a flat list of 16. The last row must be 0 0 0 1.",
+                                "description": "4x4 bed-to-model matrix, row-major, acting on column vectors [x, y, z, 1]: four rows of four numbers or a flat list of 16. The last row must be 0 0 0 1. Bed coordinates are the G-code's plus the extruder_offset in its config block.",
                                 "anyOf": [
                                     {
                                         "type": "array",
@@ -1503,7 +1503,7 @@
                 },
                 {
                     "name": "inspect_path",
-                    "description": "Describe one toolpath move: the G-code line, feature role, kind (extrude, travel, wipe), line width, layer height, feedrate and speed, length, filament, volumetric flow (mm3/s) and flow ratio (filament used / filament a bead of that width and height needs). Pick it by at (model-coordinate point; nearest extrusion in the layer printed at that height, or in layer), by G-code line number (line) or by move index (move).",
+                    "description": "Describe one toolpath move: the G-code line, feature role, kind (extrude, travel, wipe), line width, layer height, feedrate and speed, length, filament, volumetric flow (mm3/s) and flow ratio (filament used / filament a bead of that width and height needs). Pick it by at (model-coordinate point; nearest extrusion in the layer printed at that height, or in layer), by G-code line number (line) or by move index (move). fromBed and toBed are on the bed; with a nonzero extruder_offset, fromGcode and toGcode give the coordinates as written.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

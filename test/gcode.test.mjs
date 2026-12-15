@@ -12,6 +12,7 @@ import { generate, squareExpected, SQUARE, E_PER_MM, PURGE_E } from "../fixtures
 await import("./support/register.mjs");
 const { parseGcode, roleOf, ROLES, GcodeParser, summarizeHeader } = await import("../com.github.copilot/extensions/print-review/lib/gcode.mjs");
 const { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, SEGMENT_FLOATS } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
+const { parseExtruderOffsets, gcodeBedOffset } = await import("../com.github.copilot/extensions/print-review/lib/extruder-offset.mjs");
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
 const read = (name) => readFileSync(path.join(fixtures, name));
@@ -406,3 +407,80 @@ test("commands the parser does not apply and labels it does not know are reporte
     assert.equal(plain.unmodelledCommands, undefined);
     assert.equal(plain.unknownFeatures, undefined);
 });
+
+// A 10 mm square on the bed centred at (50, 50) and 1 mm tall, written with an extruder offset as the slicers do: G-code = bed - offset.
+const offsetSquare = (offset, config = "") => {
+    const [dx, dy] = offset;
+    const x = (v) => v - dx, y = (v) => v - dy;
+    return Buffer.from(["; CONFIG_BLOCK_START", config, "; CONFIG_BLOCK_END", "M83", "; CHANGE_LAYER", "; Z_HEIGHT: 0.2", "; LAYER_HEIGHT: 0.2",
+        `G1 X${x(45)} Y${y(45)} Z0.2 F3000`, "; FEATURE: Outer wall", "; LINE_WIDTH: 0.4",
+        `G1 X${x(55)} Y${y(45)} E1`, `G1 X${x(55)} Y${y(55)} E1`, `G1 X${x(45)} Y${y(55)} E1`, `G1 X${x(45)} Y${y(45)} E1`, ""].filter((l) => l !== "").join("\n"));
+};
+const SQUARE_TO_BED = [1, 0, 0, 50, 0, 1, 0, 50, 0, 0, 1, 0, 0, 0, 0, 1];
+const SQUARE_TO_MODEL = [1, 0, 0, -50, 0, 1, 0, -50, 0, 0, 1, 0, 0, 0, 0, 1];
+
+test("extruder offsets are read per extruder and a tool maps to its extruder through filament_map", async () => {
+    assert.deepEqual(parseExtruderOffsets("0x2"), [[0, 2]]);
+    assert.deepEqual(parseExtruderOffsets("0x0,-1.5x2"), [[0, 0], [-1.5, 2]]);
+    for (const bad of [undefined, "", "0", "ax2", "0x0,", "1e999x0", "5000x0", `${"0x0,".repeat(64)}0x0`]) assert.equal(parseExtruderOffsets(bad), null, String(bad));
+    const gcode = (config, tools) => parseGcode(Buffer.from(["; CONFIG_BLOCK_START", ...config, "; CONFIG_BLOCK_END", "M83", "; CHANGE_LAYER", "; Z_HEIGHT: 0.2",
+        ...tools.flatMap((tool, i) => [`T${tool}`, `G1 X${i} Y0 Z0.2 F3000`, `G1 X${i + 1} Y0 E1`])].join("\n")));
+    assert.deepEqual(gcodeBedOffset(await gcode(["; extruder_offset = 0x2"], [0])), { offset: [0, 2], differs: false });
+    assert.deepEqual(gcodeBedOffset(await gcode([], [0])), { offset: [0, 0], differs: false }, "no config offset");
+    // The second extruder carries the filament that prints.
+    const dual = ["; extruder_offset = 0x0,0x3", "; filament_map = 1,2"];
+    assert.deepEqual(gcodeBedOffset(await gcode(dual, [1])).offset, [0, 3]);
+    assert.deepEqual(gcodeBedOffset(await gcode(dual, [0])).offset, [0, 0]);
+    assert.deepEqual(gcodeBedOffset(await gcode(dual, [0, 1])), { offset: [0, 0], differs: true });
+});
+
+test("G-code written with an extruder offset sits on the bed where the placement put the model", async () => {
+    const options = { label: "offset", source: {}, transform: SQUARE_TO_MODEL, frame: "model" };
+    const offset = await ToolpathLayer.parse(offsetSquare([0, 2], "; extruder_offset = 0x2"), options);
+    const plain = await ToolpathLayer.parse(offsetSquare([0, 0], "; extruder_offset = 0x0"), options);
+    // Both print the same square: centred on the model and 10 mm across, with no 2 mm slide in Y.
+    for (const layer of [offset, plain]) {
+        assert.deepEqual(layer.bounds.min.slice(0, 2), [-5, -5]);
+        assert.deepEqual(layer.bounds.max.slice(0, 2), [5, 5]);
+        assert.deepEqual(layer.bedBounds.min.slice(0, 2), [45, 45]);
+        assert.deepEqual(layer.publicState().toBed.map((v) => v + 0), SQUARE_TO_BED, "the viewer draws the slice with the recorded model-to-bed placement");
+    }
+    assert.deepEqual(offset.gcodeOffset, [0, 2]);
+    assert.equal(offset.summary().extruderOffsetMm[1], 2);
+    assert.equal(plain.summary().extruderOffsetMm, undefined);
+    // Served segments are in model coordinates too, and a pick at the model's edge finds the extrusion there.
+    const edge = offset.pack(0).subarray(SEGMENT_FLOATS, SEGMENT_FLOATS + 6);
+    assert.deepEqual([edge[0], edge[1], edge[3], edge[4]], [-5, -5, 5, -5], "the first extrusion runs along the model's front edge");
+    near(offset.nearest([0, -5, 0.2], 0).distanceMm, 0, 1e-6);
+    const move = offset.describeMove(offset.nearest([0, -5, 0.2], 0).move);
+    assert.deepEqual([move.fromBed.slice(0, 2), move.fromGcode.slice(0, 2), move.from.slice(0, 2)], [[45, 45], [45, 43], [-5, -5]]);
+    // Linked sections still read the print height: this placement is level.
+    assert.equal(offset.alignedZ, true);
+    assert.deepEqual(offset.layerZ(0), { bedZ: 0.2, heightMm: 0.2, topZ: 0.2, slicePlaneZ: 0.1 });
+});
+
+test("a tilted placement keeps its print plane while the extruder offset moves the G-code on the bed", async () => {
+    const c = Math.cos(Math.PI / 6), s = Math.sin(Math.PI / 6);
+    // Model-to-bed: tipped 30 degrees about X, centred at (50, 50) and dropped 5 mm.
+    const toBed = [1, 0, 0, 50, 0, c, -s, 50, 0, s, c, 5, 0, 0, 0, 1];
+    const bedToModel = parseMatrix(invert(toBed), "bedToModel");
+    const options = { label: "t", source: {}, transform: bedToModel, frame: "model" };
+    const tilted = await ToolpathLayer.parse(offsetSquare([0, 2], "; extruder_offset = 0x2"), options);
+    const reference = await ToolpathLayer.parse(offsetSquare([0, 0], "; extruder_offset = 0x0"), options);
+    assert.equal(tilted.alignedZ, false);
+    assert.deepEqual(tilted.printPlane.normal.map((v) => Number(v.toFixed(9))), reference.printPlane.normal.map((v) => Number(v.toFixed(9))));
+    assert.ok(Math.abs(tilted.printPlane.offset - reference.printPlane.offset) < 1e-9, "the print plane does not depend on the XY offset");
+    // The same bed footprint lands on the same model points whatever the printer's offset.
+    for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(tilted.bounds.min[k] - reference.bounds.min[k]) < 1e-9 && Math.abs(tilted.bounds.max[k] - reference.bounds.max[k]) < 1e-9, `axis ${k}`);
+    }
+    assert.ok(tilted.publicState().toBed.every((v, i) => Math.abs(v - toBed[i]) < 1e-9), "the viewer draws with the recorded placement");
+});
+
+function invert(m) {
+    // Rigid inverse of a row-major 4 x 4.
+    const r = [[m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]]];
+    const t = [m[3], m[7], m[11]];
+    const back = r.map((row) => -(row[0] * t[0] + row[1] * t[1] + row[2] * t[2]));
+    return [...r[0], back[0], ...r[1], back[1], ...r[2], back[2], 0, 0, 0, 1];
+}

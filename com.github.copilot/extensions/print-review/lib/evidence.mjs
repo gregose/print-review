@@ -107,21 +107,23 @@ function requireBambuResult(value, file) {
 }
 
 /** A slice folder with its G-code, config block, raw outputs and parsed toolpath. */
-export async function readSliceArtifact(dir) {
+export async function readSliceArtifact(dir, { compareCommands = false } = {}) {
     const read = await readSliceFolder(dir);
     let gcode = read.buffer;
     let plate = null;
     if (/\.3mf$/i.test(read.file)) ({ buffer: gcode, plate } = gcodeFrom3mf(read.buffer));
     const raw = await readArtifacts(dir, read.job);
     let tp;
+    const commands = compareCommands ? createHash("sha256") : null;
     try {
-        tp = await parseGcode(gcode);
+        tp = await parseGcode(gcode, { onCommand: commands ? (line) => commands.update(`${line}\n`) : undefined });
     } catch (error) {
         throw new CanvasError("gcode_invalid", `Could not parse the G-code: ${error.message}`);
     }
     return {
         job: read.job, jobSha256: read.jobSha256, file: read.file, sha256: read.sha256, plate, transform: read.transform,
         verified: typeof read.job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp,
+        commandHash: commands?.digest("hex"),
     };
 }
 
@@ -223,24 +225,26 @@ export function metricsOf(art) {
         if (split(part, key) !== null) return metric(split(part, key), `${statsSrc} summary.filaments ${part}.${key}`);
         return unavailable(stats ? `${statsSrc} does not split filament ${what}` : `no engine output reports ${what}`);
     };
+    const combined = tp.auxiliary.raft ? "the slicer does not separate raft from support" : null;
     const accounting = {
         modelWeightG: split("model", "weight") !== null ? splitMetric("model", "weight", "model material")
             : objects ? metric(sumObjects("weight"), `${statsSrc} objects weight`) : unavailable("no engine output reports model material separately"),
-        supportWeightG: split("support", "weight") !== null ? splitMetric("support", "weight", "support material")
+        supportWeightG: combined ? unavailable(combined) : split("support", "weight") !== null ? splitMetric("support", "weight", "support material")
             : objects ? metric(sumObjects("support_weight"), `${statsSrc} objects support_weight`) : unavailable("no engine output reports support material"),
-        supportBaseWeightG: featureWeight(tp, statFeatures, "support", statsSrc, stats),
-        supportInterfaceWeightG: featureWeight(tp, statFeatures, "support_interface", statsSrc, stats),
+        supportBaseWeightG: combined ? unavailable(combined) : featureWeight(tp, statFeatures, "support", statsSrc, stats),
+        supportInterfaceWeightG: combined ? unavailable(combined) : featureWeight(tp, statFeatures, "support_interface", statsSrc, stats),
         primeTowerWeightG: splitMetric("prime_tower", "weight", "prime tower material"),
         flushWeightG: plate && !stats ? unavailable(`${resultSrc} reports flush time only, not material`) : splitMetric("flush", "weight", "flush material"),
         wasteWeightG: unavailable("no engine output reports a waste total; it is not derived from other totals"),
     };
 
-    const support = supportOf(art, { statFeatures, plate });
+    const support = supportOf(art, { statFeatures, plate, combined });
+    const auxiliary = auxiliaryOf(art, { statFeatures, plate });
     const materials = [];
     if (Array.isArray(s?.filaments)) {
         for (const f of s.filaments.filter(isObject).slice(0, LIMITS.materials)) {
             materials.push({ index: num(f.id), lengthMm: round(f.length), volumeMm3: round(f.volume), weightG: round(f.weight),
-                modelWeightG: round(f.model?.weight), supportWeightG: round(f.support?.weight), primeTowerWeightG: round(f.prime_tower?.weight),
+                modelWeightG: round(f.model?.weight), supportWeightG: combined ? null : round(f.support?.weight), primeTowerWeightG: round(f.prime_tower?.weight),
                 flushWeightG: round(f.flush?.weight), source: statsSrc });
         }
     } else if (bambuFilaments) {
@@ -251,10 +255,17 @@ export function metricsOf(art) {
     }
 
     const features = {};
+    // Keep the engine's unsplit estimates visible, but never compare them to a support-only or skirt-only feature.
+    const featureLabel = (name) => {
+        const role = roleOf(name);
+        if (combined && (role === "support" || role === "support_interface")) return `${name} (raft not separated)`;
+        if (tp.auxiliary.draftShield && role === "skirt") return tp.auxiliary.draftShield.reason ? `${name} (shield unknown)` : "Skirt (draft shield)";
+        return name;
+    };
     if (statFeatures) {
-        for (const [name, f] of Object.entries(statFeatures)) if (isObject(f)) features[name] = { timeS: round(f.time, 2), volumeMm3: round(f.volume), weightG: round(f.weight), source: statsSrc };
+        for (const [name, f] of Object.entries(statFeatures)) if (isObject(f)) features[featureLabel(name)] = { timeS: round(f.time, 2), volumeMm3: round(f.volume), weightG: round(f.weight), source: statsSrc };
     } else if (isObject(plate?.feature_type_times)) {
-        for (const [name, t] of Object.entries(plate.feature_type_times)) features[name] = { timeS: round(t, 2), volumeMm3: null, weightG: null, source: `${resultSrc} feature_type_times` };
+        for (const [name, t] of Object.entries(plate.feature_type_times)) features[featureLabel(name)] = { timeS: round(t, 2), volumeMm3: null, weightG: null, source: `${resultSrc} feature_type_times` };
     }
     const roles = {};
     for (const [name, r] of Object.entries(tp.totals.roles)) roles[name] = { pathMm: r.pathMm, filamentMm: r.filamentMm, moves: r.moves };
@@ -271,12 +282,13 @@ export function metricsOf(art) {
         };
     });
 
-    return { totals, accounting, support, materials, features: boundedData(features), roles, layers };
+    return { totals, accounting, support, auxiliary, materials, features: boundedData(features), roles, layers };
 }
 
 // ---------- Support ----------
 
 const SUPPORT_ROLES = ["support", "support_interface", "support_transition"];
+const AUX_ROLES = ["raft", "raft_or_support", "draft_shield"];
 const COUNTED = "counted from G-code extrusion moves";
 const DERIVED = "derived from G-code extrusion: filament length x cross-section (x density)";
 
@@ -328,8 +340,13 @@ function derivedMass(tp, rows) {
 }
 
 // The slicer's time, volume and weight for a role: from OrcaSlicer's features, or Bambu Studio's feature times.
-function roleEstimate(tp, role, { statFeatures, plate }, observed) {
+function roleEstimate(tp, role, { statFeatures, plate, combined }, observed) {
     const none = (why) => ({ timeS: unavailable(why), volumeMm3: unavailable(why), weightG: unavailable(why) });
+    if (combined && role !== "support_transition") return none(combined);
+    if (AUX_ROLES.includes(role) && !featuresOfRole(statFeatures, role).length
+        && !Object.keys(plate?.feature_type_times ?? {}).some((name) => roleOf(name) === role)) {
+        return none(`the slicer does not report ${role.replaceAll("_", " ")} separately`);
+    }
     if (statFeatures) {
         const listed = featuresOfRole(statFeatures, role);
         if (!listed.length) {
@@ -358,9 +375,9 @@ function roleEstimate(tp, role, { statFeatures, plate }, observed) {
 const effective = (config, key) => (config?.entries.has(key) ? normalizeValue(key, config.entries.get(key)) : null);
 
 /** What the effective settings say about supports, and whether the toolpath agrees. Absence of support can be legitimate. */
-function supportObservation(settings, counted) {
+function supportObservation(settings, counted, tp) {
+    if (tp.auxiliary.raft?.reason) return { status: "unknown", note: tp.auxiliary.raft.reason };
     const present = counted.support.moves + counted.support_interface.moves + counted.support_transition.moves > 0;
-    const raft = settings.raftLayers > 0;
     let status, note;
     if (settings.enabled === null) {
         status = "unknown";
@@ -370,15 +387,16 @@ function supportObservation(settings, counted) {
         note = "support toolpaths are present";
     } else if (settings.enabled) {
         status = "none observed";
-        note = raft ? "supports are enabled but no support toolpaths were found; the raft is also drawn as support, so check the layer view"
-            : "supports are enabled but no support toolpaths were found; the model may need none, the support type or threshold may not apply to it, or the slicer ignored the setting";
+        note = "supports are enabled but no support toolpaths were found; the model may need none, the support type or threshold may not apply to it, or the slicer ignored the setting";
     } else if (present) {
         status = "present although off";
-        note = raft ? "supports are off; the support toolpaths are the raft" : "supports are off in the effective settings but support toolpaths are present (a raft, or slicer-added support)";
+        note = "supports are off in the effective settings but support toolpaths are present";
     } else {
         status = "consistent";
         note = "supports are off and no support toolpaths were found";
     }
+    if (tp.totals.roles.raft_or_support) note += "; shared raft or support lines are counted separately";
+    else if (tp.totals.roles.raft) note += "; raft lines are counted separately";
     const interfaceMoves = counted.support_interface.moves;
     const top = settings.interfaceTopLayers, bottom = settings.interfaceBottomLayers;
     let interfaceNote = null;
@@ -387,12 +405,46 @@ function supportObservation(settings, counted) {
     return { status, note, ...(interfaceNote ? { interface: interfaceNote } : {}) };
 }
 
-/**
- * Support, support interface and support transition: effective settings, toolpath-counted and derived quantities
- * (always available from the G-code) and the slicer's own estimates (each with its source). The `total` adds the
- * three toolpath roles only, so the slicer's estimate and the derived value are never summed together.
- */
-function supportOf(art, { statFeatures, plate }) {
+function roleMaterial(tp, role, sources, reason) {
+    const c = roleCounted(tp, role);
+    const rows = roleRows(tp, role);
+    const observed = reason ? { moves: null, pathMm: unavailable(reason), filamentMm: unavailable(reason), volumeMm3: unavailable(reason), weightG: unavailable(reason) }
+        : { moves: c.moves, pathMm: { value: round(c.pathMm, 3), source: COUNTED }, filamentMm: { value: round(c.filamentMm), source: COUNTED }, ...derivedMass(tp, rows) };
+    const estimate = roleEstimate(tp, role, sources, observed);
+    const entry = { observed, estimate };
+    if (observed.volumeMm3.value !== null && estimate.volumeMm3.value !== null && estimate.volumeMm3.value > 0) {
+        entry.volumeCrossCheck = { derivedMm3: observed.volumeMm3.value, reportedMm3: estimate.volumeMm3.value, relativeDifference: round((observed.volumeMm3.value - estimate.volumeMm3.value) / estimate.volumeMm3.value, 4) };
+    }
+    if (tp.totals.tools && !reason) {
+        entry.byTool = rows.map((r) => ({ tool: r.tool, material: tp.toolConfig.type[r.tool] ?? null, filamentMm: round(r.filamentMm), ...derivedMass(tp, [r]) }));
+    }
+    return entry;
+}
+
+function auxiliaryOf({ tp, config }, sources) {
+    const mode = effective(config, "draft_shield")?.value;
+    const settings = {
+        raftLayers: num(effective(config, "raft_layers")?.value),
+        draftShield: typeof mode === "string" ? boundedData(mode) : null,
+        skirtHeight: num(effective(config, "skirt_height")?.value),
+    };
+    const { raft, draftShield } = tp.auxiliary;
+    const raftReason = raft?.reason ?? (settings.raftLayers === null && !tp.totals.roles.raft ? "the G-code has no raft_layers setting" : null);
+    const shieldReason = draftShield?.reason ?? (settings.draftShield === null && !tp.totals.roles.draft_shield ? "the G-code has no draft_shield setting" : null);
+    const roles = {
+        raft: roleMaterial(tp, "raft", sources, raftReason),
+        raft_or_support: roleMaterial(tp, "raft_or_support", sources, raftReason),
+        draft_shield: roleMaterial(tp, "draft_shield", sources, shieldReason),
+    };
+    const observation = {
+        raft: raftReason ?? (raft ? `raft layers: ${raft.layers}; contact Z ${raft.contactZMm} mm; model starts at Z ${raft.firstModelZMm} mm` : tp.totals.roles.raft ? "explicit raft lines" : "no raft lines"),
+        draftShield: shieldReason ?? (draftShield ? `${draftShield.layers} layers with skirt lines in draft shield mode` : tp.totals.roles.draft_shield ? "explicit draft shield lines" : "no draft shield lines"),
+    };
+    return { settings, observation, roles,
+        note: "Observed material comes from G-code, not the slicer's estimate. Raft or support is a shared base that cannot be split; it is excluded from both counts." };
+}
+
+function supportOf(art, sources) {
     const { tp, config } = art;
     const number = (key) => { const v = effective(config, key); return typeof v?.value === "number" ? v.value : null; };
     const settings = {
@@ -405,31 +457,16 @@ function supportOf(art, { statFeatures, plate }) {
         interfaceFilament: number("support_interface_filament"),
     };
     const counted = Object.fromEntries(SUPPORT_ROLES.map((role) => [role, roleCounted(tp, role)]));
-    const roles = {};
-    const all = [];
-    for (const role of SUPPORT_ROLES) {
-        const c = counted[role];
-        const rows = roleRows(tp, role);
-        all.push(...rows);
-        const observed = { moves: c.moves, pathMm: { value: round(c.pathMm, 3), source: COUNTED }, filamentMm: { value: round(c.filamentMm), source: COUNTED }, ...derivedMass(tp, rows) };
-        const estimate = roleEstimate(tp, role, { statFeatures, plate }, observed);
-        const entry = { observed, estimate };
-        if (observed.volumeMm3.value !== null && estimate.volumeMm3.value !== null && estimate.volumeMm3.value > 0) {
-            entry.volumeCrossCheck = { derivedMm3: observed.volumeMm3.value, reportedMm3: estimate.volumeMm3.value, relativeDifference: round((observed.volumeMm3.value - estimate.volumeMm3.value) / estimate.volumeMm3.value, 4) };
-        }
-        if (tp.totals.tools) {
-            entry.byTool = rows.map((r) => ({ tool: r.tool, material: tp.toolConfig.type[r.tool] ?? null, filamentMm: round(r.filamentMm), ...derivedMass(tp, [r]) }));
-        }
-        roles[role] = entry;
-    }
-    const total = {
+    const reason = tp.auxiliary.raft?.reason;
+    const roles = Object.fromEntries(SUPPORT_ROLES.map((role) => [role, roleMaterial(tp, role, sources, role === "support_transition" ? null : reason)]));
+    const total = reason ? { moves: null, filamentMm: unavailable(reason), volumeMm3: unavailable(reason), weightG: unavailable(reason) } : {
         moves: SUPPORT_ROLES.reduce((n, r) => n + counted[r].moves, 0),
         filamentMm: { value: round(SUPPORT_ROLES.reduce((n, r) => n + counted[r].filamentMm, 0)), source: COUNTED },
-        ...derivedMass(tp, all),
+        ...derivedMass(tp, SUPPORT_ROLES.flatMap((role) => roleRows(tp, role))),
     };
     return {
         settings,
-        observation: supportObservation(settings, counted),
+        observation: supportObservation(settings, counted, tp),
         roles,
         total,
         note: "observed is read from the G-code; estimate is the slicer's own figure. They are separate sources, never added together. Support interface is a toolpath role, not a material change: which tool printed it is under byTool when the G-code selects more than one tool.",
@@ -511,7 +548,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
     const report = await saveReport(workspace, bindingName("settings", art.jobSha256, art.sha256), {
         schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine,
         requested: { profiles: art.job.profiles ?? null, overrides }, presets: view.presets, overrides: view.overrideChecks,
-        mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support,
+        mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support, auxiliary: metrics.auxiliary,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
     });
     return {
@@ -533,6 +570,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
         ...(input.keys ? { keys: boundedData(keys) } : {}),
         time,
         support: boundedData(metrics.support),
+        auxiliary: boundedData(metrics.auxiliary),
         report,
     };
 }
@@ -641,7 +679,7 @@ function compareFields(a, b, fields, sourceA, sourceB) {
 function settingsChanges(va, vb, a, b) {
     if (!va || !vb) {
         const which = [!va ? "baseline" : null, !vb ? "candidate" : null].filter(Boolean).join(" and ");
-        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [] };
+        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [], requestedChanges: [] };
     }
     const ea = a.config.entries, eb = b.config.entries;
     const oa = overridesOf(a.job), ob = overridesOf(b.job);
@@ -666,22 +704,44 @@ function settingsChanges(va, vb, a, b) {
     return { status: "compared", count: changes.length, changes, requestedChanges: requestedOnly };
 }
 
-const SUPPORT_OBSERVED = ["pathMm", "filamentMm", "volumeMm3", "weightG"];
-const SUPPORT_ESTIMATE = ["timeS", "volumeMm3", "weightG"];
+// Compare all commands (including fan, temperature and speed), not just movement totals. A
+// group of overrides can only be assessed together; don't attribute an effect to each key.
+function settingEffect(a, b, va, vb, comp, settings) {
+    if (!comp.controlled || comp.reasons.length) return { status: "unavailable", reason: "Requires the same verified inputs and presets" };
+    if (![a, b].every((art) => art.config?.closed && !art.config.truncated && art.commandHash && art.tp.moves)) {
+        return { status: "unavailable", reason: "Requires complete config blocks and toolpaths" };
+    }
+    if (!settings.requestedChanges.length) return { status: "unavailable", reason: "No override changed" };
+    if ([va, vb].some((v) => v.overrideChecks.some((o) => o.status !== "match"))) {
+        return { status: "unavailable", reason: "Not all overrides matched the effective settings" };
+    }
+    return {
+        status: a.commandHash === b.commandHash ? "commands unchanged" : "commands changed",
+        note: "Combined effect on this model only: compared G-code command lines excluding comments and blank lines, not estimates or physical print results.",
+    };
+}
 
-// Deltas per support role, observed and estimate kept apart; a side that lacks a figure is unavailable, not zero.
-function supportComparison(sa, sb) {
+const OBSERVED = ["pathMm", "filamentMm", "volumeMm3", "weightG"];
+const ESTIMATE = ["timeS", "volumeMm3", "weightG"];
+
+function moveDelta(baseline, candidate) {
+    return { baseline, candidate, delta: baseline === null || candidate === null ? null : candidate - baseline };
+}
+
+// Deltas per line type, keeping engine estimates separate from observed G-code.
+function materialComparison(sa, sb) {
     const out = { settings: { baseline: sa.settings, candidate: sb.settings }, observation: { baseline: sa.observation, candidate: sb.observation }, roles: {} };
-    for (const role of SUPPORT_ROLES) {
+    for (const role of Object.keys(sa.roles)) {
         const x = sa.roles[role], y = sb.roles[role];
         out.roles[role] = {
-            moves: { baseline: x.observed.moves, candidate: y.observed.moves, delta: y.observed.moves - x.observed.moves },
-            observed: Object.fromEntries(SUPPORT_OBSERVED.map((k) => [k, delta(x.observed[k], y.observed[k])])),
-            estimate: Object.fromEntries(SUPPORT_ESTIMATE.map((k) => [k, delta(x.estimate[k], y.estimate[k])])),
+            moves: moveDelta(x.observed.moves, y.observed.moves),
+            observed: Object.fromEntries(OBSERVED.map((k) => [k, delta(x.observed[k], y.observed[k])])),
+            estimate: Object.fromEntries(ESTIMATE.map((k) => [k, delta(x.estimate[k], y.estimate[k])])),
         };
     }
+    if (!sa.total) return { ...out, note: sa.note };
     out.total = {
-        moves: { baseline: sa.total.moves, candidate: sb.total.moves, delta: sb.total.moves - sa.total.moves },
+        moves: moveDelta(sa.total.moves, sb.total.moves),
         observed: Object.fromEntries(["filamentMm", "volumeMm3", "weightG"].map((k) => [k, delta(sa.total[k], sb.total[k])])),
     };
     out.note = "observed deltas come from G-code extrusion on both sides; estimate deltas need the same slicer figure on both sides. Support interface is a toolpath role, not a material change.";
@@ -726,15 +786,17 @@ export async function compareSlices(input, { workspace, checkout }) {
     if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate slices");
     const ra = await resolveSliceDir(input.baseline, { workspace, checkout }, "baseline");
     const rb = await resolveSliceDir(input.candidate, { workspace, checkout }, "candidate");
-    const a = await readSliceArtifact(ra.dir);
-    const b = await readSliceArtifact(rb.dir);
+    const a = await readSliceArtifact(ra.dir, { compareCommands: true });
+    const b = await readSliceArtifact(rb.dir, { compareCommands: true });
     const va = settingsView(a), vb = settingsView(b);
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
     const settings = settingsChanges(va, vb, a, b);
+    settings.effect = settingEffect(a, b, va, vb, comp, settings);
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
-    const support = supportComparison(ma.support, mb.support);
+    const support = materialComparison(ma.support, mb.support);
+    const auxiliary = materialComparison(ma.auxiliary, mb.auxiliary);
     const materialIndexes = [...new Set([...ma.materials, ...mb.materials].map((m) => m.index))].slice(0, LIMITS.materials);
     const materials = materialIndexes.map((index) => {
         const x = ma.materials.find((m) => m.index === index), y = mb.materials.find((m) => m.index === index);
@@ -749,7 +811,8 @@ export async function compareSlices(input, { workspace, checkout }) {
     const roles = Object.fromEntries(roleNames.map((name) => {
         const counted = "counted from G-code";
         const x = ma.roles[name] ?? { pathMm: 0, filamentMm: 0 }, y = mb.roles[name] ?? { pathMm: 0, filamentMm: 0 };
-        return [name, compareFields(x, y, ["pathMm", "filamentMm"], counted, counted)];
+        const observed = support.roles[name]?.observed ?? auxiliary.roles[name]?.observed;
+        return [name, observed ? { pathMm: observed.pathMm, filamentMm: observed.filamentMm } : compareFields(x, y, ["pathMm", "filamentMm"], counted, counted)];
     }));
     const layers = layerComparison(ma, mb);
     const side = (art, id, view) => ({ ...id, engine: engineOf(art.job), mismatches: boundedData(view?.mismatches.slice(0, LIMITS.list) ?? []) });
@@ -758,7 +821,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     const time = { note: "estimatedPrintS is the slicer's estimate for each slice", measuredPrintS: MEASURED_PRINT };
     const report = await saveReport(workspace, bindingName("compare", a.jobSha256, a.sha256, b.jobSha256, b.sha256), {
         schema: COMPARE_REPORT_SCHEMA, createdAt: new Date().toISOString(), baseline, candidate, comparability: comp,
-        settings, totals, accounting, support, materials, features, roles, layers, time,
+        settings, totals, accounting, support, auxiliary, materials, features, roles, layers, time,
     });
     const { all: _all, ...layerSummary } = layers;
     return {
@@ -770,6 +833,7 @@ export async function compareSlices(input, { workspace, checkout }) {
         totals,
         accounting,
         support,
+        auxiliary,
         materials,
         features: Object.fromEntries(Object.entries(features).slice(0, LIMITS.features)),
         roles,
@@ -820,7 +884,8 @@ export function sliceOverview(art) {
         .map(([name, f]) => ({ name, seconds: f.timeS }))
         .sort((a, b) => b.seconds - a.seconds)
         .slice(0, 20);
-    const support = supportOverview(metrics.support);
+    const support = materialOverview(metrics.support);
+    const auxiliary = materialOverview(metrics.auxiliary);
     return boundedData({
         engine: engineOf(art.job),
         sliceId: typeof art.job.sliceId === "string" ? art.job.sliceId : null,
@@ -842,19 +907,25 @@ export function sliceOverview(art) {
         featureTimes,
         featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
         ...(support ? { support } : {}),
+        ...(auxiliary ? { auxiliary } : {}),
     });
 }
 
-// What the panel shows of the support block: the roles the G-code extrudes, with the weight counted from it.
-// Null when the slice has no support lines and does not ask for any.
-function supportOverview(support) {
-    if (!support) return null;
-    const rows = SUPPORT_ROLES.filter((role) => support.roles[role].observed.moves > 0).map((role) => {
-        const w = support.roles[role].observed.weightG;
-        return { role, moves: support.roles[role].observed.moves, weightG: w.value, ...(w.value === null ? { reason: w.reason } : {}) };
+function materialOverview(block) {
+    const rows = Object.entries(block.roles).filter(([, { observed }]) => observed.moves > 0).map(([role, { observed }]) => {
+        const w = observed.weightG;
+        return { role, moves: observed.moves, weightG: w.value, ...(w.value === null ? { reason: w.reason } : {}) };
     });
-    if (!rows.length && support.settings.enabled !== true) return null;
-    return { enabled: support.settings.enabled, status: support.observation.status, rows, totalWeightG: support.total.weightG.value };
+    if (!block.total) {
+        for (const [role, requested] of [["raft", block.settings.raftLayers > 0], ["draft_shield", ["enabled", "limited"].includes(block.settings.draftShield)]]) {
+            const { observed } = block.roles[role];
+            if (requested && observed.moves === null) rows.push({ role, moves: null, weightG: null, reason: observed.weightG.reason });
+        }
+        return rows.length ? { rows } : null;
+    }
+    if (!rows.length && block.settings.enabled !== true) return null;
+    return { enabled: block.settings.enabled, status: block.observation.status, rows, totalWeightG: block.total.weightG.value,
+        ...(block.total.moves === null ? { reason: block.total.weightG.reason } : {}) };
 }
 
 /** Builds the overview for a slice folder or a plain G-code buffer, without writing anything. */

@@ -16,6 +16,7 @@ import { readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { readSliceFolder } from "./toolpath.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
+import { listSettings, tuningCatalog } from "./slicer/tuning.mjs";
 
 // Each engine: its detector, catalog builder, runner and the action input that names a non-standard app location.
 export const ENGINES = {
@@ -60,10 +61,14 @@ const engineInfo = (engine) => ({
     candidates: engine.candidates,
 });
 
-export async function listProfiles(input, { detect } = {}) {
+export async function listProfiles(input, { detect, spawn, timeoutMs, verify } = {}) {
     const selected = selectEngine(input);
     const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
     const catalog = await catalogFor(engine);
+    if (input.type === "setting") {
+        const result = await listSettings(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
+        return { engine: engineInfo(engine), type: input.type, ...result };
+    }
     try {
         const { orcaslicer, bambustudio, engine: _engine, ...query } = input;
         const result = queryCatalog(catalog, query);
@@ -174,7 +179,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     }
     const result = await selected.run({
         engine,
-        catalog,
+        catalog: await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify }),
         model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256, sourceKey },
         machine: input.machine,
         process: input.process,

@@ -49,6 +49,7 @@ test("config values keep their raw text and get types, units and per-tool lists"
     assert.ok(sameValue(normalizeValue("layer_height", "0.20"), normalizeValue("layer_height", "0.2")));
     assert.ok(sameValue(normalizeValue("nozzle_temperature", "255"), normalizeValue("nozzle_temperature", "255,255")));
     assert.ok(!sameValue(normalizeValue("sparse_infill_density", "15%"), normalizeValue("sparse_infill_density", "15")));
+    assert.ok(!sameValue(normalizeValue("small_perimeter_speed", "30%"), normalizeValue("small_perimeter_speed", "30,30")));
     // A long digit run that fails to match must not backtrack quadratically.
     const started = Date.now();
     assert.equal(normalizeValue("x", `${"9".repeat(60000)}x`).type, "text");
@@ -112,6 +113,7 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     const { ctx } = setup(t);
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: BASE } }, ctx);
     assert.equal(r.comparability.kind, "identical output");
+    assert.equal(r.settings.effect.status, "unavailable");
     assert.equal(r.settings.count, 0);
     for (const [name, m] of Object.entries(r.totals)) assert.equal(m.delta, 0, name);
     assert.equal(r.totals.filamentChanges.percent, null, "a zero baseline has no percentage change");
@@ -120,11 +122,31 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     assert.equal(r.layers.changedLayers, 0);
 });
 
+test("an accepted override can leave commands unchanged; a fan command still counts even with identical moves", async (t) => {
+    const { copy, ctx } = setup(t);
+    const compare = (name, command, request = "3") => {
+        const dir = copy(BASE, name, (job, folder) => {
+            job.overrides = { wall_loops: request };
+            const file = path.join(folder, "plate_1.gcode");
+            const gcode = readFileSync(file, "utf8").replace("; wall_loops = 2", "; wall_loops = 3") + `\n${command} ; comment\n`;
+            writeFileSync(file, gcode);
+            job.gcode.sha256 = sha(gcode);
+            job.gcode.bytes = Buffer.byteLength(gcode);
+        });
+        return compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: dir } }, ctx);
+    };
+    const unchanged = await compare("comment", "");
+    assert.equal(unchanged.settings.effect.status, "commands unchanged");
+    assert.equal((await compare("fan", "M106 S140")).settings.effect.status, "commands changed");
+    assert.equal((await compare("mismatch", "", "4")).settings.effect.status, "unavailable");
+});
+
 test("compare_slices shows a wall and infill change as setting and output deltas", async (t) => {
     const { ctx, workspace } = setup(t);
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: WALLS } }, ctx);
     assert.equal(r.comparability.kind, "controlled settings comparison");
     assert.deepEqual(r.comparability.reasons, []);
+    assert.equal(r.settings.effect.status, "commands changed");
     const change = (key) => r.settings.changes.find((c) => c.key === key);
     assert.deepEqual([change("wall_loops").baseline, change("wall_loops").candidate, change("wall_loops").delta], ["2", "4", 2]);
     assert.deepEqual(change("wall_loops").requested, { baseline: null, candidate: "4" });
@@ -172,6 +194,7 @@ test("compare_slices does not call a different placement or unknown model a cont
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: moved } }, ctx);
     assert.equal(r.comparability.kind, "pose comparison");
     assert.match(r.comparability.reasons.join(), /position on the bed differs/);
+    assert.equal(r.settings.effect.status, "unavailable");
     assert.equal(r.comparability.controlled, false);
     assert.equal(r.comparability.checks.find((c) => c.name === "placement").status, "different");
 
@@ -337,10 +360,10 @@ const ORCA_FEATURES = {
 };
 
 // Replaces the cube slice's G-code and engine output; `engine` is "orca" (statistics.json), "bambu" (result.json) or "none".
-function synthetic(copy, name, { engine = "orca", ...options } = {}) {
+function synthetic(copy, name, { engine = "orca", text, ...options } = {}) {
     const features = options.support === false ? { "Outer wall": ORCA_FEATURES["Outer wall"] } : ORCA_FEATURES;
     return copy("mk4s-cube-10mm", name, (job, dir) => {
-        const gcode = Buffer.from(supportGcode(options));
+        const gcode = Buffer.from(text ?? supportGcode(options));
         writeFileSync(path.join(dir, "plate_1.gcode"), gcode);
         job.gcode = { ...job.gcode, sha256: sha(gcode), bytes: gcode.length };
         unlinkSync(path.join(dir, "statistics.json"));
@@ -354,6 +377,62 @@ function synthetic(copy, name, { engine = "orca", ...options } = {}) {
         }
     });
 }
+
+test("raft and draft shield are separate in settings, saved reports, comparisons and panel rows", async (t) => {
+    const { copy, ctx, workspace } = setup(t);
+    const plain = supportGcode({ support: false }).replace("; raft_layers = 0", "; raft_layers = 0\n; draft_shield = disabled");
+    const text = plain.replace("; CHANGE_LAYER", `; CHANGE_LAYER
+; Z_HEIGHT: 0.05
+; LAYER_HEIGHT: 0.05
+G1 Z0.05
+; FEATURE: Skirt
+G1 X10 E1
+; FEATURE: Support
+G1 X20 E2
+; CHANGE_LAYER
+; Z_HEIGHT: 0.1
+; LAYER_HEIGHT: 0.05
+G1 Z0.1
+; FEATURE: Support interface
+G1 X30 E3
+; CHANGE_LAYER`).replace("raft_layers = 0", "raft_layers = 2").replace("draft_shield = disabled", "draft_shield = enabled");
+    const baseline = { sliceDir: synthetic(copy, "plain", { text: plain, support: false }) };
+    for (const engine of ["orca", "bambu"]) {
+        const candidate = { sliceDir: synthetic(copy, engine, { text, engine }) };
+        const result = await inspectSettings(candidate, ctx);
+        assert.equal(result.support.total.moves, 0);
+        assert.equal(result.support.observation.status, "consistent");
+        assert.match(result.support.observation.note, /raft lines are counted separately/);
+        assert.equal(result.support.roles.support.estimate.timeS.value, null);
+        const roles = result.auxiliary.roles;
+        assert.equal(roles.raft.observed.filamentMm.value, 5);
+        assert.equal(roles.raft.observed.weightG.value, grams(5, 1.24));
+        assert.equal(roles.draft_shield.observed.filamentMm.value, 1);
+        assert.equal(roles.draft_shield.estimate.weightG.value, null);
+        assert.equal(roles.raft.estimate.weightG.value, null);
+        assert.deepEqual(JSON.parse(readFileSync(path.join(workspace, result.report.path))).auxiliary, result.auxiliary);
+        const comparison = await compareSlices({ baseline, candidate }, ctx);
+        assert.equal(comparison.support.total.observed.filamentMm.delta, 0);
+        assert.equal(comparison.accounting.supportBaseWeightG.status, "unavailable");
+        assert.equal(comparison.accounting.supportInterfaceWeightG.status, "unavailable");
+        assert.equal(comparison.auxiliary.roles.raft.observed.filamentMm.delta, 5);
+        assert.equal(comparison.auxiliary.roles.draft_shield.observed.filamentMm.delta, 1);
+        assert.deepEqual(JSON.parse(readFileSync(path.join(workspace, comparison.report.path))).auxiliary, comparison.auxiliary);
+        const overview = sliceOverview(await readSliceArtifact(candidate.sliceDir));
+        assert.equal(overview.support, undefined);
+        assert.deepEqual(overview.auxiliary.rows.map((r) => r.role), ["raft", "draft_shield"]);
+        assert.deepEqual(compareDetail(comparison).auxiliary.rows.map((r) => [r.role, r.a, r.b]),
+            [["raft", 0, grams(5, 1.24)], ["draft_shield", 0, grams(1, 1.24)]]);
+    }
+    const uncertain = { sliceDir: synthetic(copy, "uncertain", { text: text.replace("raft_layers = 2", "raft_layers = 3").replace("draft_shield = enabled", "draft_shield = unknown") }) };
+    const r = await compareSlices({ baseline, candidate: uncertain }, ctx);
+    assert.equal(r.support.observation.candidate.status, "unknown");
+    assert.equal(r.support.total.observed.weightG.status, "unavailable");
+    assert.equal(r.support.roles.support.moves.delta, null);
+    assert.equal(r.roles.support.filamentMm.status, "unavailable");
+    assert.equal(r.auxiliary.roles.raft.observed.weightG.status, "unavailable");
+    assert.equal(r.auxiliary.roles.draft_shield.observed.filamentMm.status, "unavailable");
+});
 
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {
     const { copy, ctx } = setup(t);

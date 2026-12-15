@@ -1451,7 +1451,10 @@
                                         "support_transition",
                                         "ironing",
                                         "prime_tower",
-                                        "custom"
+                                        "custom",
+                                        "raft",
+                                        "raft_or_support",
+                                        "draft_shield"
                                     ]
                                 },
                                 "description": "Feature roles to hide. Roles are shared across slicers (Bambu 'Outer wall' and Prusa 'External perimeter' are both outer_wall)."
@@ -1727,7 +1730,7 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL with the installed OrcaSlicer (default) or Bambu Studio (engine \"bambu\"), found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles of that slicer, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, and OrcaSlicer's statistics.json or Bambu Studio's result.json unchanged) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Bambu Studio slices take one filament and are estimates from its command line, not a GUI export. Support and raft overrides are range-checked per slicer before it runs.",
+                    "description": "Slice one STL with the installed OrcaSlicer (default) or Bambu Studio (engine \"bambu\"), found and checked automatically (macOS; sandboxed: no network, no window) for any printer, process and filament preset from list_profiles of that slicer, plus setting overrides. Filament and process compatibility are checked before slicing. The model is placed on the bed by placement and the transform is recorded. Writes files/print-review/slices/<sliceId>/ (job.json, plate_1.gcode, and OrcaSlicer's statistics.json or Bambu Studio's result.json unchanged) in the session workspace and returns layers, max Z, time, filament, per-feature totals and the artifact folder. Bambu Studio slices take one filament and are estimates from its command line, not a GUI export. Use list_profiles type setting for typed overrides and limits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1819,7 +1822,7 @@
                             "overrides": {
                                 "type": "object",
                                 "maxProperties": 200,
-                                "description": "Setting overrides, keys of the selected slicer's profiles in snake_case or kebab-case, e.g. {\"layer_height\": 0.16, \"wall_loops\": 3, \"curr_bed_type\": \"Textured PEI Plate\"}. Arrays are joined with commas. Unknown keys, post_process and filename_format are refused. Support keys (enable_support, support_type, support_style, support_interface_top_layers and _bottom_layers where 0 means no interface, support_filament and support_interface_filament as numbers of loaded filaments, raft_layers and the related patterns and distances) are checked against ranges the slicers accept; a value the slicer would reject, truncate or reinterpret is refused.",
+                                "description": "Settings in snake_case or kebab-case, e.g. {\"layer_height\": 0.16, \"wall_loops\": 3, \"sparse_infill_density\": \"20%\"}. Common tuning keys are type- and range-checked per engine. Arrays are joined with commas. Unknown keys, scripts, G-code templates, profile inputs and filename_format are refused. A setting missing from shipped presets must also pass a sandboxed probe.",
                                 "additionalProperties": {
                                     "anyOf": [
                                         {
@@ -1907,7 +1910,7 @@
                 },
                 {
                     "name": "list_profiles",
-                    "description": "List the installed OrcaSlicer's (default) or Bambu Studio's (engine \"bambu\") printer (machine), process and filament presets. With machine, only processes and filaments compatible with that printer are listed (with process too, filaments compatible with both), using the slicer's own compatibility rules. Use the names with slice. The result's engine names the slicer app and version used and every location looked at.",
+                    "description": "List OrcaSlicer (default) or Bambu Studio (engine \"bambu\") machine, process or filament presets, filtered by compatibility with machine and process. With type setting, give machine and optional process and filaments as for slice: discover typed overrides, units, ranges or enum values, inherited preset values and support for this installed engine. Uses cached sandboxed sample slices to verify settings absent from presets.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1920,7 +1923,8 @@
                                 "enum": [
                                     "machine",
                                     "process",
-                                    "filament"
+                                    "filament",
+                                    "setting"
                                 ]
                             },
                             "engine": {
@@ -1941,7 +1945,14 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 200,
-                                "description": "With type filament: only filaments compatible with this process."
+                                "description": "With type filament: only compatible filaments. With type setting: the selected process (default: machine's)."
+                            },
+                            "filaments": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 64,
+                                "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+                                "description": "With type setting: filament preset names as for slice (default: machine's)."
                             },
                             "vendor": {
                                 "type": "string",
@@ -1953,7 +1964,7 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 200,
-                                "description": "Case-insensitive substring of the preset name."
+                                "description": "Case-insensitive substring of the preset name or setting key."
                             },
                             "filamentType": {
                                 "type": "string",
@@ -1996,7 +2007,7 @@
                 },
                 {
                     "name": "inspect_settings",
-                    "description": "Effective slicer settings of a slice, read from the config block in its own G-code, against what job.json requested. Returns the presets used (requested vs observed), important settings by group (printer/nozzle, material, plate and bed temperature, temperatures, layers and skins, speed/flow limits, support assignment) with raw and typed values and whether each came from an override or the preset, override mismatches, fields the G-code lacks, a support block (effective support settings, whether the toolpath has support, interface and transition lines, and their material counted from the G-code next to the slicer's own estimate; the tool that printed each role is listed when the G-code selects more than one) and the slicer's estimated print time (no physical print time is ever claimed). keys returns any other config keys. The full config is saved as a report in the session workspace, bound to the job.json and G-code hashes.",
+                    "description": "Effective slicer settings of a slice, read from the config block in its own G-code, against what job.json requested. Returns the presets used (requested vs observed), important settings by group with raw and typed values and whether each came from an override or the preset, override mismatches, fields the G-code lacks, support (support, interface and transition) and auxiliary (raft, shared raft or support and draft shield) blocks with effective settings, observations and material counted from the G-code next to the slicer's own estimates. The tool that printed each role is listed when the G-code selects more than one. Print time is an estimate, not a physical measurement. keys returns any other config keys. The full config is saved as a report in the session workspace, bound to the job.json and G-code hashes.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2027,7 +2038,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compares two slices. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, a support block with per-role (support, interface, transition) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
+                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), settings.effect (whether matched overrides together changed G-code commands, when comparable), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, support and auxiliary (raft, shared raft or support and draft shield) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

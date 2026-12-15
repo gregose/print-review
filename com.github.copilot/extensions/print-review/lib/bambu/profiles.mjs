@@ -58,7 +58,7 @@ async function vendorIndexes(dir) {
 /**
  * Inspects the bundled profiles. Returns { format: "json", vendors, versions: { vendor: version }, stamp } when
  * they are Bambu Studio JSON profiles; otherwise { problem }. The stamp covers every index file and every preset
- * folder, so adding, removing or replacing profiles changes it.
+ * folder and indexed preset, including files edited in place (which leave the folder stamp unchanged).
  */
 export async function profileLayout(dir) {
     const found = await vendorIndexes(dir);
@@ -71,10 +71,27 @@ export async function profileLayout(dir) {
         for (const t of TYPES) {
             const s = await stat(path.join(dir, vendor, t)).catch(() => null);
             stamp.push(`${vendor}/${t}:${s ? fileStamp(s) : "-"}`);
+            const files = await Promise.all((index[LISTS[t]] ?? []).map(async (item) => {
+                const file = presetPath(dir, vendor, item);
+                try {
+                    return fileStamp(await stat(file));
+                } catch (error) {
+                    if (error.code === "ENOENT") return "-";
+                    throw error;
+                }
+            }));
+            stamp.push(createHash("sha256").update(files.join("|")).digest("hex"));
         }
     }
+
     if (found.names.includes("blacklist.json")) stamp.push(`blacklist:${fileStamp(await stat(path.join(dir, "blacklist.json")))}`);
     return { format: "json", vendors: found.vendors.length, versions, stamp: stamp.join("|") };
+}
+
+function presetPath(dir, vendor, item) {
+    const file = path.resolve(dir, vendor, String(item.sub_path ?? ""));
+    if (!file.startsWith(path.resolve(dir, vendor) + path.sep)) throw new Error(`profiles: ${vendor}.json lists ${item.sub_path} outside its folder`);
+    return file;
 }
 
 const list = (v) => (Array.isArray(v) ? v : v ? String(v).split(";").filter(Boolean) : []);
@@ -117,8 +134,7 @@ export async function buildBambuCatalog(profilesDir) {
         const missing = [];
         for (const type of TYPES) {
             for (const item of index[LISTS[type]] ?? []) {
-                const file = path.resolve(profilesDir, vendor, String(item.sub_path ?? ""));
-                if (!file.startsWith(path.join(profilesDir, vendor) + path.sep)) throw new Error(`profiles: ${vendor}.json lists ${item.sub_path} outside its folder`);
+                const file = presetPath(profilesDir, vendor, item);
                 let raw;
                 try {
                     raw = JSON.parse(await readFile(file, "utf8"));

@@ -151,6 +151,7 @@ const PLATE_TEMPS = {
     "engineering plate": "eng_plate_temp", "high temp plate": "hot_plate_temp", "smooth pei plate": "hot_plate_temp",
     "textured pei plate": "textured_plate_temp", "supertack plate": "supertack_plate_temp",
 };
+export const plateTemperatureKey = (plate) => PLATE_TEMPS[plate.toLowerCase()];
 
 function splitQuoted(raw) {
     const out = [];
@@ -216,6 +217,7 @@ const close = (a, b) => a === b || (typeof a === "number" && typeof b === "numbe
 export function sameValue(a, b) {
     if (!a || !b) return false;
     if (a.type === "list" || b.type === "list") {
+        if (((a.itemType ?? a.type) === "percent") !== ((b.itemType ?? b.type) === "percent")) return false;
         const av = a.type === "list" ? a.value : [a.value];
         const bv = b.type === "list" ? b.value : [b.value];
         // A single value given for a per-tool list applies to every tool.
@@ -268,7 +270,7 @@ export function effectiveSettings(entries, overrides = {}) {
         bedTemperature = { status: "unavailable", reason: "the G-code config has no curr_bed_type" };
     } else {
         const plate = bedType.trim().replace(/^"|"$/g, "");
-        const key = PLATE_TEMPS[plate.toLowerCase()];
+        const key = plateTemperatureKey(plate);
         if (!key) bedTemperature = { status: "unavailable", plate, reason: `no known plate temperature setting for "${plate}"` };
         else if (!entries.has(key)) bedTemperature = { status: "unavailable", plate, reason: `${key} is not in the G-code config` };
         else bedTemperature = { status: "available", plate, from: key, ...normalizeValue(key, entries.get(key)) };

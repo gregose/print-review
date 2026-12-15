@@ -1,0 +1,112 @@
+// SPDX-License-Identifier: MIT
+// Neither slicer's --help enumerates process settings. Probe only on demand, using the regular
+// signed-app runners, never a supplied model, G-code, project or override as schema evidence.
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { CanvasError } from "@microsoft/copilot-sdk/extension";
+import { checkFilamentIndexes, typedSettingsFor } from "../typed-settings.mjs";
+import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
+import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
+
+// A small closed pyramid in millimetres. No probe artifacts enter the session's slice library.
+const corners = [[0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0], [3, 3, 2]];
+const model = {
+    label: "settings probe", bounds: { min: [0, 0, 0], max: [6, 6, 2] },
+    positions: new Float32Array([0, 2, 1, 0, 3, 2, 0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4].flatMap((i) => corners[i])),
+};
+
+function sample(spec, current) {
+    if (spec.type === "bool") return current === "1" ? "0" : "1";
+    if (spec.type === "enum") return spec.values.find((v) => v !== current);
+    const pct = spec.type === "percent" || (spec.type === "numberOrPercent" && current.endsWith("%"));
+    const candidates = spec.unit === "ratio" ? [0.98, 1] : pct ? [50, 75] : [1, 2, spec.min, spec.max];
+    const max = pct ? spec.maxPercent ?? spec.max : spec.max;
+    const n = candidates.find((v) => v >= spec.min && v <= max && v !== Number.parseFloat(current));
+    return pct ? `${n}%` : String(n);
+}
+
+async function probe(job, run, specs, plate) {
+    const artifactRoot = await mkdtemp(path.join(os.tmpdir(), "print-review-settings-"));
+    const read = async (overrides, keys) => {
+        const { gcode } = await run({ ...job, model, artifactRoot, overrides: plate ? { curr_bed_type: plate, ...overrides } : overrides,
+            catalog: { ...job.catalog, keys } });
+        const config = readConfigBlock(gcode);
+        if (!config?.closed || config.truncated) throw new CanvasError("engine_incompatible", "Incomplete settings probe config block");
+        return config.entries;
+    };
+    try {
+        const keys = new Set(job.catalog.keys);
+        const defaults = await read({}, keys);
+        const samples = {};
+        for (const spec of specs) {
+            if (!keys.has(spec.key) && defaults.has(spec.key)) samples[spec.key] = sample(spec, defaults.get(spec.key));
+        }
+        if (Object.keys(samples).length) {
+            // A config entry alone isn't write permission. Require a changed value to round-trip too.
+            const changed = await read(samples, new Set([...keys, ...Object.keys(samples)]));
+            for (const { key, status } of checkOverrides(changed, samples)) {
+                if (status === "match" && defaults.get(key) !== changed.get(key)) keys.add(key);
+            }
+        }
+        return keys;
+    } catch (error) {
+        if (error.code !== "slice_failed") throw error;
+        throw new CanvasError("slice_failed", `Settings probe: ${error.message.split(". Details:")[0]}`);
+    } finally {
+        await rm(artifactRoot, { recursive: true, force: true });
+    }
+}
+
+// catalogFor gives each signed app/binary/profile stamp its own catalog. Coalesce concurrent
+// probes, and forget failures so an incompatible preset or transient failure cannot poison the cache.
+const probes = new WeakMap();
+
+async function verifiedKeys(engine, catalog, { machine, process, filaments }, specs, { run, spawn, timeoutMs, verify }) {
+    if (engine.id === "bambu" && filaments.length !== 1) throw new CanvasError("invalid_input", "Bambu Studio slicing takes exactly one filament");
+    let pending = probes.get(catalog);
+    if (!pending) {
+        // The CLI defaults to Cool Plate, unsupported by e.g. PETG. Never change the user's actual slice.
+        const plate = ["Cool Plate", "Textured PEI Plate", "High Temp Plate", "Engineering Plate", "Supertack Plate"].find((name) =>
+            filaments.every((f) => Number(String(f._config[plateTemperatureKey(name)]).split(",")[0]) > 0));
+        pending = probe({ engine, catalog, machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name),
+            spawn, timeoutMs, verify }, run, specs, plate);
+        probes.set(catalog, pending);
+        pending.catch(() => probes.delete(catalog));
+    }
+    return pending;
+}
+
+export async function tuningCatalog(engine, catalog, input, tools) {
+    const specs = typedSettingsFor(engine.id, catalog.index.machine.get(input.machine));
+    const missing = new Set(specs.filter(({ key }) => !catalog.keys.has(key)).map(({ key }) => key));
+    if (!Object.keys(input.overrides ?? {}).some((k) => missing.has(k.replace(/-/g, "_")))) return catalog;
+    // Reject bad input before even the probe runs. The actual job still checks the verified keys.
+    const presets = resolvePresets(catalog, input);
+    const values = normalizeOverrides(input.overrides, new Set([...catalog.keys, ...missing]), engine.name, presets.machine);
+    checkFilamentIndexes(values, presets.filaments.length);
+    return { ...catalog, keys: await verifiedKeys(engine, catalog, presets, specs, tools) };
+}
+
+export async function listSettings(engine, catalog, input, tools) {
+    const presets = resolvePresets(catalog, input);
+    const { machine, process, filaments } = presets;
+    const specs = typedSettingsFor(engine.id, machine);
+    const keys = await verifiedKeys(engine, catalog, presets, specs, tools);
+    const { search = "", offset = 0, limit = 100 } = input;
+    const needle = search.toLowerCase().replaceAll("-", "_");
+    const settings = specs.filter(({ key }) => key.includes(needle)).map((spec) => {
+        const { key } = spec;
+        const values = filaments.map((f) => f._config[key] ?? null);
+        const presetValue = values.some((v) => v !== null) ? (values.length === 1 ? values[0] : values)
+            : process._config[key] ?? machine._config[key] ?? null;
+        const source = catalog.keys.has(key) ? "preset" : keys.has(key) ? "probe" : null;
+        const max = spec.unit === "tool" ? filaments.length : spec.max;
+        return { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, supported: source !== null, source, presetValue };
+    });
+    return {
+        profiles: { machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name) },
+        total: settings.length, offset, settings: settings.slice(offset, offset + limit),
+        note: "Typed overrides for this engine. Bounds are tuning limits. presetValue is inherited, not effective; null means not specified. Check inspect_settings after slicing.",
+    };
+}

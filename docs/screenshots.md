@@ -1,8 +1,9 @@
-# Regenerate the README screenshots
+# Regenerate the README screenshots and gallery preview
 
 Use the release build in a fresh session, with an empty review and the dark theme. Check
-`status.provider.build` against the version being released. Capture the **whole panel**, including
-the toolbar and inspector. The `screenshot` action captures just the 3D view.
+`status.provider.build` against the version being released. Capture the **whole panel** for the
+README and just the **viewport** for the gallery. Both include controls that the `screenshot`
+action omits.
 
 ## Prepare the model and the comparison
 
@@ -80,13 +81,28 @@ on automatic centring. Use these inputs for both runs, adding `files` with the o
 Keep both slice IDs. Check the recorded rotations and `inspect_settings` for mismatches.
 Use the actual new figures if profiles, layer schedules or estimates change.
 
-## Frame the three panels
+## Frame the captures
 
 Use a fresh panel for each shot in the same session. Set the viewport before opening the
 view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
 The framing below uses CSS pixels from the panel's top left. Drag with the left button to
 orbit, scroll to zoom, then drag with the right button to pan. Wheel values are pixel
 `deltaY` (negative zooms in). Adjust framing if the controls move in a later release.
+
+### Extensions gallery
+
+Capture [assets/preview.png](../assets/preview.png) before adding measurements or notes.
+The gallery reads this file from the pinned revision. Keep `assets/logo.png` as the plugin logo.
+
+1. Set the panel to **1580 × 762**. Load the original and show the upright slice at index 57
+   with `below: 0` and `syncSection: true`. Leave **Line types** and **Section** open.
+2. From **Front**, orbit from (645, 365) by (−44, 69), wheel −270, then pan 8 pixels left.
+   Check layer 58 at 11.6 mm and the linked 11.5 mm section.
+3. Capture the **1280 × 720** viewport at (0, 42), excluding the toolbar and inspector.
+   Check the central **600 × 600** square starting at (340, 60): both earpieces, the goggles
+   and the colored extrusion paths should fit inside. Publish the full 16:9 PNG.
+
+### README
 
 1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
    Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
@@ -114,7 +130,7 @@ orbit, scroll to zoom, then drag with the right button to pan. Wheel values are 
 
 ## Before publishing
 
-- Wait for all paths and labels to render. Capture just the panel as PNG, without browser
+- Wait for all paths and labels to render. Capture each PNG without browser
   chrome or desktop. Inspect each at full size, including panel titles, paths, tooltips and
   report links. Check PNG metadata too. Exclude account names, hostnames, local paths,
   addresses, tokens and session IDs. Reframe and recapture if any are visible.
@@ -122,5 +138,5 @@ orbit, scroll to zoom, then drag with the right button to pan. Wheel values are 
   and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots)
   current, including the source revision, checksum, edits and license for each model and
   derived screenshot. Update release notes that refer to the examples.
-- Review the staged filenames and PNG sizes. Commit only the three captures and related
+- Review the staged filenames and PNG sizes. Commit only the four captures and related
   documentation, never the model, comparison data, browser profile or slicer output.

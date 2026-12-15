@@ -29,13 +29,14 @@ The linked revision pins the model; its SHA-256 is
 `26dad79fa9c74ff682e72f46619460d75f6d73d51c71677723a629dd9c3c6dde`.
 Neither the original nor the modified STL is bundled.
 
-The following derived screenshots are also licensed under **CC BY-NC 4.0**, not MIT:
+The following README screenshots and gallery preview are also licensed under **CC BY-NC 4.0**, not MIT:
 
 | Screenshot | Changes and presentation |
 |---|---|
 | [Measurement and section](docs/images/model-measurement.png) | Original model, measured across the earpieces and sectioned at layer 58 with OrcaSlicer paths. |
 | [Geometry comparison](docs/images/geometry-comparison.png) | A copy stretches the positive-X earpiece: vertices beyond X = 16.5 mm move outward in proportion to their distance from that plane, by up to 2 mm. The added region is amber. |
 | [Toolpath comparison](docs/images/toolpath-comparison.png) | Original sliced upright and at −45° about X, with tree supports. Both views show layers 1–61. |
+| [Extensions gallery preview](assets/preview.png) | Original model sliced upright in OrcaSlicer, sectioned at layer 58 and framed for a square crop. |
 
 See the [capture guide](docs/screenshots.md) for the exact edits and settings. The mascot
 and trademarks belong to their respective owners. This project is independent of GitHub.

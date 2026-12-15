@@ -13,9 +13,10 @@ CHANGELOG.md                                # release history (Keep a Changelog)
 SECURITY.md                                 # security architecture and its limits
 THIRD_PARTY_NOTICES.md                      # vendored three.js, screenshot credits, slicers and fixtures
 assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
+assets/preview.png                          # 1280x720 Extensions gallery preview
 skills/print-review/SKILL.md                # how agents use the canvas
 docs/images/                                # full-panel README captures
-docs/screenshots.md                         # maintainer recipe for README captures
+docs/screenshots.md                         # maintainer recipe for README and gallery captures
 .github/plugin/marketplace.json             # marketplace entry; keep in sync with plugin.json
 com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions
@@ -1009,8 +1010,8 @@ This summary is drawn from the Copilot SDK extension docs, the canvas authoring 
 ## Current canvas checks and README captures
 
 Check discovery against `extension.json` and the registered actions. Use `status` to distinguish
-provider readiness from a connected renderer. Follow the [README screenshot guide](screenshots.md)
-for the pinned mascot, variant, installed-slicer presets, full-panel captures and publication checks.
+provider readiness from a connected renderer. Follow the [screenshot guide](screenshots.md)
+for the pinned mascot, variant, installed-slicer presets, README captures, gallery preview and publication checks.
 
 For a quick check with bundled fixtures, slice `tube.stl` upright at 0.2 mm on the Prusa MK4S
 0.4 mm preset. Open layer index 29 with `syncSection: true` and check the 5.9 mm midpoint

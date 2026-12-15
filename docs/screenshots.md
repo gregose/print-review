@@ -100,13 +100,17 @@ orbit, scroll to zoom, then drag with the right button to pan. Wheel values are 
    returned `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm
    farther. Check clearance on this side.” Open **Review** in **Overlay**. Orbit from
    (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Keep the whole model and amber tip visible.
-3. **`docs/images/toolpath-comparison.png`** — 1600 × 984, title **Copilot · Print orientation**.
-   Load the original. Use `compare_slices` with upright as baseline, tilted as candidate,
-   `show: true` and summary “Same support settings, different orientations.” Confirm
-   `pose comparison` and **Side by side**. Set `goto_layer` to `height: 12.2`, `below: 100`
-   to include all layers up to 61. Leave **Model** and **Line types** open. Orbit from
-   (280, 470) by (−52, 78), wheel −280, pan by (0, −132). Check that neither green support
-   base is obscured and the inspector shows the estimates and support rows.
+3. **`docs/images/toolpath-comparison.png`** — 1600 × 906, title **Copilot · Print orientation**.
+   Load the original and open the view. Collapse the placements under **Working tree** with
+   its chevron first: a toolpath comparison hides the model and dims the version rows,
+   so they can't be collapsed after it opens. Then use `compare_slices` with upright as
+   baseline, tilted as candidate, `show: true` and a one-line summary of the result from
+   `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
+   less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
+   to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
+   **Line types** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
+   Check that neither green support base is obscured and the inspector ends with the
+   current-layer rows.
 
 ## Before publishing
 

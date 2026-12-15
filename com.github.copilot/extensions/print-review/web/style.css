@@ -278,6 +278,15 @@ main {
     cursor: pointer;
 }
 .fill { position: absolute; left: 0; right: 0; background: var(--accent); border-radius: 3px; opacity: 0.6; }
+#finding-span {
+    position: absolute;
+    right: 16px;
+    width: 4px;
+    min-height: 2px;
+    border: 1px solid var(--accent);
+    border-right: 0;
+    pointer-events: none;
+}
 .handle {
     position: absolute;
     left: 50%;
@@ -478,7 +487,7 @@ button.quiet { border-color: transparent; }
 #side-labels .ab { max-width: 100%; }
 #side-labels .ab .nm { max-width: none; white-space: nowrap; }
 #viewport.split #message { top: 80px; }
-#viewport.split #labels { right: auto; width: var(--half, 50%); }
+#viewport.split .label.numbered { max-width: min(220px, var(--half, 50%)); }
 
 /* Popovers: new comparison, add version. */
 .pop {

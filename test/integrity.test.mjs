@@ -60,6 +60,8 @@ for (const [name, faces, shells, volume, issue, gridEdges] of [
             if (issue === "winding") assert.equal(found[0].observed.edges, 3);
             if (issue === "nesting") assert.equal(found[0].observed.role, shells === 1 ? "reversed" : "embedded");
             if (gridEdges !== undefined) {
+                assert.equal(regions(a).length, 1);
+                assert.ok(found[0].observed.intersectingPairs > 0);
                 assert.equal(a.grid.openEdges, gridEdges);
                 assert.equal(a.exact.vertices, 9);
                 assert.equal(a.exact.openEdges, 4);
@@ -71,6 +73,12 @@ for (const [name, faces, shells, volume, issue, gridEdges] of [
         }
     });
 }
+
+test("a split corner does not hide an independent overlap", () => {
+    const result = inspect([...split(1e-4, 3, 1), ...shifted([5, 5, 5])]);
+    assert.equal(rule(result, "border").findings.length, 1);
+    assert.equal(rule(result, "intersection").findings.length, 1);
+});
 
 test("bounds a hole as a loop; keeps ASCII corners distinct even at the same Float32 position", () => {
     const [{ observed }] = rule(inspect(missing), "border").findings;

@@ -10,6 +10,8 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
 import { readZip } from "./zip.mjs";
 import { gcodeBedOffset, translationXY } from "./extruder-offset.mjs";
+import { apply } from "./mesh.mjs";
+export { apply };
 
 export const SLICE_SCHEMA = "print-review/slice@1";
 const MAX_JSON_BYTES = 4 * 1024 * 1024;
@@ -63,12 +65,6 @@ export function invertAffine(m) {
         0, 0, 0, 1,
     ];
 }
-
-export const apply = (m, p) => [
-    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
-    m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
-    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
-];
 
 // Only a placement preserving +Z has a single increasing model-Z coordinate per layer.
 function zPreserving(m) {

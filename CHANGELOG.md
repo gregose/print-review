@@ -8,11 +8,15 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- Feature survival compares model sections with extrusion widths in each placed slice. Select a
+  numbered Review finding to see the affected layers. Compare slices by print height to see which
+  findings are resolved, remaining or new.
 - Mesh integrity checks topology on load, then intersections and nesting automatically in the background.
   Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Fixed
+- Report a tiny split corner once under Mesh integrity, with the intersection count on the open border.
 - Withhold volume, centroid, solid mass and dependent deltas when the mesh has no verified solid interpretation.
 - Count all faces at shared edges so reordering triangles preserves shell counts.
 - Display comparison deltas that round to zero with a neutral sign and colour.

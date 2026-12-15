@@ -307,7 +307,8 @@ export class ReviewDocument {
                     existing.set(id, entry);
                     added = true;
                 }
-                entry.analysis = { ...rule, label, location, observed };
+                const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
+                entry.analysis = { ...rule, ...source, label, location, observed };
             }
         }
         return added;

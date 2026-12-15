@@ -29,6 +29,7 @@ com.github.copilot/extensions/print-review/
   lib/integrity-worker.mjs                  # topology, then background intersections and nesting
   lib/solid.mjs                             # intersections and shell containment
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
+  lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
   lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
@@ -440,6 +441,11 @@ bounds and coordinates, zero-based source faces, edge endpoints or representativ
 Review stores this evidence under `analysis` on a normal numbered finding. The pin starts hidden.
 Its number, user edits and deletion persist independently of the computation.
 
+Two nearly coincident opposite vertices of a four-edge border can be one split corner. Up to
+0.0001 mm plus Float32 rounding, intersections between their triangle fans contribute to the
+border's `intersectingPairs` instead of a second finding. The exact vertices, gap, open edges
+and independent crossings remain recorded. The split-corner fixtures span 0.000002–0.0001 mm.
+
 The exact index preserves distinct coordinates, including ASCII values lost in Float32 conversion.
 The measurement index groups coordinates by rounding each axis to a 0.00001 mm grid. Mesh integrity
 reuses the index only where the vertices coincide. Each edge connects **all** incident triangles.
@@ -561,6 +567,80 @@ the cut cap replaces the top. A pick should report the displayed height in each 
 10 mm the overhanging ledge belongs to the upper half only. Check both sides of the cut at
 9.99, 10 and 10.01 mm, including the view from underneath. The cap should not show bands,
 and a removed ledge should not pick.
+
+### Feature survival
+
+First parse, comparison or `analyze({sliceKey})` checks a placed slice against its own source
+version. The catalogue stays lazy. `analyze` without a key uses a visible matching slice;
+otherwise it returns only the version and Mesh integrity. A conflicting explicit version fails.
+`status.slices[].featureSurvival` summarizes results. `deep: false` reads without scheduling
+and returns `null` for an unread slice. The composite `inputHash` covers slice identity, model
+and G-code hashes, plate, placement and extruder mapping. Review uses that hash, `modelHash`
+and `sliceKey` to recall the right input. The existing `list_findings` filters apply.
+
+The worker sections the mesh perpendicular to print-up at each marked layer's Z minus half
+its height. It joins coincident incident edges at exact vertices, then uses signed crossings
+in G-code XY, including the extruder offset. Two orthogonal scans at half the outer line width
+plus loop centres intersect round-ended extrusion footprints. Taking the union avoids counting
+overlap twice: two 0.405 mm lines on the Classic ladder cover about 0.599 mm of a 0.60 mm wall.
+This is sampled coverage: a local loss between transects can go undetected.
+
+| Rule after `slice.` | Evidence |
+|---|---|
+| `wallMissing`, `wallWidened`, `perimeters` | Opposing faces across a wall or rib, planned width and wall passes where the configured offsets fit. Ignore grazing turns; compare widening beyond the recorded resolution or mesh grid. Gap fill supplies width but no perimeter. |
+| `gapClosed`, `holeFilled` | A continuous union across a model opening. Widths describe remaining space; a filled span has zero open width. |
+| `pinMissing`, `bossMissing`, `detailMissing` | Missing round island, annular wall or small non-round island. The circle fit must also match both extents. |
+| `roofMissing`, `floorMissing` | Surface exposed within the configured shell layers or minimum thickness. Ignore zero shells. A missing patch must admit a line-width disk, excluding diagonal slivers. Measure required and planned depth at the witness point. |
+
+Only model walls, solid fill, top and bottom surfaces, bridges and gap fill supply coverage.
+Exclude sparse fill, support and interfaces, skirt, brim, raft, shield, tower, purge, travel and
+wipes. Missing inputs, unknown roles or widths, open sections, continuous Z and unresolved offsets
+give a reason instead of a clean result. `coverage` counts checked, total and excluded layers,
+transects and work. `location` carries an STL witness and bounds, inclusive zero-based `layerRange`,
+physical `heightRangeMm`, `cutHeightMm`, and move and line references. Contiguous observations
+share a number. Selecting one temporarily links Section and isolates the layer. Deselecting
+restores unchanged controls. Line-type visibility affects drawing only.
+
+Toolpath comparisons and `compare_slices` use `findingChanges` on the original Review ids.
+Both jobs retain checked physical slabs. One-to-one overlapping regions of the same rule
+remain; an unmatched span needs continuous coverage by the other job to count as resolved or
+new. Incompatible placement, incomplete checks, missing intervals and splits or merges stay
+unverified. No ordinal pairing or change to the user's disposition is involved.
+
+#### Feature survival measurements
+
+OrcaSlicer 2.5.3, Prusa MK4S 0.4 nozzle, 0.20mm SPEED, Generic PLA, 0.2 mm layers. Change
+only `wall_generator` from `classic` to `arachne`. Use `fixtures/wall-ladder.stl`, the three
+[pinned octoprints models](screenshots.md#prepare-the-model-and-the-comparison) and a 7 mm
+pin/slot ladder. At 7 mm pitch, pair cylinders of diameter 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8,
+1, 1.5 and 2 mm with equal gaps between two bars (5 mm overall width, 8 mm length).
+
+In one sequential Node 22 process on macOS, parse each STL and saved job with `parseStl`,
+`readSliceFolder` and `ToolpathLayer.parse`, prepare `sliceAnalysis`, then time `checkSurvival`
+with `performance.now()`. Peak is cumulative `process.resourceUsage().maxRSS` to that point,
+including parsed inputs, excluding worker startup and the viewer. Each pair is Classic / Arachne.
+
+| Input | Layers checked each | Transects each | Time (ms) | Peak (MiB) | Regions |
+|---|---:|---:|---:|---:|---:|
+| Wall ladder | 50/50 | 6,512 | 172 / 124 | 90 / 101 | 2 / 1 |
+| Pin/slot ladder | 35/35 | 10,266 | 291 / 288 | 130 / 132 | 10 / 5 |
+| Copilot | 72/72 | 8,401 | 212 / 191 | 144 / 146 | 50 / 48 |
+| Mona | 43/43 | 2,757 | 85 / 71 | 146 / 146 | 17 / 10 |
+| Ducky | 52/52 | 3,432 | 106 / 94 | 146 / 147 | 5 / 7 |
+
+Direct G-code checks agree on the missing 0.20 and 0.40 mm walls in Classic, the 0.383 mm
+Arachne beads on layers 11–50 and all ten pin diameters: Classic drops pins through 0.4 mm,
+Arachne through 0.3 mm, and each surviving pin has paths on all 35 layers. The organic models
+measure workload and coverage. The two-dimensional disk check removed 11 spurious skin reports
+on the Classic wall base and one on each of the two cube jobs.
+
+Automatic work allows four times the busiest job (178,172,572 triangle visits plus per-row
+move and section-edge counts on the Classic pin ladder), about four 291 ms scans at that
+rate. Region storage allows four times the largest result (50 regions, about 34 KB serialized
+on Classic Copilot). Retry doubles both once. Grid rows stream without allocating the range.
+The worker copy of typed move buffers is capped at one measured process peak (147 MiB);
+the largest measured input used 577,930 bytes. The Mesh integrity face and worker heap caps
+also apply. Limits report `interrupted` and retain collected observations.
 
 ### Toolpaths
 

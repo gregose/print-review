@@ -282,6 +282,69 @@ function writeLayeredSlice(dir, name, { n, h, first = h, modelToBed, modelSha, o
         placement: { modelToBed, bedToModel }, gcode: { file: "plate_1.gcode", sha256: createHash("sha256").update(gcode).digest("hex") } }));
 }
 
+test("Feature survival follows a slice through Review, the linked rail, comparisons and removal", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "rib.stl");
+    const bytes = binaryStl(boxTriangles([0, 0, 0], [0.2, 6, 1]));
+    writeFileSync(file, bytes);
+    const modelSha = createHash("sha256").update(bytes).digest("hex");
+    const spec = { modelSha, modelToBed: [1, 0, 0, 100, 0, 1, 0, 100, 0, 0, 1, 0, 0, 0, 0, 1], config: ["; wall_loops = 2"] };
+    writeLayeredSlice(dir, "missing", { ...spec, n: 5, h: 0.2, origin: [105, 100] });
+    writeLayeredSlice(dir, "wide", { ...spec, n: 10, h: 0.1, origin: [100.1, 100] });
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "survival", { files: [file] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const state = async () => (await fetch(`${url}state`)).json();
+    const sliceKey = "slice:missing";
+    assert.equal((await act("analyze", { sliceKey, deep: false })).featureSurvival, null);
+    const { meshIntegrity, featureSurvival } = await act("analyze", { sliceKey });
+    assert.equal(meshIntegrity.inputHash, modelSha);
+    const [lost] = featureSurvival.rules.find((r) => r.rule === "slice.wallMissing").findings;
+    const query = { rule: "slice.wallMissing", inputHash: featureSurvival.inputHash, category: "process risk", includeMeasurements: false };
+    const [row] = (await act("list_findings", query)).annotations;
+    const listed = (await act("status")).slices.find((s) => s.id === sliceKey);
+    assert.equal(listed.featureSurvival.inputHash, featureSurvival.inputHash);
+    assert.equal(row.no, lost.no);
+    assert.equal(row.visible, false);
+    assert.equal(row.analysis.sliceKey, sliceKey);
+    const report = await act("compare_slices", { baseline: "missing", candidate: "wide" });
+    assert.deepEqual(report.findingChanges.resolved, [{ a: row.id }]);
+    assert.equal((await state()).toolpath, null);
+    await act("load_gcode", { slice: "missing", layer: 2, below: 2 });
+    await act("section", { axis: "x", position: 0.1, measure: false });
+    const focus = (id) => post(url, { kind: "focus_finding", id });
+    assert.ok((await focus(row.id)).ok);
+    const selected = await state();
+    assert.equal(selected.toolpath.view.below, 0);
+    assert.equal(selected.section.position, 0.5);
+    assert.equal(selected.layerLink.linked, true);
+    assert.ok((await focus(null)).ok);
+    assert.equal((await state()).section.axis, "x");
+    assert.equal((await state()).toolpath.view.below, 2);
+    await focus(row.id);
+    await act("goto_layer", { layer: 3, below: 1 });
+    await focus(null);
+    assert.equal((await state()).toolpath.view.below, 1);
+    assert.equal((await state()).toolpath.view.layer, 3);
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: sliceKey, b: "wide", show: true });
+    assert.equal(pair.id, report.comparisonId);
+    assert.deepEqual(pair.findingChanges.resolved, [{ a: row.id }]);
+    assert.equal(pair.findingChanges.new.length, 1);
+    assert.ok((await focus(row.id)).ok);
+    assert.equal((await state()).compare.showing, "a");
+    assert.equal((await act("list_findings", query)).annotations[0].status, "open");
+    await act("annotate", { id: row.id, status: "resolved" });
+    await act("analyze", { sliceKey });
+    assert.equal((await act("list_findings", { ...query, status: "resolved" })).annotations[0].no, row.no);
+    const wide = pair.findingChanges.new[0].b;
+    await act("annotate", { remove: wide });
+    await act("analyze", { sliceKey: "slice:wide" });
+    assert.ok(!(await act("list_findings")).annotations.some((a) => a.id === wide));
+    await act("remove", { id: sliceKey });
+    assert.equal((await focus(row.id)).status, 400);
+});
+
 // The same cube upright to 18 mm and tipped 30 degrees about X to 25.4 mm, in 0.2 mm layers.
 function poseWorkspace(t) {
     const ws = cubeWorkspace(t);

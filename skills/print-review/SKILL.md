@@ -51,7 +51,7 @@ and check `status` before relying on the current view.
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed slice is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
-| `analyze` | Wait for active analysis or rerun it. Returns `version` and `meshIntegrity`, including intersections and shell nesting. Optional `version` is an id from `status.versions`. Use `deep: false` to read current results immediately. |
+| `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Use `deep: false` to read current results immediately. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`, `inputHash`, `rule` or `category`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
@@ -86,6 +86,28 @@ disappears in measurements. If `meshIntegrity.solid.volumeMm3` is null, report `
 instead of estimating volume or mass. After a change, `load` with `version: true` and compare
 the two versions. `findingChanges` links Review ids on A and B; report unresolved coverage
 (`incomplete`) and ambiguous matches (`unverified`) separately.
+
+## Feature survival
+
+Use `analyze` with a placed slice's `sliceKey` to find missing or widened walls and ribs, fewer
+perimeters, closed slots, filled holes, missing pins, bosses, raised details, roofs and floors.
+Check `status.slices[].featureSurvival` for the count and coverage. A listed slice starts checking
+when first read. `deep: false` returns `featureSurvival: null` for an unread slice.
+
+Pass `featureSurvival.inputHash` to `list_findings` with `rule: "slice.wallMissing"`,
+`category: "process risk"` and `includeMeasurements: false` to read only missing walls for that job.
+Quote `no`, `analysis.location.layerRange` (zero-based, inclusive), `heightRangeMm`, and
+`analysis.observed.modelWidthMm` versus `plannedWidthMm`. For a slot or hole, these are **open**
+widths. Report the recorded roles or, for a missing pass, `expectedRole`. Use `goto_layer` with
+`layer: location.layer`, `below: 0`, `syncSection: true`, then `inspect_path` with a line from
+`location.moves` if present. The rail shows the layer top; `cutHeightMm` is its midpoint.
+
+The check samples across the placed model using nominal G-code widths. Overlapping beads count
+once. Sparse infill, support, adhesion and purge paths don't supply model coverage. Report
+`coverage` and `reason` for skipped or interrupted rules. Retry with `analyze` on the same key.
+For two slices, read `findingChanges` from `compare_slices` or the toolpath comparison. Match by
+physical height even when layer schedules differ. Report `unverified` separately from `resolved`,
+`remaining` and `new`. These outcomes leave each Review row's status unchanged.
 
 ## Measuring
 

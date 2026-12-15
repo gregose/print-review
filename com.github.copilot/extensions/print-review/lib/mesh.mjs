@@ -4,6 +4,11 @@
 // closest-point and mesh-to-mesh distance queries. All values are in model (export) millimetres.
 
 export const GRID_MM = 1e-5;
+export const apply = (m, p) => [
+    m[0] * p[0] + m[1] * p[1] + m[2] * p[2] + m[3],
+    m[4] * p[0] + m[5] * p[1] + m[6] * p[2] + m[7],
+    m[8] * p[0] + m[9] * p[1] + m[10] * p[2] + m[11],
+];
 const WELD = 1e5; // round each axis independently, not a distance tolerance
 const LEAF = 4;
 

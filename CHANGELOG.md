@@ -7,6 +7,9 @@ Earlier versions were not tagged.
 
 ## 0.4.0 - 2026-12-14
 
+The first tagged release brings STL inspection, measurement, slicing and toolpath comparison
+into a shared Copilot canvas. The changes below are relative to 0.3.0.
+
 ### Added
 - **Supports** ([#18](https://github.com/gregose/print-review/pull/18)): Generate supports
   with or without same-material interface layers. Inspect support, interface and transition

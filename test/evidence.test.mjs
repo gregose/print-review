@@ -137,6 +137,7 @@ test("an accepted override can leave commands unchanged; a fan command still cou
     };
     const unchanged = await compare("comment", "");
     assert.equal(unchanged.settings.effect.status, "commands unchanged");
+    assert.match(unchanged.settings.effect.note, /excluding comments and blank lines/);
     assert.equal((await compare("fan", "M106 S140")).settings.effect.status, "commands changed");
     assert.equal((await compare("mismatch", "", "4")).settings.effect.status, "unavailable");
 });
@@ -419,6 +420,7 @@ G1 X30 E3
         assert.equal(comparison.auxiliary.roles.draft_shield.observed.filamentMm.delta, 1);
         assert.deepEqual(JSON.parse(readFileSync(path.join(workspace, comparison.report.path))).auxiliary, comparison.auxiliary);
         const overview = sliceOverview(await readSliceArtifact(candidate.sliceDir));
+        assert.ok(!("measured" in overview));
         assert.equal(overview.support, undefined);
         assert.deepEqual(overview.auxiliary.rows.map((r) => r.role), ["raft", "draft_shield"]);
         assert.deepEqual(compareDetail(comparison).auxiliary.rows.map((r) => [r.role, r.a, r.b]),

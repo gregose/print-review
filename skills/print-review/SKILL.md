@@ -1,15 +1,16 @@
 ---
 name: print-review
-description: Review 3D-printable STL models in the print-review canvas. Load meshes, compare them against an optional baseline, step a section plane through print heights, measure walls, holes, distances and angles, slice with the installed OrcaSlicer or Bambu Studio for any printer, process and filament preset, record findings and capture screenshots as evidence. Use when asked to inspect, measure, compare, slice or show an STL, or to check how a model will print.
+description: Use the print-review canvas to inspect, measure, section, orient or compare STL models, review G-code or prepare a print. Slice with an installed OrcaSlicer or Bambu Studio on macOS, discover supported settings, compare commands, support material and toolpaths, export an editable Bambu Studio project, record findings and capture screenshots.
 ---
 
 # Print review
 
-The `print-review` canvas is a shared 3D review space. You and the user look
-at the same scene. It produces **evidence, not verdicts**. Report what you saw and
-measured, and do not call a model "accepted" or "printable" from the canvas alone.
-A diff is an acceptance result only when a diff report says so, and even then quote
-its status verbatim.
+Use the shared `print-review` canvas to show the user where a part needs work and how
+to improve it. Lead with a recommendation, point to the measurement or layer that
+supports it and flag the risk plainly. For example, after checking the paths:
+“The 0.6 mm rib gets a single line with this 0.4 mm nozzle. For a stronger rib, try
+0.9 mm and re-slice to check for two lines.” Check the actual line count before
+claiming it; nozzle diameter alone won't tell you. Quote a supplied diff status verbatim.
 
 ## Open
 
@@ -33,60 +34,61 @@ A file is one of:
 - `{ "path": "...", "pinned": true, "manifest": "pins.json" }`, which reads a baseline pinned in a manifest
   `{"commit": "<sha>", "sha256": {"<path>": "<hex>"}}` (default `stl-baseline.json`) and reports whether the sha256 matches
 
-Each form can also take a `label`.
+For a display `label`, use an object, for example `{ "path": "part.stl", "label": "Original" }`.
 
 ## Actions
 
-Call `invoke_canvas_action` with the `instanceId`. Run actions one at a time,
-because each one changes the shared scene.
+Call `invoke_canvas_action` with the `instanceId`. Run scene changes one at a time
+and check `status` before relying on the current view.
 
 | Action | Use |
 |---|---|
 | `load` | Load `files` (`replace` defaults to true) and fit the view. The first file is the model. With `version: true`, add the files as versions of the loaded model instead (another git ref or file of the same part); a version whose centre is far from the model's gets a frame warning. Returns bounds in mm and any `warnings`. |
 | `place` | Preview the model on the bed before slicing. Give `placement` to create or reuse a pose, or `id` from `status.placements` to select one. Optional `version` is a loaded version id. Returns the active placement, including its `options` and preview matrix `toBed`. Hides paths without modifying them or the STL. |
-| `diff` | A geometry comparison. Pass `candidate` with a `baseline` for a visual overlay, or a `diffDir` holding `report.json` plus `added`/`removed`(`-outside`) STLs to show the changed material and quote the report. Optional `summary` (one line for the user). It is added to the Comparisons list, opened as an overlay, and its id returned as `comparisonId`. |
-| `compare` | The Comparisons list the user sees. `op: "add"` with `kind` (`toolpath`: two slice keys from `status.slices`, or `geometry`: two version ids from `status.versions`), `a`, `b`, optional `show` and `summary`; an existing pair is returned with `existing: true`. A toolpath comparison runs `compare_slices` on the two slice folders and returns its `detail` (settings that differ, totals with deltas). `op: "show"` with `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b`, for flip); `op: "exit"` closes it; `op: "remove"` removes it. Opening a toolpath comparison hides the model and loads both toolpaths, each drawn as printed (bed level, print Z up). Two slices whose placements turn the model differently open side by side, with one camera and scale, unless you pass `mode`; Flip never moves the camera. One print-height rail drives both: it runs through the taller print, whichever side it is, and the other side shows its layer at that height; above the shorter print's top that side has finished (its history dimmed, no current layer) and the comparison's `rail.finished` says so. A is drawn in blue and B in amber in every mode. A toolpath Overlay is a change map of the layers shown, matched on the bed as printed (grey in both, blue only in A, amber only in B; the taller print's layers above the other's top are only that side), so screenshot it to show what moved; a geometry Overlay draws A faded under B, or with a diff report the same Only A / Only B / Both map. While a comparison is open the user's measuring tools are off and only that comparison's notes pin (annotate with its `comparisonId`); your `measure` still works. The open comparison and its mode survive a restart. |
+| `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (visual overlay) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId`; optional `summary` is one line for the user. |
+| `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: slice keys), optional `show` and `summary`. Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
 | `remove` | Remove an added version, custom placement, other model, slice (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached slice, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or slice also removes its comparisons; findings on those move to the model. The panel offers Undo. Source and slice files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed slice is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
-| `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes it into the repo working tree (default `.print-review/<title>-<key>.json`, or a relative `path`); it never commits. |
+| `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
-| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (upright only) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
+| `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
-| `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. Positions are on the bed; a printer with an `extruder_offset` also returns the G-code coordinates as written (`fromGcode`, `toGcode`). |
-| `screenshot` | Return a PNG of the current view, or of this capture only from a `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`). A preset never moves the view the user sees or the saved camera; to move the shared view, use `camera` on `load`/`diff`. With several views attached, the one a person used most recently renders it (else the most recently connected); the result names which. Measurements and pins are drawn unless `overlays: false`. Pass `saveTo` to also write the file. It needs a mounted, connected view; otherwise it fails with `view_not_attached` and says why (see `status.renderer`). |
+| `inspect_path` | One move by `at` (nearest extrusion to a point), `line` (1-based G-code line) or `move`: role, width, height, speed, filament, volumetric flow and flow ratio. `from`/`to` use the path's frame; `fromBed`/`toBed` give bed coordinates. With a nonzero `extruder_offset`, `fromGcode`/`toGcode` give the coordinates as written and `extruderOffsetMm` gives the applied XY offset. |
+| `screenshot` | Capture the 3D view, not the controls. The PNG includes measurements and pins unless `overlays: false` and a caption unless `caption: false`. The text result still includes the caption. Pass `saveTo` to also write the file. A `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) affects only this capture. To move the shared view, use `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. The most recently used attached view renders it (otherwise the most recently connected). If none is attached, check `status.renderer` for the reason (`view_not_attached`). |
 | `list_profiles` | List the installed slicer's printer (`type: "machine"`), process or filament presets. `type: "setting"` discovers typed overrides for `machine`, optional `process` and `filaments`. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
 | `slice` | Slice one STL (`files`, exactly one) with OrcaSlicer, or Bambu Studio with `engine: "bambu"`, for `machine`, optional `process` and `filaments` (defaults: the printer's) and `overrides`; optional `orcaslicer` or `bambustudio`, the `.app` to use. See below. |
 | `inspect_settings` | A slice's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
-| `compare_slices` | Compare a `baseline` and `candidate` slice (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability checks, changed settings, totals, material, feature, role and (when schedules match) layer deltas. It also adds a toolpath comparison to the Comparisons list and returns its `comparisonId`; `show: true` opens it, `summary` sets its one line. See below. |
+| `compare_slices` | Compare `baseline` and `candidate` (each a slice ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line. Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
 | `export_project` | Export a reviewed Bambu Studio slice (`sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the slice's recorded path) and `bambustudio`. See below. |
 | `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `slices`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Measuring
 
-All values are mm in the model's export coordinates. `printHeightMm` is the height above
-the lowest loaded point. A point is `[x, y, z]` (used exactly) or
+Lengths are mm in the model's export coordinates. For `measure`, `printHeightMm` is the
+height above the lowest loaded point in that frame, not a tilted part's bed Z. Use the
+placed `section` report for horizontal cuts on a tilted part. A point is `[x, y, z]` (used exactly) or
 `{ "at": [x, y, z], "snap": "face" | "vertex" | "edge" | "centroid" | "auto", "layer": "..." }`,
 which snaps to the mesh. `auto` takes a vertex or sharp edge within `toleranceMm` (default 0.5),
 else the face.
 
 | `kind` | Input | Returns |
 |---|---|---|
-| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) Thinnest sampled wall between roughly parallel faces, where it is (`at.midMm`, `printHeightMm`) and the next lowest separated spots. It's an estimate, not a proven global minimum: `scope` says how it was sampled, which angle filter applied and how many samples were excluded. Report it as a sampled minimum. Thin tapers outside the filter are listed in `taperWarnings` (`taperMaxAngleDeg`, default 60). |
+| `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) | Thinnest sampled wall between roughly parallel faces, its location (`at.midMm`, `printHeightMm`) and the next lowest separated spots. Report the sampled minimum. Check `scope` for the method, angle filter and excluded samples, and `taperWarnings` for thin slopes. |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
 | `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
 | `clearance` | `a`, `b` (`{layer, shell}`; default the two visible layers) | Smallest gap and the two closest points |
 | `angle` | `points` (3, vertex in the middle), `faces` (2) or `edges` (2) | Angle in degrees |
 | `circle` | `at` near a hole or boss rim, optional `section` | Diameter, centre, axis, hole or boss, fit deviation. Without `section` it fits the sharp-edge loop nearest `at`; with `section` (`{axis, position}` or `{axis, height}`) it fits the section outline nearest `at` instead. A loop that isn't round (fewer than 6 points, or off a circle by more than 2% of the radius) fails with `not_a_circle` and nothing is recorded. |
-| `extents` | `layer`, `material` or `densityGcm3` | Bounds, size, volume, area, shells and solid mass (volume × density, which ignores infill; the slice estimate is the real filament figure). The panel shows size and volume only. |
-| `clear` | `ids` (default all) | Removes drawn measurements |
+| `extents` | `layer`, `material` or `densityGcm3` | Bounds, size, volume, area, shells and solid mass (volume × density, ignoring infill). Use slicer estimates for filament, not solid mass. The panel shows size and volume only. |
+| `clear` | `ids` (default all) | Deletes measurements, including hidden ones, not annotations |
 
 Every measurement and annotation gets a permanent number, `no`, when it is made (returned by
-`measure` and `annotate`, and listed by `list_findings` and `status`). Measurements and annotations
+`measure` and `annotate`, and listed by `list_findings`; `status.review` gives counts). Measurements and annotations
 share one counter and a number is never reused after a deletion, so "finding 4" stays finding 4.
 Angles in labels and summaries are written with ° (`90.0°`).
 
@@ -101,14 +103,13 @@ which can be thinner in a layer than any parallel wall, so they're listed separa
 `stepMm`, and `requestedStepMm` if it was coarsened), even when it found nothing. Report them as sampled taper warnings, separate from the
 minimum; a warning near zero is usually a feather edge at the tip of a slope. Check suspect areas with `section`,
 or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
-`heightRangeMm`. Both methods sample, so treat results as estimates to a few hundredths of
-a millimetre. Every result carries a "not an acceptance result" notice.
+`heightRangeMm`. For a critical fit, measure the suspect spot directly.
 
 ## Slicing
 
 `slice` runs the installed OrcaSlicer, or Bambu Studio with `engine: "bambu"` (macOS only), as a
 sandboxed background process: no network, no window, nothing read from or written to the
-user's own slicer profiles. It takes a few seconds for a large part. Pass the same `engine` to
+user's own slicer profiles. Pass the same `engine` to
 `list_profiles` and `slice`; preset names differ between the two slicers. Use preset names exactly as
 `list_profiles` returns them:
 
@@ -116,7 +117,8 @@ user's own slicer profiles. It takes a few seconds for a large part. Pass the sa
 2. `list_profiles` with `type: "process"` and that `machine`, then `type: "filament"` with the
    `machine` and `process` (filter with `filamentType`, for example `PETG`).
 3. For tuning, `list_profiles` with `type: "setting"`, the same `machine`, `process` and `filaments`,
-   and optionally `search` (e.g. `ironing`) or `offset` and `limit`. Choose `supported: true` entries.
+   and optionally `search` (e.g. `ironing`) or `offset` and `limit`. Page through `settings` until
+   `total` is covered (default limit 100). Choose `supported: true` entries.
    Each has a key, type, unit, bounds or enum values, and `presetValue` (raw inherited value, possibly
    per variant, or null if not specified). `source: "probe"` means the installed slicer round-tripped
    a sample override absent from shipped presets. These keys work for slices, not editable project
@@ -132,6 +134,9 @@ Check `inspect_settings` for what took effect. Change one setting at a time to i
 `compare_slices` reports `settings.effect.status` as `commands unchanged`, `commands changed` or
 `unavailable`. Unchanged commands despite matching overrides mean no observed command change for
 this model and these presets, not that a setting is always ignored. Multiple changes are assessed together.
+The check excludes comments and blank lines. It needs controlled, verified inputs and presets,
+complete config blocks and toolpaths, a changed request and matching overrides on both sides.
+Quote the reason when unavailable.
 
 **Supports** are ordinary `overrides`, so the same checks apply to every caller. Typed and
 range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`, `tree(auto)`,
@@ -143,10 +148,16 @@ the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
 filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
-Line types legend show Support, Support interface and Support transition separately. Many slicer
+Line types palette show Support, Support interface and Support transition separately. Many slicer
 presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
 or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
-than one filament for now.
+than one filament for now. For example, compare `{"enable_support":false}` with
+`{"enable_support":true,"support_type":"normal(auto)","support_interface_top_layers":2,"support_interface_bottom_layers":2}`.
+To isolate the interface, keep supports on and set both interface counts to zero on one side.
+Discover `raft_layers`, `skirt_loops` and `skirt_height` for the selected engine.
+`draft_shield` is a preset key, not in the typed list. For engines that provide it, try
+`{"skirt_loops":1,"skirt_height":2,"draft_shield":"enabled"}` against `"disabled"`.
+Check `auxiliary` rather than inferring a shield from a tall skirt.
 
 To preview before slicing, `load` the model, then use `place` with
 `{"placement":{"rotateXDeg":30}}` or `{"placement":{"faceNormal":[0,1,0]}}`.
@@ -167,15 +178,14 @@ on the chosen printer. An incompatible process or filament is refused before sli
   combine `faceNormal` with X or Y angles. There is no automatic orientation.
 - Either form can include `center: [x, y]` in bed mm. The original bounding-box centre goes
   there (default: bed centre) and the lowest rotated vertex touches the bed. `model_outside_bed`
-  means the pose exceeds the printable polygon or build height. Fit does not guarantee a
-  usable first layer; check the slicer's evidence.
+  means the pose exceeds the printable polygon or build height. Check first-layer contact
+  and clearance for supports, skirts and tool-specific exclusion zones in the slice.
 
 The result lists layers, max Z, time, filament,
 per-feature totals and the artifact folder `files/print-review/slices/<sliceId>/` (`job.json`,
 `plate_1.gcode`, and `statistics.json` for OrcaSlicer or `result.json` for Bambu Studio); `job.json` holds the placement matrices that map the G-code back
-onto the STL. Always say the numbers come from the slicer and version in the result's `engine` (for example
-"OrcaSlicer 2.5.3" or "Bambu Studio 02.09.02.62"), and for Bambu printers that the final
-check belongs in Bambu Studio (the result's `note`). A slice is evidence, not an acceptance result.
+onto the STL. Attribute estimates to the slicer and version in `engine` (for example
+"OrcaSlicer 2.5.3" or "Bambu Studio 02.09.02.62").
 If the slice fails, quote the error, which includes the slicer's reason when it logged one.
 
 With `engine: "bambu"`, Bambu Studio slices with its own system presets and machine G-code, as the
@@ -184,12 +194,10 @@ user would get in Bambu Studio, but from the command line. Differences to say pl
 - One filament only for now (single material). On the H2D, choose the nozzle with `filament_map`.
 - Time and filament weight are Bambu Studio's estimates (`estimated: true`); filament length and
   per-feature filament are not reported (`null`, not zero), and per-feature values are times only.
-- The folder has `result.json` (Bambu Studio's own summary, kept unchanged and listed in `job.json`
-  `artifacts`) instead of `statistics.json`.
-- Overrides are Bambu Studio setting names (snake_case), checked against its presets.
-- To hand the reviewed settings to Bambu Studio, use `export_project` (below) rather than asking the
-  user to copy presets and overrides by hand. Say that the final preview and the send to the
-  printer belong in Bambu Studio (the result's `note`).
+- The folder normally has `result.json` (Bambu Studio's own summary, kept unchanged and listed
+  in `job.json` `artifacts`) instead of `statistics.json`. If unavailable, report the warning;
+  export requires this recorded summary and the reviewed plain G-code with its hash.
+- Use Bambu Studio setting names. Probe-only settings work for slicing, not export.
 
 `export_project` takes a reviewed Bambu slice and has the installed Bambu Studio write an editable
 project with the same model, placement, presets and overrides, in the same sandbox as slicing. The
@@ -201,19 +209,18 @@ the reviewed slice. `verified: true` means the settings block, toolpath and esti
 tolerated differences are Bambu Studio's own project handling, each listed in `explained` with the
 reason: the object label number, the overrides listed as preset edits, the prime tower switched off for a single filament (none is printed),
 the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
-and the project is kept for inspection, not for printing. Tell the user:
+and keeps the project. Report which checks failed and link to `export.json`.
 
 - The project is under `files/print-review/projects/<exportId>/` with `export.json` (all checks) and
-  the round-trip G-code; open the `.3mf` in Bambu Studio to edit, re-slice or print.
-- It is saved sliced (Bambu Studio's command line only records the nozzle layout while slicing), so it
-  also contains its plate G-code; editing anything in Bambu Studio invalidates that, as usual.
+  the round-trip G-code. The `.3mf` includes plate G-code because Bambu Studio's command line
+  records the nozzle layout while slicing.
 - The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
 - It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
   Bambu Studio version or its presets changed since the slice: slice again, review, then export.
-- One model, one filament, macOS. Opening it in the Bambu Studio app is checked by replaying the
-  app's load rule, not yet by the app itself.
-- A "reversed faces" warning on a model with an internal cavity (such as the hollow-cube fixture) is
-  Bambu Studio's detector reacting to the cavity's inward-facing walls, not a fault in the export.
+- The GUI load check replays Bambu Studio's load rule without launching the app.
+- A "reversed faces" warning on the hollow-cube fixture comes from its cavity. Check the
+  indicated faces on other models. A tilted tee with supports has produced inconsistent
+  round trips even with matching placement.
 
 print-review finds OrcaSlicer itself: `/Applications/OrcaSlicer.app`, then `~/Applications/OrcaSlicer.app`,
 or only the app named by the `orcaslicer` input (an absolute `.app` path) or the
@@ -226,47 +233,56 @@ print-review needs; the message names it).
 
 ## Toolpaths
 
-Toolpath layers are evidence about the slice, not a verdict on it. Typical loop:
+Check whether the slicer kept a thin feature, bridged a gap or added support:
 
-1. Load the model first, then `load_gcode` with the slice ID (`load` replaces every layer, the
-   toolpath included, so loading a model afterwards drops it). `slice.inputs[].loadedAs` names the
-   loaded mesh that matches the sliced model; `null` means the view shows a different model. Check `checks` (layer count and filament
-   against the G-code header) and `frame` (`model` means it is placed over the STL).
+1. Load the model first (`load` replaces the scene by default). Pass the returned `sliceId` as
+   `load_gcode.slice`, not a `status.slices` key. In the load result, `slice.inputs[].loadedAs`
+   names a matching loaded mesh; `null` means no match. Check `checks` against the header
+   and `frame` (`model` means a transform was applied). The canvas adds the G-code's
+   `extruder_offset` to XY before placement. `load_gcode` reports a nonzero offset as
+   `extruderOffsetMm`. If it reports `extruderOffsetNote`, flag that all moves use the
+   lowest-numbered extruding tool's offset even though the tools have different offsets.
 2. `goto_layer` to a print `height` with `syncSection: true, measure: true`. With a visible placed
    slice, `syncSection: true` on load or move (or `layerLink: true` on `section`) turns the Z cut on and
-   links it to the layer; `syncSection: false` (or `layerLink: false`) unlinks it and leaves the cut
-   where it is. Omit it to keep the current link. A plain unplaced file cannot drive a cut. `layerLink: true`
-   explicitly requires the link; `section.layerLink.reason` explains unavailability and
+   links it to the layer. `syncSection: false` unlinks without enabling a disabled cut.
+   `section` with `layerLink: false` keeps a Z cut at its current height and, like other
+   `section` calls, enables the cut unless `enabled: false`. Omit link options to keep the
+   current choice. A plain unplaced file cannot drive a cut. `layerLink: true`
+   explicitly requires the link (`link_unavailable` if it can't link); `section.layerLink.reason` explains unavailability and
    `section.layerLink.unlinked` shows an explicit unlink. `section.plane`
    gives the normal in STL coordinates and `bedZMm` at mid-layer. The view shows the part as printed,
    with the section level; picks and wall locations remain in STL coordinates. Compare the section's walls with the
    toolpath widths in `layer_stats`, and take a `screenshot` (the toolpath layer is drawn with
    feature colours over the model section).
-3. `inspect_path` at a suspicious spot to quote the G-code line, speed and flow.
+3. `inspect_path` at a suspicious spot to quote the G-code line, speed and flow. Use `at` in
+   the path's frame (STL when placed, bed otherwise), or `line` (1-based) or `move`.
 
 Layers are 0-based in actions and 1-based in the panel and captions. Time from feedrates ignores
-acceleration; quote the slicer's estimate (`slicerSecondsFromM73` per layer, the header total for the print) for print time. The toolpath and its
+acceleration. `slicerSecondsFromM73` uses the difference between successive remaining-time
+estimates at minute resolution and can be null. Use the slicer's total estimate for print time. The toolpath and its
 current layer are restored with the scene; if the G-code changed since it was loaded the restore
 fails and says so.
 
 ## Settings and comparison
 
-`inspect_settings` and `compare_slices` read slice artifacts; they never slice, and they don't change
-the view.
+`inspect_settings` and `compare_slices` read slice artifacts without re-slicing. Only
+`compare_slices` also registers a comparison and can open it with `show: true`.
 
 - **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
-  for). `effective` is the config block the slicer wrote into the G-code, so it is what will print. Each
-  effective setting says whether it came from an `override` or the `preset`. Report every entry in
+  for). `effective` comes from the G-code config block. Use `settings.effect` to check the commands.
+  `source: "override"` means the key was requested, not that it matched. Check `overrides` and
+  `effective.warning` for an incomplete block. Report every entry in
   `mismatches` (a requested override or preset the G-code doesn't show) and say which important
   settings are in `unavailable`.
-- **Time.** `estimatedPrintS` is the slicer's estimate. `measuredPrintS` is always unavailable: a slice
-  never records a physical print, and `sliceRunMs` is how long the slicer ran, not print time.
+- **Time.** `estimatedPrintS` is the slicer's estimate. `sliceRunMs` is the time the slicer
+  took to run. `measuredPrintS` is unavailable.
 - **Comparability first.** Quote `comparability.kind` before any delta. A `controlled settings comparison`
   has the same model hash, placement, engine and version, and presets, so the deltas come from the
   settings. A `pose comparison` means the same model has a different orientation or bed position,
   even if the G-code is identical; the comparison's `detail.pose` says which (`model orientation differs`
   or `model position on the bed differs`). `detail.differs` lists changed checks and `detail.unverified`
-  lists unknowns. Identical G-code alone does not prove a controlled comparison.
+  lists unknowns. Read that `detail` on the listed comparison, not the report.
+  `identical output` means byte-identical G-code; check `comparability.controlled` separately.
   `preset comparison` and `uncontrolled` list the differing or unverifiable checks in
   `reasons`; say that the deltas then aren't attributable to one setting.
 - **Missing metrics are not zero.** A metric either side lacks has `status: "unavailable"` and a
@@ -280,7 +296,10 @@ the view.
   never added together, `total` is observed only, a zero is a counted zero, and an unavailable figure
   (for example Bambu Studio reports support time but not support material) names its reason. A
   support interface is a line type, not a material switch; when imported G-code selects more than one
-  tool, `byTool` says which tool printed it. The toolpath legend and the slice and comparison panels show the same breakdown.
+  extruding tool, `byTool` in the inspection identifies them. For example, read
+  `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
+  on comparison (candidate minus baseline). Comparison observations have `baseline` and
+  `candidate` fields. **Line types** filters paths; the inspector shows material.
 - **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
   and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
   before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
@@ -291,12 +310,13 @@ the view.
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
   in the session workspace (`report.path`), named by and holding the hashes of the files it read. A
-  slice whose G-code or raw outputs changed after slicing is refused with `slice_mismatch`.
+  mismatch against a recorded G-code or raw output hash gives `slice_mismatch`. Older jobs can
+  lack recorded hashes.
 
 A typical settings test: slice the baseline, slice a candidate with one override changed, then
 `compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing
-unexpected, then quote the totals and per-role deltas. Physical results (mass, fit, time) are recorded
-separately from these estimates, and the choice stays with the user.
+unexpected. Recommend the better option for the user's goal and quantify the tradeoff
+with the totals and per-role deltas.
 
 ## Comparisons the user sees
 
@@ -308,31 +328,48 @@ Unmatched G-code and the two sides of an open toolpath comparison have separate 
 for toolpaths, or any loaded version for geometry in the original STL frame. The user
 adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
 one the user removed unless asked. To hand over a review, add the comparison that matters with
-`show: true` and a one-line `summary`, and file findings on it with `annotate` `comparisonId`: the
-canvas opens on that comparison with its findings listed first. A geometry comparison without a
-`diffDir` shows volumes only; added and removed regions need a diff report.
+`show: true` and a one-line `summary`. Confirm the comparison is open in `status` and pass its
+`comparisonId` to `annotate` so its findings are listed first. A geometry comparison without a
+`diffDir` gives volumes and a visual comparison, not classified regions.
+
+- **Geometry:** Overlay fades A under B. With a diff report and region meshes, removed
+  (Only A) is blue, added (Only B) amber, and shared material grey.
+- **Toolpaths:** `compare` uses slice folders for settings and estimate details. Check
+  `detail.unavailable`; a plain G-code file only supports visual comparison. The model is hidden.
+  Different orientations open in Side by side; otherwise the default is Flip. Both use
+  line-type colours. A single camera and scale show both placements as printed. The rail follows
+  the taller print (A on a tie); the other side uses the nearest print Z, then dimmed history
+  without a current layer above its top. Check `rail.finished`.
+- **Toolpath Overlay:** compares paths in bed coordinates across the displayed window
+  (blue only in A, amber only in B, grey in both). Entering it expands the window downwards,
+  up to 200 layers below the current one; adjust `below` afterwards. Different layer schedules
+  can narrow the window further. This is approximate path matching, not a geometry diff.
+- **Controls:** **Line types** filters both halves in Side by side; Flip lists the shown side.
+  Overlay shows the change key instead. The **Section** palette and its chain button are hidden
+  in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
+  measuring tools are disabled, but Note and the agent's `measure` remain available.
 
 ## Slicing workflow
 
 The complete loop for a print-settings review, with the canvas's own actions:
 
-1. **Pick profiles:** `list_profiles` for the machine, then process and filament with that `machine`
-   (and `engine: "bambu"` for Bambu Studio presets).
+1. **Prepare:** `load` the model, `place` if needed, then `list_profiles` for the machine,
+   process, filament and supported settings (use `engine: "bambu"` throughout for Bambu Studio).
 2. **Slice a baseline**, then **a candidate** that changes only what is under review (same model,
    placement, presets; different `overrides`).
-3. **Inspect:** `inspect_settings` on the candidate. Every override should be `match`; report
+3. **Inspect:** `inspect_settings` on each slice. Every override should be `match`; report
    `mismatches` and the important `unavailable` settings.
 4. **Compare:** `compare_slices` baseline against candidate. Quote `comparability.kind` first, check
-   `settings.changes` holds only the intended keys, then the totals and per-role deltas, with
+   `settings.requestedChanges`, `settings.changes` and `settings.effect`, then the totals and per-role deltas, with
    unavailable metrics named as unavailable.
-5. **View:** `load` the model, `load_gcode` the candidate, then `goto_layer` (the section follows the
-   layer), `layer_stats` and `inspect_path` where it matters; `screenshot` when a view is attached,
+5. **View:** `load_gcode` the candidate, then `goto_layer` with `syncSection: true` for a linked
+   cut, `layer_stats` and `inspect_path` where it matters. If `comparisonId` was returned,
+   reopen the pair with `compare` (`op: "show"`, `id` from `comparisonId`); otherwise report
+   that the pair wasn't listed. Use `screenshot` when a view is attached,
    otherwise report `status.renderer.diagnosis`.
 6. **Record:** `annotate` the findings and `save_review`.
-7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Give the maintainer the
-   `.3mf` path and say the final preview and the send to the printer happen in Bambu Studio.
-
-The maintainer decides; the loop gives evidence and estimates, not a print result.
+7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Share the `.3mf`
+   path and the verification result.
 
 ## Support and limits
 
@@ -346,16 +383,14 @@ What print-review needs from a slicer is checked when it is found, not a version
 
 Limits to state when they matter:
 
-- macOS only. Other hosts get `engine_unavailable`; nothing runs unsandboxed.
+- Slicer discovery, slicing and export require macOS. Model and saved G-code review don't
+  require a slicer.
 - Bambu Studio slicing and export: one model, one plate, one filament.
 - G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
   control codes such as `T1000` are not tools, separating raft and draft shield needs effective settings and toolpath evidence, and
   per-tool figures exist only when more than one tool extruded.
-- Toolpaths are nominal beads from the G-code's widths and layer heights, not a simulation of the
-  printed shape.
-- Times, filament and weights are the slicer's estimates, not measured results.
-- An exported project's GUI load is checked by replaying Bambu Studio's load rule; opening it in the
-  app is the maintainer's check.
+- Use the G-code widths and layer heights to check line placement. For a tight fit, compare
+  the clearance with the printer's measured tolerances.
 
 ## Review workflow
 
@@ -367,13 +402,14 @@ Limits to state when they matter:
 4. Step the `section` through print heights: the first layers, any overhang or bridge
    starts, thin features and the top. Read each section's minimum wall width and hole
    fits. A sudden change can mean an island, a gap or a feature thinner than expected.
-5. If you have a baseline, run `diff` and check where material was added or removed.
+5. If you have a baseline, run `diff` in a separate panel to preserve the measured scene.
+   Check supplied difference regions if available; otherwise describe the visual overlay only.
    Use `set_visibility` to hide what's in the way (a model over its toolpath, or the section)
    rather than reloading.
 6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),
    then screenshot so the overlays and pins show the location.
-7. Report your findings with the screenshots, section heights and numbers. State any
-   uncertainty, and leave the acceptance decision to the user or the slicer evidence.
+7. Rank the findings by impact. For each risk, show the location, measurement and relevant
+   layer, recommend a change and say what to check after re-slicing.
 
 ## Where to save files
 

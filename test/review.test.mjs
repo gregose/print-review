@@ -35,11 +35,12 @@ test("min_wall, annotations and findings persist in the session workspace", asyn
     assert.ok(Math.abs(wall.minThicknessMm - 0.2) < 0.01, `minimum ${wall.minThicknessMm}`);
     assert.ok(Math.abs(wall.at.midMm[0] - 3.1) < 0.01);
     assert.equal(wall.raw, undefined);
-    assert.match(wall.summary, /^sampled min wall \(ray\) 0\.2 mm .*walls within 30° only, steeper tapers and knife edges excluded; not a proven global minimum$/);
+    assert.match(wall.summary, /^sampled min wall \(ray\) 0\.2 mm .*walls within 30° only, steeper tapers and knife edges excluded$/);
     assert.equal(wall.scope.provenGlobalMinimum, false);
     const finding = await review.annotate({ text: "0.2 mm rib is below two perimeters", severity: "high", measurementId: wall.id });
     await review.annotate({ text: "seam side", at: [0, 0, 5] });
-    assert.deepEqual(review.listFindings({ kind: "finding" }).annotations.map((a) => a.id), [finding.id]);
+    const findings = review.listFindings({ kind: "finding" });
+    assert.deepEqual(findings.annotations.map((a) => a.id), [finding.id]);
     assert.equal(review.summary().review.measurements, 1);
 
     const files = readdirSync(path.join(workspace, "files", "print-review"));
@@ -47,6 +48,7 @@ test("min_wall, annotations and findings persist in the session workspace", asyn
     const saved = JSON.parse(readFileSync(path.join(workspace, "files", "print-review", files[0]), "utf8"));
     assert.equal(saved.schema, "print-review/review@1");
     assert.equal(saved.annotations.length, 2);
+    for (const result of [wall, findings, saved]) assert.ok(!("notice" in result));
 
     const again = await open(t, workspace);
     assert.equal(again.doc.measurements.length, 1);

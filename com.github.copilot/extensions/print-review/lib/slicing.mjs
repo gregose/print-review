@@ -101,7 +101,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
         sliceId: record.sliceId,
         engine: engineLabel,
         note: machineVendor === "BBL"
-            ? `Sliced by ${engineLabel}, not Bambu Studio: do the final check in Bambu Studio before printing.`
+            ? `Sliced by ${engineLabel} with a Bambu Lab printer preset.`
             : `Sliced by ${engineLabel}.`,
         profiles: record.profiles,
         overrides: record.overrides,
@@ -121,7 +121,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
     };
 }
 
-const BAMBU_NOTE = (label) => `Sliced by ${label} from the command line (no GUI). Do the final preview and the printer send in Bambu Studio.`;
+const BAMBU_NOTE = (label) => `Sliced by ${label} from the command line (no GUI).`;
 
 /**
  * The action result for a Bambu Studio slice, from its result.json: time is Bambu's estimate, filament is in grams
@@ -247,6 +247,6 @@ export async function exportProject(input, { workspace, checkout, detect, spawn,
         explained: report.roundTrip.explained.map(({ key, why }) => ({ key, why })),
         objectLabels: report.roundTrip.objectLabels,
         engine: report.engine,
-        note: "Bambu Studio wrote this project (sliced, with its plate G-code) and sliced it again on its own; open it in Bambu Studio to edit or print. The thumbnails are print-review's top-down silhouettes.",
+        note: "Bambu Studio saved the project with plate G-code and re-sliced it independently. The thumbnails are top-down silhouettes from print-review.",
     };
 }

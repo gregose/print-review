@@ -1,0 +1,45 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+  html,body{margin:0;width:1280px;height:640px;overflow:hidden;background:#0d1117}
+  .card{position:relative;width:1280px;height:640px;overflow:hidden;
+    background:radial-gradient(900px 520px at 22% 40%, #1c2638 0%, rgba(13,17,23,0) 70%),
+               linear-gradient(160deg,#1a2130 0%,#111620 55%,#0c1016 100%);
+    font-family:"Avenir Next","Avenir",sans-serif;color:#f0f3f6}
+  .grid{position:absolute;inset:0;opacity:.55}
+  .glow{position:absolute;left:30px;top:80px;width:500px;height:480px;border-radius:50%;
+    background:radial-gradient(closest-side, rgba(56,214,255,.16), rgba(56,214,255,0));filter:blur(6px)}
+  .tile{position:absolute;left:80px;top:120px;width:400px;height:400px;
+    filter:drop-shadow(0 18px 40px rgba(0,0,0,.55))}
+  .copy{position:absolute;left:540px;top:150px;width:690px}
+  h1{margin:0;font-weight:600;font-size:94px;line-height:1;letter-spacing:-.5px}
+  p{margin:26px 0 0;font-weight:400;font-size:33px;line-height:1.32;color:#aab4c3}
+  .chips{margin-top:38px;display:flex;align-items:center;gap:0;white-space:nowrap}
+  .arrow{width:20px;height:2px;margin:0 6px 0 5px;background:linear-gradient(90deg,rgba(90,200,226,.25),rgba(90,200,226,.9));position:relative}
+  .arrow::after{content:"";position:absolute;right:-1px;top:-4px;border-left:7px solid rgba(90,200,226,.9);border-top:5px solid transparent;border-bottom:5px solid transparent}
+  .chip{font-weight:500;font-size:23px;line-height:1;padding:9px 15px 10px;border-radius:999px;
+    border:1.5px solid rgba(90,200,226,.75);background:rgba(56,214,255,.10);color:#eef6fa}
+</style></head>
+<body><div class="card">
+  <svg class="grid" width="1280" height="640" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <pattern id="iso" width="69.28" height="40" patternUnits="userSpaceOnUse">
+        <path d="M0 20 L34.64 0 L69.28 20 L34.64 40 Z" fill="none" stroke="#8fa3c0" stroke-opacity=".10" stroke-width="1"/>
+      </pattern>
+      <linearGradient id="fade" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#fff" stop-opacity="1"/><stop offset="1" stop-color="#fff" stop-opacity=".35"/>
+      </linearGradient>
+      <mask id="m"><rect width="1280" height="640" fill="url(#fade)"/></mask>
+    </defs>
+    <rect width="1280" height="640" fill="url(#iso)" mask="url(#m)"/>
+  </svg>
+  <div class="glow"></div>
+  <img class="tile" src="logo.svg" alt="">
+  <div class="copy">
+    <h1>print-review</h1>
+    <p>Collaborate with Copilot agents to review<br>3D models and optimize how they print.</p>
+    <div class="chips">
+      <span class="chip">Inspect</span><span class="arrow"></span><span class="chip">Orient</span><span class="arrow"></span><span class="chip">Slice</span><span class="arrow"></span><span class="chip">Compare</span><span class="arrow"></span><span class="chip">Export</span>
+    </div>
+  </div>
+</div></body></html>

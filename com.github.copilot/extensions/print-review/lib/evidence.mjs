@@ -181,7 +181,7 @@ function labelledVolume(h, config) {
 
 /**
  * Normalized output metrics. `estimate` values are the slicer's predictions; `counted` values are summed
- * from the G-code moves; nothing here is a physically measured print.
+ * from the G-code moves.
  */
 export function metricsOf(art) {
     const { tp } = art;
@@ -441,7 +441,7 @@ function auxiliaryOf({ tp, config }, sources) {
         draftShield: shieldReason ?? (draftShield ? `${draftShield.layers} layers with skirt lines in draft shield mode` : tp.totals.roles.draft_shield ? "explicit draft shield lines" : "no draft shield lines"),
     };
     return { settings, observation, roles,
-        note: "Observed material comes from G-code, not the slicer's estimate. Raft or support is a shared base that cannot be split; it is excluded from both counts." };
+        note: "Observed material comes from G-code. Shared raft or support paths are counted separately because the slicer uses the same labels for both." };
 }
 
 function supportOf(art, sources) {
@@ -469,7 +469,7 @@ function supportOf(art, sources) {
         observation: supportObservation(settings, counted, tp),
         roles,
         total,
-        note: "observed is read from the G-code; estimate is the slicer's own figure. They are separate sources, never added together. Support interface is a toolpath role, not a material change: which tool printed it is under byTool when the G-code selects more than one tool.",
+        note: "observed counts G-code extrusion; estimate comes from the slicer. Support interface is a line type. For multi-tool paths, byTool identifies the tools used.",
     };
 }
 
@@ -496,7 +496,7 @@ function overridesOf(job) {
     return isObject(job.overrides) ? job.overrides : {};
 }
 
-const MEASURED_PRINT = unavailable("no physical print is recorded with a slice; record measured time and mass separately from these estimates");
+const MEASURED_PRINT = unavailable("the slice has no recorded print time from the printer");
 
 function settingsView(art) {
     const overrides = overridesOf(art.job);
@@ -541,7 +541,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
         estimatedPrintS: metrics.totals.estimatedPrintS,
         measuredPrintS: MEASURED_PRINT,
         sliceRunMs: num(art.job.durationMs) === null ? unavailable("job.json has no durationMs")
-            : { value: art.job.durationMs, source: "job.json durationMs: measured wall-clock time of the slicer run, not print time" },
+            : { value: art.job.durationMs, source: "job.json durationMs: elapsed time of the slicer run" },
     };
     const allSettings = Object.fromEntries([...art.config.entries].map(([key, raw]) => [key, { ...normalizeValue(key, raw), source: Object.hasOwn(overrides, key) ? "override" : "preset" }]));
     const id = identity(art, shown);
@@ -717,7 +717,7 @@ function settingEffect(a, b, va, vb, comp, settings) {
     }
     return {
         status: a.commandHash === b.commandHash ? "commands unchanged" : "commands changed",
-        note: "Combined effect on this model only: compared G-code command lines excluding comments and blank lines, not estimates or physical print results.",
+        note: "Compares the combined effect of the changed overrides on this model's G-code commands, excluding comments and blank lines.",
     };
 }
 
@@ -744,7 +744,7 @@ function materialComparison(sa, sb) {
         moves: moveDelta(sa.total.moves, sb.total.moves),
         observed: Object.fromEntries(["filamentMm", "volumeMm3", "weightG"].map((k) => [k, delta(sa.total[k], sb.total[k])])),
     };
-    out.note = "observed deltas come from G-code extrusion on both sides; estimate deltas need the same slicer figure on both sides. Support interface is a toolpath role, not a material change.";
+    out.note = "observed deltas compare G-code extrusion. Estimate deltas require the same slicer metric on both sides. Support interface is a line type.";
     return out;
 }
 
@@ -903,7 +903,6 @@ export function sliceOverview(art) {
             filamentLengthMm: metrics.totals.filamentLengthMm,
             filamentVolumeMm3: metrics.totals.filamentVolumeMm3,
         },
-        measured: "No physical print is recorded with a slice; these are the slicer's estimates.",
         featureTimes,
         featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
         ...(support ? { support } : {}),

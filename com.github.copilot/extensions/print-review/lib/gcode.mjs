@@ -71,7 +71,8 @@ const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer
     "external_perimeter_extrusion_width", "perimeter_extrusion_width", "resolution", "spiral_mode", "spiral_vase",
     "top_shell_layers", "bottom_shell_layers", "top_solid_layers", "bottom_solid_layers",
     "top_shell_thickness", "bottom_shell_thickness", "top_solid_min_thickness", "bottom_solid_min_thickness",
-    "sparse_infill_density", "fill_density", "enable_support", "support_material", "extruder_offset", "filament_map"]);
+    "sparse_infill_density", "fill_density", "enable_support", "support_material", "extruder_offset", "filament_map",
+    "slice_closing_radius", "slicing_mode"]);
 const AUX_KEYS = new Set(["raft_layers", "raft_contact_distance", "enable_support", "draft_shield", "skirt_height"]);
 
 // `T<n>` selects tool n (a virtual filament, 0-based). Slicers also emit large `T` values as firmware control

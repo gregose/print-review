@@ -8,9 +8,10 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
-- Feature survival compares model sections with extrusion widths in each placed slice. Select a
-  numbered Review finding to see the affected layers. Compare slices by print height to see which
-  findings are resolved, remaining or new.
+- Feature survival compares model sections with extrusion widths in each placed slice, using the
+  slicer's fill rule and closing distance. Openings the slicer closes and slope slivers printed on
+  an adjacent layer are counted in coverage. Select a numbered Review finding to see the affected
+  layers. Compare slices by print height to see which findings are resolved, remaining or new.
 - Mesh integrity checks topology on load, then intersections and nesting automatically in the background.
   Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.

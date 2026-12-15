@@ -585,6 +585,27 @@ plus loop centres intersect round-ended extrusion footprints. Taking the union a
 overlap twice: two 0.405 mm lines on the Classic ladder cover about 0.599 mm of a 0.60 mm wall.
 This is sampled coverage: a local loss between transects can go undetected.
 
+Sections use the slice's own fill rule and closing. `slicing_mode` `regular` uses nonzero
+winding, so overlapping shells form one solid. `even_odd` uses parity and `close_holes`
+ignores holes. Other modes, or a missing `slice_closing_radius`, skip with a reason. The
+closing distance is 2 × `slice_closing_radius`. An opening on a transect stays open only if a
+disk of that diameter fits there. The disk touches the nearest boundary and passes through the
+opening's midpoint, so a long crack is measured across its narrow width. An island that close
+to the body joins it. Closed openings are counted in `coverage.excludedRegions.closingDistance`
+for `gapClosed` and `holeFilled`.
+
+A cut through a rounded or sloped surface can produce a thin section that is absent just inside
+the layer's bottom or top. If an adjacent layer's section contains that point and prints it,
+the observation is a sliver. Any unprinted edge must be narrower than the tolerance: the
+closing distance, or `resolution` if larger. Slivers are counted in
+`coverage.excludedRegions.slopeSliver` for the thin-feature rules. A feature present through the
+whole slab is always reported.
+
+A wall pass counts if it crosses its band or runs within 30° of the edge it is measured
+from. A seam or turn can break a pass at a transect. Report fewer perimeters only when the
+union of wall footprints leaves the band short by more than the tolerance and no other boundary
+lies within the wall depth.
+
 | Rule after `slice.` | Evidence |
 |---|---|
 | `wallMissing`, `wallWidened`, `perimeters` | Opposing faces across a wall or rib, planned width and wall passes where the configured offsets fit. Ignore grazing turns; compare widening beyond the recorded resolution or mesh grid. Gap fill supplies width but no perimeter. |
@@ -596,7 +617,8 @@ Only model walls, solid fill, top and bottom surfaces, bridges and gap fill supp
 Exclude sparse fill, support and interfaces, skirt, brim, raft, shield, tower, purge, travel and
 wipes. Missing inputs, unknown roles or widths, open sections, continuous Z and unresolved offsets
 give a reason instead of a clean result. `coverage` counts checked, total and excluded layers,
-transects and work. `location` carries an STL witness and bounds, inclusive zero-based `layerRange`,
+transects and work, records `closingDistanceMm`, and counts `excludedRegions` by reason for rules
+that exclude any. `location` carries an STL witness and bounds, inclusive zero-based `layerRange`,
 physical `heightRangeMm`, `cutHeightMm`, and move and line references. Contiguous observations
 share a number. Selecting one temporarily links Section and isolates the layer. Deselecting
 restores unchanged controls. Line-type visibility affects drawing only.
@@ -609,7 +631,8 @@ unverified. No ordinal pairing or change to the user's disposition is involved.
 
 #### Feature survival measurements
 
-OrcaSlicer 2.5.3, Prusa MK4S 0.4 nozzle, 0.20mm SPEED, Generic PLA, 0.2 mm layers. Change
+OrcaSlicer 2.5.3, Prusa MK4S 0.4 nozzle, 0.20mm SPEED, Generic PLA, 0.2 mm layers,
+`slicing_mode = regular`, `slice_closing_radius = 0.049` (closing distance 0.098 mm). Change
 only `wall_generator` from `classic` to `arachne`. Use `fixtures/wall-ladder.stl`, the three
 [pinned octoprints models](screenshots.md#prepare-the-model-and-the-comparison) and a 7 mm
 pin/slot ladder. At 7 mm pitch, pair cylinders of diameter 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8,
@@ -620,26 +643,50 @@ In one sequential Node 22 process on macOS, parse each STL and saved job with `p
 with `performance.now()`. Peak is cumulative `process.resourceUsage().maxRSS` to that point,
 including parsed inputs, excluding worker startup and the viewer. Each pair is Classic / Arachne.
 
-| Input | Layers checked each | Transects each | Time (ms) | Peak (MiB) | Regions |
-|---|---:|---:|---:|---:|---:|
-| Wall ladder | 50/50 | 6,512 | 172 / 124 | 90 / 101 | 2 / 1 |
-| Pin/slot ladder | 35/35 | 10,266 | 291 / 288 | 130 / 132 | 10 / 5 |
-| Copilot | 72/72 | 8,401 | 212 / 191 | 144 / 146 | 50 / 48 |
-| Mona | 43/43 | 2,757 | 85 / 71 | 146 / 146 | 17 / 10 |
-| Ducky | 52/52 | 3,432 | 106 / 94 | 146 / 147 | 5 / 7 |
+| Input | Layers checked each | Transects each | Time (ms) | Peak (MiB) | Regions | Closing distance | Slope sliver |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Wall ladder | 50/50 | 6,512 | 173 / 112 | 121 / 139 | 2 / 1 | 0 / 0 | 0 / 0 |
+| Pin/slot ladder | 35/35 | 10,266 | 381 / 259 | 159 / 173 | 10 / 5 | 0 / 0 | 0 / 0 |
+| Copilot | 72/72 | 8,401 | 203 / 145 | 177 / 181 | 11 / 8 | 15 / 15 | 9 / 16 |
+| Mona | 43/43 | 2,757 | 68 / 56 | 181 / 182 | 10 / 5 | 2 / 3 | 0 / 1 |
+| Ducky | 52/52 | 3,432 | 79 / 100 | 184 / 184 | 1 / 3 | 0 / 2 | 0 / 0 |
 
 Direct G-code checks agree on the missing 0.20 and 0.40 mm walls in Classic, the 0.383 mm
 Arachne beads on layers 11–50 and all ten pin diameters: Classic drops pins through 0.4 mm,
-Arachne through 0.3 mm, and each surviving pin has paths on all 35 layers. The organic models
-measure workload and coverage. The two-dimensional disk check removed 11 spurious skin reports
-on the Classic wall base and one on each of the two cube jobs.
+Arachne through 0.3 mm, and each surviving pin has paths on all 35 layers. The two-dimensional
+disk check removed 11 spurious skin reports on the Classic wall base and one on each of the two
+cube jobs.
 
-Automatic work allows four times the busiest job (178,172,572 triangle visits plus per-row
-move and section-edge counts on the Classic pin ladder), about four 291 ms scans at that
-rate. Region storage allows four times the largest result (50 regions, about 34 KB serialized
-on Classic Copilot). Retry doubles both once. Grid rows stream without allocating the range.
-The worker copy of typed move buffers is capped at one measured process peak (147 MiB);
-the largest measured input used 577,930 bytes. The Mesh integrity face and worker heap caps
+Every ladder finding spans its whole slab, and the counts are unchanged. Before the slicer's
+fill rule, closing and slope-sliver test, the organic models reported 52 / 48 (Copilot),
+17 / 10 (Mona) and 5 / 7 (Ducky) regions, mostly single-layer. The closing removes 36 gap and
+hole reports. Of these, 32 are 0.0024 to 0.1085 mm along the transect. The other four run
+2.46 to 2.77 mm along cracks narrower than 0.098 mm. One is the 2.67 mm Copilot "Filled hole"
+at layer 26, a 2.68 × 0.083 mm crack with zero winding number. The closing also joins strips and
+islands within the closing distance of the body. Examples are a 0.36 mm Copilot rim strip behind a
+0.0135 mm crack and islands 0.022 to 0.070 mm away. Wall-band coverage removes 14 fewer-perimeter
+and 2 missing-wall reports on Classic Copilot. These came from oblique walls, seams at the
+transect and a crack within the wall depth.
+
+The remaining findings match the G-code:
+
+- **Classic Copilot.** A 0.212 mm rim at layer 14 has no extrusion on layers 11–14.
+  Arachne prints it as a 0.212 mm widened wall. The same holds for 0.3191 mm at layers 19–20
+  and 0.264 mm at layers 31–32.
+- **Classic Copilot.** Missing roofs at layer 40 have 0.8 mm of a required 1.0 mm.
+- **Arachne Ducky.** A 0.68 mm dome cap at layer 27 exists through the slab. Arachne skips it
+  and Classic prints it.
+- **Mona.** Tiny bumps 0.21 mm wide and 0.2 mm tall have no extrusion on any Classic layer.
+  The same bump is reported under each rule that detects it.
+
+Automatic work allows four times the busiest job (179,035,414 triangle visits plus per-row
+move, section-edge and closing-boundary counts on the Classic pin ladder), about four 381 ms
+scans at that rate. Region storage allows four times the largest result (11 regions, about
+12 KB serialized on Classic Copilot); excluded regions are counted, not stored. Retry doubles
+both once. Grid rows stream without allocating the range. Each transect is measured once per
+cut. The cached spans raise the isolated peak by 16 to 33 MiB during a check. Retained heap
+after the check stays at about 6 to 8 MiB. The worker copy of typed move buffers is capped at one
+measured process peak (184 MiB); the largest measured input used 577,930 bytes. The Mesh integrity face and worker heap caps
 also apply. Limits report `interrupted` and retain collected observations.
 
 ### Toolpaths

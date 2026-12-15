@@ -68,6 +68,40 @@ test("uses the union of nominal bead footprints for a slot, including gap fill",
     assert.ok(findings(filled, "holeFilled").length);
 });
 
+test("uses the slicer's fill rule and closing distance; a crack is measured across its narrow width", async () => {
+    const plan = (role = "Solid infill") => path(3, 6.2, role);
+    const overlap = [...box([0, 0, 0], [4, 6, 1]), ...box([2, 0, 0], [6, 6, 1])];
+    const union = await analyze(overlap, [plan()]);
+    assert.ok(["gapClosed", "holeFilled"].every((key) => !findings(union, key).length));
+    assert.equal(findings(await analyze(overlap, [plan()], { config: "; slicing_mode = even_odd" }), "gapClosed").length, 1);
+    assert.equal((await analyze(overlap, [plan()], { config: "; slicing_mode = spiral" })).rules[0].reason, "Slicing mode unsupported");
+    // A 3 mm crack 0.06 mm wide: long along one transect, narrow across the other.
+    const cracked = [...box([0, 0, 0], [1.5, 6, 1]), ...box([4.5, 0, 0], [6, 6, 1]),
+        ...box([1.5, 0, 0], [4.5, 2.97, 1]), ...box([1.5, 3.03, 0], [4.5, 6, 1])];
+    const open = await analyze(cracked, [plan()]);
+    assert.ok(findings(open, "gapClosed").some((f) => f.observed.modelWidthMm === 3));
+    const closed = await analyze(cracked, [plan()], { config: "; slice_closing_radius = 0.049" });
+    const rule = closed.rules.find((r) => r.rule === "slice.gapClosed");
+    assert.equal(rule.findings.length, 0);
+    assert.ok(rule.coverage.excludedRegions.closingDistance > 0);
+    assert.equal(rule.coverage.closingDistanceMm, 0.098);
+});
+
+test("a thin section cut from a slope is a sliver only when the next layer prints it", async () => {
+    // A ramp rising from 0.25 mm: 0.05 mm wide at the layer 1 cut and absent at its bottom.
+    const A = [0, 0, 0.25], B = [0.35, 0, 0.6], C = [0, 0, 0.6];
+    const at = (p, y) => [p[0], y, p[2]];
+    const ramp = [[A, C, B].map((p) => at(p, 0)), [A, B, C].map((p) => at(p, 6)),
+        [at(A, 0), at(A, 6), at(C, 6)], [at(A, 0), at(C, 6), at(C, 0)],
+        [at(A, 0), at(B, 0), at(B, 6)], [at(A, 0), at(B, 6), at(A, 6)],
+        [at(C, 0), at(C, 6), at(B, 6)], [at(C, 0), at(B, 6), at(B, 0)]];
+    const printed = await analyze(ramp, [away, away, path(0.125)]);
+    assert.equal(findings(printed, "wallMissing").length, 0);
+    assert.equal(printed.rules.find((r) => r.rule === "slice.wallMissing").coverage.excludedRegions.slopeSliver, 1);
+    const lost = await analyze(ramp, [away, away, away]);
+    assert.deepEqual(findings(lost, "wallMissing").map((f) => f.location.layerRange), [[1, 2]]);
+});
+
 test("discriminates a circular pin, hollow boss and small embossed island", async () => {
     assert.equal(findings(await analyze(pin(), [away]), "pinMissing").length, 1);
     assert.ok(findings(await analyze(tube(), [path(14)]), "bossMissing").length);
@@ -88,6 +122,9 @@ test("separates wall passes from gap fill and surface losses from intentional in
     assert.deepEqual(roof.location.layerRange, [1, 1]);
     assert.equal(roof.observed.requiredDepthMm, 0.4);
     assert.equal(roof.observed.plannedDepthMm, 0.2);
+    // A pass broken by its seam at the transect still covers the band.
+    const seam = [path(0.2), "G0 X0.6 Y0\nG1 Y3 E1\nG0 Y3.04\nG1 Y6 E1", path(5.4), path(5.8)].join("\n");
+    assert.equal(findings(await analyze(cube, [seam, seam, seam]), "perimeters").length, 0);
     const hollow = await analyze(cube, [paths], { config: "; top_shell_layers = 0\n; bottom_shell_layers = 0" });
     for (const key of ["roofMissing", "floorMissing"]) assert.equal(findings(hollow, key).length, 0);
 });

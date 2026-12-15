@@ -102,9 +102,13 @@ widths. Report the recorded roles or, for a missing pass, `expectedRole`. Use `g
 `layer: location.layer`, `below: 0`, `syncSection: true`, then `inspect_path` with a line from
 `location.moves` if present. The rail shows the layer top; `cutHeightMm` is its midpoint.
 
-The check samples across the placed model using nominal G-code widths. Overlapping beads count
-once. Sparse infill, support, adhesion and purge paths don't supply model coverage. Report
-`coverage` and `reason` for skipped or interrupted rules. Retry with `analyze` on the same key.
+The check samples across the placed model using nominal G-code widths. Sections follow the
+slice's fill rule, so overlapping shells are one solid. Overlapping beads count once. Sparse
+infill, support, adhesion and purge paths don't supply model coverage. Openings narrower than
+`coverage.closingDistanceMm` close as in the slicer. They are counted in
+`coverage.excludedRegions.closingDistance`. Thin sections cut from a slope and printed by an
+adjacent layer are counted in `slopeSliver`. Report `coverage` and `reason` for skipped or
+interrupted rules. Retry with `analyze` on the same key.
 For two slices, read `findingChanges` from `compare_slices` or the toolpath comparison. Match by
 physical height even when layer schedules differ. Report `unverified` separately from `resolved`,
 `remaining` and `new`. These outcomes leave each Review row's status unchanged.

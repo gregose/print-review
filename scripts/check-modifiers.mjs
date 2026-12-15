@@ -38,15 +38,17 @@ try {
                 process: "0.20mm Standard @BBL H2D", filaments: ["Bambu PETG HF @BBL H2D 0.4 nozzle"],
                 ...(c.id === "offset" && { placement: { rotateZDeg: 17, center: [127, 136] } }),
                 overrides: { curr_bed_type: "High Temp Plate",
-                    ...(engine === "bambu" && { filament_map: 2, filament_map_mode: "Manual", enable_prime_tower: false }),
+                    ...(engine === "bambu" && { filament_map: 2, filament_map_mode: "Manual" }),
                     ...(c.kind && { enable_support: true, support_type: c.id === "block" ? "normal(auto)" : "normal(manual)",
                         support_interface_top_layers: 2, support_interface_bottom_layers: 2 }) },
             };
             const key = c.kind ?? (input.placement ? "offset" : "control");
             if (!controls.has(key)) controls.set(key, await slice(input, context));
             const result = await slice({ ...input, modifiers: [{ kind: "settings", ...c }] }, context);
-            const measure = async (r) => observeModifier((await readSliceArtifact(r.artifact.path)).tp, r.placement, result.modifiers[0]);
-            const a = await measure(controls.get(key)), b = await measure(result);
+            const control = await readSliceArtifact(controls.get(key).artifact.path);
+            const candidate = await readSliceArtifact(result.artifact.path);
+            const measure = (art) => observeModifier(art.tp, art.job.placement, result.modifiers[0]);
+            const a = measure(control), b = measure(candidate);
             console.log(engine, c.id, b.status, b.reason ?? "", b.wallPasses, a.inside.sparseMm, b.inside.sparseMm, a.inside.interfaceMm, b.inside.interfaceMm);
             try {
                 const inspected = await inspectSettings({ sliceId: result.sliceId }, context);
@@ -57,6 +59,9 @@ try {
                 assert.equal(compared.modifiers[0].status, "observed", compared.modifiers[0].reason);
                 assert.equal(compared.settings.effect.status, "commands changed");
                 if (engine === "bambu") {
+                    const tower = control.config.entries.get("enable_prime_tower");
+                    assert.ok(tower !== undefined);
+                    assert.equal(candidate.config.entries.get("enable_prime_tower"), tower);
                     const saved = await exportProject({ sliceId: result.sliceId }, context);
                     assert.ok(saved.verified && saved.modifier.retained);
                     assert.deepEqual(saved.modifier.roundTrip.inside, b.inside);

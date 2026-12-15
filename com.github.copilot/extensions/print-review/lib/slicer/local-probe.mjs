@@ -41,7 +41,7 @@ function discriminates(key, a, b) {
 
 async function probe(engine, catalog, presets, scope, key, { run, spawn, verify, timeoutMs }) {
     const { machine, process, filaments } = presets;
-    const mask = supportScopes(engine).find((s) => s.kind === key);
+    const mask = supportScopes().find((s) => s.kind === key);
     const target = mask ? box([12.5, 0, 5], [17, 26, 10]) : scope === "volume"
         ? box([10, 0, 6], [20, 24, 12]) : { shape: "height", fromMm: 4, toMm: 8 };
     const values = { wall_loops: 5, sparse_infill_density: "60%", layer_height: Number(process._config.layer_height) / 2 };
@@ -52,7 +52,7 @@ async function probe(engine, catalog, presets, scope, key, { run, spawn, verify,
     const model = mask ? tee : block;
     const job = { engine, catalog, model, artifactRoot, spawn, verify, timeoutMs,
         machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name),
-        overrides: { ...(plate && { curr_bed_type: plate }), ...(engine.id === "bambu" && { enable_prime_tower: false }),
+        overrides: { ...(plate && { curr_bed_type: plate }),
             wall_loops: 2, sparse_infill_density: "15%",
             ...(mask && { enable_support: true, support_type: mask.support_type, support_interface_top_layers: 2, support_interface_bottom_layers: 2 }) } };
     try {

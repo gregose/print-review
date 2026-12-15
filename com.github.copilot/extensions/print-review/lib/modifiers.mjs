@@ -4,9 +4,7 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { apply, invertRigid, placedBounds, placementRotation } from "./orca/project.mjs";
 import { checkTypedSetting, nozzleDiameter } from "./typed-settings.mjs";
 
-// Discriminating block and tee runs, not the much larger set of editor keys.
-// A new adapter needs both a targeted witness and an unchanged control.
-const tested = { bambu: "02.09.02.62", orca: "2.5.3" };
+// Candidates with a measurable block or tee witness. Only the installed app's probe proves support.
 const regional = ["wall_loops", "sparse_infill_density"];
 const scopes = { height: [...regional, "layer_height"], volume: regional };
 const support = { support_enforcer: "normal(manual)", support_blocker: "normal(auto)" };
@@ -15,22 +13,12 @@ const invalid = (message) => { throw new CanvasError("invalid_input", message); 
 const vector = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
 const positive = (v) => Number.isFinite(v) && v > 0;
 
-export function modifierScope(engine, scope, key, keys) {
-    if (!Object.hasOwn(scopes, scope) || !scopes[scope].includes(key) || !keys.has(key)) {
-        return { supported: false, status: "unsupported", exportEligible: false, reason: `${key} is not supported at ${scope} scope` };
-    }
-    if (tested[engine.id] !== engine.version) {
-        return { supported: false, status: "unverified", exportEligible: false, reason: `Local paths unverified on ${engine.name} ${engine.version}` };
-    }
-    return { supported: true, exportEligible: engine.id === "bambu", source: "path fixture" };
+export function localCandidate(scope, key, keys) {
+    return Object.hasOwn(scopes, scope) && scopes[scope].includes(key) && keys.has(key);
 }
 
-export function supportScopes(engine) {
-    return Object.entries(support).map(([kind, support_type]) => ({
-        kind, support_type, supported: tested[engine.id] === engine.version,
-        ...(tested[engine.id] !== engine.version && { status: "unverified", reason: `Support masks unverified on ${engine.name} ${engine.version}` }),
-        exportEligible: engine.id === "bambu" && tested.bambu === engine.version,
-    }));
+export function supportScopes() {
+    return Object.entries(support).map(([kind, support_type]) => ({ kind, support_type }));
 }
 
 function fields(value, allowed, where) {
@@ -90,7 +78,6 @@ function options(input, scope, { engine, catalog, presets, overrides }) {
     }
     if (Object.hasOwn(support, kind)) {
         if (scope !== "volume" || input.overrides !== undefined) invalid(`${id}: a support mask takes a volume and no overrides`);
-        if (!supportScopes(engine).find((s) => s.kind === kind).supported) invalid(`${id}: support masks unverified on ${engine.version}`);
         if (String(effective("enable_support")) !== "1" || effective("support_type") !== support[kind]) {
             invalid(`${id}: ${kind} requires enable_support and support_type ${support[kind]}`);
         }
@@ -102,8 +89,7 @@ function options(input, scope, { engine, catalog, presets, overrides }) {
     if (!keys.length) invalid(`${id}: settings require local overrides`);
     const nozzle = nozzleDiameter(presets.machine, overrides);
     const checked = (key, raw) => {
-        const ability = modifierScope(engine, scope, key, catalog.keys);
-        if (!ability.supported) invalid(`${id}: ${ability.reason}`);
+        if (!localCandidate(scope, key, catalog.keys)) invalid(`${id}: ${key} is not supported at ${scope} scope`);
         if (typeof raw !== "number" && typeof raw !== "string") invalid(`${id}: ${key} requires a single value`);
         const text = checkTypedSetting(key, String(raw), engine.id, engine.name, { raw, nozzle });
         const n = Number.parseFloat(text);

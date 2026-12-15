@@ -267,7 +267,7 @@ test("the app-load replay compares loaded values, skips keys a later preset sets
     const { appLoadReplay, projectSettings } = projectLib;
     const presets = {
         machine: { name: "M", _config: { best_object_pos: "0.3x0.5", retired_key: "1" } },
-        process: { name: "P", _config: { top_shell_thickness: "1.0", top_surface_density: "100", pre_start_fan_time: ["0"], wall_loops: "2" } },
+        process: { name: "P", compatiblePrinters: ["M", "M2"], _config: { top_shell_thickness: "1.0", top_surface_density: "100", pre_start_fan_time: ["0"], wall_loops: "2" } },
         filaments: [{ name: "F", _config: { pre_start_fan_time: ["2"], filament_id: "GFG02" } }],
     };
     const loaded = { best_object_pos: "0.3,0.5", top_shell_thickness: "1", top_surface_density: "100%", pre_start_fan_time: ["2"], wall_loops: "2",
@@ -280,6 +280,8 @@ test("the app-load replay compares loaded values, skips keys a later preset sets
     // Project-level keys come from the reviewed slice's config block, falling back to Bambu Studio's new-project defaults.
     const fallback = projectSettings(presets, "02.09.02.62");
     assert.deepEqual([fallback.filament_colour, fallback.filament_ids], [["#00AE42"], ["GFG02"]]);
+    assert.deepEqual(fallback.print_compatible_printers, ["M", "M2"]);
+    assert.deepEqual(fallback.filament_diameter_map, [""]);
     const fromSlice = projectSettings(presets, "02.09.02.62", {}, new Map([["filament_colour", "#FF0000"], ["flush_volumes_matrix", "0,280,280,0"],
         ["print_compatible_printers", '"M"'], ["filament_diameter_map", '""'], ["wipe_tower_rotation_angle", "0"]]));
     assert.deepEqual([fromSlice.filament_colour, fromSlice.flush_volumes_matrix, fromSlice.print_compatible_printers, fromSlice.filament_diameter_map, fromSlice.wipe_tower_rotation_angle],

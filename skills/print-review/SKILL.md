@@ -202,8 +202,10 @@ Quote the reason when unavailable.
 Use one `slice.modifiers` entry per experiment. First call `list_profiles` with `type: "setting"`,
 `scope: "height"` or `"volume"`, the selected engine and the exact presets. Filter by key or
 `search: "support"` for volume `supportMasks`. Use `supported: true` only. A cold lookup or first
-slice runs a sandboxed control and local test per key, plus editable replay on Bambu Studio.
-`exportEligible` is separate from slice support. `scope: "object"` uses the existing global
+slice runs a sandboxed control and local test per key or mask on the detected build. A slicer update
+triggers a new check. Report the reason for `unverified`; don't substitute a global change.
+Studio also probes editable replay. `exportEligible` is separate from slice support.
+`scope: "object"` uses the existing global
 `overrides` for the one printable model.
 
 Examples (alternatives):
@@ -484,8 +486,9 @@ The complete loop for a print-settings review, with the canvas's own actions:
 
 ## Support and limits
 
-Ordinary slicing checks installed capabilities. Local scopes additionally require a tested native
-project format (the versions below) and a successful path probe for the selected presets.
+Discovery checks the installed app's capabilities and profile format, not a release list.
+Local scopes additionally require measured path evidence for the selected presets.
+The versions below identify the builds used for the fixtures.
 
 | | Required (checked at discovery) | Tested with |
 |---|---|---|

@@ -128,6 +128,8 @@ Check the available settings, units and ranges for the installed presets. An ove
 
 Ask for one height range, box or cylinder per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
 
+After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
+
 In **Model**, select a slice and choose its target under **Modifiers**. The dashed outline shows the requested boundary. The bracket marks its height on the layer rail. Select it again to return to the previous layer window. **Comparisons** shows the measured paths inside and outside the same region on both sides. **Review** lists mismatches and incomplete checks.
 
 ### Export

@@ -7,7 +7,7 @@
 //    inherits) and written under their system names, so the G-code names them as Bambu Studio does. Nothing is
 //    read from or written to the maintainer's own Bambu Studio profile folder; the datadir is a fresh job folder.
 //  - Overrides are Bambu Studio setting keys from the installed profiles (plus the plate and filament-map project
-//    keys), passed as --key=value; anything else is refused before launch.
+//    keys), passed as --key=value for ordinary jobs or stored in the native modifier project.
 //  - Slice only (`--slice 1`), never a project export: that is export_project's own run (./export.mjs).
 //  - One model, one plate and one filament for now.
 
@@ -43,12 +43,15 @@ export function validateArgv(argv) {
 }
 
 /** Builds the CLI argv for a prepared job directory. */
-export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out }) {
+export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out, nativeProject = false }) {
+    // Reloading presets over a native project remaps its filament and can disable the prime tower.
     return validateArgv([
         "--datadir", datadir,
-        "--load-settings", `${machineFile};${processFile}`,
-        "--load-filaments", filamentFiles.join(";"),
-        ...overrideArgs(overrides),
+        ...(nativeProject ? [] : [
+            "--load-settings", `${machineFile};${processFile}`,
+            "--load-filaments", filamentFiles.join(";"),
+            ...overrideArgs(overrides),
+        ]),
         "--arrange", "0",
         "--ensure-on-bed",
         "--slice", "1",
@@ -130,14 +133,17 @@ async function execute(job) {
         const machineFile = path.join(dirs.input, "machine.json");
         const processFile = path.join(dirs.input, "process.json");
         const filamentFiles = presets.filaments.map((_, i) => path.join(dirs.input, `filament-${i + 1}.json`));
-        await writeFile(machineFile, presetJson(presets.machine._config));
-        await writeFile(processFile, presetJson(presets.process._config));
-        await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
+        if (!job.modifier) {
+            await writeFile(machineFile, presetJson(presets.machine._config));
+            await writeFile(processFile, presetJson(presets.process._config));
+            await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
+        }
         const input = path.join(dirs.input, "model.3mf");
         const project = job.modifier ? modifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
         await writeFile(input, project);
 
-        const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out });
+        const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out,
+            nativeProject: Boolean(job.modifier) });
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
         const run = await runProcess(spawn, SANDBOX_EXEC, sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv),
             { cwd: dirs.out, env, timeoutMs });

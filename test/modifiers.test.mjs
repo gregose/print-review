@@ -90,14 +90,47 @@ test("source selection freezes a fitted circle or a section endpoint, never dept
     assert.throws(() => resolve({ ...section, source: { ...section.source, normal: [0, 0, 1] } }), /orientation/);
 });
 
-test("unknown signed builds refuse local scope without launching a sentinel", async () => {
+function probeCatalog() {
     const machine = { ...presets.machine, defaultProcess: "P", defaultFilaments: ["F"] };
-    const catalog = { keys, index: { machine: new Map([["M", machine]]), process: new Map([["P", presets.process]]),
+    return { keys, index: { machine: new Map([["M", machine]]), process: new Map([["P", presets.process]]),
         filament: new Map([["F", { name: "F", compatiblePrinters: [], compatiblePrints: [], _config: {} }]]) } };
-    const { settings } = await listSettings({ ...engine, version: "unprobed" }, catalog, { machine: "M", scope: "height", limit: 200 }, { run: assert.fail });
-    assert.equal(settings.find((s) => s.key === "wall_loops").status, "unverified");
+}
+
+function sparseProbe({ modifiers }, changed) {
+    const line = (x) => `G0 X${x} Y-5\nG1 Y5 E1`;
+    const paths = [line(-10), line(10)];
+    if (modifiers && changed) paths.push(line(12));
+    return {
+        record: { placement: { bedToModel: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, modifiers },
+        gcode: Buffer.from(`M83\n;WIDTH:0.4\n;LAYER_CHANGE\n;Z:0.2\n;HEIGHT:0.2\nG0 Z0.2\n;TYPE:Sparse infill\n${paths.join("\n")}\n`),
+    };
+}
+
+test("an unlisted build earns local support from paths and an update must prove it again", async () => {
+    const catalog = probeCatalog();
+    const input = { machine: "M", scope: "volume", search: "sparse_infill_density" };
+    const lookup = async (version, run) => (await listSettings({ id: "orca", version }, catalog, input, { run })).settings[0];
+    const proved = await lookup("3.1.0", (job) => sparseProbe(job, true));
+    assert.equal(proved.supported, true);
+    assert.equal(proved.exportEligible, false);
+    assert.deepEqual(await lookup("3.1.0", assert.fail), proved);
+    const ignored = await lookup("3.1.1", (job) => sparseProbe(job, false));
+    assert.equal(ignored.status, "unverified");
+    assert.equal(ignored.supported, false);
+    assert.match(ignored.reason, /No discriminating volume witness for sparse_infill_density/);
+});
+
+test("an unlisted Studio build probes support masks but never promotes missing roof evidence", async () => {
+    const calls = [];
+    const run = (job) => {
+        calls.push(job.modifiers?.[0].kind);
+        return sparseProbe(job, false);
+    };
+    const { supportMasks, settings } = await listSettings({ ...engine, version: "03.01.00.01" }, probeCatalog(),
+        { machine: "M", scope: "volume", search: "support" }, { run });
+    assert.deepEqual(calls, [undefined, "support_enforcer", undefined, "support_blocker"]);
+    assert.ok(supportMasks.every((m) => m.status === "unverified" && !m.supported && !m.exportEligible && /bridge underside/.test(m.reason)));
     assert.equal(settings.find((s) => s.key === "support_type").status, "unsupported");
-    assert.ok(settings.every((s) => !s.supported && !s.exportEligible));
 });
 
 test("concurrent local lookups share a probe but a timed-out slice does not poison the next lookup", async () => {

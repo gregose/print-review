@@ -1087,8 +1087,8 @@ probe-only keys are for slicing, not project export.
 An omitted `modifiers` keeps the minimal single-mesh path. A modified job carries one target on
 the slice, never on the version or placement. The [skill](../skills/print-review/SKILL.md#slicing-modifiers)
 has request examples. Machine, nozzle, process, plate, material and global edits stay selectable.
-The two tested format adapters are Studio 02.09.02.62 and Orca 2.5.3. An unknown build does not
-enable local overrides or prevent ordinary slicing.
+The fixture measurements below used Bambu Studio 02.09.02.62 and OrcaSlicer 2.5.3. Any build
+that passes signed-app, CLI and profile-format discovery can run the local checks.
 
 `list_profiles` with `type: "setting"` defaults to `global`. There is one printable object, so
 `object` has no additional keys. Local candidates intersect the installed catalogue with typed,
@@ -1097,10 +1097,12 @@ measurable region settings (`wall_loops`, `sparse_infill_density`; height also `
 runner checks a control and a single-key sentinel before the user job takes the queue. An observed
 change needs a discriminating local witness and an exterior check. Both sides of the tee have a
 roof: check the opposite one, not every stroke outside the mask. Studio probes also run the full
-export verifier. The probe's plate and prime-tower choice never change the user's job. Successful
-probes share a promise per signed app/profile catalogue, machine including nozzle, process, filaments,
-scope, key or support operation and fixture revision. Failures are evicted. `unsupported` means
-outside the adapter; `unverified` means no proven effect. `exportEligible` is not verification.
+export verifier separately. Probes share a promise per signed app/profile catalogue, engine ID
+and version, machine including nozzle, process, filaments, scope, key or support operation and
+fixture revision. An update requires a new probe. Failures are evicted. `unsupported` means
+outside the available typed candidates; `unverified` gives the reason the local effect was not
+proven. A failed Studio handoff leaves proven slicing available with `exportEligible: false`
+and `exportReason`. A successful probe does not verify the user's project.
 
 `job.json` retains a versioned target, source, requested and resolved settings, capability evidence,
 print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` and `modifierBinding`
@@ -1112,6 +1114,12 @@ the same build transform as the printable model. Only the model sets fit and cen
 continuous or adaptive layers, conflicting support modes, unknown keys, multiple masks and stale
 sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
 
+The reference cylinder has radius 8 mm. Its 64-sided inscribed ring (252 triangles including
+the caps) measured **0.009636 mm** maximum inward deviation at the chord midpoints, below the
+fixture's 0.012 mm slicer resolution. At 32 sides that deviation would be 0.038522 mm.
+The error scales with radius as `radiusMm * (1 - cos(pi / 64))`. The writer, outline and
+path checks use the same polygon, not an ideal circle or a fixed error tolerance.
+
 `inspect_settings` and the shared `slice.modifier` worker rule observe actual extrusion at slab
 midpoints after tool-offset correction. The global config block cannot verify a local setting.
 Report clipped lengths, sparse volume and an unobstructed 6 mm square sample when available,
@@ -1121,6 +1129,15 @@ is a solid fill, not sparse infill. Missing opportunity or ambiguous evidence st
 Feature survival uses local wall counts away from internal turns. A comparison measures the same
 window even on a control without a target. For example, asking again for the baseline wall count
 can give `unchanged` because the measured paths match. Keep command changes separate.
+
+The **6 × 6 mm** sample reproduces the paired core windows centred at model X ±10, Y 0 on
+the block. Each window stays 7 mm clear of the box split and the outer X edge, and its corners
+fit within the 8 mm radius. At print Z 6 mm the Studio right-hand window measured 12.23 mm
+of sparse path in the control and 52.98 mm with the box. Its 1.3568 mm regular pitch allows
+several crossings in 6 mm. Report pitch only for at least three regularly spaced crossings.
+Omit the sample if the square leaves the target, contains other bead types or has no sparse
+path. The 36 mm² denominator is for the sampled layer only; full-region totals and replay
+checks use the entire target.
 
 On the 40 × 24 × 12 mm block the 4–8 mm band changed two passes to five on both engines.
 At 0.1 instead of 0.2 mm it covered 40 rather than 20 object layers. A right-half box with five
@@ -1132,9 +1149,10 @@ Studio export rebuilds the input and checks its hash. Read back the actual build
 chain rather than applying source offsets a second time. Verify each leaf's transformed vertices
 and oriented triangles independent of numbering, part role, options and range ownership. Compare
 the export slice, embedded plate and standalone replay to the reviewed commands and settings,
-and the replay's regional observations and estimates. A different default prime-tower edit on H2D
-or an unmarked `default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained
-project and report. Orca results have no editable export.
+and the replay's regional observations and estimates. All seven H2D PETG cases verified with
+the default prime tower, including the off-centre box rotated 17°. An unmarked
+`default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained project and
+report. Orca results have no editable export.
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -1155,14 +1173,21 @@ whose parent or include is missing is not offered. Per-nozzle-variant arrays
 (`*_extruder_variant` and the matching value arrays) are kept as they are and Bambu Studio picks the
 variant. Compatibility uses `compatible_printers`/`compatible_prints` (Bambu profiles have no
 conditions). Bambu Studio's command line does not resolve `inherits` for presets loaded from files,
-so the runner writes each fully expanded preset, keeping its system `name` and `from: system`, into
+so for ordinary slices the runner writes each fully expanded preset, keeping its system `name` and `from: system`, into
 the job folder, with an empty `--datadir`: Bambu Studio's own machine G-code and preset identities go
 in, nothing is translated from OrcaSlicer, and nothing is read from the user's own profiles.
 `job.json` records, per preset, the vendor, `settingId`, the `chain`, the `include` list and the
-sha256 of the expanded preset file the slicer read.
+sha256 of the expanded preset.
+
+For modifier slices the native 3MF already carries the expanded presets, process compatibility,
+filament mapping and global edits. Pass it alone. Reloading `--load-settings` and `--load-filaments`
+over that project changed the H2D single-filament default `enable_prime_tower` from 1 to 0 in
+the reviewed slice and added a process edit. Studio's standalone export kept 1, as did the
+ordinary control. Using the project alone preserves both the default and explicit edits without
+relaxing the settings comparison.
 
 Overrides are validated against Bambu Studio's preset and verified tuning keys, with the same refusals as
-OrcaSlicer, and passed as `--key=value`; filament keys such as `nozzle_temperature` apply this way
+OrcaSlicer, and passed as `--key=value` on ordinary slices; filament keys such as `nozzle_temperature` apply this way
 too (checked in the G-code `CONFIG_BLOCK` by `scripts/check-bambu.mjs`). The run is slice only:
 `--arrange 0 --ensure-on-bed --slice 1 --outputdir … --debug 2`, under the same sandbox, timeout and
 serialisation as OrcaSlicer; the argument list must contain `--slice` and none of `--export-3mf`,

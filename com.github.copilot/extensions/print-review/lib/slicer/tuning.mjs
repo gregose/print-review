@@ -8,7 +8,7 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { checkFilamentIndexes, typedSettingsFor } from "../typed-settings.mjs";
 import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
 import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
-import { modifierScope, supportScopes } from "../modifiers.mjs";
+import { localCandidate, supportScopes } from "../modifiers.mjs";
 import { localProbe } from "./local-probe.mjs";
 
 // A small closed pyramid in millimetres. No probe artifacts enter the session's slice library.
@@ -106,15 +106,17 @@ export async function listSettings(engine, catalog, input, tools) {
             : process._config[key] ?? machine._config[key] ?? null;
         const source = catalog.keys.has(key) ? "preset" : keys.has(key) ? "probe" : null;
         const max = spec.unit === "tool" ? filaments.length : spec.max;
-        const capability = scope === "global" ? { supported: source !== null, source, ...(input.scope && { exportEligible: engine.id === "bambu" && source === "preset" }) }
-            : modifierScope(engine, scope, key, keys);
-        return { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, ...capability, presetValue };
+        const item = { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, presetValue };
+        if (scope === "global") return { ...item, supported: source !== null, source,
+            ...(input.scope && { exportEligible: engine.id === "bambu" && source === "preset" }) };
+        if (localCandidate(scope, key, keys)) return item;
+        return { ...item, supported: false, status: "unsupported", exportEligible: false, reason: `${key} is not supported at ${scope} scope` };
     });
     const page = settings.slice(offset, offset + limit);
-    const supportMasks = scope === "volume" && !offset ? supportScopes(engine).filter((m) => m.kind.includes(needle)) : [];
+    const supportMasks = scope === "volume" && !offset ? supportScopes().filter((m) => m.kind.includes(needle)) : [];
     if (scope === "height" || scope === "volume") {
         for (const item of [...page, ...supportMasks]) {
-            if (!item.supported) continue;
+            if (item.status === "unsupported") continue;
             Object.assign(item, await localProbe(engine, catalog, presets, scope, item.key ?? item.kind, tools));
         }
     }

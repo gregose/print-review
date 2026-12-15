@@ -114,6 +114,10 @@ export function projectSettings(presets, version, overrides = {}, sliceConfig = 
     }
     settings.filament_colour = presets.filaments.map(() => "#00AE42");
     settings.filament_ids = presets.filaments.map((f) => String(f._config.filament_id ?? ""));
+    if (!sliceConfig.size) {
+        settings.print_compatible_printers = presets.process.compatiblePrinters;
+        settings.filament_diameter_map ??= presets.filaments.map(() => "");
+    }
     for (const [key, shape] of Object.entries(SLICE_PROJECT_KEYS)) {
         if (sliceConfig.has(key)) settings[key] = sliceValue(sliceConfig.get(key), shape);
     }

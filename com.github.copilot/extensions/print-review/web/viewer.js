@@ -35,7 +35,6 @@ const glCanvas = $("gl");
 const RAIL_INSET = parseFloat(getComputedStyle($("viewport")).getPropertyValue("--rail-inset"));
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: true, stencil: true });
 renderer.setPixelRatio(window.devicePixelRatio || 1);
-renderer.localClippingEnabled = true;
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
@@ -77,8 +76,9 @@ modelSpace.add(overlayGroup, pendingGroup, hoverGroup);
 let labelItems = []; // { position: Vector3 (model), text, cls, node }
 let grid = null;
 
-// The section in model coordinates, and as drawn (clipPlane, in the world the frame puts it in).
+// Clip before placement, but intersect pointer rays in the displayed frame.
 const modelPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const sectionEquation = new THREE.Vector4();
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
 const IDENTITY = new THREE.Matrix4();
 const frameMatrix = new THREE.Matrix4(); // model to world for what modelSpace holds now
@@ -170,7 +170,7 @@ function modelMatrix(half = null) {
     return (asPrinted ? placementOf(tp) : placementOf(state?.placement)) ?? IDENTITY;
 }
 
-// Sets modelSpace (and the clipping plane, which three.js takes in world coordinates) to a frame.
+// Sets modelSpace and the picking plane to a frame.
 // Each call replaces the frame, so switching views never compounds placements.
 function setFrame(m) {
     frameMatrix.copy(m);
@@ -494,6 +494,24 @@ function makeMaterial(layer) {
     });
 }
 
+// Interpolate signed distance, not camera-space position: rounding a position per fragment
+// can put alternating pixels of one flat face on opposite sides of the plane. Mesh, stencil
+// and face highlights must agree. A coincident face belongs to the half containing its solid.
+function clipSection(shader) {
+    shader.uniforms.sectionEquation = { value: sectionEquation };
+    shader.vertexShader = shader.vertexShader
+        .replace("#include <clipping_planes_pars_vertex>", "uniform vec4 sectionEquation; varying vec2 vSection;")
+        .replace("#include <clipping_planes_vertex>", `
+            vSection.x = dot(vec4(position, 1.0), sectionEquation);
+            vSection.y = dot(normal, sectionEquation.xyz);
+        `);
+    shader.fragmentShader = shader.fragmentShader
+        .replace("#include <clipping_planes_pars_fragment>", "varying vec2 vSection;")
+        .replace("#include <clipping_planes_fragment>", `
+            if (vSection.x < 0.0 || (vSection.x == 0.0 && vSection.y > 0.0)) discard;
+        `);
+}
+
 function stencilPass(geometry, side, op, order) {
     const material = new THREE.MeshBasicMaterial({
         side,
@@ -505,8 +523,8 @@ function stencilPass(geometry, side, op, order) {
         stencilFail: op,
         stencilZFail: op,
         stencilZPass: op,
-        clippingPlanes: [clipPlane],
     });
+    material.onBeforeCompile = clipSection;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.renderOrder = order;
     return mesh;
@@ -621,6 +639,7 @@ function applySection() {
         const sign = section.keep === "above" ? 1 : -1;
         modelPlane.normal.copy(normal).multiplyScalar(sign);
         modelPlane.constant = -sign * distance;
+        sectionEquation.set(...modelPlane.normal, modelPlane.constant);
     }
     setFrame(modelMatrix());
     if (enabled !== wasCutting || (enabled && !before.equals(modelPlane))) renderOverlays();
@@ -635,7 +654,7 @@ function applySection() {
         entry.cap.material.color.copy(tint).multiplyScalar(0.3);
         entry.group.visible = shown;
         const cutting = enabled && layer.cut !== false && layer.group !== "other";
-        entry.material.clippingPlanes = cutting ? [clipPlane] : [];
+        entry.material.onBeforeCompile = cutting ? clipSection : THREE.Material.prototype.onBeforeCompile;
         if (!layer.wireframe) {
             const transparent = ghost || layer.opacity < 1;
             entry.material.transparent = transparent;
@@ -672,7 +691,11 @@ function applySection() {
 }
 
 // The section plane: a faint sheet with an outline, sized to the models, and its drag handle.
-const planeMaterial = new THREE.MeshBasicMaterial({ color: 0xd4580a, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false });
+const planeMaterial = new THREE.MeshBasicMaterial({
+    color: 0xd4580a, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false,
+    // Resolve depth ties with the coplanar cap without moving the section or its handle.
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+});
 const planeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), planeMaterial);
 const planeEdge = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3)),
     new THREE.LineBasicMaterial({ color: 0xd4580a, transparent: true, opacity: 0.55 }));
@@ -1130,6 +1153,7 @@ const ICONS = {
     angle: "M2 13.5h12M2 13.5L10.5 3M7 13.5a5 5 0 0 0-1.7-3.8",
     circle: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 6.8v2.4M6.8 8h2.4",
     thickness: "M3 2v12M13 2v12M5.5 8h5M5.5 8L7 6.5M5.5 8L7 9.5M10.5 8L9 6.5M10.5 8L9 9.5",
+    section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
     plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
@@ -2422,12 +2446,7 @@ function sectionMove(position, { commit = true } = {}) {
 // A model version is drawn (not only a toolpath).
 const modelOnScreen = () => versionsOf().some((v) => layerShown(v)) && comparePlan()?.kind !== "toolpath";
 
-for (const toggle of document.querySelectorAll(".panel-toggle")) toggle.prepend(icon("down"));
-function expandPanel(name, open) {
-    $(`${name}-toggle`).setAttribute("aria-expanded", String(open));
-    $(`${name}-body`).hidden = !open;
-}
-
+$("section-toggle").prepend(icon("section"));
 $("section-toggle").addEventListener("click", () => postUi(sectionMessage({ enabled: !effectiveSection()?.enabled })));
 
 function renderSectionCard() {
@@ -2437,7 +2456,8 @@ function renderSectionCard() {
     const on = Boolean(section?.enabled && section.position !== null);
     card.hidden = !modelOnScreen();
     $("viewport").classList.toggle("has-section", !card.hidden);
-    expandPanel("section", on);
+    $("section-toggle").setAttribute("aria-pressed", String(on));
+    $("section-body").hidden = !on;
     $("section-toggle").title = on ? "Turn the section off" : "Section the model";
     if (card.hidden || !on) return;
     // Don't rebuild under a field being typed in.
@@ -2630,7 +2650,8 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
 }
 
 function renderLegend() {
-    expandPanel("legend", legendOpen);
+    $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
+    $("legend-body").hidden = !legendOpen;
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
     // Side by side draws both slices, so a line type that only the other half has is listed too and
@@ -2803,7 +2824,11 @@ function pickSurface(event) {
     const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half) && !ghosted(entry.layer)).map((entry) => entry.mesh);
     const section = effectiveSection();
     for (const hit of raycaster.intersectObjects(targets, false)) {
-        if (section?.enabled && clipPlane.distanceToPoint(hit.point) < -1e-6) continue;
+        if (section?.enabled) {
+            const distance = clipPlane.distanceToPoint(hit.point);
+            // Match the shader's boundary rule, including the discarded side of a ledge.
+            if (distance < -1e-6 || (Math.abs(distance) <= 1e-6 && hit.face?.normal.dot(modelPlane.normal) > 0)) continue;
+        }
         const entry = [...layers.values()].find((e) => e.mesh === hit.object);
         let point = hit.point;
         // Hitting a face from inside means the ray entered material through the cut: the visible
@@ -3089,7 +3114,11 @@ function regionObject(entry, region) {
     region.forEach((t, i) => flat.set(entry.positions.subarray(t * 9, t * 9 + 9), i * 9));
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(flat, 3));
     const object = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: HOVER_COLOR, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: sectionCutting ? [clipPlane] : [] }));
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    if (sectionCutting) {
+        geometry.computeVertexNormals();
+        object.material.onBeforeCompile = clipSection;
+    }
     object.renderOrder = 999;
     return object;
 }

@@ -29,7 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { readConfigBlock } from "../settings.mjs";
-import { apply } from "../orca/project.mjs";
+import { placedBounds } from "../orca/project.mjs";
 import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools, presetVersion } from "./app.mjs";
@@ -237,11 +237,15 @@ export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult
 export function checkProject(project, { appVersion, presets, model, modelToBed, overrides }) {
     const s = project.settings ?? {};
     const near = (p, q) => p.every((v, i) => Math.abs(v - q[i]) <= 1e-3);
-    const box = (pts) => [0, 1, 2].map((k) => Math.min(...pts.map((p) => p[k]))).concat([0, 1, 2].map((k) => Math.max(...pts.map((p) => p[k]))));
-    const expected = [];
-    for (const x of [model.bounds.min[0], model.bounds.max[0]]) for (const y of [model.bounds.min[1], model.bounds.max[1]]) for (const z of [model.bounds.min[2], model.bounds.max[2]]) expected.push(apply(modelToBed, [x, y, z]));
-    const got = project.worldVertices.length ? box(project.worldVertices) : null;
-    const want = box(expected);
+    const { min, max } = placedBounds(model.positions, modelToBed);
+    const want = [...min, ...max];
+    const got = project.worldVertices.length ? [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity] : null;
+    for (const vertex of project.worldVertices) {
+        for (let k = 0; k < 3; k++) {
+            got[k] = Math.min(got[k], vertex[k]);
+            got[k + 3] = Math.max(got[k + 3], vertex[k]);
+        }
+    }
     const plate = project.plates[0] ?? {};
     const filamentIds = Array.isArray(s.filament_settings_id) ? s.filament_settings_id : [s.filament_settings_id];
     const wantMap = overrides.filament_map === undefined ? null : String(overrides.filament_map).split(",").map((v) => v.trim()).join(" ");
@@ -346,10 +350,9 @@ export function exportBambuProject(job) {
     }
     const recorded = record.placement?.modelToBed;
     const flat = Array.isArray(recorded?.[0]) ? recorded.flat() : recorded;
-    const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides,
-        { rotateZDeg: record.placement?.rotateZDeg, center: record.placement?.center });
-    if (!Array.isArray(flat) || flat.length !== 16 || flat.some((v, i) => Math.abs(v - placement.modelToBed[i]) > 1e-9)) {
-        throw new CanvasError("slice_invalid", "job.json placement.modelToBed does not match its rotateZDeg and center; the placement can't be reproduced");
+    const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, record.placement);
+    if (!Array.isArray(flat) || flat.length !== 16 || flat.some((v, i) => !Number.isFinite(v) || Math.abs(v - placement.modelToBed[i]) > 1e-9)) {
+        throw new CanvasError("slice_invalid", "job.json placement.modelToBed does not match the recorded orientation and center; the placement can't be reproduced");
     }
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }

@@ -6,13 +6,20 @@
 
 import { crc32 } from "node:zlib";
 
-/** Bed rectangle from a printable_area value ("0x0,350x0,350x320,0x320"). */
+/** Keep the printable polygon; its bounding box still defines the default centre and thumbnail frame. */
 export function bedFromPrintableArea(text) {
-    const pts = String(text ?? "").split(",").map((p) => p.split("x").map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite));
-    if (pts.length < 3) throw new Error(`Cannot read the printer's printable_area: ${text}`);
+    const pts = String(text ?? "").split(",").map((p) => p.split("x").map((v) => v.trim() ? Number(v) : NaN));
+    if (pts.length < 3 || pts.some((p) => p.length !== 2 || !p.every(Number.isFinite))) throw new Error(`Cannot read the printer's printable_area: ${text}`);
     const xs = pts.map((p) => p[0]);
     const ys = pts.map((p) => p[1]);
-    return { min: [Math.min(...xs), Math.min(...ys)], max: [Math.max(...xs), Math.max(...ys)] };
+    const bed = { min: [Math.min(...xs), Math.min(...ys)], max: [Math.max(...xs), Math.max(...ys)] };
+    const area = Math.abs(pts.reduce((sum, [x, y], i) => {
+        const [u, v] = pts[(i + 1) % pts.length];
+        return sum + x * v - y * u;
+    }, 0)) / 2;
+    if (!area) throw new Error(`Cannot read the printer's printable_area: ${text}`);
+    if (area !== (bed.max[0] - bed.min[0]) * (bed.max[1] - bed.min[1])) bed.polygon = pts;
+    return bed;
 }
 
 export function multiply(a, b) {
@@ -21,14 +28,32 @@ export function multiply(a, b) {
     return out;
 }
 
-const translation = (x, y, z) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1];
-function rotationZ(deg) {
+function rotation(axis, deg) {
     const t = (deg * Math.PI) / 180;
     // Exact for multiples of 90°, so common placements carry no rounding noise.
     const snap = (v) => (Math.abs(v) < 1e-15 ? 0 : Math.abs(Math.abs(v) - 1) < 1e-15 ? Math.sign(v) : v);
     const c = snap(Math.cos(t));
     const s = snap(Math.sin(t));
+    if (axis === "x") return [1, 0, 0, 0, 0, c, -s, 0, 0, s, c, 0, 0, 0, 0, 1];
+    if (axis === "y") return [c, 0, s, 0, 0, 1, 0, 0, -s, 0, c, 0, 0, 0, 0, 1];
     return [c, -s, 0, 0, s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+}
+
+// Shortest turn from the outward face normal to bed -Z. For +Z the turn axis is ambiguous; use X.
+function faceDown(normal) {
+    const scale = Math.max(...normal.map(Math.abs));
+    const scaled = normal.map((v) => v / scale);
+    const length = Math.hypot(...scaled);
+    const [x, y, z] = scaled.map((v) => v / length);
+    const s = Math.hypot(x, y);
+    if (s < 1e-15) return rotation("x", z > 0 ? 180 : 0);
+    const u = -y / s, v = x / s;
+    return [
+        u * u * (1 + z) - z, u * v * (1 + z), x, 0,
+        u * v * (1 + z), v * v * (1 + z) - z, y, 0,
+        -x, -y, -z, 0,
+        0, 0, 0, 1,
+    ];
 }
 
 /** Inverse of a rigid transform (rotation + translation). */
@@ -43,16 +68,85 @@ export function apply(m, p) {
     return [0, 1, 2].map((i) => m[i * 4] * p[0] + m[i * 4 + 1] * p[1] + m[i * 4 + 2] * p[2] + m[i * 4 + 3]);
 }
 
-/**
- * Places a mesh with bounds {min, max} (model coordinates): rotated about Z by rotateZDeg around its bounding-box
- * centre, that centre moved to `center` (default: bed centre), and its lowest point dropped onto Z = 0.
- */
-export function computePlacement(bounds, bed, { rotateZDeg = 0, center } = {}) {
-    const c = [0, 1].map((k) => (bounds.min[k] + bounds.max[k]) / 2);
+/** Extrema of actual placed mesh vertices, not the (usually larger) rotated bounding box. */
+export function placedBounds(positions, m) {
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < positions.length; i += 3) {
+        for (let k = 0; k < 3; k++) {
+            const r = k * 4;
+            const v = m[r] * positions[i] + m[r + 1] * positions[i + 1] + m[r + 2] * positions[i + 2] + m[r + 3];
+            min[k] = Math.min(min[k], v);
+            max[k] = Math.max(max[k], v);
+        }
+    }
+    return { min, max };
+}
+
+/** Project the triangle soup onto a simple printable polygon. Boundary contact is allowed. */
+export function fitsPolygon(positions, m, polygon) {
+    const edges = polygon.map(([x, y], i) => {
+        const [u, v] = polygon[(i + 1) % polygon.length];
+        return { x, y, u, v, dx: u - x, dy: v - y, length: Math.hypot(u - x, v - y) };
+    }).filter((e) => e.length);
+    const turns = edges.map(({ dx, dy }, i) => {
+        const next = edges[(i + 1) % edges.length];
+        return dx * next.dy - dy * next.dx;
+    });
+    const concave = turns.some((v) => v < 0) && turns.some((v) => v > 0);
+    const inside = (x, y) => {
+        let odd = false;
+        const eps = 1e-6;
+        for (const e of edges) {
+            if (y < Math.min(e.y, e.v) - eps || y > Math.max(e.y, e.v) + eps) continue;
+            const cross = (y - e.y) * e.dx - (x - e.x) * e.dy;
+            if (Math.abs(cross) <= eps * e.length && x >= Math.min(e.x, e.u) - eps && x <= Math.max(e.x, e.u) + eps) return true;
+            if ((e.y > y) !== (e.v > y) && cross / e.dy > 0) odd = !odd;
+        }
+        return odd;
+    };
+    // On a concave bed an edge can span a notch with both endpoints inside. Check each interval
+    // between boundary crossings, including crossings exactly at polygon vertices.
+    const spansGap = ([x, y], [u, v]) => {
+        const dx = u - x, dy = v - y;
+        const cuts = [0, 1];
+        for (const e of edges) {
+            const det = dx * e.dy - dy * e.dx;
+            if (!det) continue;
+            const t = ((e.x - x) * e.dy - (e.y - y) * e.dx) / det;
+            const s = ((e.x - x) * dy - (e.y - y) * dx) / det;
+            if (t > 0 && t < 1 && s >= -1e-9 && s <= 1 + 1e-9) cuts.push(t);
+        }
+        cuts.sort((a, b) => a - b);
+        for (let i = 1; i < cuts.length; i++) {
+            const t = (cuts[i] + cuts[i - 1]) / 2;
+            if (!inside(x + t * dx, y + t * dy)) return true;
+        }
+        return false;
+    };
+    const vertex = (i) => apply(m, [positions[i], positions[i + 1], positions[i + 2]]);
+    for (let i = 0; i < positions.length; i += 9) {
+        const a = vertex(i), b = vertex(i + 3), c = vertex(i + 6);
+        if (!inside(a[0], a[1]) || !inside(b[0], b[1]) || !inside(c[0], c[1])) return false;
+        if (concave && (spansGap(a, b) || spansGap(b, c) || spansGap(c, a))) return false;
+    }
+    return true;
+}
+
+export function placementRotation({ rotateXDeg = 0, rotateYDeg = 0, rotateZDeg = 0, faceNormal }) {
+    const tilt = faceNormal ? faceDown(faceNormal) : multiply(rotation("y", rotateYDeg), rotation("x", rotateXDeg));
+    return multiply(rotation("z", rotateZDeg), tilt);
+}
+
+/** Rotate around the STL bounding-box centre, move that centre to the bed target, then drop the lowest vertex. */
+export function computePlacement(bounds, bed, { rotateXDeg = 0, rotateYDeg = 0, rotateZDeg = 0, faceNormal, center } = {}, positions) {
+    const modelToBed = placementRotation({ rotateXDeg, rotateYDeg, rotateZDeg, faceNormal });
+    const c = apply(modelToBed, bounds.min.map((v, k) => (v + bounds.max[k]) / 2));
     const target = center ?? [0, 1].map((k) => (bed.min[k] + bed.max[k]) / 2);
-    const modelToBed = multiply(translation(target[0], target[1], 0),
-        multiply(rotationZ(rotateZDeg), translation(-c[0], -c[1], -bounds.min[2])));
-    return { modelToBed, bedToModel: invertRigid(modelToBed), rotateZDeg, center: target };
+    modelToBed[3] = target[0] - c[0];
+    modelToBed[7] = target[1] - c[1];
+    modelToBed[11] = -(faceNormal || rotateXDeg || rotateYDeg ? placedBounds(positions, modelToBed).min[2] : bounds.min[2]);
+    const orientation = faceNormal ? { faceNormal } : rotateXDeg || rotateYDeg ? { rotateXDeg, rotateYDeg } : {};
+    return { modelToBed, bedToModel: invertRigid(modelToBed), ...orientation, rotateZDeg, center: target };
 }
 
 /** The transform attribute of a 3MF build item (row-vector convention: 3 rows of the 3x3, then translation). */

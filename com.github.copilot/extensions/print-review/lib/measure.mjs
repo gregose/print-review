@@ -4,6 +4,7 @@
 // no I/O; every result is in model (export) millimetres. Evidence, never a pass/fail verdict.
 
 import { MeshIndex, sub, add, scale, dot, cross, length, normalize, dist2, closestOnSegment } from "./mesh.mjs";
+import { sectionCoordinate } from "./stl.mjs";
 
 export const AXES = { x: 0, y: 1, z: 2 };
 const NAMES = ["x", "y", "z"];
@@ -378,7 +379,7 @@ export function fitCircle(points) {
     });
     const fit = fitCircle2d(xy);
     const center = add(c, add(scale(u, fit.cx), scale(v, fit.cy)));
-    const planarity = Math.max(...points.map((p) => Math.abs(dot(sub(p, c), normal))));
+    const planarity = points.reduce((max, p) => Math.max(max, Math.abs(dot(sub(p, c), normal))), 0);
     return { center, normal, radius: fit.r, rms: fit.rms, maxDeviation: fit.maxDev, planarity };
 }
 
@@ -549,7 +550,7 @@ function circleReport({ source, layer, fit, points, closed, type, frame, perimet
         closed,
     };
     if (perimeter !== undefined) out.perimeterMm = round(perimeter);
-    if (frame) out.centerPrintHeightMm = round(fit.center[2] - frame.minZ);
+    if (frame) out.centerPrintHeightMm = round(frame.plane ? sectionCoordinate(fit.center, 0, 2, frame.plane) : fit.center[2] - frame.minZ);
     out.overlay = {
         points: [...points, fit.center],
         segments: points.map((_, i) => [i, (i + 1) % points.length]).slice(0, closed ? points.length : points.length - 1),
@@ -563,9 +564,10 @@ function circleReport({ source, layer, fit, points, closed, type, frame, perimet
 
 // Cut a mesh with the plane axis = position. Each segment is oriented with material on its left
 // when viewed from the + side of the axis, so outer loops are counter-clockwise and holes clockwise.
-export function sectionCut(index, axis, position) {
+export function sectionCut(index, axis, position, plane) {
     const a = AXES[axis];
     const { V, T } = index;
+    const distance = (i) => sectionCoordinate(V, i, a, plane) - position;
     const segments = [];
     const pointOfEdge = new Map();
     const edgePoint = (e) => {
@@ -573,21 +575,20 @@ export function sectionCut(index, axis, position) {
         if (!p) {
             const i = index.EV[e * 2] * 3;
             const j = index.EV[e * 2 + 1] * 3;
-            const di = V[i + a] - position;
-            const dj = V[j + a] - position;
+            const di = distance(i);
+            const dj = distance(j);
             const t = di / (di - dj);
             p = [V[i] + t * (V[j] - V[i]), V[i + 1] + t * (V[j + 1] - V[i + 1]), V[i + 2] + t * (V[j + 2] - V[i + 2])];
-            p[a] = position;
+            if (!plane) p[a] = position;
             pointOfEdge.set(e, p);
         }
         return p;
     };
-    const axisVec = [0, 0, 0];
-    axisVec[a] = 1;
+    const axisVec = plane?.normal ?? [0, 1, 2].map((k) => Number(k === a));
     for (let t = 0; t < index.triangleCount; t++) {
-        const d0 = V[T[t * 3] * 3 + a] - position;
-        const d1 = V[T[t * 3 + 1] * 3 + a] - position;
-        const d2 = V[T[t * 3 + 2] * 3 + a] - position;
+        const d0 = distance(T[t * 3] * 3);
+        const d1 = distance(T[t * 3 + 1] * 3);
+        const d2 = distance(T[t * 3 + 2] * 3);
         const above = [d0 >= 0, d1 >= 0, d2 >= 0];
         if (above[0] === above[1] && above[1] === above[2]) continue;
         const hits = [];
@@ -600,13 +601,11 @@ export function sectionCut(index, axis, position) {
         if (dot(want, sub(pb, pa)) < 0) [ea, eb] = [eb, ea];
         segments.push({ tri: t, from: ea, to: eb });
     }
-    return { axis, a, position, segments, pointOfEdge };
+    return { axis, a, axisVec, position, segments, pointOfEdge };
 }
 
 export function sectionLoops(cut) {
-    const { segments, pointOfEdge, a } = cut;
-    const u = (a + 1) % 3;
-    const v = (a + 2) % 3;
+    const { segments, pointOfEdge, axisVec } = cut;
     const byStart = new Map();
     segments.forEach((s, i) => {
         if (!byStart.has(s.from)) byStart.set(s.from, []);
@@ -639,7 +638,7 @@ export function sectionLoops(cut) {
             const p = points[k];
             const q = points[(k + 1) % points.length];
             if (k + 1 < points.length || closed) {
-                area += p[u] * q[v] - q[u] * p[v];
+                area += dot(cross(p, q), axisVec);
                 perimeter += Math.sqrt(dist2(p, q));
             }
         }
@@ -671,9 +670,7 @@ const fmtDeg = (d) => `${round(d, 1)}°`;
 // out of it (a chamfer or taper, opposing angle up to taperMaxAngleDeg) is kept separately as `taper`.
 // Corners that close in the plane stay excluded, so knife-edge slivers do not become tapers.
 export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, skipBelowMm = 1e-4, maxOpposingAngleDeg = 30, taperMaxAngleDeg = null } = {}) {
-    const { segments, pointOfEdge, a } = cut;
-    const axisVec = [0, 0, 0];
-    axisVec[a] = 1;
+    const { segments, pointOfEdge, axisVec } = cut;
     const cosLimit = Math.cos((maxOpposingAngleDeg * Math.PI) / 180);
     const cosTaper = taperMaxAngleDeg > maxOpposingAngleDeg ? Math.cos((taperMaxAngleDeg * Math.PI) / 180) : null;
     let best = null;
@@ -697,8 +694,7 @@ export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, 
                 continue;
             }
             const n = index.normal(hit.tri);
-            const inPlane = [...n];
-            inPlane[a] = 0;
+            const inPlane = sub(n, scale(axisVec, dot(n, axisVec)));
             const inPlaneCos = dot(normalize(inPlane), dir);
             const opposingCos = -dot(n, index.normal(s.tri));
             if (cosTaper !== null && inPlaneCos >= cosLimit && opposingCos < cosLimit && opposingCos >= cosTaper && (!taper || hit.t < taper.width)) {
@@ -715,13 +711,10 @@ export function sectionMinWidth(index, cut, { samplesPerMm = 4, maxSamples = 6, 
     return { ...(best ?? { width: null }), taper, inconsistent, sharp };
 }
 
-export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, circularTolerance = CIRCULAR_TOLERANCE } = {}) {
+export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, circularTolerance = CIRCULAR_TOLERANCE, plane } = {}) {
     const { index } = model;
-    const cut = sectionCut(index, axis, position);
+    const cut = sectionCut(index, axis, position, plane);
     const loops = sectionLoops(cut);
-    const a = AXES[axis];
-    const u = (a + 1) % 3;
-    const v = (a + 2) % 3;
     const described = loops.map((loop, i) => {
         const out = {
             loop: i,
@@ -732,13 +725,9 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
             points: loop.points.length,
         };
         if (loop.closed && loop.points.length >= MIN_CIRCLE_POINTS) {
-            const fit = fitCircle2d(loop.points.map((p) => [p[u], p[v]]));
-            if (fit.maxDev <= circularTolerance * fit.r) {
-                const center = [0, 0, 0];
-                center[a] = position;
-                center[u] = fit.cx;
-                center[v] = fit.cy;
-                out.circle = { diameterMm: round(fit.r * 2), centerMm: r3(center), maxDeviationMm: round(fit.maxDev) };
+            const fit = fitCircle(loop.points);
+            if (fit.maxDeviation <= circularTolerance * fit.radius) {
+                out.circle = { diameterMm: round(fit.radius * 2), centerMm: r3(fit.center), maxDeviationMm: round(fit.maxDeviation) };
             }
         }
         return out;
@@ -762,7 +751,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
             scope: wallScope("section", 30, "Rays cast in this plane from samples along the section outline (up to 4 per mm).", width.sharp),
         },
     };
-    if (frame && result.minWallWidth) result.minWallWidth.printHeightMm = round(width.from[2] - frame.minZ);
+    if (frame && result.minWallWidth) result.minWallWidth.printHeightMm = round(plane ? position : width.from[2] - frame.minZ);
     const taper = width.taper && (width.width === null || width.taper.width < width.width) ? width.taper : null;
     const sectionTaperScope = taperScope(30, 60, "Rays cast in this plane from samples along the section outline (up to 4 per mm).");
     result.taperScope = sectionTaperScope;
@@ -771,7 +760,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
         fromMm: r3(taper.from),
         toMm: r3(taper.to),
         midMm: r3(scale(add(taper.from, taper.to), 0.5)),
-        printHeightMm: frame ? round(taper.from[2] - frame.minZ) : undefined,
+        printHeightMm: frame ? round(plane ? position : taper.from[2] - frame.minZ) : undefined,
         opposingAngleDeg: round(taper.angle, 1),
         scope: sectionTaperScope,
     }] : [];
@@ -784,7 +773,7 @@ export function sectionMeasure(model, axis, position, frame, { maxLoops = 40, ci
 export function circleFromSection(models, spec, frame) {
     const [model] = pickModels(models, spec.layer);
     const axis = spec.axis ?? "z";
-    const cut = sectionCut(model.index, axis, spec.position);
+    const cut = sectionCut(model.index, axis, spec.position, spec.plane);
     const loops = sectionLoops(cut).filter((l) => l.closed && l.points.length >= 3);
     if (!loops.length) throw new MeasureError("section_empty", `No closed loops at ${axis} = ${spec.position}`);
     let chosen = loops[0];
@@ -803,11 +792,9 @@ export function circleFromSection(models, spec, frame) {
         chosen = loops.reduce((x, y) => (Math.abs(y.area) < Math.abs(x.area) ? y : x));
     }
     const fit = requireRound(fitCircle(chosen.points), chosen.points.length);
-    const axisVec = [0, 0, 0];
-    axisVec[AXES[axis]] = 1;
-    fit.normal = axisVec;
+    fit.normal = cut.axisVec;
     return circleReport({
-        source: `section ${axis} = ${round(spec.position, 3)}`,
+        source: `section ${spec.plane ? "bed z" : axis} = ${round(spec.position, 3)}`,
         layer: model.label,
         fit,
         points: chosen.points,

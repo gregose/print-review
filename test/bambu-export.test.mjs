@@ -70,7 +70,7 @@ function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
     return { spawn, calls };
 }
 
-async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_map_mode: "Manual" }) {
+async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_map_mode: "Manual" }, orientation = {}) {
     const root = tempDir(t);
     const { engine } = fakeBambuApp(root);
     const workspace = path.join(root, "workspace");
@@ -79,7 +79,7 @@ async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_
     const verified = [];
     const ctx = { workspace, checkout: root, detect: async () => engine, verify: async (e) => { verified.push(e.path); return { ok: true }; } };
     const { spawn } = fakeEngine();
-    const result = await slice({ ...A1, files: [model], overrides, placement: { rotateZDeg: 30, center: [100, 90] } }, { ...ctx, spawn });
+    const result = await slice({ ...A1, files: [model], overrides, placement: { ...orientation, rotateZDeg: 30, center: [100, 90] } }, { ...ctx, spawn });
     verified.length = 0;
     return { root, engine, workspace, model, ctx, verified, sliceId: result.sliceId ?? path.basename(result.artifact.folder) };
 }
@@ -96,6 +96,19 @@ const pngSize = (buf) => {
     assert.equal(inflateSync(Buffer.concat(idat)).length, h * (1 + w * 4));
     return [w, h];
 };
+
+test("export_project reproduces a face-down pose and rejects inconsistent orientation metadata before launch", async (t) => {
+    const { workspace, ctx, sliceId } = await sliced(t, undefined, { faceNormal: [1, 2, 3] });
+    const { spawn, calls } = fakeEngine();
+    const file = path.join(workspace, "files", "print-review", "slices", sliceId, "job.json");
+    const job = JSON.parse(readFileSync(file));
+    assert.equal((await exportProject({ sliceId }, { ...ctx, spawn })).verified, true);
+    assert.deepEqual(readBambuProject(calls[0].input).items[0].transform, job.placement.modelToBed);
+    job.placement.faceNormal = [0, 0, -1];
+    writeFileSync(file, JSON.stringify(job));
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn }), /placement can't be reproduced/);
+    assert.equal(calls.length, 2);
+});
 
 test("export_project has Bambu Studio export the reviewed slice and verifies it by slicing the project alone", async (t) => {
     const { engine, workspace, ctx, verified, sliceId } = await sliced(t);

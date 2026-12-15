@@ -19,7 +19,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { build3mf } from "../orca/project.mjs";
 import {
-    DEFAULT_TIMEOUT_MS, SCHEMA, artifactRecord, newSliceId, normalizeOverrides, overrideArgs, placementRecord, planPlacement,
+    DEFAULT_TIMEOUT_MS, SCHEMA, artifactRecord, newSliceId, normalizeOverrides, overrideArgs, planPlacement,
     rangeHint, resolvePresets, serialized, summarizeLog,
 } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
@@ -84,7 +84,7 @@ export function runBambuSlice(job) {
     if (presets.filaments.length !== 1) throw singleMaterial();
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
-    const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
+    const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }
 
@@ -129,7 +129,7 @@ async function execute(job) {
             sliceId,
             createdAt: new Date().toISOString(),
             engine: { id: "bambu", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
-            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
+            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model", sourceKey: model.sourceKey }],
             profiles: {
                 machine: provenance(presets.machine),
                 process: provenance(presets.process),
@@ -137,7 +137,7 @@ async function execute(job) {
                 source: { format: "bambu-json", vendor, version: catalog.vendors?.[vendor]?.version ?? null },
             },
             overrides,
-            placement: placementRecord(placement),
+            placement,
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,

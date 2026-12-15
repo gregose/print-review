@@ -5,15 +5,17 @@
 import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseStl, describeBounds, sectionStats, round, AXES } from "./stl.mjs";
-import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile } from "./sources.mjs";
-import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData } from "./toolpath.mjs";
+import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
+import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource } from "./sources.mjs";
+import { Placements } from "./placements.mjs";
+import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, meshVolume, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -79,6 +81,8 @@ export class Review {
         this.doc = new ReviewDocument({ title: this.title, workspacePath });
         this.diff = null;
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
+        // The Z cut follows the layer rail unless it was explicitly unlinked. One scene setting, never per slice.
+        this.layerUnlinked = false;
         this.view = { preset: "iso", version: 0 };
         this.error = null;
         this.instanceId = instanceId ?? null;
@@ -88,6 +92,7 @@ export class Review {
         this.slices = new Map();
         this.toolpaths = new Map();
         this.shownSlice = null;
+        this.placedVersion = null;
         this.dismissedSlices = new Set();
         // Comparisons of two versions (geometry) or two slices (toolpath); compareView is the open one.
         this.comparisons = [];
@@ -197,8 +202,10 @@ export class Review {
             return this.run(async () => {
                 if (!this.toolpath) throw new Error("no toolpath");
                 const { layer, below, hidden, travel, syncSection, visible } = message;
-                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible });
-                this.syncPartner();
+                // The panel's layer rail names the slice it runs through (in a comparison, the taller one).
+                const pair = this.comparePair();
+                if (message.slice !== undefined && message.slice !== (pair?.rail ?? this.toolpath).key) throw new Error("That layer rail is no longer shown");
+                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible }, message.slice === undefined ? null : pair?.rail);
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -218,12 +225,17 @@ export class Review {
         if (message.kind === "add_version") {
             return this.run((r) => r.addVersionFromPanel(message));
         }
+        if (message.kind === "place") {
+            const { version, placement, id } = message;
+            return this.run((r) => r.place({ version, placement, id }));
+        }
         if (message.kind === "show_version") {
             return this.run(async () => {
                 const layer = this.versions().find((l) => l.id === message.id);
                 if (!layer || typeof message.visible !== "boolean") throw new Error("bad version update");
                 // One version at a time: showing one hides the others.
-                for (const v of this.versions()) v.visible = message.visible ? v === layer : (v === layer ? false : v.visible);
+                if (message.visible) this.showVersion(layer);
+                else layer.visible = false;
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -242,21 +254,23 @@ export class Review {
                 return undefined;
             });
         }
+        if (message.kind === "section") {
+            const { enabled, axis, position, keep, layerLink } = message;
+            const shortcut = typeof layerLink === "boolean";
+            if ((!shortcut && layerLink !== undefined) || ((!shortcut || enabled !== undefined) && typeof enabled !== "boolean")
+                || ((!shortcut || axis !== undefined) && !Object.hasOwn(AXES, axis))
+                || ((!shortcut || keep !== undefined) && !["below", "above"].includes(keep))
+                || (position !== undefined && !Number.isFinite(position))) throw new Error("bad section update");
+            // Older views posted a position with every toggle. While the rail owns Z, never use that stale value.
+            return this.run((r) => {
+                const follows = r.layerLink("z").available && (layerLink ?? !r.layerUnlinked);
+                return r.setSection({ enabled, axis, keep, layerLink, measure: false, position: axis === "z" && follows ? undefined : position });
+            });
+        }
         if (message.kind === "layer") {
             const layer = this.layers.find((l) => l.id === message.id);
             if (!layer || typeof message.visible !== "boolean") throw new Error("bad layer update");
             layer.visible = message.visible;
-        } else if (message.kind === "section" && typeof message.layerLink === "boolean") {
-            this.setLayerLink(message.layerLink);
-        } else if (message.kind === "section") {
-            const bounds = this.sceneBounds();
-            const { enabled, axis, position, keep } = message;
-            if (!bounds || typeof enabled !== "boolean" || !Object.hasOwn(AXES, axis)
-                || !["below", "above"].includes(keep) || !Number.isFinite(position)) throw new Error("bad section update");
-            const k = AXES[axis];
-            const next = { enabled, axis, keep, position: Math.min(bounds.max[k], Math.max(bounds.min[k], position)) };
-            this.unlinkSectionIfMoved(next);
-            this.section = next;
         } else if (message.kind === "camera") {
             if (!CAMERAS.includes(message.preset)) throw new Error("bad camera update");
             // A deliberate move is shared: every attached view applies it, except the view it came from,
@@ -294,9 +308,11 @@ export class Review {
     }
 
     changed({ fit = false, camera } = {}) {
+        const sync = this.syncSectionToLayer();
         this.version++;
         if (fit || camera) this.view = { preset: camera ?? this.view.preset, version: this.view.version + 1 };
         this.server.broadcast({ type: "state", state: this.publicState() });
+        return sync;
     }
 
     async makeLayer(source, checkout, role, style) {
@@ -331,18 +347,29 @@ export class Review {
     replaceLayers(layers, append = false) {
         if (!append) {
             for (const layer of this.layers) this.server.unregisterMesh(layer.meshId);
+            for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
+            this.toolpaths.clear();
+            this.slices.clear();
+            this.shownSlice = null;
+            this.placedVersion = null;
+            this.compareView = null;
+            this.lastRemoved = null;
+            this.sceneSpec.gcode = null;
             this.layers = [];
         }
         for (const layer of layers) {
             const { mesh, ...rest } = layer;
             rest.meshId = this.server.registerMesh(mesh);
+            if (rest.group === "version") {
+                rest.poses = new Placements(placementSource(rest.info.source, rest.root), rest.bounds, mesh);
+                this.placedVersion ??= rest.id;
+            }
             this.positions.set(rest.id, mesh);
             this.layers.push(rest);
         }
         const live = new Set(this.layers.map((layer) => layer.id));
         for (const id of this.positions.keys()) if (!live.has(id)) this.positions.delete(id);
         for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
-        this.clampSection();
         this.error = null;
     }
 
@@ -400,6 +427,7 @@ export class Review {
             layers.push(layer);
         }
         this.replaceLayers(layers, true);
+        this.restorePlacements(this.doc.placements, layers.map((l) => l.id));
         this.sceneSpec = { ...this.sceneSpec, loads: [...this.sceneSpec.loads, { files, checkout: root ?? undefined, version: true }] };
         this.warnings = warnings;
         await this.refreshCatalogue();
@@ -499,39 +527,67 @@ export class Review {
         return { min, max };
     }
 
-    clampSection() {
-        const bounds = this.sceneBounds();
-        if (!bounds || this.section.position === null) return;
-        const k = AXES[this.section.axis];
-        this.section.position = Math.min(bounds.max[k], Math.max(bounds.min[k], this.section.position));
+    // Rebuild from the current placement, never a normal saved by a previous view.
+    printPlane() {
+        const version = this.currentVersion();
+        if (!version || this.openComparison()?.kind === "geometry") return null;
+        const t = this.comparePair()?.rail ?? this.toolpath;
+        const placed = t?.frame === "model" && this.toolpath?.view.visible && this.matchesModel(t);
+        if (placed && !t.alignedZ && !t.printPlane) return null;
+        const m = placed ? t.inverse : version.poses.transform.modelToBed;
+        const layer = (placed && this.sliceParent(this.slices.get(t.key))) || version;
+        const cached = this.cachedPlane;
+        if (cached?.matrix === m && cached.layer === layer.id) return cached.plane;
+        const plane = { normal: m.slice(8, 11), offset: m[11] };
+        let lo = Infinity, hi = -Infinity;
+        const p = this.positions.get(layer.id);
+        for (let i = 0; i < p.length; i += 3) {
+            const z = sectionCoordinate(p, i, 2, plane);
+            lo = Math.min(lo, z);
+            hi = Math.max(hi, z);
+        }
+        plane.range = [Math.abs(lo) < 1e-8 ? 0 : lo, hi];
+        this.cachedPlane = { matrix: m, layer: layer.id, plane };
+        return plane;
     }
 
     async setSection(input) {
         const bounds = this.sceneBounds();
         if (!bounds) throw new CanvasError("scene_empty", "Load a mesh before setting a section");
-        const axis = input.axis ?? this.section.axis;
+        const axis = input.layerLink === true ? "z" : input.axis ?? this.section.axis;
         const k = AXES[axis];
-        const lo = bounds.min[k];
-        const hi = bounds.max[k];
+        const plane = axis === "z" ? this.printPlane() : null;
+        const link = this.layerLink(axis);
+        if (input.layerLink === true && !link.available) throw new CanvasError("link_unavailable", `The section can't follow the layer: ${link.reason}`);
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
+        const given = input.position !== undefined || input.height !== undefined || input.fraction !== undefined;
         let position;
         if (input.position !== undefined) position = input.position;
         else if (input.height !== undefined) position = lo + input.height;
         else if (input.fraction !== undefined) position = lo + input.fraction * (hi - lo);
-        else if (this.section.position !== null && axis === this.section.axis) position = this.section.position;
+        else if (this.section.position !== null && axis === this.section.axis && Boolean(plane) === Boolean(this.section.plane)) position = this.section.position;
         else position = (lo + hi) / 2;
-        if (position < lo || position > hi) {
+        if (given && (!Number.isFinite(position) || position < lo - 1e-6 || position > hi + 1e-6)) {
             throw new CanvasError("section_out_of_range",
                 `${axis} = ${round(position)} mm is outside the loaded range ${round(lo)} to ${round(hi)} mm`);
         }
         const cutModels = input.objects === undefined ? null : this.resolveModels(input.objects);
-        const next = {
-            enabled: input.enabled ?? true,
+        // Linking follows the rail; unlinking keeps the cut where it is and lets Z move on its own. Only an
+        // available link can be changed, so a request with nothing to follow never leaves a stale choice.
+        const unlinked = input.layerLink === undefined || !link.available ? this.layerUnlinked : !input.layerLink;
+        const enabled = input.enabled ?? true;
+        if (link.available && given && enabled && !unlinked) {
+            const rail = this.comparePair()?.rail ?? this.toolpath;
+            this.applyToolpathView({ layer: rail.layerAt({ height: position }) }, rail);
+        }
+        this.layerUnlinked = unlinked;
+        this.section = {
+            enabled,
             axis,
             position,
             keep: input.keep ?? this.section.keep,
+            ...(plane ? { plane } : {}),
         };
-        const unlinked = input.layerLink === true ? false : this.unlinkSectionIfMoved(next);
-        this.section = next;
         const warnings = [];
         if (cutModels) {
             for (const layer of this.layers) layer.cut = cutModels.has(layer.id);
@@ -539,25 +595,9 @@ export class Review {
                 warnings.push("objects names only some versions of the model; the panel shows one section for all versions");
             }
         }
-        if (typeof input.layerLink === "boolean") this.setLayerLink(input.layerLink);
         this.changed();
         await this.persistScene();
-        const report = { ...this.sectionReport(input.measure ?? true), ...(warnings.length ? { warnings } : {}) };
-        return unlinked ? { ...report, layerLink: { ...report.layerLink, unlinked: true,
-            note: "The section no longer follows the toolpath layer; section { layerLink: true } or goto_layer with syncSection: true links it again" } } : report;
-    }
-
-    // A cut moved or turned off by hand no longer follows the toolpath layer, so the link is cleared
-    // rather than left on and overridden at the next layer change. Returns true when it was cleared.
-    unlinkSectionIfMoved(next) {
-        const t = this.toolpath;
-        if (!t?.view.syncSection) return false;
-        const cur = this.section;
-        const moved = !next.enabled || next.axis !== cur.axis || next.keep !== cur.keep
-            || cur.position === null || Math.abs(next.position - cur.position) > 1e-6;
-        if (!moved) return false;
-        t.setView({ syncSection: false });
-        return true;
+        return { ...this.sectionReport(input.measure ?? true), ...(warnings.length ? { warnings } : {}) };
     }
 
     // ---------- Scene objects ----------
@@ -581,20 +621,26 @@ export class Review {
 
     // The loaded model a placed toolpath was sliced from, matched by the slice job's input hashes.
     toolpathParent() {
-        const inputs = this.toolpath?.slice?.inputs ?? [];
-        const hashes = new Set(inputs.map((i) => i?.sha256).filter(Boolean));
-        return this.layers.find((l) => hashes.has(l.info.source.sha256))?.id ?? null;
+        return this.sliceParent(this.slices.get(this.shownSlice))?.id ?? null;
+    }
+
+    matchesModel(t) {
+        const entry = this.slices.get(t.key);
+        return !entry?.parentSha || Boolean(this.sliceParent(entry));
     }
 
     // Whether the cut follows the toolpath layer, and if it can't, why.
-    layerLink() {
-        const t = this.toolpath;
+    layerLink(axis = this.section.axis) {
+        const t = this.comparePair()?.rail ?? this.toolpath;
         if (!t) return { available: false, linked: false, reason: "no toolpath loaded" };
-        if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement on the model" };
+        if (!this.toolpath?.view.visible || this.openComparison()?.kind === "geometry") return { available: false, linked: false, reason: "the toolpath is hidden" };
+        if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement and is in bed coordinates" };
         if (!this.layers.length) return { available: false, linked: false, reason: "no model loaded" };
-        if (!t.alignedZ) return { available: false, linked: false, reason: "the placement tilts Z, so no horizontal cut matches a layer" };
-        if (this.section.axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
-        return { available: true, linked: Boolean(t.view.syncSection) };
+        if (!this.matchesModel(t)) return { available: false, linked: false, reason: "the sliced model is not loaded" };
+        if (!t.alignedZ && !t.printPlane) return { available: false, linked: false, reason: "the transform does not preserve print height in mm" };
+        if (axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
+        const on = this.section.enabled && this.section.axis === "z";
+        return { available: true, linked: on && !this.layerUnlinked, ...(this.layerUnlinked ? { unlinked: true } : {}) };
     }
 
     // Every object the panel lists: models (by role, with whether the cut applies) and the toolpath (with its source model).
@@ -604,14 +650,8 @@ export class Review {
         return objects;
     }
 
-    // Turns the cut on (mid-range if it has no position yet) or off; off unlinks it from the layer.
+    // Turns the cut on (mid-range if it has no position yet) or off. Whether Z follows the layer is separate.
     setCutEnabled(on) {
-        if (on && this.section.position === null) {
-            const bounds = this.sceneBounds();
-            const k = AXES[this.section.axis];
-            this.section.position = (bounds.min[k] + bounds.max[k]) / 2;
-        }
-        if (!on) this.unlinkSectionIfMoved({ ...this.section, enabled: false });
         this.section.enabled = on;
     }
 
@@ -642,6 +682,13 @@ export class Review {
             else if (o.kind === "section") this.setCutEnabled(visible);
             else this.layers.find((l) => l.id === o.id).visible = visible;
         }
+        if (visible && !this.compareView) {
+            if (this.toolpath && picked.has(this.toolpath.id)) this.recallPlacement();
+            else if (picked.size === 1) {
+                const version = this.versions().find((v) => picked.has(v.id));
+                if (version && version !== this.currentVersion()) this.showVersion(version);
+            }
+        }
         this.changed();
         await this.persistScene();
         return { changed: [...picked.values()].map((o) => ({ id: o.id, label: o.label, kind: o.kind, visible })), objects: this.sceneObjects(), section: { enabled: this.section.enabled } };
@@ -652,6 +699,101 @@ export class Review {
     // The base model (first) and versions of it; "Other models" and diff regions are not versions.
     versions() {
         return this.layers.filter((l) => l.group === "version");
+    }
+
+    currentVersion() {
+        const versions = this.versions();
+        return versions.find((v) => v.id === this.placedVersion) ?? versions.find((v) => v.visible) ?? versions[0];
+    }
+
+    showVersion(layer) {
+        const switching = layer !== this.currentVersion();
+        this.placedVersion = layer.id;
+        for (const v of this.versions()) v.visible = v === layer;
+        if (switching && this.toolpath && this.toolpathParent() !== layer.id) this.toolpath.setView({ visible: false });
+    }
+
+    slicePlacements() {
+        const placements = new Map(this.versions().map(({ poses }) => [poses.source, poses.active.options]));
+        const current = this.currentVersion()?.poses;
+        if (current) placements.set(current.source, current.active.options);
+        return placements;
+    }
+
+    placementStatus() {
+        const version = this.currentVersion();
+        const attached = new Set([...this.slices.values()].map((s) => s.placementId));
+        const placements = this.versions().flatMap((v) => [...v.poses.items.values()].map((p) => ({
+            ...p, version: v.id, selected: v.poses.active === p,
+            default: p === v.poses.upright, removable: p !== v.poses.upright && !attached.has(p.id),
+        })));
+        const placement = version ? { ...version.poses.active, version: version.id, toBed: version.poses.transform.modelToBed } : null;
+        return { placement, placements };
+    }
+
+    placementRecords() {
+        return this.versions().flatMap((v) => v.poses.records());
+    }
+
+    restorePlacements(records, ids) {
+        if (!Array.isArray(records)) return;
+        for (const v of this.versions()) {
+            if (ids && !ids.includes(v.id)) continue;
+            for (const p of records) {
+                if (p?.source !== v.poses.source || this.doc.removedPlacements.has(p.id)) continue;
+                try {
+                    const item = v.poses.add(p.options);
+                    if (p.active === true) v.poses.select(item, p.center);
+                } catch (error) {
+                    if (!(error instanceof CanvasError)) throw error;
+                    this.warnings.push(`Skipped a saved placement for ${v.label}: ${error.message}`);
+                }
+            }
+        }
+    }
+
+    async place({ version, placement, id }) {
+        if ((id === undefined) === (placement === undefined)) throw new CanvasError("input_invalid", "Give a placement or a placement id, not both");
+        const layer = version !== undefined ? this.versions().find((v) => v.id === version)
+            : id !== undefined ? this.versions().find((v) => v.poses.items.has(id)) : this.currentVersion();
+        if (!layer) throw new CanvasError("not_found", "No matching model version or placement; load a model and check status.placements");
+        const item = id === undefined ? layer.poses.add(placement) : layer.poses.items.get(id);
+        if (!item) throw new CanvasError("not_found", "That placement does not belong to this version");
+        if (placement !== undefined) this.doc.setPlacementRemoved(item.id, false);
+        this.closeCompare();
+        this.showVersion(layer);
+        for (const other of this.layers) if (other.group === "other") other.visible = false;
+        this.toolpath?.setView({ visible: false });
+        layer.poses.select(item);
+        this.changed();
+        await this.persistScene();
+        await this.saveSession();
+        return this.placementStatus().placement;
+    }
+
+    sliceParent(entry) {
+        if (!entry?.parentSha) return null;
+        return this.versions().find((v) => v.info.source.sha256 === entry.parentSha && (!entry.sourceKey || v.poses.source === entry.sourceKey));
+    }
+
+    associatePlacement(entry) {
+        const layer = this.sliceParent(entry);
+        if (!layer || !entry.placement) return;
+        try {
+            entry.placementId = layer.poses.fromJob(entry.placement)?.id;
+        } catch (error) {
+            if (!(error instanceof CanvasError)) throw error;
+            entry.placementError = error.message;
+        }
+    }
+
+    recallPlacement() {
+        const entry = this.slices.get(this.shownSlice);
+        const layer = this.sliceParent(entry);
+        if (!layer) return;
+        if (layer !== this.currentVersion()) this.showVersion(layer);
+        const item = layer.poses.items.get(entry.placementId);
+        if (item) layer.poses.select(item, entry.placement.center);
     }
 
     versionStatus() {
@@ -668,26 +810,30 @@ export class Review {
             if (entry.found && !keys.has(key) && !this.toolpaths.has(key)) this.slices.delete(key);
         }
         for (const f of found) {
-            if (this.dismissedSlices.has(f.key)) continue;
+            if (this.dismissedSlices.has(f.key) || !this.sliceParent(f)) continue;
             const known = this.slices.get(f.key);
             // A label given to load_gcode stays; otherwise the catalogue's readable name wins over a bare id.
-            this.slices.set(f.key, known ? { ...f, ...known, label: known.spec?.label ?? f.label, found: true } : { ...f, found: true });
+            const entry = known ? { ...f, ...known, label: known.spec?.label ?? f.label, found: true } : { ...f, found: true };
+            this.associatePlacement(entry);
+            this.slices.set(f.key, entry);
         }
     }
 
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
     sliceStatus() {
-        const versionBySha = new Map(this.versions().map((l) => [l.info.source.sha256, l.id]));
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates;
             return {
                 id: e.key,
                 label: e.label,
+                settingsLabel: e.settingsLabel,
                 sliceId: e.sliceId ?? null,
                 engine: e.engine ?? null,
                 createdAt: e.createdAt ?? null,
-                parent: versionBySha.get(e.parentSha) ?? null,
+                parent: this.sliceParent(e)?.id ?? null,
+                placementId: e.placementId ?? null,
+                placementError: e.placementError,
                 loaded: Boolean(t),
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
@@ -717,49 +863,76 @@ export class Review {
         throw new CanvasError("not_found", `No slice ${JSON.stringify(ref)}. Slices: ${[...this.slices.keys()].join(", ") || "none"}`);
     }
 
-    // Parses a listed slice if it isn't in memory. activate makes it the shown slice.
-    async ensureSlice(key, { activate = false } = {}) {
+    // Parse without selecting the slice or changing the current placement.
+    async ensureSlice(key, incoming = [key]) {
         const entry = this.slices.get(key);
         if (!entry) throw new CanvasError("not_found", `No slice ${key}`);
-        if (this.toolpaths.has(key)) {
-            if (activate) this.shownSlice = key;
-            return this.toolpaths.get(key);
-        }
-        await this.loadGcode(entry.spec, this.workingDirectory, { activate });
-        return this.toolpaths.get(key);
+        if (this.toolpaths.has(key)) return this.toolpaths.get(key);
+        await this.loadGcode(entry.spec, this.workingDirectory, { activate: false, incoming, expectedKey: key });
+        const t = this.toolpaths.get(key);
+        if (!t) throw new CanvasError("slice_mismatch", `Slice ${key} changed since it was listed`);
+        return t;
     }
 
     async showSlice(key) {
-        const before = this.toolpath;
-        const t = await this.ensureSlice(key, { activate: true });
+        const before = this.comparePair()?.rail ?? this.toolpath;
+        const t = await this.ensureSlice(key);
+        this.closeCompare();
+        this.shownSlice = key;
         t.setView({ visible: true });
         if (before && before !== t) this.followHeight(before, t);
         this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(key).spec };
-        this.syncSectionToLayer();
-        this.syncPartner();
+        this.recallPlacement();
+        this.evictToolpaths();
+        await this.saveSession();
     }
 
     // Moves `to` to the layer printed at the height `from` is at (and the same depth below), so a switch
     // or a second toolpath stays at the same print height.
     followHeight(from, to) {
-        const nearest = (z) => {
-            let best = 0;
-            for (let i = 1; i < to.tp.layers.length; i++) if (Math.abs(to.layerZ(i).bedZ - z) < Math.abs(to.layerZ(best).bedZ - z)) best = i;
-            return best;
-        };
-        const layer = nearest(from.layerZ(from.view.layer).bedZ);
-        const low = nearest(from.layerZ(Math.max(0, from.view.layer - from.view.below)).bedZ);
-        to.setView({ layer, below: Math.max(0, Math.min(layer, layer - low)), hidden: from.view.hidden, travel: from.view.travel });
+        const { layer, below } = followRail(from.railLayers(), from.view.layer, from.view.below, to.railLayers(), MAX_WINDOW_LAYERS);
+        to.setView({ layer, below, hidden: from.view.hidden, travel: from.view.travel });
     }
 
-    // In an open toolpath comparison one layer slider drives both: the other side follows by print height.
-    syncPartner() {
+    // An open toolpath comparison's two toolpaths: the one the print-height rail runs through (the taller
+    // print, whatever the A/B order) and the other.
+    comparePair() {
         const c = this.openComparison();
-        if (c?.kind !== "toolpath") return;
-        const driver = this.toolpath;
-        const otherKey = this.shownSlice === c.a ? c.b : c.a;
-        const other = this.toolpaths.get(otherKey);
-        if (driver && other) this.followHeight(driver, other);
+        if (c?.kind !== "toolpath") return null;
+        const a = this.toolpaths.get(c.a);
+        const b = this.toolpaths.get(c.b);
+        if (!a || !b) return null;
+        return railSide(a.railLayers(), b.railLayers()) === "a"
+            ? { c, rail: a, other: b, railSide: "a", otherSide: "b" } : { c, rail: b, other: a, railSide: "b", otherSide: "a" };
+    }
+
+    // In an open toolpath comparison one rail drives both: the other side is at the rail's print height,
+    // and finished once the rail is above its top. Line types and travel follow `source`; moving the other
+    // side's own layer (`moved`) first moves the rail to its height.
+    syncPartner(source = this.toolpath, { moved = false } = {}) {
+        const pair = this.comparePair();
+        if (!pair) return;
+        const { rail, other } = pair;
+        for (const t of [rail, other]) if (source && t !== source) t.setView({ hidden: source.view.hidden, travel: source.view.travel });
+        if (moved && source === other) this.followHeight(other, rail);
+        if (this.compareView.mode === "overlay" && other.tp.layers.length > MAX_WINDOW_LAYERS + 1) {
+            const groups = overlayWindow(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+            rail.setView({ below: groups.size - 1 });
+        }
+        const follow = followRail(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+        other.setView({ layer: follow.layer, below: follow.below });
+    }
+
+    // Where the rail is, and which side has finished printing below it.
+    railStatus() {
+        const pair = this.comparePair();
+        if (!pair) return null;
+        const { rail, other, railSide: side, otherSide } = pair;
+        const rows = rail.railLayers();
+        const follow = followRail(rows, rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
+        const top = other.railLayers().at(-1)[0];
+        return { key: rail.key, side, layer: rail.view.layer, below: rail.view.below, heightMm: round(rows[rail.view.layer][0], 4),
+            finished: follow.finished ? { side: otherSide, topMm: round(top, 4), layers: other.railLayers().length } : null };
     }
 
     shasOf(ids) {
@@ -770,7 +943,6 @@ export class Review {
         return this.compareView ? this.comparisons.find((c) => c.id === this.compareView.id) ?? null : null;
     }
 
-    // Drops comparisons whose versions or slices are no longer loaded or listed.
     // Closes the open comparison and shows the versions that were shown before it opened.
     closeCompare() {
         const before = this.compareView?.shownBefore;
@@ -779,6 +951,7 @@ export class Review {
         const versions = this.versions();
         for (const v of versions) v.visible = before.includes(v.id);
         if (!versions.some((v) => v.visible) && versions[0]) versions[0].visible = true;
+        if (this.toolpath?.view.visible) this.recallPlacement();
     }
 
     pruneComparisons() {
@@ -827,6 +1000,8 @@ export class Review {
         if (out.open && c.kind === "toolpath") {
             const at = (key) => this.toolpaths.get(key)?.view.layer ?? null;
             out.layers = { a: at(c.a), b: at(c.b) };
+            const rail = this.railStatus();
+            if (rail) out.rail = { side: rail.side, heightMm: rail.heightMm, finished: rail.finished };
         }
         if (c.diff && this.diff) out.diffReport = this.diff;
         return out;
@@ -939,38 +1114,60 @@ export class Review {
             // Which versions were shown before the comparison opened; closing it shows them again.
             shownBefore: this.compareView ? this.compareView.shownBefore : this.versions().filter((v) => v.visible).map((v) => v.id) };
         if (c.kind === "toolpath") {
-            const before = this.toolpath;
-            await this.ensureSlice(c.a);
-            await this.ensureSlice(c.b);
-            // The layer slider drives the side on screen in Flip, and A otherwise.
+            const before = this.comparePair()?.rail ?? this.toolpath;
+            // Protect both pairs until the new one is complete. A failed read leaves the old driver intact.
+            const incoming = [c.a, c.b];
+            let ta, tb;
+            try {
+                ta = await this.ensureSlice(c.a, incoming);
+                tb = await this.ensureSlice(c.b, incoming);
+            } catch (error) {
+                this.evictToolpaths();
+                throw error;
+            }
+            // Each side is drawn as printed, so two orientations open side by side rather than flipping in place.
+            if (mode === undefined && !same && orientationDiffers(ta, tb)) view.mode = "side";
+            // Flip shows the chosen side; A is the main viewport in the other modes.
             this.shownSlice = view.mode === "flip" ? c[view.showing] : c.a;
             const driver = this.toolpath;
             driver.setView({ visible: true });
             // The solid model would hide both toolpaths, so opening one hides it until the comparison closes.
             if (!same) for (const v of this.versions()) v.visible = false;
-            if (before && before !== driver) this.followHeight(before, driver);
-            // Like a geometry overlay, a toolpath overlay opens on everything up to the shown layer;
+            this.compareView = view;
+            if (same) {
+                // Switching the mode or the side on screen keeps the rail where it is.
+                this.syncPartner(null);
+            } else {
+                // Transfer the height directly to the rail, never through a shorter displayed side.
+                const { rail } = this.comparePair();
+                if (before && before !== rail) this.followHeight(before, rail);
+                this.syncPartner(rail);
+            }
+            // Like a geometry overlay, a toolpath overlay opens on everything up to the current height;
             // the lower handle narrows it, and a restored review keeps its saved window.
             if (view.mode === "overlay" && same?.mode !== "overlay" && !this.restoring) {
-                driver.setView({ below: Math.min(driver.view.layer, MAX_WINDOW_LAYERS) });
+                const { rail } = this.comparePair();
+                rail.setView({ below: Math.min(rail.view.layer, MAX_WINDOW_LAYERS) });
+                this.syncPartner(null);
             }
             this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(this.shownSlice).spec };
         } else {
             for (const v of this.versions()) if (v.info.source.sha256 === c.a || v.info.source.sha256 === c.b) v.visible = true;
         }
         this.compareView = view;
-        this.syncPartner();
-        this.syncSectionToLayer();
+        this.evictToolpaths();
         this.changed();
         await this.persistScene();
     }
 
-    // remove { id }: a version, an other model, a slice or a comparison. Comparisons that use a removed
+    // remove { id }: a version, placement, other model, slice or comparison. Comparisons that use a removed
     // version or slice go with it; findings on a removed comparison move to the model.
     async remove({ id }, by = "agent") {
-        if (typeof id !== "string" || !id) throw new CanvasError("input_invalid", "id must be a version, slice or comparison id");
+        if (typeof id !== "string" || !id) throw new CanvasError("input_invalid", "id must be a version, placement, model, slice or comparison id");
         const removed = [];
-        const undo = { layers: [], slices: [], comparisons: [], findings: [], compareView: this.compareView, shownSlice: this.shownSlice, diff: this.diff, sceneSpec: this.sceneSpec };
+        const undo = { layers: [], slices: [], comparisons: [], findings: [], compareView: this.compareView, shownSlice: this.shownSlice, diff: this.diff, sceneSpec: this.sceneSpec,
+            placedVersion: this.placedVersion, shownVersions: this.versions().filter((v) => v.visible).map((v) => v.id),
+            toolpathView: this.toolpath?.view, rail: this.railRecord() };
         const dropComparisons = (test) => {
             for (const c of this.comparisons.filter(test)) {
                 undo.comparisons.push(c);
@@ -995,12 +1192,30 @@ export class Review {
         };
         const comparison = this.comparisons.find((c) => c.id === id);
         const layer = this.layers.find((l) => l.id === id && l.group !== "diff");
+        const owners = this.versions().filter((v) => v.poses.items.has(id));
         const sliceKey = this.slices.has(id) ? id : [...this.toolpaths].find(([, t]) => t.id === id)?.[0];
         if (comparison) {
             dropComparisons((c) => c.id === id);
+        } else if (owners.length) {
+            if (owners[0].poses.upright.id === id) throw new CanvasError("input_invalid", "The default Upright placement cannot be removed");
+            // A slice may have finished since the panel last listed this placement.
+            await this.refreshCatalogue();
+            if ([...this.slices.values()].some((s) => s.placementId === id)) {
+                this.changed();
+                throw new CanvasError("input_invalid", "Remove its slices first");
+            }
+            undo.placements = owners.map(({ poses }) => {
+                const item = poses.items.get(id);
+                const active = poses.active === item;
+                poses.items.delete(id);
+                if (active) poses.select(poses.upright);
+                return { poses, item, active };
+            });
+            this.doc.setPlacementRemoved(id, true);
+            removed.push(id);
         } else if (layer) {
-            if (layer.group === "version" && this.versions().length === 1) {
-                throw new CanvasError("input_invalid", "This is the only version of the model; load another model to replace it");
+            if (layer === this.versions()[0]) {
+                throw new CanvasError("input_invalid", "The base version cannot be removed; load another model to replace it");
             }
             undo.layers.push(this.takeLayer(layer));
             this.dropSpec(layer);
@@ -1017,17 +1232,20 @@ export class Review {
                 this.toolpaths.delete(sliceKey);
             }
             this.slices.delete(sliceKey);
-            if (entry.found) this.dismissedSlices.add(sliceKey);
+            if (entry.found || entry.spec?.slice) this.dismissedSlices.add(sliceKey);
             removed.push(sliceKey);
             if (this.shownSlice === sliceKey) this.shownSlice = null;
             dropComparisons((c) => c.kind === "toolpath" && (c.a === sliceKey || c.b === sliceKey));
         } else {
-            throw new CanvasError("not_found", `No version, slice or comparison ${JSON.stringify(id)}`);
+            throw new CanvasError("not_found", `No version, placement, model, slice or comparison ${JSON.stringify(id)}`);
         }
         if (this.compareView && !this.openComparison()) this.closeCompare();
         if (!this.toolpath) this.sceneSpec = { ...this.sceneSpec, gcode: null };
+        if (layer && layer.id === this.placedVersion) {
+            this.placedVersion = this.currentVersion()?.id;
+            this.toolpath?.setView({ visible: false });
+        }
         this.lastRemoved = undo;
-        this.clampSection();
         this.changed();
         await this.persistScene();
         await this.saveSession();
@@ -1050,6 +1268,24 @@ export class Review {
         const undo = this.lastRemoved;
         if (!undo) throw new Error("Nothing to undo");
         this.lastRemoved = null;
+        if (undo.placements) {
+            for (const { poses, item, active } of undo.placements) {
+                this.doc.setPlacementRemoved(item.id, false);
+                if (poses.items.has(item.id)) continue;
+                poses.items.set(item.id, item);
+                const showingSlice = this.toolpath?.view.visible && this.currentVersion()?.poses === poses;
+                if (active && poses.active === poses.upright && !showingSlice) poses.select(item);
+            }
+        } else {
+            await this.restoreRemovedObjects(undo);
+        }
+        this.changed();
+        await this.persistScene();
+        await this.saveSession();
+        return { restored: true };
+    }
+
+    async restoreRemovedObjects(undo) {
         for (const { layer, mesh, index } of undo.layers.sort((x, y) => x.index - y.index)) {
             layer.meshId = this.server.registerMesh(mesh);
             this.positions.set(layer.id, mesh);
@@ -1065,36 +1301,37 @@ export class Review {
             if (a) a.comparisonId = f.comparisonId;
         }
         if (undo.diff) this.diff = undo.diff;
+        const reopen = undo.comparisons.find((c) => c.id === undo.compareView?.id);
+        if (undo.layers.length || reopen) {
+            this.placedVersion = undo.placedVersion;
+            for (const v of this.versions()) v.visible = undo.shownVersions.includes(v.id);
+        }
         this.sceneSpec = { ...undo.sceneSpec, gcode: this.sceneSpec.gcode };
-        if (undo.shownSlice && this.slices.has(undo.shownSlice)) await this.ensureSlice(undo.shownSlice, { activate: true });
-        this.compareView = undo.compareView && this.comparisons.some((c) => c.id === undo.compareView.id) ? undo.compareView : this.compareView;
-        this.changed();
-        await this.persistScene();
-        await this.saveSession();
-        return { restored: true };
-    }
-
-    // section { layerLink }: the Z section follows the shown slice's layer (mid-layer plane) or stops following it.
-    setLayerLink(on) {
-        const t = this.toolpath;
-        if (!on) {
-            t?.setView({ syncSection: false });
-            return { linked: false };
+        if (reopen?.kind === "toolpath") {
+            // Either side may have left the parsed cache, not just the one that was showing.
+            await this.openCompare(reopen, undo.compareView);
+            const rail = this.comparePair().rail;
+            if (rail.key === undo.rail?.key) {
+                rail.setView({ layer: undo.rail.layer, below: undo.rail.below });
+                this.syncPartner(null);
+            }
+        } else if (undo.shownSlice && (!this.shownSlice || this.shownSlice === undo.shownSlice)) {
+            const t = await this.ensureSlice(undo.shownSlice);
+            t.setView(undo.toolpathView);
+            this.shownSlice = undo.shownSlice;
+            this.sceneSpec.gcode = this.slices.get(this.shownSlice).spec;
+            if (t.view.visible && !undo.compareView) this.recallPlacement();
+            this.evictToolpaths();
         }
-        const link = this.layerLink();
-        if (!t || (!link.available && link.reason !== "only a Z section can follow the layer")) {
-            throw new CanvasError("link_unavailable", `The section can't follow the layer: ${link.reason}`);
-        }
-        this.section.axis = "z";
-        t.setView({ syncSection: true });
-        return this.syncSectionToLayer();
+        if (reopen) this.compareView = undo.compareView;
     }
 
     sectionReport(detail = false) {
         const bounds = this.sceneBounds();
-        const { enabled, axis, position, keep } = this.section;
+        const { enabled, axis, position, keep, plane } = this.section;
         if (!bounds || position === null) return { enabled: false };
         const k = AXES[axis];
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
         const models = detail ? this.measureModels() : null;
         return {
             enabled,
@@ -1102,19 +1339,20 @@ export class Review {
             axis,
             keep,
             position: round(position),
-            ...(axis === "z" ? { height: round(position - bounds.min[k]) } : {}),
+            ...(axis === "z" ? { height: round(position - lo) } : {}),
+            ...(plane ? { frame: "bed", plane: { normal: plane.normal, offset: plane.offset, bedZMm: round(position) } } : {}),
             positionMm: round(position),
-            heightAboveLowestPointMm: round(position - bounds.min[k]),
-            fraction: round((position - bounds.min[k]) / (bounds.max[k] - bounds.min[k] || 1), 4),
-            loadedRangeMm: [round(bounds.min[k]), round(bounds.max[k])],
+            heightAboveLowestPointMm: round(position - lo),
+            fraction: round((position - lo) / (hi - lo || 1), 4),
+            loadedRangeMm: [round(lo), round(hi)],
             layerLink: this.layerLink(),
             layers: this.layers.map((layer) => ({
                 label: layer.label,
                 role: layer.role,
                 visible: layer.visible,
                 cut: layer.cut,
-                ...sectionStats(this.positions.get(layer.id), axis, position),
-                ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame()) } : {}),
+                ...sectionStats(this.positions.get(layer.id), axis, position, plane),
+                ...(models ? { measurement: sectionDetail(models.find((m) => m.id === layer.id), axis, position, this.frame(), plane) } : {}),
             })),
         };
     }
@@ -1130,19 +1368,28 @@ export class Review {
             checkout: this.defaultCheckout,
             openInput: this.openInput,
             scene: this.recordScene(),
-            section: this.section,
+            section: { ...this.section, layerUnlinked: this.layerUnlinked },
             camera: this.view.preset,
             layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible, cut: layer.cut, sha256: layer.info.source.sha256 })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
-            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha }) => ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha })),
+            placements: this.placementRecords(),
+            placedSource: this.currentVersion()?.poses.source,
+            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement }) =>
+                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement })),
             shownSlice: this.shownSlice,
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
             // Version ids are made at load, so the versions to show again on exit are kept by content.
-            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore) } : null,
+            compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore), rail: this.railRecord() } : null,
             reviewKey: this.doc.key ?? undefined,
             updatedAt: new Date().toISOString(),
         };
+    }
+
+    // The rail's position, which the shown side can't hold once it has finished printing below it.
+    railRecord() {
+        const rail = this.comparePair()?.rail;
+        return rail ? { key: rail.key, layer: rail.view.layer, below: rail.view.below } : undefined;
     }
 
     // The record's scene: the loads and diff that rebuild the models, and the shown slice's G-code.
@@ -1213,14 +1460,19 @@ export class Review {
         // The record is only rewritten once the whole scene is back, so a failed restore keeps it.
         this.restoring = true;
         try {
+            // Loading a version discovers its slices and creates their placements immediately.
+            for (const key of Array.isArray(record.dismissedSlices) ? record.dismissedSlices : []) if (typeof key === "string") this.dismissedSlices.add(key);
             if (scene.diff) await this.diffScene(scene.diff, workingDirectory);
             for (const [i, load] of (scene.loads ?? []).entries()) {
                 await this.load({ files: load.files, checkout: load.checkout, replace: i === 0 && !scene.diff, version: Boolean(load.version || scene.diff) }, workingDirectory);
             }
-            for (const key of Array.isArray(record.dismissedSlices) ? record.dismissedSlices : []) if (typeof key === "string") this.dismissedSlices.add(key);
             for (const entry of Array.isArray(record.slices) ? record.slices : []) {
-                if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key)) this.slices.set(entry.key, { ...entry });
+                if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key) && !this.dismissedSlices.has(entry.key)) {
+                    this.associatePlacement(entry);
+                    this.slices.set(entry.key, { ...entry });
+                }
             }
+            this.restorePlacements(record.placements);
             if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
             this.restore.status = "failed";
@@ -1239,22 +1491,27 @@ export class Review {
             if (typeof before.cut === "boolean") layer.cut = before.cut;
             if (before.sha256 && before.sha256 !== layer.info.source.sha256) changedModels.push(layer.label);
         }
+        this.placedVersion = (this.versions().find((v) => v.poses.source === record.placedSource) ?? this.versions().find((v) => v.visible))?.id;
         const bounds = this.sceneBounds();
         const section = record.section;
         if (bounds && section && Object.hasOwn(AXES, section.axis) && ["below", "above"].includes(section.keep)
             && (section.position === null || Number.isFinite(section.position))) {
             this.section = { enabled: Boolean(section.enabled), axis: section.axis, keep: section.keep, position: section.position };
-            this.clampSection();
+            this.layerUnlinked = section.layerUnlinked === true;
+            // Older unplaced Z cuts were stored in native coordinates.
+            if (!record.placements && !section.plane && section.axis === "z" && section.position !== null) this.section.position -= bounds.min[2];
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
         if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
-            const { layer, below, hidden, travel, syncSection, visible } = record.toolpath;
+            const { layer, below, hidden, travel, visible } = record.toolpath;
             try {
-                this.toolpath.setView({ layer, below, hidden, travel, syncSection, visible });
+                this.toolpath.setView({ layer, below, hidden, travel, visible });
             } catch {
                 // A view the restored G-code can't show (fewer layers now) keeps the defaults.
             }
             if (record.toolpath.sha256 && record.toolpath.sha256 !== this.toolpath.source.sha256) changedModels.push(this.toolpath.label);
+            if (changedModels.length && !this.sliceParent(this.slices.get(this.shownSlice))) this.toolpath.setView({ visible: false });
+            if (this.toolpath.view.visible && !record.compare) this.recallPlacement();
         }
         if (Array.isArray(record.comparisons)) {
             this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind))
@@ -1272,6 +1529,16 @@ export class Review {
             if (open) {
                 try {
                     await this.openCompare(open, { mode: record.compare.mode, showing: record.compare.showing });
+                    const saved = record.compare.rail;
+                    const rail = this.comparePair()?.rail;
+                    if (rail && saved?.key === rail.key) {
+                        try {
+                            rail.setView({ layer: saved.layer, below: saved.below });
+                        } catch {
+                            // A rail position the slice can't show any more keeps the one the comparison opened at.
+                        }
+                        this.syncPartner(null);
+                    }
                     const shas = Array.isArray(record.compare.shownBeforeSha) ? record.compare.shownBeforeSha : null;
                     if (shas && this.compareView) this.compareView.shownBefore = this.versions().filter((v) => shas.includes(v.info.source.sha256)).map((v) => v.id);
                 } catch {
@@ -1311,6 +1578,7 @@ export class Review {
             return { label: layer.label, role: layer.role, sha256: source.sha256, source: { kind: source.kind, path: shown, commit: source.commit } };
         });
         const restored = await this.doc.open(models);
+        this.restorePlacements(this.doc.placements);
         return {
             restored,
             measurements: this.doc.measurements.length,
@@ -1321,6 +1589,7 @@ export class Review {
 
     async saveSession() {
         try {
+            this.doc.placements = this.placementRecords();
             await this.doc.persist();
             this.saveError = null;
         } catch (error) {
@@ -1347,7 +1616,12 @@ export class Review {
                 this.persistScene();
             }
             try {
-                if (await this.doc.attachWorkspace(workspacePath)) this.changed();
+                if (await this.doc.attachWorkspace(workspacePath)) {
+                    this.restorePlacements(this.doc.placements);
+                    if (this.toolpath?.view.visible && !this.compareView) this.recallPlacement();
+                    this.changed();
+                    await this.persistScene();
+                }
             } catch (error) {
                 this.saveError = error.message;
             }
@@ -1376,7 +1650,9 @@ export class Review {
 
     runMeasure(input) {
         try {
-            return runMeasurement(this.measureModels(), input, this.frame());
+            const frame = this.frame();
+            if (input.section?.printPlane && this.section.plane) frame.plane = this.section.plane;
+            return runMeasurement(this.measureModels(), input, frame);
         } catch (error) {
             if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
             throw error;
@@ -1435,6 +1711,7 @@ export class Review {
 
     async saveReview({ to = "session", path: rel, checkout }, workingDirectory) {
         if (!this.doc.key) throw new CanvasError("scene_empty", "Load a mesh before saving a review");
+        this.doc.placements = this.placementRecords();
         if (to === "session") {
             if (!this.doc.sessionFile) throw new CanvasError("workspace_unavailable", "This session has no workspace folder; save to the checkout instead");
             await this.doc.persist();
@@ -1456,17 +1733,23 @@ export class Review {
     captionLines() {
         const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || (this.layers.length ? "Model hidden" : "(empty)")];
         const bounds = this.sceneBounds();
-        if (this.section.enabled && bounds && this.section.position !== null) {
+        if (this.section.enabled && bounds && this.section.position !== null && this.layers.some((l) => l.visible && l.cut !== false)) {
             const k = AXES[this.section.axis];
-            lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
+            if (this.section.plane) lines.push(`Section at print Z ${round(this.section.position, 2)} mm, keeping ${this.section.keep}`);
+            else lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
-        if (this.toolpath) lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
         const open = this.openComparison();
+        const rail = open?.kind === "toolpath" ? this.railStatus() : null;
+        // A toolpath comparison names each side's layer on the rail line below instead.
+        if (this.toolpath && !(rail && this.toolpath.view.visible)) {
+            lines.push(this.toolpath.view.visible ? this.toolpathCaption() : `Toolpath ${this.toolpath.label}: hidden`);
+        }
         if (open) {
             const c = this.publicComparison(open);
             const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay, B on top", side: "side by side" }[this.compareView.mode];
             lines.push(`${c.kind === "toolpath" ? "Toolpath" : "Geometry"} comparison: A ${c.labels.a} vs B ${c.labels.b} (${mode})`);
+            if (rail) lines.push(this.railCaption(c, rail));
         }
         const shown = this.doc.measurements.filter((m) => m.visible);
         for (const m of shown.slice(-4)) lines.push(`${m.label ? `${m.label}: ` : ""}${m.summary}`);
@@ -1543,6 +1826,7 @@ export class Review {
             toolpath: this.toolpath ? this.toolpathStatus() : null,
             objects: this.sceneObjects(),
             versions: this.versionStatus(),
+            ...this.placementStatus(),
             otherModels: this.layers.filter((l) => l.group === "other").map((l) => ({ id: l.id, label: l.label, shown: l.visible, sha256: l.info.source.sha256 })),
             slices: this.sliceStatus(),
             comparisons: this.comparisons.map((c) => this.publicComparison(c)),
@@ -1620,9 +1904,11 @@ export class Review {
             measurements: this.doc.measurements.map(({ id, no, label, kind, summary, overlay, visible, createdBy, result }) => ({
                 id, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
             annotations: this.doc.annotations,
-            toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent() } : null,
+            toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
             partner: this.partnerState(),
+            rail: this.railStatus(),
+            ...this.placementStatus(),
             slices: this.sliceStatus(),
             comparisons: this.comparisons.map((c) => this.publicComparison(c)),
             compare: this.compareView,
@@ -1649,7 +1935,7 @@ export class Review {
 
     // Loads G-code from a file (.gcode or .gcode.3mf), a slice artifact in the session workspace
     // (slice) or a slice folder elsewhere (sliceDir). Replaces any loaded toolpath; models stay.
-    async loadGcode(input, workingDirectory, { activate = true } = {}) {
+    async loadGcode(input, workingDirectory, { activate = true, incoming, expectedKey } = {}) {
         const given = ["file", "slice", "sliceDir"].filter((key) => input[key] !== undefined);
         if (given.length !== 1) throw new CanvasError("input_invalid", "Give exactly one of file, slice or sliceDir");
         if (input.transform !== undefined && input.file === undefined) {
@@ -1693,14 +1979,13 @@ export class Review {
             label = `${sliceId} ${read.file}`;
             fileName = read.file;
             const inputs = Array.isArray(read.job.inputs) ? read.job.inputs : [];
-            const loaded = new Map(this.layers.map((layer) => [layer.info.source.sha256, layer.label]));
             slice = boundedData({
                 sliceId,
                 createdAt: read.job.createdAt,
                 engine: read.job.engine ? { name: read.job.engine.name, version: read.job.engine.version } : undefined,
                 placement: read.placementCheck,
                 inputs: inputs.map((entry) => ({ label: entry?.label, role: entry?.role, sha256: entry?.sha256,
-                    loadedAs: loaded.get(entry?.sha256) ?? null })),
+                    loadedAs: this.sliceParent({ parentSha: entry?.sha256, sourceKey: entry?.sourceKey })?.label ?? null })),
             });
             slice.statistics = read.statistics;
         }
@@ -1727,6 +2012,7 @@ export class Review {
         if (root) spec.checkout = root;
         // Each G-code is a slice in the list; loading the same one again replaces its entry.
         const key = input.slice !== undefined ? `slice:${input.slice}` : `gcode:${source.sha256.slice(0, 12)}`;
+        if (expectedKey && expectedKey !== key) throw new CanvasError("slice_mismatch", "The selected slice has changed since it was listed");
         const previous = this.toolpaths.get(key);
         if (previous) this.server.unregisterToolpath(previous.id);
         if (previous && this.shownSlice === key && !activate) layer.setView({ ...previous.view });
@@ -1734,31 +2020,43 @@ export class Review {
         this.toolpaths.set(key, layer);
         this.server.registerToolpath(layer.id, (index) => layer.pack(index));
         const known = this.slices.get(key);
-        const parentSha = (slice?.inputs ?? []).map((i) => i?.sha256).find((sha) => this.versions().some((l) => l.info.source.sha256 === sha)) ?? known?.parentSha ?? null;
+        const parent = Array.isArray(job.inputs) ? job.inputs.find((i) => typeof i?.sha256 === "string") : null;
         const est = layer.overview?.estimates;
         const estimates = { printTimeS: est?.printTimeS?.value ?? known?.estimates?.printTimeS ?? null,
             filamentWeightG: est?.filamentWeightG?.value ?? known?.estimates?.filamentWeightG ?? null };
         this.slices.set(key, { ...known, key, label: input.label || named || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
+            settingsLabel: input.label || (slice?.sliceId ? sliceLabel(job, slice.sliceId, false) : label),
             preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
-            createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec, parentSha });
+            createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec,
+            parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, placement: boundedData(job.placement), placementId: undefined, placementError: undefined });
+        this.associatePlacement(this.slices.get(key));
         this.dismissedSlices.delete(key);
         if (activate) {
+            if (!this.restoring) this.closeCompare();
             this.shownSlice = key;
             this.sceneSpec = { ...this.sceneSpec, gcode: spec };
+            if (!this.restoring) {
+                this.recallPlacement();
+                const id = this.slices.get(key).placementId;
+                if (this.doc.removedPlacements.has(id)) this.doc.setPlacementRemoved(id, false);
+            }
         }
-        this.evictToolpaths();
-        const section = activate ? this.syncSectionToLayer() : { applied: false, reason: "the slice was loaded without being shown" };
-        if (activate) this.syncPartner();
-        this.changed({ fit: activate && !this.layers.length, camera: input.camera });
+        this.evictToolpaths(incoming);
+        if (incoming) return;
+        if (activate) this.syncPartner(layer);
+        if (activate) this.requestSection(input.syncSection);
+        const sync = this.changed({ fit: activate && !this.layers.length, camera: input.camera });
+        const section = activate ? sync : { applied: false, reason: "the slice was loaded without being shown" };
         await this.persistScene();
+        if (activate && !this.restoring && this.toolpathParent()) await this.saveSession();
         return { ...layer.summary(), sliceKey: key, section, notice: TOOLPATH_NOTICE };
     }
 
     // Keeps at most MAX_TOOLPATHS parsed; the shown slice and an open comparison's two stay.
-    evictToolpaths() {
+    evictToolpaths(incoming = []) {
         const c = this.openComparison();
-        const keep = new Set([this.shownSlice, c?.kind === "toolpath" ? c.a : null, c?.kind === "toolpath" ? c.b : null]);
+        const keep = new Set([...incoming, this.shownSlice, c?.kind === "toolpath" ? c.a : null, c?.kind === "toolpath" ? c.b : null]);
         for (const [key, t] of this.toolpaths) {
             if (this.toolpaths.size <= MAX_TOOLPATHS) break;
             if (keep.has(key)) continue;
@@ -1779,29 +2077,45 @@ export class Review {
         return this.toolpath;
     }
 
-    // Moves the model section to the plane the slicer cut this layer at, when that is meaningful.
-    syncSectionToLayer() {
-        const t = this.toolpath;
-        if (!t?.view.syncSection) return { applied: false, reason: "section sync is off" };
-        const bounds = this.sceneBounds();
-        if (!bounds) return { applied: false, reason: "no model is loaded" };
-        if (t.frame !== "model") {
-            return { applied: false, reason: "the G-code has no placement (no job.json or transform), so it is in bed coordinates and not aligned with the model" };
-        }
-        if (!t.alignedZ) return { applied: false, reason: "the placement tilts Z, so no horizontal model section matches a print layer" };
-        const { slicePlaneZ } = t.layerZ(t.view.layer);
-        if (slicePlaneZ < bounds.min[2] - 1e-6 || slicePlaneZ > bounds.max[2] + 1e-6) {
-            return { applied: false, reason: `the layer's slicing plane z ${round(slicePlaneZ)} mm is outside the model's z range` };
-        }
-        this.section = { enabled: true, axis: "z", keep: "below", position: Math.min(bounds.max[2], Math.max(bounds.min[2], slicePlaneZ)) };
-        return { applied: true, positionMm: round(this.section.position), plane: "mid-layer slicing plane" };
+    // syncSection: true links a Z cut to the layer (turning it on); false unlinks it and leaves the cut where it is.
+    requestSection(on) {
+        if (on === undefined || !this.layerLink("z").available) return;
+        this.layerUnlinked = !on;
+        if (on) this.section = { ...this.section, enabled: true, axis: "z" };
     }
 
-    applyToolpathView(input) {
+    // Derive the plane on every scene transition, including a same-index switch or a legacy restore.
+    syncSectionToLayer() {
+        const link = this.layerLink();
+        if (this.toolpath && this.toolpath.view.syncSection !== link.linked) this.toolpath.setView({ syncSection: link.linked });
+        const bounds = this.sceneBounds();
+        const { enabled, axis, keep, position } = this.section;
+        if (!bounds) return { applied: false, reason: link.reason };
+        const plane = axis === "z" && (enabled || position !== null) ? this.printPlane() : null;
+        const k = AXES[axis];
+        const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
+        let next = position === null ? (enabled ? (lo + hi) / 2 : null) : Math.min(hi, Math.max(lo, position));
+        if (link.linked) {
+            const t = this.comparePair()?.rail ?? this.toolpath;
+            const { bedZ, heightMm } = t.layerZ(t.view.layer);
+            next = bedZ - heightMm / 2;
+        }
+        this.section = { enabled, axis, keep, position: next, ...(plane ? { plane } : {}) };
+        return link.linked ? { applied: true, positionMm: round(next), plane: "mid-layer slicing plane" }
+            : { applied: false, reason: link.reason ?? "section is off" };
+    }
+
+    // Applies a view to the shown toolpath, or the layers and window to `target` (the other side of an open
+    // comparison, such as the slice the rail runs through), then keeps the comparison's two sides together.
+    applyToolpathView(input, target = null) {
         const t = this.requireToolpath();
-        const before = t.view.layer;
-        t.setView(input);
-        return t.view.layer !== before || input.syncSection === true ? this.syncSectionToLayer() : null;
+        const { syncSection, visible, ...rest } = input;
+        const moved = rest.layer !== undefined || rest.below !== undefined;
+        (target ?? t).setView(rest);
+        t.setView({ visible });
+        if (visible && !this.compareView) this.recallPlacement();
+        this.requestSection(syncSection);
+        this.syncPartner(target ?? t, { moved });
     }
 
     async gotoLayer(input) {
@@ -1809,24 +2123,28 @@ export class Review {
         const picks = ["layer", "height", "z", "step"].filter((key) => input[key] !== undefined);
         if (picks.length > 1) throw new CanvasError("input_invalid", "Give one of layer, height, z or step");
         const view = { below: input.below, hidden: input.hidden, travel: input.travel, syncSection: input.syncSection };
+        // In a toolpath comparison a print height or a step moves the shared rail, which runs through the
+        // taller print, so heights above the shorter one's top are reachable whichever side is shown.
+        const pair = this.comparePair();
+        const target = pair && (input.height !== undefined || input.step !== undefined || (input.layer === undefined && input.below !== undefined)) ? pair.rail : t;
         if (input.layer !== undefined) view.layer = input.layer;
-        else if (input.height !== undefined) view.layer = t.layerAt({ height: input.height });
+        else if (input.height !== undefined) view.layer = target.layerAt({ height: input.height });
         else if (input.z !== undefined) {
             if (t.frame !== "model") throw new CanvasError("input_invalid", "z is a model coordinate; this toolpath has no placement, so use height");
             view.layer = t.layerAt({ z: input.z });
         } else if (input.step !== undefined) {
             if (!Number.isInteger(input.step)) throw new CanvasError("input_invalid", "step must be an integer");
-            view.layer = Math.max(0, Math.min(t.tp.layers.length - 1, t.view.layer + input.step));
+            view.layer = Math.max(0, Math.min(target.tp.layers.length - 1, target.view.layer + input.step));
         }
-        const section = this.applyToolpathView(view) ?? { applied: false, reason: "the layer did not change" };
-        this.syncPartner();
-        this.changed({ camera: input.camera });
+        this.applyToolpathView(view, target === t ? null : target);
+        const section = this.changed({ camera: input.camera });
         await this.persistScene();
         return {
             layer: t.view.layer,
             layers: t.tp.layers.length,
             view: t.view,
             stats: t.layerStats(t.view.layer),
+            ...(pair ? { rail: this.railStatus() } : {}),
             section: { sync: section, ...(this.layers.length ? this.sectionReport(input.measure === true) : {}) },
             notice: TOOLPATH_NOTICE,
         };
@@ -1875,15 +2193,15 @@ export class Review {
         };
     }
 
-    // The layer whose top is nearest above the point's z (the layer printed at that height).
+    // Pick by print height, not the STL point's Z: the layer may be vertical in the model.
     layerForPoint(t, at) {
-        const z = at[2];
+        const z = apply(t.inverse, at)[2];
         const layers = t.tp.layers;
         let best = 0;
         let bestD = Infinity;
         for (let i = 0; i < layers.length; i++) {
-            const { topZ, heightMm } = t.layerZ(i);
-            const d = z > topZ ? z - topZ : Math.max(0, topZ - heightMm - z);
+            const { bedZ, heightMm } = t.layerZ(i);
+            const d = z > bedZ ? z - bedZ : Math.max(0, bedZ - heightMm - z);
             if (d < bestD) {
                 bestD = d;
                 best = i;
@@ -1902,18 +2220,40 @@ export class Review {
         };
     }
 
+    // The rail line of an open toolpath comparison: one print height, each side's layer there or that it
+    // has finished, and the window, line types and travel the two sides share.
+    railCaption(c, rail) {
+        const sides = ["a", "b"].map((side) => {
+            const t = this.toolpaths.get(c[side]);
+            if (rail.finished?.side === side) return `${side.toUpperCase()} finished at ${round(rail.finished.topMm, 3)} mm`;
+            return `${side.toUpperCase()} layer ${t.view.layer + 1} of ${t.tp.layers.length}`;
+        });
+        const parts = [`Print Z ${round(rail.heightMm, 3)} mm, as printed: ${sides.join(", ")}`];
+        if (rail.below) parts.push(`${rail.below} layer${rail.below === 1 ? "" : "s"} below shown`);
+        const view = this.toolpath.view;
+        if (view.hidden.length) parts.push(`hidden: ${view.hidden.join(", ")}`);
+        if (view.travel) parts.push("travel shown");
+        return parts.join(", ");
+    }
+
     toolpathCaption() {
         const t = this.toolpath;
         const n = t.tp.layers.length;
         const { bedZ, heightMm, topZ } = t.layerZ(t.view.layer);
         const parts = [`Toolpath ${t.label}: layer ${t.view.layer + 1} of ${n}, print Z ${round(bedZ, 3)} mm (height ${round(heightMm, 3)} mm)`];
-        if (t.frame === "model" && Math.abs(topZ - bedZ) > 1e-6) parts.push(`model z ${round(topZ, 3)} mm`);
+        if (t.frame === "model" && t.alignedZ && Math.abs(topZ - bedZ) > 1e-6) parts.push(`model z ${round(topZ, 3)} mm`);
         if (t.frame === "bed") parts.push("bed coordinates");
         if (t.view.below) parts.push(`${t.view.below} layer${t.view.below === 1 ? "" : "s"} below shown`);
         if (t.view.hidden.length) parts.push(`hidden: ${t.view.hidden.join(", ")}`);
         if (t.view.travel) parts.push("travel shown");
         return parts.join(", ");
     }
+}
+
+// Whether two placed toolpaths lie on the bed in different orientations (not only different positions).
+function orientationDiffers(a, b) {
+    if (a.frame !== "model" || b.frame !== "model") return false;
+    return [0, 1, 2, 4, 5, 6, 8, 9, 10].some((i) => Math.abs(a.inverse[i] - b.inverse[i]) > 1e-6);
 }
 
 function unionBounds(a, b) {
@@ -1923,10 +2263,10 @@ function unionBounds(a, b) {
 }
 
 // Section measurement for one layer: loops, hole fits and minimum in-plane wall width.
-function sectionDetail(model, axis, position, frame) {
+function sectionDetail(model, axis, position, frame, plane) {
     if (!model) return undefined;
     try {
-        return publicResult(sectionMeasure(model, axis, position, frame));
+        return publicResult(sectionMeasure(model, axis, position, frame, { plane }));
     } catch (error) {
         return { error: error.message };
     }

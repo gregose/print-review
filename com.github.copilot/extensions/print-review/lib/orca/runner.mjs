@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
-import { apply, bedFromPrintableArea, build3mf, computePlacement } from "./project.mjs";
+import { bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
 import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 
@@ -193,18 +193,18 @@ export function summarizeLog(text, replacements) {
 }
 
 /** Refuses a placement that leaves the bed or the build height: OrcaSlicer would only say "Nothing to be sliced". */
-export function checkFits(bounds, placement, bed, height) {
-    const corners = [];
-    for (const x of [bounds.min[0], bounds.max[0]]) for (const y of [bounds.min[1], bounds.max[1]]) corners.push(apply(placement.modelToBed, [x, y, bounds.min[2]]));
-    const lo = [0, 1].map((k) => Math.min(...corners.map((c) => c[k])));
-    const hi = [0, 1].map((k) => Math.max(...corners.map((c) => c[k])));
+export function checkFits(positions, placement, bed, height) {
+    const { min: lo, max: hi } = placedBounds(positions, placement.modelToBed);
     const eps = 1e-6;
-    const size = (k) => (bounds.max[k] - bounds.min[k]).toFixed(1);
+    const size = (k) => (hi[k] - lo[k]).toFixed(1);
     if (lo[0] < bed.min[0] - eps || lo[1] < bed.min[1] - eps || hi[0] > bed.max[0] + eps || hi[1] > bed.max[1] + eps) {
         throw new CanvasError("model_outside_bed",
-            `The model (${size(0)} x ${size(1)} mm) placed at [${placement.center.map((v) => +v.toFixed(2)).join(", ")}] rotated ${placement.rotateZDeg}° spans X ${lo[0].toFixed(1)}..${hi[0].toFixed(1)}, Y ${lo[1].toFixed(1)}..${hi[1].toFixed(1)} mm, outside the ${bed.max[0] - bed.min[0]} x ${bed.max[1] - bed.min[1]} mm bed; change placement or choose a larger printer`);
+            `The placed model (${size(0)} x ${size(1)} mm) spans X ${lo[0].toFixed(1)}..${hi[0].toFixed(1)}, Y ${lo[1].toFixed(1)}..${hi[1].toFixed(1)} mm, outside the ${bed.max[0] - bed.min[0]} x ${bed.max[1] - bed.min[1]} mm bed; change placement or choose a larger printer`);
     }
-    if (Number.isFinite(height) && height > 0 && bounds.max[2] - bounds.min[2] > height + eps) {
+    if (bed.polygon && !fitsPolygon(positions, placement.modelToBed, bed.polygon)) {
+        throw new CanvasError("model_outside_bed", "The placed model extends outside the printer's printable_area polygon; change placement or choose a larger printer");
+    }
+    if (Number.isFinite(height) && height > 0 && hi[2] > height + eps) {
         throw new CanvasError("model_outside_bed", `The model is ${size(2)} mm tall; the printer's build height is ${height} mm`);
     }
 }
@@ -225,7 +225,7 @@ export function serialized(fn) {
  * @param {object} job.model           { positions, bounds, label, path, sha256 }
  * @param {string} job.machine         printer preset name; job.process / job.filaments default to its defaults
  * @param {object} [job.overrides]     setting: value (snake_case or kebab-case)
- * @param {object} [job.placement]     { rotateZDeg, center: [x, y] } on the bed
+ * @param {object} [job.placement]     X/Y rotation or faceNormal, then rotateZDeg and center on the bed
  * @param {string} job.artifactRoot    folder that receives <sliceId>/
  */
 export function runSlice(job) {
@@ -233,27 +233,40 @@ export function runSlice(job) {
     const presets = resolvePresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "OrcaSlicer", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
-    const { placement, bed } = planPlacement(job.model.bounds, presets.machine._config, overrides, job.placement);
+    const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
     return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
 }
 
-/** Validates the placement input, places the model on the printer's bed and checks that it fits. */
-export function planPlacement(bounds, machineConfig, overrides, options = {}) {
-    const placementOptions = options ?? {};
-    if (placementOptions.rotateZDeg !== undefined && !Number.isFinite(placementOptions.rotateZDeg)) throw new CanvasError("invalid_input", "placement.rotateZDeg must be a number");
+export function validatePlacement(placementOptions) {
+    if (!placementOptions || typeof placementOptions !== "object" || Array.isArray(placementOptions)) {
+        throw new CanvasError("invalid_input", "placement must be an object");
+    }
+    for (const key of ["rotateXDeg", "rotateYDeg", "rotateZDeg"]) {
+        const deg = placementOptions[key];
+        if (deg !== undefined && (!Number.isFinite(deg) || Math.abs(deg) > 360)) throw new CanvasError("invalid_input", `placement.${key} must be a number from -360 to 360`);
+    }
+    const { faceNormal, rotateXDeg, rotateYDeg } = placementOptions;
+    if (faceNormal !== undefined) {
+        if (!Array.isArray(faceNormal) || faceNormal.length !== 3 || !faceNormal.every(Number.isFinite) || !faceNormal.some((v) => v !== 0)) {
+            throw new CanvasError("invalid_input", "placement.faceNormal must be a nonzero outward normal [x, y, z] in model coordinates");
+        }
+        if (rotateXDeg !== undefined || rotateYDeg !== undefined) throw new CanvasError("invalid_input", "Use placement.faceNormal instead of rotateXDeg and rotateYDeg");
+    }
     if (placementOptions.center !== undefined && !(Array.isArray(placementOptions.center) && placementOptions.center.length === 2 && placementOptions.center.every(Number.isFinite))) {
         throw new CanvasError("invalid_input", "placement.center must be [x, y] in bed millimetres");
     }
-    const bed = bedFromPrintableArea(overrides.printable_area ?? machineConfig.printable_area);
-    const placement = computePlacement(bounds, bed, placementOptions);
-    checkFits(bounds, placement, bed, Number(overrides.printable_height ?? machineConfig.printable_height));
-    return { placement, bed };
 }
 
-/** The job.json placement record: both matrices plus the rotation and centre they were built from. */
-export const placementRecord = (placement) => ({
-    modelToBed: placement.modelToBed, bedToModel: placement.bedToModel, rotateZDeg: placement.rotateZDeg, center: placement.center,
-});
+/** Validates the placement input, places the model on the printer's bed and checks that it fits. */
+export function planPlacement({ bounds, positions }, machineConfig, overrides, options = {}) {
+    validatePlacement(options);
+    const bed = bedFromPrintableArea(overrides.printable_area ?? machineConfig.printable_area);
+    const placement = computePlacement(bounds, bed, options, positions);
+    // Keep automatic centring distinct from an explicit XY when reusing a pose on another printer.
+    if (options.center === undefined) placement.autoCenter = true;
+    checkFits(positions, placement, bed, Number(overrides.printable_height ?? machineConfig.printable_height));
+    return { placement, bed };
+}
 
 export const artifactRecord = (kind, file, buffer) => ({ kind, file, sha256: sha256(buffer), bytes: buffer.length });
 
@@ -302,7 +315,7 @@ async function execute(job) {
             sliceId,
             createdAt: new Date().toISOString(),
             engine: { id: "orca", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
-            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model" }],
+            inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model", sourceKey: model.sourceKey }],
             profiles: {
                 machine: { ...profiles.machine, vendor: presets.machine.vendor },
                 process: { ...profiles.process, vendor: presets.process.vendor },
@@ -310,7 +323,7 @@ async function execute(job) {
                 source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
             },
             overrides,
-            placement: placementRecord(placement),
+            placement,
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,

@@ -12,6 +12,7 @@ print-review is a Copilot plugin for reviewing 3D models and preparing prints in
 |---|---|
 | Review a model | Load an STL from a file or Git revision. Cut sections to inspect its interior; measure holes, wall thickness, distances, clearances, angles and overall dimensions. |
 | Compare revisions | Keep versions of the same model together and compare their geometry using Overlay, Flip or Side by side. |
+| Place a model | Preview a rotation or put a face down on the level bed before slicing. Keep several placements per version without changing the STL. |
 | Slice | Choose compatible printer, nozzle, process and filament presets from your installed Bambu Studio or OrcaSlicer, then adjust settings such as walls, infill and supports (with or without interface layers, checked against what the slicer produced). Keep the saved slices with the model review. |
 | Inspect print settings | Check the settings actually used by the slicer against those requested. Compare slices to see which settings changed and how their estimated time, filament and toolpaths differ. |
 | View toolpaths | Browse sliced layers and extrusion paths, filter by feature type and inspect individual moves. Compare two slices using Overlay, Flip or Side by side. |
@@ -23,7 +24,7 @@ Ask for what you want to inspect. The bundled skill gives the agent the tools to
 
 You can explore the model yourself while the agent works in the same canvas. Measurements and notes have shared numbers, so "check finding 4" refers to the same item for both of you. Findings can belong to a particular comparison, keeping the explanation with the versions or slices it describes. Comparisons are labelled by their two versions or slices and can carry a short summary.
 
-The review saves to the session workspace, including measurements, notes, versions, loaded slices and comparisons, so you can return to it later.
+The review saves to the session workspace, including measurements, notes, versions, placements, loaded slices and comparisons, so you can return to it later.
 
 ## Quick start
 
@@ -76,6 +77,24 @@ The example below compares the original with `copilot-earpiece.stl`, a copy with
 > Add a note at the widened earpiece asking the reviewer to check the clearance on that side. Save the review and capture a screenshot.
 
 ### Compare print settings and hand off a slice
+
+> Place `bracket.stl` at 30° about X. Show a section 5 mm above the bed, then slice it in that position.
+
+In **Versions**, expand a version and choose **+ Add placement** to rotate it or put a face down.
+Expanding a version doesn't switch models. Select a placement to see its **Slices**. The line below
+**Slices** names the version and placement. Both slicers use that placement unless you specify another. Showing a
+saved slice recalls its placement; hiding its paths leaves the part in place. With paths visible,
+the Z section follows the layer rail to the middle of each layer. The chain button in the Section
+controls unlinks them, so the cut and the layer move on their own, and links them again. X and Y
+stay independent.
+
+Use the trash icon to remove a custom placement after removing its slices from the list.
+Removing the active placement returns that version to **Upright**. **Undo** restores it.
+The STL and slice files stay on disk.
+
+**Comparisons** can use slices from any version or placement. For example: "Compare the upright
+slice with the tilt. How much support material does each use?" Different orientations open side
+by side on level beds, with one print-height rail through the taller print.
 
 Use the same model, placement and presets in both slices so the comparison isolates the settings:
 

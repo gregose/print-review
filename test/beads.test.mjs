@@ -308,8 +308,60 @@ test("overlayLayerGroups pairs each layer of the other slice with the nearest la
     // Only layers in the window are listed; B layers nearest a layer outside it are not drawn.
     const window = beads.overlayLayerGroups(a, b, 1, 2);
     assert.deepEqual([...window], [[1, [2, 3]], [2, [4]]]);
+    const limited = beads.overlayLayerGroups(a, b, 0, 3, 3);
+    assert.deepEqual([...limited], [[2, [4]], [3, [5, 6]]], "the finer side's limit trims complete pairs, not one side");
     // A layer with nothing at its height compares with nothing: all of it is only in A.
     assert.deepEqual([...beads.overlayLayerGroups([0.2, 5], [0.2], 0, 1)], [[0, [0]], [1, []]]);
+});
+
+test("changeMap matches two placements on the bed as printed and keeps each side's model coordinates", () => {
+    const line = (y, z) => Float32Array.of(0, y, z, 10, y, z, 0.45, 0.2, 32 * beads.EXTRUDE);
+    // A is upright; B is tipped 90 degrees about X (model (x, y, z) lies at bed (x, -z, y)); both centred at 100, 100.
+    const upright = [1, 0, 0, 100, 0, 1, 0, 100, 0, 0, 1, 0, 0, 0, 0, 1];
+    const tipped = [1, 0, 0, 100, 0, 0, -1, 100, 0, 1, 0, 0, 0, 0, 0, 1];
+    // B's model path at y 5, z -1 is printed on the same bed line as A's at y 1, z 5.
+    const same = beads.changeMap(line(1, 5), line(5, -1), { toBedA: upright, toBedB: tipped });
+    assert.equal(same.shared, 1);
+    assert.deepEqual(Array.from(same.b.slice(0, 6)), [0, 5, -1, 10, 5, -1], "drawn where B's own placement puts it");
+    // The same model coordinates in two poses are different paths on the bed, not one shared path.
+    const moved = beads.changeMap(line(1, 5), line(1, 5), { toBedA: upright, toBedB: tipped });
+    assert.deepEqual([moved.shared, moved.onlyA, moved.onlyB], [0, 1, 1]);
+    assert.equal(beads.changeMap(line(1, 5), line(1, 5)).shared, 1, "without placements both are taken as written");
+});
+
+test("the print-height rail runs through the taller print, and the shorter finishes at its top", () => {
+    const layers = (n, h, first = h) => Array.from({ length: n }, (_, i) => [Number((first + i * h).toFixed(4)), i ? h : first]);
+    // Upright to 18 mm and tipped to 25.4 mm, both in 0.2 mm layers.
+    const upright = layers(90, 0.2);
+    const tipped = layers(127, 0.2);
+    assert.equal(beads.railSide(upright, tipped), "b");
+    assert.equal(beads.railSide(tipped, upright), "a", "the same rail whichever is A");
+    assert.equal(beads.railSide(upright, upright), "a");
+    const at = (z) => tipped.findIndex((l) => Math.abs(l[0] - z) < 1e-6);
+    // At 18 mm both are printing: the upright part's top layer is current.
+    assert.deepEqual(beads.followRail(tipped, at(18), 0, upright), { layer: 89, below: 0, finished: false });
+    // From the next layer up, the upright part is finished; at 20 mm only the tipped part is printing.
+    assert.deepEqual(beads.followRail(tipped, at(18.2), 0, upright), { layer: 89, below: 0, finished: true });
+    assert.deepEqual(beads.followRail(tipped, at(20), 0, upright), { layer: 89, below: 0, finished: true });
+    // A window reaching below the top shows the finished part's history up to its top, not past it.
+    assert.deepEqual(beads.followRail(tipped, at(20), at(20) - at(17), upright), { layer: 89, below: 5, finished: true });
+    // Different schedules pair by print height, and the window stays within the limit.
+    const fine = layers(180, 0.1);
+    assert.deepEqual(beads.followRail(tipped, at(10), 0, fine), { layer: 99, below: 0, finished: false });
+    assert.deepEqual(beads.followRail(tipped, at(10), 20, fine, 30), { layer: 99, below: 30, finished: false });
+    assert.equal(beads.nearestLayer(fine, 18.04), 179);
+});
+
+test("a rail layer spanning the other print's top has no active counterpart or shared paths", () => {
+    const tall = [[17.5, 0.3], [17.8, 0.3], [18.1, 0.3], [18.4, 0.3]];
+    const short = [[17.6, 0.2], [17.8, 0.2], [18, 0.2]];
+    assert.deepEqual(beads.followRail(tall, 1, 0, short), { layer: 1, below: 0, finished: false });
+    assert.deepEqual(beads.followRail(tall, 2, 1, short), { layer: 2, below: 1, finished: true });
+    const heights = (rows) => rows.map(([z]) => z);
+    const window = beads.overlayLayerGroups(heights(tall), heights(short), 1, 3);
+    assert.deepEqual([...window], [[1, [1, 2]], [2, []], [3, []]], "18 mm stays in history even though 18.1 is closer");
+    assert.deepEqual([...beads.overlayLayerGroups(heights(tall), heights(short), 2, 2)], [[2, []]]);
+    assert.deepEqual([...beads.overlayLayerGroups([0.3], [0.2], 0, 0)], [[0, []]], "no shared print height");
 });
 
 test("changeMap marks paths in both slices, only in A and only in B", () => {

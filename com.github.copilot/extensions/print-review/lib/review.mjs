@@ -19,6 +19,19 @@ const withUser = (entry) => (entry && typeof entry === "object"
     : entry);
 const MAX_OVERLAY_POINTS = 400;
 
+// A panel only knows its own versions. Retain choices for the other panels sharing this review.
+function mergePlacements(local, saved) {
+    const ids = new Set(local.map((p) => p.id));
+    const selected = new Set(local.filter((p) => p.active).map((p) => p.source));
+    const merged = [...local];
+    for (const p of saved) {
+        if (!p?.id || ids.has(p.id) || !p.source || !p.options || typeof p.options !== "object" || Array.isArray(p.options)) continue;
+        ids.add(p.id);
+        merged.push(selected.has(p.source) ? { id: p.id, source: p.source, options: p.options } : p);
+    }
+    return merged;
+}
+
 const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
 const now = () => new Date().toISOString();
 const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
@@ -164,7 +177,7 @@ export function runMeasurement(models, input, frame) {
             const position = input.section.position ?? (input.section.height !== undefined ? frame.bounds.min[k] + input.section.height : at[k]);
             const model = M.pickModels(models, Array.isArray(input.at) ? input.layer : input.at.layer ?? input.layer)
                 .map((m) => ({ m, d: m.index.closestPoint(at)?.distance ?? Infinity })).sort((x, y) => x.d - y.d)[0].m;
-            return M.circleFromSection([model], { layer: model.id, axis, position, at }, frame);
+            return M.circleFromSection([model], { layer: model.id, axis, position, at, plane: frame.plane }, frame);
         }
         case "extents": {
             const targets = M.pickModels(models, input.layer);
@@ -223,6 +236,9 @@ export class ReviewDocument {
         this.revision = null;
         this.mergeNote = null;
         this.comparisons = undefined;
+        this.placements = [];
+        this.removedPlacements = new Set();
+        this.placementEdits = new Set();
     }
 
     get sessionFile() {
@@ -236,6 +252,7 @@ export class ReviewDocument {
         if (!saved) return false;
         this.measurements = saved.measurements;
         this.annotations = saved.annotations;
+        this.mergePlacementRecords(saved);
         this.nextNo = saved.nextNo;
         this.numberEntries();
         this.createdAt = saved.createdAt ?? this.createdAt;
@@ -273,7 +290,7 @@ export class ReviewDocument {
         if (this.workspacePath || !workspacePath) return false;
         this.workspacePath = workspacePath;
         const saved = await this.readSaved();
-        const unsaved = this.measurements.length + this.annotations.length;
+        const unsaved = this.measurements.length + this.annotations.length + this.placements.length;
         if (!saved) {
             // Nothing to merge. Write the entries made so far when there was no saved copy or it was moved
             // aside; on other read errors leave the file alone rather than risk replacing it.
@@ -287,6 +304,7 @@ export class ReviewDocument {
         const local = [...this.measurements, ...this.annotations];
         this.measurements = merge(saved.measurements, this.measurements).slice(-MAX_MEASUREMENTS);
         this.annotations = merge(saved.annotations, this.annotations);
+        this.mergePlacementRecords(saved);
         // Saved entries came first, so they keep their numbers; entries made here move on a clash.
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
@@ -295,6 +313,24 @@ export class ReviewDocument {
         this.restoredFrom = "session";
         if (unsaved) await this.persist();
         return true;
+    }
+
+    // Placement ids are deterministic. Only an explicit edit (including Undo) can supersede
+    // a removal, not a stale panel's copy of the same placement or removal.
+    setPlacementRemoved(id, removed) {
+        this.placementEdits.add(id);
+        if (removed) this.removedPlacements.add(id);
+        else this.removedPlacements.delete(id);
+    }
+
+    mergePlacementRecords(saved) {
+        const removed = new Set(saved.removedPlacements);
+        for (const id of this.placementEdits) {
+            if (this.removedPlacements.has(id)) removed.add(id);
+            else removed.delete(id);
+        }
+        this.removedPlacements = removed;
+        this.placements = mergePlacements(this.placements, saved.placements).filter((p) => !removed.has(p.id));
     }
 
     // The saved session copy for this key, or null. An unreadable copy is kept aside, never overwritten.
@@ -329,6 +365,8 @@ export class ReviewDocument {
         return {
             measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
             annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            placements: Array.isArray(saved.placements) ? saved.placements : [],
+            removedPlacements: Array.isArray(saved.removedPlacements) ? saved.removedPlacements.filter((id) => typeof id === "string") : [],
             nextNo: isNo(saved.nextNo) ? saved.nextNo : 1,
             createdAt: saved.createdAt,
             updatedAt: saved.updatedAt,
@@ -351,6 +389,8 @@ export class ReviewDocument {
             nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.placements.length ? { placements: this.placements } : {}),
+            ...(this.removedPlacements.size ? { removedPlacements: [...this.removedPlacements] } : {}),
             ...(this.comparisons ? { comparisons: this.comparisons } : {}),
         };
     }
@@ -363,6 +403,7 @@ export class ReviewDocument {
         const file = this.sessionFile;
         if (!file) return null;
         const saved = await this.readSaved();
+        if (saved) this.mergePlacementRecords(saved);
         if (saved && saved.revision && saved.revision !== this.syncedAt) {
             let added = 0;
             let clashes = 0;
@@ -398,6 +439,7 @@ export class ReviewDocument {
         }
         this.revision = randomUUID();
         await writeJson(file, this.toJSON());
+        this.placementEdits.clear();
         this.syncedAt = this.revision;
         return file;
     }

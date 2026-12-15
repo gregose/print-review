@@ -601,11 +601,15 @@ function profileHashes(job) {
 }
 
 function comparability(a, b, va, vb) {
-    const placement = (art) => (Array.isArray(art.job.placement?.modelToBed) ? art.job.placement.modelToBed : null);
+    const placement = (art) => {
+        const m = art.job.placement?.modelToBed;
+        const flat = Array.isArray(m) ? m.flat() : null;
+        return flat?.length === 16 && flat.every(Number.isFinite) ? flat : null;
+    };
     const engine = (art) => { const e = engineOf(art.job); return e.name ? e : null; };
     const checks = [
         check("model", modelHashes(a.job), modelHashes(b.job), undefined, "a model sha256 is missing from job.json inputs"),
-        check("placement", placement(a), placement(b), sameMatrix, "job.json has no placement.modelToBed"),
+        check("placement", placement(a), placement(b), sameMatrix, "job.json has no valid placement.modelToBed"),
         check("engine", engine(a), engine(b), undefined, "job.json has no engine name"),
         check("machine preset", presetIdentity(va?.presets.machine), presetIdentity(vb?.presets.machine), undefined, "the preset is not recorded"),
         check("process preset", presetIdentity(va?.presets.process), presetIdentity(vb?.presets.process), undefined, "the preset is not recorded"),
@@ -623,9 +627,15 @@ function comparability(a, b, va, vb) {
     const presetsSame = ["machine preset", "process preset", "filament presets"].every((n) => status[n] === "same")
         && (status["preset contents"] ?? "same") === "same" && (status["profile source"] ?? "same") === "same";
     const verified = status["G-code hashes"] === "verified";
+    if (status.placement === "different") {
+        const pose = checks.find((c) => c.name === "placement");
+        const rotated = pose.baseline.some((v, i) => i % 4 !== 3 && Math.abs(v - pose.candidate[i]) > 1e-6);
+        pose.reason = rotated ? "model orientation differs" : "model position on the bed differs";
+    }
     const reasons = checks.filter((c) => !["same", "verified"].includes(c.status)).map((c) => `${c.name}: ${c.status}${c.reason ? ` (${c.reason})` : ""}`);
     let kind;
-    if (verified && a.sha256 === b.sha256) kind = "identical output";
+    if (status.model === "same" && status.placement === "different") kind = "pose comparison";
+    else if (verified && a.sha256 === b.sha256) kind = "identical output";
     else if (verified && inputsSame && presetsSame) kind = "controlled settings comparison";
     else if (verified && inputsSame) kind = "preset comparison";
     else kind = "uncontrolled";
@@ -633,9 +643,10 @@ function comparability(a, b, va, vb) {
         "identical output": "both slices produced byte-identical G-code",
         "controlled settings comparison": "same model, placement, engine and presets; differences come from the settings",
         "preset comparison": "same model, placement and engine, but different presets; many settings may differ together",
+        "pose comparison": "the same model was placed differently; deltas are not attributable to settings alone",
         uncontrolled: "the inputs differ or can't be verified; output deltas are not attributable to settings alone",
     }[kind];
-    return { kind, controlled: kind === "identical output" || kind === "controlled settings comparison", meaning, reasons, checks: boundedData(checks) };
+    return { kind, controlled: verified && inputsSame && presetsSame, meaning, reasons, checks: boundedData(checks) };
 }
 
 function delta(ma, mb) {

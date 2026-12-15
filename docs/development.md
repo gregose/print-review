@@ -23,6 +23,7 @@ com.github.copilot/extensions/print-review/
   lib/review.mjs                            # measure dispatcher and the review file
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
+  lib/placements.mjs                        # version-scoped choices, previews and historical poses
   lib/toolpath.mjs                          # slice artifacts, placement, .gcode.3mf, toolpath layers
   lib/zip.mjs                               # minimal ZIP reader for .gcode.3mf
   lib/scene.mjs                             # per-panel scene state and action logic
@@ -121,9 +122,29 @@ project-scoped extension shadows the installed one.
   (format, triangles, bounds in mm, sha256).
 - **Diff (optional):** the baseline is grey and translucent, added material is green and removed
   material is red.
-- **Section:** a clipping plane with a filled cap and cut outline on X, Y or Z. Z is reported both
-  in export coordinates and as height above the lowest loaded point, which is the print height for
-  print-oriented STLs.
+- **Section:** a clipping plane with a filled cap and cut outline. X and Y use STL axes. For a
+  placed model, Z is bed height: `normal` dotted with the model point plus `offset` equals
+  `bedZMm`. With a matching slice visible and the link on (the default) this is the rail's print Z
+  minus half the actual layer height. The link is one scene setting, `layerUnlinked`, saved with the
+  section and independent of Section on/off, the shown slice and the placement. Unlinked, the cut
+  and the layer move independently and neither relinks the other; relinking snaps the cut to the
+  current layer. Recompute the plane on every transition, including restore and same-index
+  switches; neither a saved plane nor an old `syncSection` flag overrides the current placement. The section
+  report names the `bed` frame for its position; outline bounds, picks and measured points
+  remain in the STL frame. Use `goto_layer.height`, not model `z`, when placement changes +Z.
+  The mesh, stencil and face highlight interpolate signed distances from STL vertices, not
+  camera-space positions. A face exactly on the plane stays with the solid behind it, so
+  orbiting the camera cannot break it into stripes. The guide and picks use the same cut height.
+- **Slice view:** models, measurements, pins, section and plane sit in one group whose matrix
+  is the selected model-to-bed placement (`toBed` in the page state), so the bed is level at Z 0
+  and print Z is up. Showing a slice recalls its version and placement and draws through the
+  job's recorded matrix. Hiding the paths retains the placement. Geometry comparisons alone
+  use the original STL frame. Replace matrices rather than multiplying them on each change.
+  Picks are converted back to STL coordinates
+  before they are stored or sent; the picking plane is derived from the model-space section plane
+  for each render. Entering or leaving slice view refits the camera in its current direction; the
+  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates unless
+  given a transform; without placement it cannot drive a model cut.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
@@ -153,37 +174,52 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
   is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
-  number to type one. A "Line types" legend at the bottom left (the slicers' term) hides or shows
+  number to type a layer or height in mm. The number and optional section link stay together
+  above the height or unit. During a toolpath comparison the slider is the print-height rail: it steps the
+  taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
+  it has finished, and typing takes a height. A "Line types" legend at the bottom left (the slicers' term) hides or shows
   each line type and travel; hidden types are dimmed. Both hide with the toolpath. In Side by side
   the legend lists the line types of both halves, so a type only the other slice has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the legend in favour of its A/B/Both key.
-- **Section:** one row at the bottom left of the view whenever a model is drawn (hidden in a
-  toolpath comparison), just the Section toggle while it's off; the Line types legend stacks above
-  it. The same controls on every axis: on/off, Z/X/Y, Position in mm and the side kept, two icons showing the kept half (named Keep below / Keep above on Z, Keep −X side / Keep +X side on X and Y). Z positions are print height, mm above the lowest loaded point, which is
-  what `section` reports as `height`. The plane is drawn with a handle on its corner; dragging the
-  handle moves the section along the axis. It cuts models only, never a toolpath, and the plane
-  hides while no model is on screen. With a toolpath shown, a Z section can **Follow layer**: off by
-  default; while on, the section sits on the layer's mid-layer slicing plane, the layer bubble shows
-  a link mark and moving the section by hand turns it off.
+- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line types and
+  Section are separate palettes on the bottom row. The Line types button folds the list
+  above it without changing filters. Only the list scrolls. The Section button turns orange
+  when the cut is on, with the controls attached to its right. Press it again to turn the cut
+  off. In a narrow viewport, the buttons stack at the left, Line types above Section.
+  Neither button moves when a palette opens or closes.
+  Select Z/X/Y and the side to keep. In model view the position field and corner handle move
+  the plane continuously. With a matching placed slice visible, an enabled Z cut follows the layer
+  rail by default and a read-only midpoint replaces the field and handle. A chain button beside the Z
+  position, the only link control and status, unlinks it: the cut stays where it is, the field and
+  handle return and each moves alone. Press it again to relink at the current layer. It shows
+  only for an enabled Z cut with a visible matching placed slice, never for X/Y. The layer rail has
+  no link mark.
+  The plane cuts models only, never a toolpath. In a toolpath comparison the shared rail drives
+  a linked section, and an unlinked one keeps its plane, even though the model and section controls are hidden.
 - **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
   row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
   the inspector shows the model. Then, without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
     when it differs), the base version always first: show/hide one at a time, or A/B tags while a
-    geometry comparison is open.
-  - **Slices:** every slice of the model under `files/print-review/slices/` (matched by the job's
-    input hashes), with the toolpath zigzag in the swatch column (the glyph toolpath comparisons use),
-    and A/B tags during a toolpath comparison. Every row has the same shape: the name
+    geometry comparison is open. The current version expands by default. Disclosure doesn't
+    switch versions. A check marks the active placement; **+ Add placement** is the last child
+    even with just Upright. Selecting a placement shows that model without paths.
+  - **Slices:** a version and placement label above a flat, full-width list for that selection,
+    including when empty. Unassociated G-code appears under **No matching placement**.
+    A toolpath comparison replaces this scope with **Comparison sides** and shows its two
+    sides with A/B tags. Every row has the same shape: the name
     says what differs from the preset, its overrides ("Walls 4, Infill 30%") or "Default" when the
     job records none (a slice whose job records no overrides keeps its folder name); the details line
-    is [version ·] preset · time · weight, the version only when it isn't the base. The slicer and
+    is slicer · preset · time · weight. The slicer and
     its version are in the inspector. The preset is a separate `preset` field on each slice. Time and
     filament come from the parsed toolpath; a slice not parsed now (at most
     three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
     summary time, else the G-code footer's estimated time, and the footer's filament grams, else
     statistics.json's weight.
-  - **Comparisons** (+ to add), last because they're made from two versions or two slices. Each row
+  - **Comparisons** (+ New comparison) stay global. Either picker can choose any listed slice, labelled
+    with version and placement, or any version for geometry. Browsing never removes a slice.
+    Each row
     has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
     name that says what differs (the first settings that differ, or "A vs B"), its kind and who made
     it (Agent or User), and remove. Selecting one opens it and Exit closes it, so its leading slot stays empty. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
@@ -194,8 +230,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   While a comparison is open, the other kind's rows are dimmed and inert (slices during a geometry
   comparison, versions during a toolpath one).
   All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
-  over details, a trailing remove that shows on hover, focus or selection; none on the base version)
-  and one selected style. The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
+  over details, a fixed trailing trash column; no trash on the base version or default Upright).
+  `remove` accepts a placement id only if no slice is attached, even hidden or unparsed.
+  Removing an active choice selects Upright on that version. Undo restores the placement.
+  Neither operation changes the source or slice files.
+  The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles) and source; a slice's read-only overview (engine, presets used against requested, key
   settings, overrides, estimates, support material by line type and time by line type; unavailable
   values say so); or a comparison
@@ -216,14 +255,36 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   classify, so its key is the two sides as drawn (A faded under B). The floating legend hides for
   geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
-  again. One layer slider drives both toolpaths by print height. A toolpath overlay is a change map
+  again. Each slice is drawn as printed, through its own placement. When the two placements turn
+  the model differently (not only move it), a comparison opened without a mode starts Side by side,
+  each half as printed with one camera and scale; a restored comparison or a chosen mode is kept,
+  and same-pose pairs still open in Flip. Flip changes the slice, never the camera. The inspector
+  names changes to geometry, placement, slicer, presets and settings separately from unverified
+  inputs. A switch protects both incoming keys and the old pair until both reads succeed. On failure
+  keep the old pair and rail; after either outcome trim the parsed cache back to three.
+  One print-height rail drives both (`railSide`, `followRail` and `nearestLayer` in `web/beads.js`,
+  shared with the extension): it runs through the taller print by top-layer print Z, A on a tie,
+  whatever the A/B order, and the other slice shows its layer nearest the rail's print Z. Once the
+  displayed print Z exceeds the other slice's top, even if the current layer started below it,
+  that slice has finished: its window
+  ends at its last layer and is drawn as dimmed history with no current layer or travel, and the
+  rail tooltip, the compare bar, the inspector and the caption say so ("A finished at 18 mm"). A window
+  entirely above its top keeps only the top layer. The rail, its height and the finished side are in
+  `state.rail` and the open comparison's `rail`, and the rail's slice and layer are saved with the
+  scene. Height and step requests move the rail; a layer number on the shorter slice moves the rail
+  to that layer's print Z, so with different schedules the shown layer can be one off from the number
+  asked. A toolpath overlay is a change map
   of every layer shown (`changeMap` in `web/beads.js`), opening on all layers up to the current one
   like a geometry overlay (the lower handle narrows it): extrusions within half a line width of the
   other slice's paths for at least 80% of their length are in both (grey, drawn once from B), the
-  rest are only in A or only in B (the sides' colours). Each layer is compared with the other
-  slice's layers at its print height (`overlayLayerGroups`; several of the other slice's layers
-  share one when it has finer or extra layers, as support printed at its own layer height does),
-  so supports that exist in one slice show as only in B on every layer they occupy. Side by side
+  rest are only in A or only in B (the sides' colours). Both sides are matched on the bed as
+  printed: each is mapped through its model-to-bed placement, so distances are in bed XY and each
+  part keeps its rotation and position relative to the common bed origin. Each rail layer is
+  compared with the other slice's layers nearest in print Z, pairing only within the shared height
+  range (`overlayLayerGroups`). Finer layers, such as support at its own layer height, can share a
+  rail layer. If either side reaches the 200-layer history limit, the window narrows from the bottom
+  so omitted history isn't shown as a change. Rail layers above the shorter print's top compare with
+  nothing (only the taller side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
   colours. A geometry overlay draws A
   faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
@@ -384,6 +445,13 @@ the loop (in-plane), so a chamfer's sloped face still decides it and a flat cap 
 
 The fixtures are generated by `fixtures/analytic.mjs`, and the test checks they match it byte for byte.
 
+For a visual section regression, open `overhang-tee.stl` upright without toolpaths. Keep below
+at 18 mm and orbit over the flat top: the guide should tint the face evenly. At 17.99 mm
+the cut cap replaces the top. A pick should report the displayed height in each case. At
+10 mm the overhanging ledge belongs to the upper half only. Check both sides of the cut at
+9.99, 10 and 10.01 mm, including the view from underneath. The cap should not show bands,
+and a removed ledge should not pick.
+
 ### Toolpaths
 
 `lib/gcode.mjs` parses G-code as a stream into typed arrays (about 34 bytes per move), so a 40 MB
@@ -404,7 +472,8 @@ log (the slicer's reason) and the log name. A `schema` field, if present, must b
 A slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the plate G-code,
 optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The canvas reads
 `gcode.file` (a plain file name in the folder), checks `gcode.sha256`, and applies
-`placement.bedToModel` so toolpaths are in model coordinates. Matrices are 4x4, row-major, acting on
+`placement.bedToModel` so toolpaths are in model coordinates; the view draws a placed slice back on
+the bed with the inverse (see Slice view). Matrices are 4x4, row-major, acting on
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 
@@ -459,8 +528,11 @@ reloads it after the models and returns to the same layer.
 Scene state is in memory, per panel, and each panel also keeps a scene record
 (`print-review/canvas@1`) at `files/print-review/canvases/<panel>.json` in the session workspace. It
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
-the section, the camera preset and layer visibility. It points at what to show; the findings stay in
-the review file keyed by the models.
+the section, camera preset, layer visibility, selected version and its placement choices. The review
+file keyed by the models holds findings and reusable placements. Additional choices from another
+panel are merged without changing this panel's selection. Removed placement ids are recorded
+so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
+clears its removal. Dismissed slices are excluded before catalogue discovery during restore.
 
 The app can open a panel again without the provider holding it: after an extension reload, when a
 session is resumed, and after a focus that stored empty input. When `open` gets input that names no
@@ -678,7 +750,7 @@ process and clear its list), in the slicing sandbox, after the signature recheck
 `extruder_nozzle_stats`, and a project saved without it fails to slice ("No valid nozzle found"), so
 the project carries its plate G-code like one saved after slicing in Bambu Studio. Before launching,
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
-recorded `modelToBed` recomputed from `rotateZDeg` and `center`.
+recorded `modelToBed` recomputed from the orientation, mesh vertices and `center`.
 
 Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
 `filament_maps` are read back (`readBambuProject`). Three checks stand in for opening it in the app:
@@ -697,9 +769,16 @@ list per filament, a mesh slice its first value; `filament_dev_options` in `Prin
 `extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
-the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`. Repeat
-exports differ only in Bambu Studio's random part UUID and the creation date. Tested with Bambu Studio
-02.09.02.62 on macOS (Apple silicon) on a 20 mm cube for the H2D, baseline and an override candidate.
+the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`.
+
+On macOS (Apple silicon) with Bambu Studio 02.09.02.62, repeat exports of a 20 mm cube for the H2D
+(baseline and an override candidate) differed only in the random part UUID and creation date.
+On the X1 Carbon 0.4 mm preset with supports enabled, the same Bambu Studio version
+intermittently produced a different re-slice of `fixtures/overhang-tee.stl` rotated 25° about X,
+20° about Y and 8° about Z. The placement check passed, but settings, toolpath and estimates
+differed on one run. Later runs verified. Each export must pass independently: `export_unverified`
+keeps the project for inspection only, even if another run matches.
+
 Opening a project in the app is confirmed only through the replayed reset above. The app's "reversed
 faces" warning on `fixtures/hollow-cube.stl` comes from the fixture: Bambu Studio's detector
 (`detect_visible_backfaces` in `MeshDiagnostics.cpp`) casts rays at the bounding-box centre, and
@@ -723,7 +802,11 @@ Studio copies the supplied thumbnails' entries unchanged.
   engine outputs in the folder: `orca-statistics` for `statistics.json`, `bambu-result` for
   `result.json`, a file that does not match its hash is to be rejected), per-profile `vendor` and for
   Bambu Studio `settingId`, `chain`, `include` and `sha256`, `profiles.source`
-  (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg` and `center`.
+  (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg`, `center`
+  and, for tilted jobs, `rotateXDeg` and `rotateYDeg` or `faceNormal`. `placement.autoCenter: true`
+  distinguishes printer centring from explicit XY. `inputs[].sourceKey` hashes the resolved path,
+  source kind, commit and content digest. Older jobs match by content hash and retain their
+  resolved XY; matrix-only jobs recover rotations from the inverse of `bedToModel`.
   For Bambu Studio, a preset's `name` and `inherits` are both its system name. The record holds only
   these keys plus `schema`; anything else needs a contract change agreed with its readers first.
 
@@ -744,11 +827,21 @@ Bambu Lab H2D 0.4 (`0.20mm Standard @BBL H2D`, `Bambu PETG HF @BBL H2D 0.4 nozzl
 right nozzle, `wall_loops` 3, rotated 30° at (160, 160)), with `result.json`; its `sliceId`,
 `createdAt`, `durationMs` and input path are fixed values (Bambu Studio's G-code has no timestamp).
 
+`place` selects an existing id or adds a request without requiring a printer. An automatic centre
+previews at the origin or the last automatic bed centre. Both runners resolve it on the chosen
+printer. `slice` snapshots the choices before dispatch and inherits only the one matching the
+source actually read. An explicit `placement` replaces the entire request (`{}` for upright).
+
 Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
 coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
-centre is rotated about Z by the `slice` action's `placement.rotateZDeg`, moved to its
-`placement.center` (default the bed centre from the printer's `printable_area`) and dropped so its
-lowest point is at Z 0. Those inputs are not recorded separately; the matrices carry them. The transform is rigid and
+centre moves to `placement.center` (default the centre of the printer's `printable_area` bounds).
+`slice` applies right-handed rotations in degrees around fixed X, Y and Z in that order, or
+turns a nonzero outward `faceNormal` to -Z by the shortest rotation (about X for +Z), then
+applies `rotateZDeg`. It drops the lowest rotated mesh vertex to Z 0. Both engines check the
+transformed mesh against the printable polygon and build height, including edges spanning
+concave notches. This checks the model, not generated supports, skirts, separate exclusion zones
+or tool-specific clearances. Slicer auto-orientation is not used: the runner needs a reproducible
+pose before slicing and does not read a verified replacement transform. The transform is rigid and
 `bedToModel · modelToBed` is the identity (to floating-point rounding).
 
 ### Settings and comparison
@@ -803,9 +896,12 @@ lowest point is at Z 0. Those inputs are not recorded separately; the matrices c
   Height alone never establishes a shield. Missing settings or unsplit slicer estimates are not
   inferred from requested overrides or from totals. The engine's combined features are labelled
   separately so they do not compare to support-only or ordinary skirt estimates.
-- **Comparability.** The kind is `identical output` (same G-code hash), `controlled settings comparison`
+- **Comparability.** A `pose comparison` takes precedence when the same model has a different
+  orientation or position, even for matching G-code hashes. Otherwise the kind is `identical output`
+  (same G-code hash), `controlled settings comparison`
   (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
   recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.
+  Identical output alone does not establish that the inputs were controlled.
 - **Override effect.** `settings.effect` compares SHA-256 hashes of command lines, excluding comments,
   blank lines and surrounding whitespace. All commands count, including fan and speed changes. Requires
   controlled inputs, complete config blocks, toolpaths and matching overrides with at least one changed

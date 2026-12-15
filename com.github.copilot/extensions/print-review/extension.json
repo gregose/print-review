@@ -300,8 +300,33 @@
                     }
                 },
                 {
+                    "name": "place",
+                    "description": "Show the model on the level bed before slicing, hiding toolpaths without changing them. Give placement to add or reuse an orientation, or id from status.placements to recall one. Defaults to the active version. Returns its placement, including the model-to-bed preview matrix toBed. Both engines inherit the selection for this exact model version. Without an explicit centre, XY is a preview until a printer is chosen.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "oneOf": [{ "required": ["placement"] }, { "required": ["id"] }],
+                        "properties": {
+                            "version": { "type": "string", "description": "Version id from status.versions." },
+                            "id": { "type": "string", "description": "Existing placement id." },
+                            "placement": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "description": "Right-handed fixed X, then Y, then Z rotations in degrees; or point a face down before Z. Empty object for upright. Drops the lowest vertex to the bed.",
+                                "properties": {
+                                    "rotateXDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "rotateYDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "rotateZDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "faceNormal": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" }, "description": "Nonzero outward STL normal instead of X and Y rotations." },
+                                    "center": { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "number" }, "description": "Bounding-box centre [x, y] on the bed in mm. Omit for automatic centring." }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
                     "name": "section",
-                    "description": "Move the section plane (default axis z, keeping material below the cut). Give one of position (export-coordinate mm), height (mm above the lowest loaded point, i.e. print height) or fraction (0-1). Returns per-layer outline stats and, unless measure is false, section measurements: loops (outer/hole, perimeter, area, circle fit) and the minimum in-plane wall width with its location. Reports which models are cut and whether the section follows the toolpath layer (layerLink, off by default; pass layerLink true to link a Z section).",
+                    "description": "Enable or adjust the cut. Z is horizontal in the current placement. With a visible placed slice the Z cut is linked to the layer by default and follows its actual midpoint. Give one of position (bed Z or native X/Y in mm), height (mm above the lowest point) or fraction (0-1); with a linked Z cut this selects the containing layer, and with an unlinked one it moves the cut alone. X/Y and geometry comparisons use STL axes. Returns outline stats and, unless measure is false, loops, area, circle fit and minimum in-plane wall width with location.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -353,7 +378,7 @@
                             },
                             "layerLink": {
                                 "type": "boolean",
-                                "description": "Z only: true makes the section follow the shown slice's layer (its mid-layer plane) as the layer moves; false stops it. Off by default."
+                                "description": "Link or unlink the Z cut and the layer on a visible placed slice. true makes it a Z cut that follows the layer midpoint at once; false keeps the cut on where it is, so position and layer then move independently and neither relinks the other. The choice is kept until changed. Use enabled to turn the cut on or off."
                             }
                         },
                         "not": {
@@ -1252,7 +1277,7 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Load sliced G-code as a toolpath beside the models and show it. Each G-code is a slice in the panel's Slices list (several per model; loading one again replaces its entry; one is shown at a time outside a comparison). The model section does not follow its layers unless syncSection is true. Give exactly one of slice (a slice ID in the session workspace's slice folder), sliceDir (a slice artifact folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca ('; CHANGE_LAYER', '; FEATURE:') and Prusa-style (';LAYER_CHANGE', ';TYPE:') markers, relative or absolute extrusion. A slice's job.json placement maps bed coordinates onto the model, so toolpaths overlay the STL; a plain file shows in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the G-code header, the tool changes when the G-code selects tools (T<n>), commands it reads but does not apply (M221, M220, G10, G11, M600), and the slicer's time estimate.",
+                    "description": "Show a slice and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1369,14 +1394,14 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Make the Z section follow this toolpath's layer (mid-layer plane). Default false."
+                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
                             }
                         }
                     }
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer: by index (layer, 0-based), by print height in bed coordinates (height, mm), by model-coordinate z (z), or relative (step). Also sets the layer window, role filters and travel toggle. With a placed toolpath and a loaded model, the model section moves to that layer's slicing plane (mid-layer, keep below) so walls and section line up. Returns the layer's statistics and the section report (with measurements when measure is true).",
+                    "description": "Show a toolpath layer by index (layer, 0-based), print height (height, bed Z in mm), model z (upright only), or relative step. In a toolpath comparison, height and step move the shared print-height rail. Also sets the layer window, role filters and travel toggle. A linked Z section follows the visible placed slice at mid-layer; an unlinked one stays where it is. Returns layer statistics and the section report (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1391,7 +1416,7 @@
                             },
                             "z": {
                                 "type": "number",
-                                "description": "Model-coordinate z (mm); needs a placed toolpath."
+                                "description": "Model-coordinate z (mm); needs a placement preserving +Z. Use height for other orientations."
                             },
                             "step": {
                                 "type": "integer",
@@ -1440,7 +1465,7 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "Move the model section to the layer's slicing plane (mid-layer) when the toolpath is placed in model coordinates (default true)."
+                                "description": "Link (true) or unlink (false) the Z cut and the layer on a placed slice. true turns the cut on at the layer midpoint; false leaves it on where it is and lets it move on its own. Omit to preserve the current link."
                             },
                             "measure": {
                                 "type": "boolean",
@@ -1464,7 +1489,7 @@
                 },
                 {
                     "name": "layer_stats",
-                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted and unretracted (E with no X/Y move, not counted as filament), time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
+                    "description": "Statistics for one toolpath layer (default: the current one): print Z and layer height, model z of its top and slicing plane when upright or the tilted slicePlane, extrusion and travel moves, path length, filament and width range per feature role, filament retracted and unretracted (E with no X/Y move, not counted as filament), time at commanded feedrates (no acceleration) and the slicer's own per-layer estimate when the G-code has M73 R.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1561,7 +1586,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, one layer slider drives both toolpaths by print height, and one section applies to every version shown. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
+                    "description": "Manage the panel's Comparisons list, shared with the user. op add: compare two versions of the model (kind geometry, a and b are version ids or labels; volumes only, use diff for added and removed regions) or two slices (kind toolpath, a and b are slice ids from status.slices, loaded toolpath ids, slice IDs or {sliceDir}; runs the compare_slices computation when both have slice folders). Adding the same kind, a and b again returns the existing entry. op show opens one (mode flip, overlay or side; showing a or b for flip): both toolpaths or both versions are drawn, and one section applies to every version shown. Slices are drawn as printed (bed level, print Z up); one print-height rail runs through the taller print and the other side shows its layer at that height, or says it has finished. Toolpath Overlay matches the two on the bed. op exit closes it; op remove removes it (findings on it move to the model). Comparisons the user makes appear here with by: \"user\".",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1663,7 +1688,7 @@
                                     "overlay",
                                     "side"
                                 ],
-                                "description": "op show. Default overlay for geometry, flip for toolpath."
+                                "description": "op show. Default overlay for geometry; for toolpaths, side when the two placements turn the model differently, else flip."
                             },
                             "showing": {
                                 "type": "string",
@@ -1678,7 +1703,7 @@
                 },
                 {
                     "name": "remove",
-                    "description": "Remove a version (not the only one), an other model, a slice or a comparison by id (status lists them). Comparisons that use a removed version or slice are removed with it; findings on a removed comparison move to the model. Files on disk are not touched. Returns removed ids.",
+                    "description": "Remove an added version, custom placement, other model, slice or comparison by id from status. The base version and default Upright are protected. A placement must have no attached slices, including hidden and unparsed slices. Removing the selected placement returns that version to Upright. Removing a version or slice also removes comparisons using it; their findings move to the model. Never deletes source or slice files. Returns removed ids.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1696,7 +1721,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read-only summary: the base model and its versions, other models, slices (with which is shown), comparisons (with which is open), section (including whether it follows the layer), toolpath, diff report, review counts, warnings and attached views.",
+                    "description": "Read-only summary: the base model and its versions, active placement, placements per version (selected, default and removable), other models, all slices (parent version, placementId and shown state), comparisons (open state, rail height and finished side), section (including layerLink: whether it follows the layer, and unlinked when that was chosen), toolpath, diff report, review counts, warnings and attached views.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1834,8 +1859,17 @@
                             "placement": {
                                 "type": "object",
                                 "additionalProperties": false,
-                                "description": "Where the model goes on the bed: its bounding-box centre is rotated about Z then moved to center, lowest point on the bed. Default: unrotated, bed centre.",
+                                "description": "Omit to inherit the selected placement for this exact model version (otherwise upright, bed centre). An explicit object replaces the entire placement; {} forces upright. Right-handed degrees about fixed X, then Y, then Z. Use faceNormal instead of X and Y to put a face down. The STL bounding-box centre moves to center and the lowest vertex drops to the bed.",
                                 "properties": {
+                                    "rotateXDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "rotateYDeg": { "type": "number", "minimum": -360, "maximum": 360 },
+                                    "faceNormal": {
+                                        "type": "array",
+                                        "minItems": 3,
+                                        "maxItems": 3,
+                                        "items": { "type": "number" },
+                                        "description": "Outward normal [x, y, z] in STL coordinates to point down (-Z), before rotateZDeg. Choose a supporting face, not a recess."
+                                    },
                                     "rotateZDeg": {
                                         "type": "number",
                                         "minimum": -360,
@@ -2004,7 +2038,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), settings.effect (whether matched overrides together changed G-code commands, when comparable), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, support and auxiliary (raft, shared raft or support and draft shield) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
+                    "description": "Compares two slices, normally two settings of the same model with the same engine. Checks model hash, placement, engine/version, presets and G-code hashes, and labels the result identical output, controlled settings comparison, pose comparison, preset comparison or uncontrolled. Returns changed effective settings (with what each side requested), settings.effect (whether matched overrides together changed G-code commands, when comparable), totals (estimated time, filament length/volume/weight, extrusion and travel counted from the G-code, layers, max Z), model/support/prime tower/flush material where the engine reports it, per-material, per-feature and per-role deltas, support and auxiliary (raft, shared raft or support and draft shield) deltas from the G-code and, separately, from the engine's estimate, and per-layer deltas only when both layer schedules match. A metric either side lacks is unavailable, never zero; a zero baseline has no percentage. Lists are bounded; the full report is saved in the session workspace, bound to both slices' hashes. The result is also added to the panel's Comparisons list as a toolpath comparison (de-duplicated by baseline and candidate); its id is returned as comparisonId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

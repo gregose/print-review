@@ -77,6 +77,7 @@ async function startReview(ctx) {
 
 const actionHandlers = {
     load: async (ctx) => (await review(ctx)).run((r) => r.load(ctx.input, workingDirectory(ctx))),
+    place: async (ctx) => (await review(ctx)).run((r) => r.place(ctx.input)),
     diff: async (ctx) => (await review(ctx)).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
     section: async (ctx) => (await review(ctx)).run((r) => r.setSection(ctx.input ?? {})),
     screenshot: async (ctx) => (await review(ctx)).run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx))),
@@ -96,7 +97,13 @@ const actionHandlers = {
     slice: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        return slice(ctx.input, { workspace: workspaceOf(ctx), checkout });
+        const placements = await entry.run((r) => r.slicePlacements());
+        const result = await slice(ctx.input, { workspace: workspaceOf(ctx), checkout, placements });
+        await entry.run(async (r) => {
+            await r.refreshCatalogue();
+            r.changed();
+        });
+        return result;
     },
     list_profiles: async (ctx) => listProfiles(ctx.input),
     // Runs Bambu Studio in its own process like slice; the runner serialises it with the slices.

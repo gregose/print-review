@@ -379,9 +379,9 @@ function nearSegment(data, o, x, y, tol) {
     return ex * ex + ey * ey <= tol * tol;
 }
 
-function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) {
+function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole, original) {
     const grid = extrusionIndex(other, otherHidden, cell);
-    const out = Float32Array.from(data);
+    const out = Float32Array.from(original);
     const count = data.length / SEGMENT_FLOATS;
     const counts = { shared: 0, only: 0 };
     for (let j = 0; j < count; j++) {
@@ -410,33 +410,102 @@ function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole) 
     return { data: out, counts };
 }
 
-/**
- * Compares two toolpath layers (A and B, served segments) and returns copies whose role codes are the
- * change map roles. B carries the shared paths (CHANGE_BOTH); A's copies of them are CHANGE_HIDDEN.
- * Matching is in plan view, within half the path's line width, so pass the layers nearest in height.
- * Hidden line types are role indices, per side since two slices may number roles differently.
- */
-export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden } = {}) {
-    const cell = 1;
-    const ca = classify(a, b, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN);
-    const cb = classify(b, a, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH);
-    return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
+// Segment endpoints moved by a row-major 4x4 matrix (a slice's model-to-bed placement).
+function placed(data, m) {
+    if (!m) return data;
+    const out = data.slice();
+    for (let i = 0; i < data.length; i += SEGMENT_FLOATS) for (const o of [i, i + 3]) {
+        const x = data[o], y = data[o + 1], z = data[o + 2];
+        out[o] = m[0] * x + m[1] * y + m[2] * z + m[3];
+        out[o + 1] = m[4] * x + m[5] * y + m[6] * z + m[7];
+        out[o + 2] = m[8] * x + m[9] * y + m[10] * z + m[11];
+    }
+    return out;
 }
 
 /**
- * Which of the other slice's layers each shown layer is compared with in a toolpath overlay. Every layer
- * of the other slice goes with the layer of this one nearest its print height (the lower on a tie), so a
- * slice with finer or extra layers, such as support printed at its own layer height, is still drawn once.
- * Returns a Map from each layer index in from..to to the other slice's layer indexes (possibly none).
- * Heights are each slice's layer heights in order.
+ * Compares two toolpath layers (A and B, served segments) and returns copies whose role codes are the
+ * change map roles. B carries the shared paths (CHANGE_BOTH); A's copies of them are CHANGE_HIDDEN.
+ * Paths are matched on the bed as printed: toBedA and toBedB (row-major 4x4, each slice's model-to-bed
+ * placement) put both in the common bed frame, and matching is in plan view there, within half the
+ * path's line width, so pass the layers nearest in print height. The copies keep each side's own coordinates.
+ * Hidden line types are role indices, per side since two slices may number roles differently.
  */
-export function overlayLayerGroups(heights, otherHeights, from, to) {
+export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden, toBedA = null, toBedB = null } = {}) {
+    const cell = 1;
+    const pa = placed(a, toBedA), pb = placed(b, toBedB);
+    const ca = classify(pa, pb, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN, a);
+    const cb = classify(pb, pa, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH, b);
+    return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
+}
+
+// Completion is decided at the displayed nozzle Z, not the bottom of a possibly thicker layer.
+const pastTop = (z, top) => z > top + 1e-6;
+
+/**
+ * Each layer of the other slice goes with the nearest rail layer at or below the other slice's top
+ * (the lower on a tie). Finer layers are drawn once, and a staggered last layer stays in the history
+ * rather than being matched to a rail layer on which only the taller print is still running.
+ * Returns a Map from rail layer index to the other slice's layer indexes (possibly none). If the
+ * finer slice hits the window limit, drop whole groups from the bottom, not just one side's paths.
+ * Heights are each slice's print Z values in order.
+ */
+export function overlayLayerGroups(heights, otherHeights, from, to, maxBelow = Infinity) {
     const groups = new Map();
     for (let i = from; i <= to; i++) groups.set(i, []);
+    const top = otherHeights.at(-1);
+    const last = heights.findLastIndex((z) => !pastTop(z, top));
+    if (from > last) return groups;
+    let best = 0;
+    let count = 0;
     for (let p = 0; p < otherHeights.length; p++) {
-        let best = 0;
-        for (let i = 1; i < heights.length; i++) if (Math.abs(heights[i] - otherHeights[p]) < Math.abs(heights[best] - otherHeights[p])) best = i;
-        groups.get(best)?.push(p);
+        const z = otherHeights[p];
+        while (best < last && z > (heights[best] + heights[best + 1]) / 2) best++;
+        if (best > to) break;
+        if (best < from) continue;
+        groups.get(best).push(p);
+        count++;
     }
+    while (count > maxBelow + 1 && from < to) {
+        count -= groups.get(from).length;
+        groups.delete(from++);
+    }
+    if (count > maxBelow + 1) groups.set(to, groups.get(to).slice(-maxBelow - 1));
     return groups;
+}
+
+export function overlayWindow(rail, layer, below, other, maxBelow) {
+    return overlayLayerGroups(rail.map(([z]) => z), other.map(([z]) => z), Math.max(0, layer - below), layer, maxBelow);
+}
+
+/** The layer whose print Z is nearest z (the lower on a tie). */
+export function nearestLayer(layers, z) {
+    let best = 0;
+    for (let i = 1; i < layers.length; i++) if (Math.abs(layers[i][0] - z) < Math.abs(layers[best][0] - z)) best = i;
+    return best;
+}
+
+/**
+ * Which slice of a toolpath comparison the shared print-height rail runs through: the one that prints
+ * taller, whatever the A/B order (A on a tie). Layers are each slice's [print Z, layer height] rows.
+ */
+export function railSide(layersA, layersB) {
+    return pastTop(layersB.at(-1)[0], layersA.at(-1)[0]) ? "b" : "a";
+}
+
+/**
+ * Where the other slice is at a rail position (the rail slice's current layer and how many below it are
+ * shown): its layer at the same print height and a window down to the rail window's lowest height, at
+ * most `max` layers below. Once the rail's print Z exceeds the other's top, the other has
+ * finished: its window ends at its top layer and none of it is the current layer. A window wholly above
+ * its top keeps just that top layer, as finished history.
+ */
+export function followRail(railLayers, layer, below, otherLayers, max = Infinity) {
+    const last = otherLayers.length - 1;
+    const top = otherLayers[last][0];
+    const low = Math.max(0, layer - below);
+    const finished = pastTop(railLayers[layer][0], top);
+    const at = finished ? last : nearestLayer(otherLayers, railLayers[layer][0]);
+    const from = nearestLayer(otherLayers, railLayers[low][0]);
+    return { layer: at, below: Math.min(max, Math.max(0, at - from)), finished };
 }

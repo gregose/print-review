@@ -4,10 +4,9 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, changeMap, overlayLayerGroups, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
-const RAIL_INSET = 78; // layer rail width plus its margin and a gap (style.css #layer-rail)
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
 // Direction from the target toward the camera. Z is up, as in a slicer.
 const PRESETS = {
@@ -33,9 +32,9 @@ const el = (tag, props = {}, ...children) => {
 };
 
 const glCanvas = $("gl");
+const RAIL_INSET = parseFloat(getComputedStyle($("viewport")).getPropertyValue("--rail-inset"));
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: true, stencil: true });
 renderer.setPixelRatio(window.devicePixelRatio || 1);
-renderer.localClippingEnabled = true;
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
@@ -60,18 +59,30 @@ controls.addEventListener("end", () => {
     postJson("client", { kind: "used", view: viewId }).catch(() => undefined);
 });
 
+// Models, sections, measurements and pins stay in STL coordinates, drawn through the selected
+// placement on a level bed. Each slice uses its own recorded transform.
+// Only the drawing moves; picks are mapped back, so everything recorded stays in model coordinates.
+const modelSpace = new THREE.Group();
+modelSpace.matrixAutoUpdate = false;
+scene.add(modelSpace);
 const content = new THREE.Group();
-scene.add(content);
+modelSpace.add(content);
 // Measurement overlays draw on top of the model so they stay readable through walls.
 const overlayGroup = new THREE.Group();
 const pendingGroup = new THREE.Group();
 // What the active tool would use under the pointer (snap target, candidate circle, wall ray).
 const hoverGroup = new THREE.Group();
-scene.add(overlayGroup, pendingGroup, hoverGroup);
-let labelItems = []; // { position: Vector3, text, cls, node }
+modelSpace.add(overlayGroup, pendingGroup, hoverGroup);
+let labelItems = []; // { position: Vector3 (model), text, cls, node }
 let grid = null;
 
+// Clip before placement, but intersect pointer rays in the displayed frame.
+const modelPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const sectionEquation = new THREE.Vector4();
 const clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+const IDENTITY = new THREE.Matrix4();
+const frameMatrix = new THREE.Matrix4(); // model to world for what modelSpace holds now
+const frameInverse = new THREE.Matrix4();
 let sectionCutting = false;
 const layers = new Map(); // layer id -> render objects
 let state = null;
@@ -141,6 +152,37 @@ function comparePlan() {
 }
 
 const splitView = () => comparePlan()?.mode === "side";
+
+// ---------- Frames: one bed, source-space geometry ----------
+
+// A model or toolpath's model-to-bed placement (row-major from the extension).
+function placementOf(tp) {
+    const m = tp?.toBed;
+    return Array.isArray(m) && m.length === 16 ? new THREE.Matrix4().set(...m) : null;
+}
+
+// What model coordinates are drawn through. In side by side each half shows its own slice as printed.
+function modelMatrix(half = null) {
+    const plan = comparePlan();
+    if (plan?.kind === "geometry") return IDENTITY;
+    const tp = half === 1 && plan?.kind === "toolpath" && plan.mode === "side" && state.partner ? state.partner : state?.toolpath;
+    const asPrinted = toolpathOnScreen() && tp?.toBed && (plan?.kind === "toolpath" || tp.matchesModel);
+    return (asPrinted ? placementOf(tp) : placementOf(state?.placement)) ?? IDENTITY;
+}
+
+// Sets modelSpace and the picking plane to a frame.
+// Each call replaces the frame, so switching views never compounds placements.
+function setFrame(m) {
+    frameMatrix.copy(m);
+    frameInverse.copy(m).invert();
+    modelSpace.matrix.copy(m);
+    modelSpace.matrixWorldNeedsUpdate = true;
+    modelSpace.updateMatrixWorld(true);
+    clipPlane.copy(modelPlane).applyMatrix4(m);
+}
+
+const toWorld = (p) => (p.isVector3 ? p.clone() : new THREE.Vector3(...p)).applyMatrix4(frameMatrix);
+const toModel = (v) => v.clone().applyMatrix4(frameInverse);
 
 // Whether a model layer is drawn; half is 0 (left, A) or 1 (right, B) in side by side.
 function layerShown(layer, half = null) {
@@ -221,6 +263,7 @@ function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanva
 function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
+        setFrame(modelMatrix());
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
         renderer.render(scene, cam);
@@ -234,6 +277,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     renderer.setScissorTest(true);
     for (const i of [0, 1]) {
         applyVisibility(i);
+        setFrame(modelMatrix(i));
         const x = i * hw;
         renderer.setViewport(x, 0, hw, height);
         renderer.setScissor(x, 0, hw, height);
@@ -242,6 +286,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     renderer.setScissorTest(false);
     renderer.setViewport(0, 0, width, height);
     applyVisibility();
+    setFrame(modelMatrix());
 }
 
 let viewKey = "";
@@ -310,13 +355,54 @@ function drawTriad() {
 
 // ---------- Camera ----------
 
-function visibleBounds() {
+// A model's bounds as drawn through a frame, from its vertices (a rotated bounding box would be loose).
+function placedBox(entry, m) {
+    const key = m.elements.join();
+    if (entry.placedKey !== key) {
+        const box = new THREE.Box3();
+        if (m === IDENTITY || m.equals(IDENTITY)) {
+            box.set(new THREE.Vector3(...entry.layer.info.boundsMm.min), new THREE.Vector3(...entry.layer.info.boundsMm.max));
+        } else {
+            const p = entry.positions;
+            const v = new THREE.Vector3();
+            for (let i = 0; i < p.length; i += 3) box.expandByPoint(v.set(p[i], p[i + 1], p[i + 2]).applyMatrix4(m));
+        }
+        entry.placedKey = key;
+        entry.placedBox = box;
+    }
+    return entry.placedBox;
+}
+
+// Toolpath extrusion as drawn, including loose files already in bed coordinates.
+const toolpathBox = (tp) => {
+    const b = tp.bedBounds ?? tp.bounds;
+    return new THREE.Box3(new THREE.Vector3(...b.min), new THREE.Vector3(...b.max));
+};
+
+// What is on screen, in world coordinates. `all` includes hidden models when sizing the grid.
+function visibleBounds({ all = false } = {}) {
+    const box = new THREE.Box3();
+    const m = modelMatrix();
+    // A toolpath comparison hides the models, so its framing and grid are the two slices alone.
+    const models = all && comparePlan()?.kind !== "toolpath";
+    for (const entry of layers.values()) if (models || layerShown(entry.layer)) box.union(placedBox(entry, m));
+    if (toolpathOnScreen()) {
+        box.union(toolpathBox(state.toolpath));
+        // Both sides of a toolpath comparison, so a flip or a split keeps the same framing.
+        if (comparePlan()?.kind === "toolpath" && state.partner) box.union(toolpathBox(state.partner));
+    }
+    const fallback = state?.viewBounds ?? state?.bounds;
+    if (box.isEmpty() && fallback) box.set(new THREE.Vector3(...fallback.min), new THREE.Vector3(...fallback.max)).applyMatrix4(m);
+    return box;
+}
+
+// The shown models and toolpath in model coordinates (section caps and the plane are drawn there).
+function modelBounds() {
     const box = new THREE.Box3();
     for (const layer of state?.layers ?? []) {
         if (!layerShown(layer)) continue;
-        const { min, max } = layer.info.boundsMm;
-        box.expandByPoint(new THREE.Vector3(...min));
-        box.expandByPoint(new THREE.Vector3(...max));
+        box.expandByPoint(new THREE.Vector3(...layer.info.boundsMm.min));
+        box.expandByPoint(new THREE.Vector3(...layer.info.boundsMm.max));
     }
     if (toolpathOnScreen()) {
         box.expandByPoint(new THREE.Vector3(...state.toolpath.bounds.min));
@@ -408,6 +494,24 @@ function makeMaterial(layer) {
     });
 }
 
+// Interpolate signed distance, not camera-space position: rounding a position per fragment
+// can put alternating pixels of one flat face on opposite sides of the plane. Mesh, stencil
+// and face highlights must agree. A coincident face belongs to the half containing its solid.
+function clipSection(shader) {
+    shader.uniforms.sectionEquation = { value: sectionEquation };
+    shader.vertexShader = shader.vertexShader
+        .replace("#include <clipping_planes_pars_vertex>", "uniform vec4 sectionEquation; varying vec2 vSection;")
+        .replace("#include <clipping_planes_vertex>", `
+            vSection.x = dot(vec4(position, 1.0), sectionEquation);
+            vSection.y = dot(normal, sectionEquation.xyz);
+        `);
+    shader.fragmentShader = shader.fragmentShader
+        .replace("#include <clipping_planes_pars_fragment>", "varying vec2 vSection;")
+        .replace("#include <clipping_planes_fragment>", `
+            if (vSection.x < 0.0 || (vSection.x == 0.0 && vSection.y > 0.0)) discard;
+        `);
+}
+
 function stencilPass(geometry, side, op, order) {
     const material = new THREE.MeshBasicMaterial({
         side,
@@ -419,8 +523,8 @@ function stencilPass(geometry, side, op, order) {
         stencilFail: op,
         stencilZFail: op,
         stencilZPass: op,
-        clippingPlanes: [clipPlane],
     });
+    material.onBeforeCompile = clipSection;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.renderOrder = order;
     return mesh;
@@ -482,14 +586,15 @@ function disposeLayer(entry) {
     entry.outline.material.dispose();
 }
 
-// Segments where triangles cross the plane coordinate[k] = c (vertices on the plane count as above).
-function cutSegments(positions, k, c) {
+// Vertices on the plane count as above, regardless of which half is kept.
+function cutSegments(positions, normal, c) {
     const out = [];
     const p = [0, 0, 0];
+    const distance = (i) => positions[i] * normal.x + positions[i + 1] * normal.y + positions[i + 2] * normal.z - c;
     for (let t = 0; t < positions.length; t += 9) {
-        const a = positions[t + k] - c;
-        const b = positions[t + 3 + k] - c;
-        const d = positions[t + 6 + k] - c;
+        const a = distance(t);
+        const b = distance(t + 3);
+        const d = distance(t + 6);
         const below = (a < 0) + (b < 0) + (d < 0);
         if (below === 0 || below === 3) continue;
         let n = 0;
@@ -515,22 +620,29 @@ function effectiveSection() {
     return localSection ?? state?.section;
 }
 
+function sectionNormal(section) {
+    return section.plane ? new THREE.Vector3(...section.plane.normal) : AXIS_VECTORS[AXIS_INDEX[section.axis]];
+}
+
 function applySection() {
     const section = effectiveSection();
     const enabled = Boolean(section?.enabled && section.position !== null && state?.layers.length);
     const wasCutting = sectionCutting;
-    const before = clipPlane.constant;
+    const before = modelPlane.clone();
+    const normal = enabled ? sectionNormal(section) : null;
+    const distance = enabled ? section.position - (section.plane?.offset ?? 0) : null;
     sectionCutting = enabled;
-    const box = visibleBounds();
+    const box = modelBounds();
     const size = box.isEmpty() ? 100 : box.getSize(new THREE.Vector3()).length() * 2;
     const center = box.isEmpty() ? new THREE.Vector3() : box.getCenter(new THREE.Vector3());
     if (enabled) {
-        const k = AXIS_INDEX[section.axis];
         const sign = section.keep === "above" ? 1 : -1;
-        clipPlane.normal.copy(AXIS_VECTORS[k]).multiplyScalar(sign);
-        clipPlane.constant = -sign * section.position;
+        modelPlane.normal.copy(normal).multiplyScalar(sign);
+        modelPlane.constant = -sign * distance;
+        sectionEquation.set(...modelPlane.normal, modelPlane.constant);
     }
-    if (enabled !== wasCutting || (enabled && before !== clipPlane.constant)) renderOverlays();
+    setFrame(modelMatrix());
+    if (enabled !== wasCutting || (enabled && !before.equals(modelPlane))) renderOverlays();
     for (const entry of layers.values()) {
         const { layer } = entry;
         const shown = layerShown(layer);
@@ -542,7 +654,7 @@ function applySection() {
         entry.cap.material.color.copy(tint).multiplyScalar(0.3);
         entry.group.visible = shown;
         const cutting = enabled && layer.cut !== false && layer.group !== "other";
-        entry.material.clippingPlanes = cutting ? [clipPlane] : [];
+        entry.material.onBeforeCompile = cutting ? clipSection : THREE.Material.prototype.onBeforeCompile;
         if (!layer.wireframe) {
             const transparent = ghost || layer.opacity < 1;
             entry.material.transparent = transparent;
@@ -557,19 +669,17 @@ function applySection() {
         entry.stencil.visible = capped;
         entry.cap.visible = capped;
         if (capped) {
-            const k = AXIS_INDEX[section.axis];
-            const position = center.clone();
-            position.setComponent(k, section.position);
+            const position = modelPlane.projectPoint(center, new THREE.Vector3());
             entry.cap.position.copy(position);
             entry.cap.scale.set(size, size, 1);
-            entry.cap.lookAt(position.clone().add(AXIS_VECTORS[k]));
+            entry.cap.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
         }
-        const key = cutting ? `${section.axis}:${section.position}` : "";
+        const key = cutting ? `${normal.toArray()}:${distance}` : "";
         if (entry.outlineKey !== key) {
             entry.outlineKey = key;
             entry.outline.geometry.dispose();
             const geometry = new THREE.BufferGeometry();
-            if (cutting) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, AXIS_INDEX[section.axis], section.position), 3));
+            if (cutting) geometry.setAttribute("position", new THREE.BufferAttribute(cutSegments(entry.positions, normal, distance), 3));
             entry.outline.geometry = geometry;
         }
         entry.outline.visible = cutting && shown;
@@ -581,7 +691,11 @@ function applySection() {
 }
 
 // The section plane: a faint sheet with an outline, sized to the models, and its drag handle.
-const planeMaterial = new THREE.MeshBasicMaterial({ color: 0xd4580a, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false });
+const planeMaterial = new THREE.MeshBasicMaterial({
+    color: 0xd4580a, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false,
+    // Resolve depth ties with the coplanar cap without moving the section or its handle.
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2,
+});
 const planeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), planeMaterial);
 const planeEdge = new THREE.LineLoop(new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3)),
     new THREE.LineBasicMaterial({ color: 0xd4580a, transparent: true, opacity: 0.55 }));
@@ -589,7 +703,7 @@ const planeGroup = new THREE.Group();
 planeGroup.add(planeMesh, planeEdge);
 planeGroup.renderOrder = 50;
 planeGroup.visible = false;
-scene.add(planeGroup);
+modelSpace.add(planeGroup);
 let planeHandleAt = null; // model-space point of the handle, or null
 
 function updatePlane(section) {
@@ -604,6 +718,21 @@ function updatePlane(section) {
     const max = new THREE.Vector3(...bounds.max);
     const pad = Math.max(1, min.distanceTo(max) * 0.06);
     const center = min.clone().add(max).multiplyScalar(0.5);
+    if (section.plane) {
+        const normal = sectionNormal(section);
+        modelPlane.projectPoint(center, planeGroup.position);
+        planeGroup.quaternion.setFromUnitVectors(AXIS_VECTORS[2], normal);
+        const size = max.clone().sub(min);
+        const span = (axis) => {
+            const v = axis.clone().applyQuaternion(planeGroup.quaternion);
+            return Math.abs(v.x) * size.x + Math.abs(v.y) * size.y + Math.abs(v.z) * size.z + 2 * pad;
+        };
+        planeGroup.scale.set(span(AXIS_VECTORS[0]), span(AXIS_VECTORS[1]), 1);
+        planeGroup.visible = true;
+        planeGroup.updateMatrix();
+        planeHandleAt = new THREE.Vector3(0.5, 0.5, 0).applyMatrix4(planeGroup.matrix);
+        return;
+    }
     center.setComponent(k, section.position);
     const [u, v] = [0, 1, 2].filter((i) => i !== k);
     const size = max.clone().sub(min);
@@ -630,16 +759,17 @@ function updateGrid() {
         grid.material.dispose();
         grid = null;
     }
-    const bounds = state?.viewBounds ?? state?.bounds;
-    if (!bounds) return;
-    const [minX, minY, minZ] = bounds.min;
-    const [maxX, maxY] = bounds.max;
+    // Under everything loaded, as drawn: the bed itself while slices are shown as printed.
+    const box = visibleBounds({ all: true });
+    if (box.isEmpty()) return;
+    const [minX, minY, minZ] = box.min.toArray();
+    const [maxX, maxY] = box.max.toArray();
     const span = Math.max(maxX - minX, maxY - minY);
     const step = span > 400 ? 50 : 10;
     const size = Math.ceil((span * 1.4) / step) * step;
     grid = new THREE.GridHelper(size, size / step);
     grid.rotation.x = Math.PI / 2;
-    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, minZ - 0.05);
+    grid.position.set(Math.round((minX + maxX) / 2 / step) * step, Math.round((minY + maxY) / 2 / step) * step, comparePlan()?.kind === "geometry" ? minZ - 0.05 : 0);
     grid.material.transparent = true;
     grid.material.opacity = 0.3;
     grid.material.depthWrite = false;
@@ -671,10 +801,17 @@ let localToolpathLayer = null;
 // The shown slice (main) and, in an open toolpath comparison, the other side (partner).
 function makeSlot() {
     const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
     scene.add(group);
     return { group, shown: new Map(), id: null, linesOnlyLayers: 0 };
 }
 const slots = { main: makeSlot(), partner: makeSlot() };
+
+// A slot draws its slice as printed: served segments are in model coordinates, placed on the bed here.
+function placeSlot(slot, tp) {
+    slot.group.matrix.copy(placementOf(tp) ?? IDENTITY);
+    slot.group.matrixWorldNeedsUpdate = true;
+}
 
 async function fetchToolpathLayer(tp, index) {
     const key = `${tp.id}:${index}`;
@@ -757,20 +894,42 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
     return group;
 }
 
-// The partner's layer nearest the print height of a main layer (one slider drives both).
-function partnerLayerAt(mainLayer) {
-    const tp = state?.toolpath;
-    const other = state?.partner;
-    if (!tp || !other) return 0;
-    const z = tp.layers[Math.min(mainLayer, tp.layers.length - 1)][0];
-    let best = 0;
-    for (let i = 1; i < other.layers.length; i++) if (Math.abs(other.layers[i][0] - z) < Math.abs(other.layers[best][0] - z)) best = i;
-    return best;
+// ---------- The layer rail ----------
+// One rail drives what is shown. In a toolpath comparison it runs through the taller print by print
+// height, whatever the A/B order (the extension names it in state.rail), and the other side follows.
+
+const comparingToolpaths = () => comparePlan()?.kind === "toolpath" && Boolean(state?.toolpath && state.partner);
+
+function railTp() {
+    const key = comparingToolpaths() ? state.rail?.key : null;
+    return key && state.partner.key === key ? state.partner : state?.toolpath ?? null;
 }
+
+// A toolpath's layer and window at the rail's position: { layer, below, finished }.
+function windowOf(tp) {
+    const rail = railTp();
+    const layer = Math.min(shownLayer(), (rail?.layers.length ?? 1) - 1);
+    if (!tp || tp === rail) return { layer, below: shownBelow(), finished: false };
+    return followRail(rail.layers, layer, shownBelow(), tp.layers, MAX_BELOW);
+}
+
+// Each side of an open toolpath comparison at the rail: layer, print Z, and whether it has finished.
+function railSides() {
+    if (!comparingToolpaths()) return [];
+    const plan = comparePlan();
+    return ["a", "b"].map((side) => {
+        const tp = state.toolpath.key === plan[side] ? state.toolpath : state.partner;
+        const w = windowOf(tp);
+        return { side, tp, ...w, z: tp.layers[w.layer][0], top: tp.layers.at(-1)[0] };
+    });
+}
+
+const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 2)} mm`
+    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}`);
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
 // `changes` (layer index -> { key, data }) replaces each layer's data with its change map and names it for the cache.
-async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS, changes = null }) {
+async function applySlot(slot, tp, { layer, below, finished = false, budget = WINDOW_BEAD_SEGMENTS, changes = null }) {
     if (!tp || tp.id !== slot.id) {
         for (const entry of slot.shown.values()) disposeToolpathLayer(slot, entry);
         slot.shown.clear();
@@ -800,8 +959,10 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
         const linesOnly = i !== layer && segments > budget;
         if (linesOnly) linesOnlyLayers++;
         const changed = changes ? changes.get(i).key : "";
+        // A finished print has no current layer: its window is history, dimmed and without travel.
+        const current = i === layer && !finished;
         // Travel only on the current layer, so a window stays readable; not in a change map.
-        wanted.set(i, { key: `${i === layer}|${view.hidden.join()}|${view.travel && i === layer && !changed}|${linesOnly}|${changed}`, linesOnly });
+        wanted.set(i, { key: `${current}|${view.hidden.join()}|${view.travel && current && !changed}|${linesOnly}|${changed}`, linesOnly, current });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -811,52 +972,53 @@ async function applySlot(slot, tp, { layer, below, budget = WINDOW_BEAD_SEGMENTS
     }
     // Hidden line types are shared by both sides of a comparison.
     const hidden = new Set(tp.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    for (const [i, { key, linesOnly }] of wanted) {
+    for (const [i, { key, linesOnly, current }] of wanted) {
         if (slot.shown.has(i)) continue;
         const group = buildToolpathLayer(datas.get(i), tp, {
-            current: i === layer, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && i === layer && !changes, linesOnly });
+            current, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && current && !changes, linesOnly });
         slot.group.add(group);
         slot.shown.set(i, { key, group });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
 }
 
-// The change map of every layer shown, for each side, cached for stepping back and forth. A layer of
-// this slice is compared with the other slice's layers at its print height (see overlayLayerGroups), so
-// the slices may have different layer schedules.
-async function overlayMaps(tp, layer, below, partner) {
-    const view = state.toolpath?.view ?? tp.view;
+// The change map of every layer shown, for each side, cached for stepping back and forth. The window is
+// on the rail (the taller print); each of its layers is compared with the other slice's layers at its
+// print height (see overlayLayerGroups), so the slices may have different layer schedules, and the rail's
+// layers above the other's top compare with nothing. Both are matched on the bed as printed.
+async function overlayMaps(rail, other, layer, below) {
+    const view = state.toolpath?.view ?? rail.view;
     const hiddenOf = (t) => new Set(t.roles.filter((r) => view.hidden.includes(r.role)).map((r) => r.index));
-    const mainIsA = state.toolpath?.key === comparePlan()?.a;
-    const from = Math.max(0, layer - below);
-    const groups = overlayLayerGroups(tp.layers.map((l) => l[0]), partner.layers.map((l) => l[0]), from, layer);
-    const main = new Map();
-    const other = new Map();
+    const railIsA = rail.key === comparePlan()?.a;
+    const groups = overlayWindow(rail.layers, layer, below, other.layers, MAX_BELOW);
+    const from = layer + 1 - groups.size;
+    const railMaps = new Map();
+    const otherMaps = new Map();
     for (let top = layer; top >= from; top -= 8) {
         const batch = [];
         for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
         await Promise.all(batch.map(async (i) => {
             const members = groups.get(i);
-            const key = `${tp.id}:${i}|${partner.id}:${members.join(",")}|${view.hidden.join()}|${mainIsA}`;
+            const key = `${rail.id}:${i}|${other.id}:${members.join(",")}|${view.hidden.join()}|${railIsA}`;
             let map = changeCache.get(key);
             if (map) {
                 changeCache.delete(key);
             } else {
-                const [dm, ...dp] = await Promise.all([fetchToolpathLayer(tp, i), ...members.map((p) => fetchToolpathLayer(partner, p))]);
+                const [dr, ...dp] = await Promise.all([fetchToolpathLayer(rail, i), ...members.map((p) => fetchToolpathLayer(other, p))]);
                 const dother = new Float32Array(dp.reduce((n, d) => n + d.length, 0));
                 let at = 0;
                 for (const d of dp) {
                     dother.set(d, at);
                     at += d.length;
                 }
-                map = mainIsA
-                    ? changeMap(dm, dother, { hiddenA: hiddenOf(tp), hiddenB: hiddenOf(partner) })
-                    : changeMap(dother, dm, { hiddenA: hiddenOf(partner), hiddenB: hiddenOf(tp) });
+                map = railIsA
+                    ? changeMap(dr, dother, { hiddenA: hiddenOf(rail), hiddenB: hiddenOf(other), toBedA: rail.toBed, toBedB: other.toBed })
+                    : changeMap(dother, dr, { hiddenA: hiddenOf(other), hiddenB: hiddenOf(rail), toBedA: other.toBed, toBedB: rail.toBed });
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
-            main.set(i, { key, data: mainIsA ? map.a : map.b });
-            other.set(i, { key, data: mainIsA ? map.b : map.a });
+            railMaps.set(i, { key, data: railIsA ? map.a : map.b });
+            otherMaps.set(i, { key, data: railIsA ? map.b : map.a });
         }));
     }
     for (const [k, m] of changeCache) {
@@ -864,7 +1026,7 @@ async function overlayMaps(tp, layer, below, partner) {
         changeCache.delete(k);
         changeCacheFloats -= m.a.length + m.b.length;
     }
-    return { main, partner: other };
+    return { rail: railMaps, other: otherMaps };
 }
 
 async function applyToolpath() {
@@ -872,26 +1034,26 @@ async function applyToolpath() {
     const plan = comparePlan();
     const partner = plan?.kind === "toolpath" && plan.mode !== "flip" ? state.partner : null;
     dropToolpathCache([tp?.id, state?.partner?.id]);
-    const layer = localToolpathLayer ?? tp?.view.layer ?? 0;
-    const below = localBelow ?? tp?.view.below ?? 0;
     const before = slots.main.linesOnlyLayers;
+    placeSlot(slots.main, tp);
+    placeSlot(slots.partner, partner);
     // Side by side and Overlay draw two windows, so each gets half the bead budget.
     const budget = partner ? WINDOW_BEAD_SEGMENTS / 2 : WINDOW_BEAD_SEGMENTS;
-    const overlay = Boolean(partner) && plan.mode === "overlay";
-    const maps = overlay ? await overlayMaps(tp, layer, below, partner) : null;
-    if (tp && tp.id !== state?.toolpath?.id) return;
-    await applySlot(slots.main, tp, { layer, below, budget, changes: maps?.main ?? null });
-    if (partner) {
-        if (overlay) {
-            // The partner's layers are drawn with the layer of this slice they were compared with.
-            await applySlot(slots.partner, partner, { layer, below, budget, changes: maps.partner });
-        } else {
-            const pLayer = localToolpathLayer === null ? partner.view.layer : partnerLayerAt(layer);
-            const pBelow = Math.max(0, pLayer - partnerLayerAt(Math.max(0, layer - below)));
-            await applySlot(slots.partner, partner, { layer: pLayer, below: pBelow, budget });
-        }
+    if (partner && plan.mode === "overlay") {
+        // Both are drawn on the rail's window, each layer with the rail layer it was compared with.
+        const rail = railTp();
+        const other = rail === tp ? partner : tp;
+        const layer = Math.min(shownLayer(), rail.layers.length - 1);
+        const maps = await overlayMaps(rail, other, layer, shownBelow());
+        if (tp.id !== state?.toolpath?.id) return;
+        const changes = (t) => (t === rail ? maps.rail : maps.other);
+        const below = maps.rail.size - 1;
+        await applySlot(slots.main, tp, { layer, below, budget, changes: changes(tp) });
+        await applySlot(slots.partner, partner, { layer, below, budget, changes: changes(partner) });
     } else {
-        await applySlot(slots.partner, null, { layer: 0, below: 0 });
+        await applySlot(slots.main, tp, { ...windowOf(tp), budget });
+        if (partner) await applySlot(slots.partner, partner, { ...windowOf(partner), budget });
+        else await applySlot(slots.partner, null, { layer: 0, below: 0 });
     }
     applyVisibility();
     if (slots.main.linesOnlyLayers !== before) renderToolpathPanel();
@@ -900,10 +1062,21 @@ async function applyToolpath() {
 
 // ---------- State ----------
 
+let frameKind = null;
+let gridKey = "";
+
 async function applyState(next) {
     const previous = state;
     state = next;
+    if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
+    if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
+        expandedVersions.add(next.placement.version);
+    }
     localSection = null;
+    if (next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id) {
+        planeDrag = null;
+        if (!next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
+    }
     const wanted = new Set(next.layers.map((layer) => layer.id));
     for (const [id, entry] of layers) {
         if (!wanted.has(id)) {
@@ -930,8 +1103,15 @@ async function applyState(next) {
     localToolpathLayer = null;
     localBelow = null;
     await applyToolpath();
-    const box = (s) => [...(s?.viewBounds?.min ?? []), ...(s?.viewBounds?.max ?? [])].join();
-    if (added || !previous || box(previous) !== box(next)) updateGrid();
+    // Refit when the model moves, never on Flip or a rail change within the same comparison.
+    const kind = next.compare?.id ?? modelMatrix().elements.map((v) => v.toFixed(7)).join();
+    const reframe = frameKind !== null && kind !== frameKind;
+    frameKind = kind;
+    setFrame(modelMatrix());
+    const box = visibleBounds({ all: true });
+    const key = box.isEmpty() ? "" : [...box.min.toArray(), ...box.max.toArray()].map((v) => v.toFixed(3)).join();
+    if (added || !previous || reframe || key !== gridKey) updateGrid();
+    gridKey = key;
     applySection();
     renderOverlays();
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
@@ -939,6 +1119,8 @@ async function applyState(next) {
         // A move made in this view was applied when it was clicked.
         if (next.view.origin !== viewId || appliedVersion < 0) setView(next.view.preset);
         else currentPreset = next.view.preset;
+    } else if (reframe) {
+        setView(currentPreset, { refitOnly: true });
     }
     appliedVersion = next.version;
     renderPanels();
@@ -985,7 +1167,7 @@ const ICONS = {
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
     link: "M6.5 9.5l3-3M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5",
-    unlink: "M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5M2 2l12 12",
+    unlink: "M8 3.5l1.2-1.2a2.8 2.8 0 0 1 4 4L12 7.5M8 12.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L4 8.5",
     keepBelow: "M2.5 3.5h11M8 6v7M5 10l3 3 3-3",
     keepAbove: "M2.5 12.5h11M8 10V3M5 6l3-3 3 3",
     keepMinus: "M12.5 2.5v11M10 8H3M6 5L3 8l3 3",
@@ -1075,6 +1257,7 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 
 // "model" (the base model row), a version, other model, slice or comparison id.
 let selectedId = "model";
+const expandedVersions = new Set();
 let lastOpenCompare = null;
 const expanded = new Set();
 let localBelow = null;
@@ -1147,19 +1330,31 @@ function versionName(layer) {
 
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
 
+function sliceSource(sl, includeVersion = true) {
+    const version = versionsOf().find((v) => v.id === sl.parent);
+    const placement = state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
+    return [version && includeVersion ? versionName(version) : "", placement?.label,
+        sl.engine?.replace(/ [\d.]+$/, ""), placement ? sl.settingsLabel ?? sl.label : sl.label].filter(Boolean).join(" · ");
+}
+
 function sideName(c, side) {
     const id = c[side];
     if (c.kind === "geometry") {
         const layer = state.layers.find((l) => l.id === id);
         return layer ? versionName(layer) : c.labels?.[side] ?? "?";
     }
-    return sliceById(id)?.label ?? c.labels?.[side] ?? "?";
+    const slice = sliceById(id);
+    return slice ? sliceSource(slice, versionsOf().length > 1) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
 // A row title that says what differs: a toolpath comparison's first settings, else the two sides.
 function comparisonTitle(c) {
+    if (c.detail?.pose) {
+        const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
+        if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
+    }
     const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
     if (!changes.length) return comparisonName(c);
     const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
@@ -1240,9 +1435,9 @@ function eyeButton(label, on, onClick) {
 
 // One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, remove, onOpen, title }) {
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
     const selected = id === selectedId;
-    const row = el("li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
+    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
     if (inert) {
         row.inert = true;
         title = `${title ?? name} (not part of the open comparison)`;
@@ -1253,12 +1448,26 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, rem
     // Clicking the selected row again clears the selection, back to the model.
     select.addEventListener("click", () => {
         if (selected && !onOpen) return selectObject("model");
-        onOpen?.();
+        if (onOpen?.() === false) return;
         selectObject(id);
     });
-    row.append(lead ?? el("span", { class: "icon-space" }), select);
-    row.append(remove ? iconButton("close", remove.title, remove.fn, { class: "icon rm" }) : el("span", { class: "icon-space rm-space" }));
+    if (disclosure) row.append(disclosure);
+    row.append(lead ?? el("span", { class: "icon-space" }), select, removeControl(remove));
     return row;
+}
+
+function removeControl(action) {
+    if (!action) return el("span", { class: "icon-space rm-space" });
+    const { title, fn, reason } = action;
+    return iconButton("trash", title, () => {
+        if (!reason) fn();
+    }, { class: "icon rm", ...(reason ? { "aria-disabled": "true", "aria-description": reason, title: reason } : {}) });
+}
+
+function addControl({ title, label = title, fn, disabled, disabledTitle }) {
+    const button = iconButton("plus", title, fn, { class: "add", ...(disabled ? { disabled: "", title: disabledTitle } : {}) });
+    button.append(el("span", { text: label }));
+    return button;
 }
 
 // Who added an item; reviews saved before "user" said "maintainer" or "you".
@@ -1266,7 +1475,7 @@ const byName = (by) => (by === "agent" ? "Agent" : "User");
 
 function listHead(title, add) {
     const head = el("li", { class: "group-head" }, el("span", { text: title }));
-    if (add) head.append(iconButton("plus", add.title, add.fn, { class: "icon add", ...(add.disabled ? { disabled: "", title: add.disabledTitle } : {}) }));
+    if (add) head.append(addControl(add));
     return head;
 }
 
@@ -1297,6 +1506,56 @@ function sideTag(plan, kind, id) {
     return tag;
 }
 
+function versionBranch(v, plan) {
+    const name = versionName(v);
+    const choices = el("ul", { id: `placements-${v.id}`, "aria-label": `Placements for ${name}` });
+    const disclosure = iconButton("down", "", () => {
+        if (choices.hidden) expandedVersions.add(v.id);
+        else expandedVersions.delete(v.id);
+        reflectDisclosure();
+    }, { class: "icon disclosure", "aria-controls": choices.id });
+    function reflectDisclosure() {
+        choices.hidden = !expandedVersions.has(v.id);
+        disclosure.title = `${choices.hidden ? "Expand" : "Collapse"} placements for ${name}`;
+        disclosure.setAttribute("aria-label", disclosure.title);
+        disclosure.setAttribute("aria-expanded", String(!choices.hidden));
+    }
+    reflectDisclosure();
+    const show = (visible) => submit({ kind: "show_version", id: v.id, visible }, () => selectObject(v.id));
+    const geometry = plan?.kind === "geometry";
+    const side = geometry && [plan.a, plan.b].includes(v.id);
+    const row = rowItem({ id: v.id, disclosure, off: geometry ? !side : !v.visible, inert: plan?.kind === "toolpath",
+        lead: sideTag(plan, "geometry", v.id) ?? eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
+        swatch: swatchOf(side ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
+        name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+        onOpen: () => {
+            if (plan || (v.visible && state.placement.version === v.id)) return;
+            show(true);
+            return false;
+        },
+        remove: v === baseModel() ? null : { title: `Remove version ${name}`, fn: () => removeItem(v.id, name) } });
+    for (const p of state.placements.filter((p) => p.version === v.id)) {
+        const active = !plan && state.placement.version === v.id && state.placement.id === p.id;
+        const title = `Show ${name} in ${p.label} without toolpaths`;
+        const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), "aria-label": title, title },
+            el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
+        button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
+        const remove = p.default ? null : { title: `Remove placement ${p.label} from ${name}`, fn: () => removeItem(p.id, p.label),
+            reason: p.removable ? null : "Remove its slices first" };
+        choices.append(el("li", { class: "pose-row" }, button, removeControl(remove)));
+    }
+    choices.append(el("li", { class: "pose-row" }, addControl({ title: `Add placement to ${name}`, label: "Add placement",
+        fn: () => openPop("place", { version: v.id }) })));
+    choices.inert = Boolean(plan);
+    return el("li", { class: "version-branch" }, row, choices);
+}
+
+function sliceScope(version, placement) {
+    const name = versionName(version);
+    return el("li", { class: "slice-scope", title: `${name} › ${placement.label}` },
+        el("span", { text: name }), " › ", el("span", { text: placement.label }));
+}
+
 function renderObjects() {
     const list = $("tree");
     const base = baseModel();
@@ -1317,32 +1576,33 @@ function renderObjects() {
 
     const versions = versionsOf();
     rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
-    for (const v of versions) {
-        const shown = v.visible;
-        const name = versionName(v);
-        rows.push(rowItem({ id: v.id, off: plan?.kind === "geometry" ? ![plan.a, plan.b].includes(v.id) : !shown, inert: plan?.kind === "toolpath",
-            lead: sideTag(plan, "geometry", v.id) ?? eyeButton(name, shown, () => postUi({ kind: "show_version", id: v.id, visible: !shown })),
-            swatch: swatchOf(plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id) ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
-            name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
-            remove: v === base ? null : { title: `Remove ${name}`, fn: () => removeItem(v.id, name) } }));
-    }
+    for (const v of versions) rows.push(versionBranch(v, plan));
 
-    if (slices.length) {
-        rows.push(listHead("Slices"));
-        for (const sl of slices) {
-            // A slice of another version says which; slices of the base version don't repeat it.
-            const of = sl.parent && base && sl.parent !== base.id ? versionsOf().find((v) => v.id === sl.parent) : null;
-            // The name says what differs; the preset it started from leads the details.
-            const est = Number.isFinite(sl.printTimeS) ? sl : sl.estimates ?? {};
-            // One shape for every slice: [version ·] preset · time · weight. The slicer is in the inspector.
-            const meta = [of ? versionName(of) : "", sl.preset && sl.preset !== sl.label ? sl.preset : "",
-                Number.isFinite(est.printTimeS) ? formatSeconds(est.printTimeS).replace(/ \d+ s$/, "") : "", Number.isFinite(est.filamentWeightG) ? `${fmt(est.filamentWeightG, 1)} g` : ""]
-                .filter(Boolean).join(" · ");
-            rows.push(rowItem({ id: sl.id, off: plan?.kind === "toolpath" ? ![plan.a, plan.b].includes(sl.id) : !sl.shown, inert: plan?.kind === "geometry",
-                lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(sl.label, sl.shown, () => postUi({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
-                swatch: sliceSwatch(), name: sl.label, meta,
-                remove: { title: `Remove ${sl.label}`, fn: () => removeItem(sl.id, sl.label) } }));
-        }
+    // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
+    const comparing = plan?.kind === "toolpath";
+    const current = versions.find((v) => v.id === state.placement?.version);
+    const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
+        : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
+    const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
+    rows.push(listHead("Slices"));
+    if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
+    else if (current) rows.push(sliceScope(current, state.placement));
+    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No slices" }));
+    for (const sl of [...listed, ...unassigned]) {
+        if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
+        const meta = [!comparing && sl.engine?.replace(/ [\d.]+$/, ""), sl.preset && sl.preset !== sl.label ? sl.preset : "",
+            Number.isFinite(sl.printTimeS) ? formatSeconds(sl.printTimeS).replace(/ \d+ s$/, "") : "",
+            Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ");
+        const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
+        rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
+            lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
+            swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
+            onOpen: () => {
+                if (plan || sl.shown) return;
+                show(true);
+                return false;
+            },
+            remove: { title: `Remove slice ${sliceSource(sl)}`, fn: () => removeItem(sl.id, sl.label) } }));
     }
 
     // Comparisons come last: they're made from two versions or two slices.
@@ -1356,8 +1616,12 @@ function renderObjects() {
         const kindName = `${KIND_NAMES[c.kind]} comparison`;
         rows.push(rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
             meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no report" : ""].filter(Boolean).join(" · "),
-            onOpen: () => { if (!open) postUi({ kind: "compare", op: "show", id: c.id }); },
-            remove: { title: `Remove ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
+            onOpen: () => {
+                if (open) return;
+                submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
+                return false;
+            },
+            remove: { title: `Remove ${kindName.toLowerCase()}: ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
     }
 
     const others = otherModels();
@@ -1365,7 +1629,7 @@ function renderObjects() {
         rows.push(listHead("Other models"));
         for (const m of others) {
             rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
-                swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
+                swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove model ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
         }
     }
     list.replaceChildren(...rows);
@@ -1470,6 +1734,10 @@ function comparisonInspector(c) {
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
+        if (d.comparability) {
+            out.push(el("p", { class: "status",
+                title: d.meaning ?? d.comparability, text: comparisonScope(d) }));
+        }
         const totals = Object.entries(d.totals ?? {});
         if (totals.length) {
             const formats = { estimatedPrintS: ["Print time", formatSeconds], filamentWeightG: ["Filament", (v) => `${fmt(v)} g`], filamentLengthMm: ["Length", (v) => `${fmt(v / 1000)} m`] };
@@ -1494,14 +1762,14 @@ function comparisonInspector(c) {
         if (d.changes?.length) {
             out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
         }
-        if (d.comparability) {
-            out.push(el("p", { class: `status${d.controlled ? "" : " warn"}`, title: d.meaning ?? d.comparability,
-                text: d.controlled ? "✓ Only settings differ" : "Model, slicer, printer or filament differ" }));
-        }
         if (c.layers && state.toolpath && state.partner) {
-            const z = (tp, i) => (tp && Number.isInteger(i) ? `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm` : "–");
             const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
-            out.push(heading("Current layer", "gcode"), facts([["A", z(ta, c.layers.a)], ["B", z(tb, c.layers.b)]]));
+            const z = (side, tp, i) => {
+                if (!tp || !Number.isInteger(i)) return "–";
+                if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
+                return `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm`;
+            };
+            out.push(heading("Current layer", "gcode"), facts([["A", z("a", ta, c.layers.a)], ["B", z("b", tb, c.layers.b)]]));
         }
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
@@ -1533,13 +1801,26 @@ function comparisonInspector(c) {
     return out;
 }
 
+function comparisonScope(d) {
+    if (d.comparability === "controlled settings comparison") return "Same model, placement, slicer and presets. Settings comparison.";
+    const names = { model: "geometry", engine: "slicer", placement: /orientation/.test(d.pose) ? "orientation" : /position/.test(d.pose) ? "position on the bed" : "placement" };
+    const label = (name) => names[name] ?? name;
+    const changed = (d.differs ?? []).map(label);
+    if (d.changes?.length) changed.push("settings");
+    const parts = [];
+    if (d.comparability === "identical output") parts.push("Identical G-code");
+    if (changed.length) parts.push(`${d.comparability === "pose comparison" ? "Same model, different" : "Differences:"} ${changed.join(", ")}`);
+    if (d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+    return parts.join(". ") || d.meaning || d.comparability;
+}
+
 // ---------- Toolpath inspector ----------
 
 function toolpathInspector(tp) {
     const ov = tp.overview ?? {};
     const out = [
         el("h2", { text: tp.label }),
-        el("p", { class: "sub", text: [tp.frame === "model" ? "Placed on the model" : "Bed coordinates; no placement",
+        el("p", { class: "sub", text: [tp.frame !== "model" ? "Bed coordinates; no placement" : tp.matchesModel === false ? "Sliced model not loaded" : "Placed on the model",
             tp.parent ? `sliced from ${versionName(state.layers.find((l) => l.id === tp.parent))}` : ""].filter(Boolean).join(", ") }),
     ];
 
@@ -1629,14 +1910,17 @@ function renderCompareBar() {
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", exit);
+    const finished = el("span", { class: "finished-note muted", role: "status", title: "Past this print's top, nothing more of it is printed" });
+    bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
+    renderFinished();
     if (plan.mode === "side") sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
     else if (plan.mode === "flip") sides.replaceChildren(el("span", {}, sideLabel(c, plan.showing)));
 }
 
 // A side's tag and name, in its colour.
 function sideLabel(c, side) {
-    return el("span", { class: "ab" }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: sideName(c, side) }));
+    const name = sideName(c, side);
+    return el("span", { class: "ab", title: name }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: name }));
 }
 
 // What the colours mean in an overlay; one rule for both kinds.
@@ -1667,12 +1951,12 @@ function flipSides() {
     return true;
 }
 
-// ---------- Popovers: new comparison, add version ----------
+// ---------- Popovers ----------
 
-let pop = null; // { kind: "compare" | "version", draft }
+let pop = null;
 
-function openPop(kind) {
-    pop = { kind, draft: {} };
+function openPop(kind, draft = {}) {
+    pop = { kind, draft };
     renderPop();
     $("pop").querySelector("button[aria-pressed=true], select, input")?.focus();
 }
@@ -1695,7 +1979,7 @@ function comparePop(d) {
     const versions = versionsOf();
     const can = { toolpath: slices.length > 1, geometry: versions.length > 1 };
     d.kind ??= can.toolpath ? "toolpath" : "geometry";
-    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, s.label]) : versions.map((v) => [v.id, versionName(v)]);
+    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, sliceSource(s)]) : versions.map((v) => [v.id, versionName(v)]);
     if (!items.some(([id]) => id === d.a)) d.a = items[0]?.[0];
     if (!items.some(([id]) => id === d.b)) d.b = items[1]?.[0] ?? items[0]?.[0];
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });
@@ -1710,8 +1994,12 @@ function comparePop(d) {
     }
     const pick = (side) => {
         const select = el("select", { "aria-label": side.toUpperCase() });
-        for (const [id, label] of items) select.append(el("option", { value: id, text: label }));
+        for (const [id, label] of items) {
+            const duplicate = items.some(([other, name]) => id !== other && name === label);
+            select.append(el("option", { value: id, text: duplicate ? `${label} · ${id}` : label }));
+        }
         select.value = d[side];
+        select.title = select.selectedOptions[0]?.textContent ?? "";
         select.addEventListener("change", () => {
             d[side] = select.value;
             renderPop();
@@ -1723,8 +2011,7 @@ function comparePop(d) {
     const add = () => {
         closePop();
         if (existing) {
-            postUi({ kind: "compare", op: "show", id: existing.id });
-            selectObject(existing.id);
+            submit({ kind: "compare", op: "show", id: existing.id }, () => selectObject(existing.id));
             return;
         }
         submit({ kind: "compare", op: "add", comparisonKind: d.kind, a: d.a, b: d.b }, (result) => {
@@ -1780,12 +2067,65 @@ function versionPop(d) {
     ];
 }
 
+function placementPop(d) {
+    d.version ??= state.placement.version;
+    const version = versionsOf().find((v) => v.id === d.version);
+    const rows = [el("h3", { text: "Add placement" })];
+    if (versionsOf().length > 1) rows.push(el("p", { class: "hint", text: version ? versionName(version) : "Version no longer loaded" }));
+    const modes = el("div", { class: "seg", role: "group", "aria-label": "Orientation" });
+    for (const [face, label] of [[false, "Rotate"], [true, "Face down"]]) {
+        const mode = el("button", { type: "button", text: label, "aria-pressed": String(Boolean(d.face) === face) });
+        mode.addEventListener("click", () => {
+            d.face = face;
+            renderPop();
+        });
+        modes.append(mode);
+    }
+    rows.push(modes);
+    const fields = (label, keys, unit, defaults = []) => {
+        const row = el("div", { class: "row pose-fields" }, el("span", { text: label }));
+        for (const [i, key] of keys.entries()) {
+            const axis = key.at(-1);
+            const input = el("input", { type: "number", step: "any", "aria-label": `${label} ${axis}`, placeholder: axis,
+                value: d[key] ?? defaults[i] ?? "", ...(unit === "°" ? { min: "-360", max: "360" } : {}) });
+            input.addEventListener("input", () => { d[key] = input.value; });
+            row.append(el("label", {}, axis, input));
+        }
+        rows.push(row);
+    };
+    if (d.face) {
+        fields("Normal", ["nX", "nY", "nZ"], "", [0, 1, 0]);
+        fields("Spin °", ["Z"], "°", [0]);
+    } else fields("Turn °", ["X", "Y", "Z"], "°", [0, 0, 0]);
+    fields("XY mm", ["cX", "cY"], "");
+    rows.push(el("p", { class: "hint", text: `${d.face ? "Use the face’s outward STL normal. " : ""}Leave XY blank to centre on the printer bed.` }));
+    const add = () => {
+        const inputs = [...$("pop").querySelectorAll("input")];
+        if (!inputs.every((input) => input.reportValidity())) return;
+        const values = inputs.map((input) => input.valueAsNumber);
+        const center = values.splice(-2);
+        if (center.some(Number.isFinite) && !center.every(Number.isFinite)) return showToast("Enter both X and Y or leave both blank", true);
+        if (!values.every(Number.isFinite)) return showToast("Enter all orientation values", true);
+        const placement = d.face ? { faceNormal: values.slice(0, 3), rotateZDeg: values[3] }
+            : { rotateXDeg: values[0], rotateYDeg: values[1], rotateZDeg: values[2] };
+        if (center.every(Number.isFinite)) placement.center = center;
+        submit({ kind: "place", version: d.version, placement }, () => {
+            closePop();
+            selectObject("model");
+        });
+    };
+    rows.push(popFoot("Place", add, !version));
+    return rows;
+}
+
 function renderPop() {
     const host = $("pop");
     host.hidden = !pop;
     if (!pop) return;
-    host.setAttribute("aria-label", pop.kind === "compare" ? "New comparison" : "Add version");
-    host.replaceChildren(...(pop.kind === "compare" ? comparePop(pop.draft) : versionPop(pop.draft)));
+    const render = { compare: comparePop, version: versionPop, place: placementPop }[pop.kind];
+    const rows = render(pop.draft);
+    host.setAttribute("aria-label", rows[0].textContent);
+    host.replaceChildren(...rows);
 }
 
 function postJson(route, body) {
@@ -1875,12 +2215,13 @@ for (const tab of ["tab-scene", "tab-review"]) {
 
 const MAX_BELOW = 200;
 
+// The rail's current layer and how many below it are shown, in the rail slice's layers (see railTp).
 function shownLayer() {
-    return localToolpathLayer ?? state?.toolpath?.view.layer ?? 0;
+    return localToolpathLayer ?? railTp()?.view.layer ?? 0;
 }
 
 function shownBelow() {
-    return localBelow ?? state?.toolpath?.view.below ?? 0;
+    return localBelow ?? railTp()?.view.below ?? 0;
 }
 
 // Called when the bead budget changes how many window layers are lines.
@@ -1906,24 +2247,19 @@ function renderToolpathOverlays() {
     renderSectionCard();
 }
 
+// A comparison's rail is print height, shared by both sides; a single slice's is its layer and print Z.
 function railLabel(node, index) {
-    const tp = state.toolpath;
+    const tp = railTp();
     const [bedZ] = tp.layers[index];
-    const link = node.id === "layer-top" && sectionLinked() ? el("span", { class: "rail-link", title: "The section follows this layer" }, icon("link")) : "";
-    node.replaceChildren(el("strong", {}, String(index + 1), link), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+    if (comparingToolpaths()) node.replaceChildren(el("strong", { text: fmt(bedZ, 2) }), el("span", { text: "mm" }));
+    else node.replaceChildren(el("strong", { text: String(index + 1) }), el("span", { text: `${fmt(bedZ, 2)} mm` }));
 }
 
-// The model-coordinate plane the slicer cut a layer at: mid-layer when the placement keeps Z vertical.
-function slicePlane(index) {
-    const tp = state.toolpath;
-    const [, height, top] = tp.layers[index];
-    return top - (tp.alignedZ ? height / 2 : 0);
-}
-
+// A tilted section's position is in bed Z, not model Z.
 function renderRail() {
-    const tp = state.toolpath;
+    const tp = railTp();
     const n = tp.layers.length;
-    const layer = shownLayer();
+    const layer = Math.min(shownLayer(), n - 1);
     const low = Math.max(0, layer - shownBelow());
     const at = (i) => (n > 1 ? (1 - i / (n - 1)) * 100 : 50);
     const top = $("layer-handle-top");
@@ -1933,27 +2269,53 @@ function renderRail() {
     $("layer-fill").style.top = `${at(layer)}%`;
     $("layer-fill").style.bottom = `${100 - at(low)}%`;
     const z = (i) => fmt(tp.layers[i][0], 2);
-    top.setAttribute("aria-valuemin", "1");
-    top.setAttribute("aria-valuemax", String(n));
-    top.setAttribute("aria-valuenow", String(layer + 1));
-    top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
+    const sides = railSides();
+    if (sides.length) {
+        // Print height on both: each side's own layer there, or that it has finished below it.
+        const where = sides.map(sideText).join(", ");
+        top.setAttribute("aria-valuemin", "1");
+        top.setAttribute("aria-valuemax", String(n));
+        top.setAttribute("aria-valuenow", String(layer + 1));
+        top.setAttribute("aria-valuetext", `Print Z ${z(layer)} mm: ${where}`);
+        top.title = `Print Z ${z(layer)} mm on both: ${where}`;
+        $("layer-top").title = "Print Z on both. Click to type a height in mm.";
+        $("layer-top").setAttribute("aria-label", `Print Z ${z(layer)} mm. Type a height in mm`);
+        bottom.setAttribute("aria-valuetext", `Lowest shown print Z ${z(low)} mm`);
+        bottom.title = `Lowest shown print Z ${z(low)} mm`;
+    } else {
+        top.setAttribute("aria-valuemin", "1");
+        top.setAttribute("aria-valuemax", String(n));
+        top.setAttribute("aria-valuenow", String(layer + 1));
+        top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
+        top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
+        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number or height in mm.`;
+        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number or height in mm`);
+        bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
+        bottom.title = `Lowest shown layer ${low + 1}`;
+    }
     bottom.setAttribute("aria-valuemin", String(Math.max(1, layer + 1 - MAX_BELOW)));
     bottom.setAttribute("aria-valuemax", String(layer + 1));
     bottom.setAttribute("aria-valuenow", String(low + 1));
-    bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
-    top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
-    bottom.title = `Lowest shown layer ${low + 1}`;
     railLabel($("layer-top"), layer);
-    $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number.`;
-    $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number`);
     railLabel($("layer-bottom"), low);
+    $("layer-input").setAttribute("aria-label", sides.length ? "Go to print height in mm" : "Go to layer number, or a height in mm");
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
+    renderFinished(sides);
+}
+
+// The compare bar says when a side has finished printing below the rail.
+function renderFinished(sides = railSides()) {
+    const note = $("compare-bar").querySelector(".finished-note");
+    if (!note) return;
+    const done = sides.filter((s) => s.finished);
+    note.textContent = done.map(sideText).join(", ");
+    note.hidden = !done.length;
 }
 
 // Moves the current layer (keeping the lowest shown layer where it is) or the lowest shown layer.
 function railMove(handle, index, { commit = true } = {}) {
-    const tp = state?.toolpath;
+    const tp = railTp();
     if (!tp) return;
     const n = tp.layers.length;
     let layer = shownLayer();
@@ -1968,9 +2330,8 @@ function railMove(handle, index, { commit = true } = {}) {
     localBelow = layer - low;
     if (handle === "top" && sectionLinked()) {
         const section = effectiveSection();
-        const k = AXIS_INDEX.z;
-        const [lo, hi] = [state.bounds.min[k], state.bounds.max[k]];
-        localSection = { enabled: true, axis: "z", keep: section?.keep ?? "below", position: Math.min(hi, Math.max(lo, slicePlane(layer))) };
+        const [bedZ, height] = tp.layers[layer];
+        localSection = { ...section, position: bedZ - height / 2 };
         applySection();
         renderSectionCard();
     }
@@ -1982,15 +2343,17 @@ function railMove(handle, index, { commit = true } = {}) {
 let railTimer;
 function commitRail() {
     clearTimeout(railTimer);
+    const tp = railTp();
+    const layer = shownLayer(), below = shownBelow();
     railTimer = setTimeout(() => {
-        if (!state?.toolpath) return;
-        postUi({ kind: "toolpath", layer: shownLayer(), below: shownBelow() });
+        if (!tp || railTp()?.id !== tp.id || !toolpathOnScreen()) return;
+        postUi({ kind: "toolpath", layer, below, slice: tp.key });
     }, 120);
 }
 
 function railKey(handle) {
     return (event) => {
-        const tp = state?.toolpath;
+        const tp = railTp();
         if (!tp) return;
         const current = handle === "top" ? shownLayer() : Math.max(0, shownLayer() - shownBelow());
         const steps = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1, PageUp: 10, PageDown: -10 };
@@ -2011,7 +2374,7 @@ $("layer-down").addEventListener("click", () => railMove("top", shownLayer() - 1
 let railDrag = null;
 function railIndexAt(event) {
     const rect = $("layer-track").getBoundingClientRect();
-    const n = state.toolpath.layers.length;
+    const n = railTp().layers.length;
     const f = 1 - Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height));
     return Math.round(f * (n - 1));
 }
@@ -2046,41 +2409,40 @@ $("layer-rail").addEventListener("wheel", (event) => {
 }, { passive: false });
 
 // ---------- Section ----------
-// The section cuts the model only, never a toolpath. One card with the same controls on every axis:
-// Position in mm and which side to keep (− or +). Z reads as print height above the lowest point; the
-// agent API's section report gives the same figure as `height`. Dragging the plane handle moves it.
+// The section cuts the model only. With a placed slice, the layer rail owns Z.
 
-function sectionRange(axis) {
+function sectionRange(axis, plane) {
+    if (plane) return plane.range;
     const k = AXIS_INDEX[axis];
     return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
 }
 
+// A Z cut can follow the layer of a visible, placed slice that matches the model.
+function linkAvailable() {
+    return Boolean(state?.layerLink?.available && toolpathOnScreen());
+}
+
 function sectionLinked() {
-    const link = state?.layerLink;
-    return Boolean(link?.available && link.linked && toolpathOnScreen());
+    return linkAvailable() && state.layerLink.linked;
 }
 
 // Position as shown: print height for Z, model coordinate for X and Y.
 function shownPosition(section) {
+    if (section.plane) return section.position;
     const [lo] = sectionRange(section.axis);
     return section.axis === "z" ? section.position - lo : section.position;
 }
 
 function sectionMessage(overrides = {}) {
     const section = effectiveSection();
-    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below", position: section?.position ?? midSection(section?.axis ?? "z"), ...overrides };
+    return { kind: "section", enabled: Boolean(section?.enabled), axis: section?.axis ?? "z", keep: section?.keep ?? "below", ...overrides };
 }
 
-function midSection(axis) {
-    const [lo, hi] = sectionRange(axis);
-    return (lo + hi) / 2;
-}
-
-// Moves the section locally (while dragging) and, on commit, tells the extension. Moving it by hand unlinks it.
+// Moves the section locally while dragging and, on commit, tells the extension.
 function sectionMove(position, { commit = true } = {}) {
     const section = effectiveSection();
-    if (!section?.enabled) return;
-    const [lo, hi] = sectionRange(section.axis);
+    if (!section?.enabled || sectionLinked()) return;
+    const [lo, hi] = sectionRange(section.axis, section.plane);
     const p = Math.min(hi, Math.max(lo, position));
     localSection = { ...section, position: p };
     applySection();
@@ -2091,7 +2453,9 @@ function sectionMove(position, { commit = true } = {}) {
 // A model version is drawn (not only a toolpath).
 const modelOnScreen = () => versionsOf().some((v) => layerShown(v)) && comparePlan()?.kind !== "toolpath";
 
-// The Section card: one row at the bottom of the view whenever a model is drawn; just the toggle while off.
+$("section-toggle").prepend(icon("section"));
+$("section-toggle").addEventListener("click", () => postUi(sectionMessage({ enabled: !effectiveSection()?.enabled })));
+
 function renderSectionCard() {
     const card = $("section-card");
     if (!state) return;
@@ -2099,39 +2463,35 @@ function renderSectionCard() {
     const on = Boolean(section?.enabled && section.position !== null);
     card.hidden = !modelOnScreen();
     $("viewport").classList.toggle("has-section", !card.hidden);
-    card.classList.toggle("collapsed", !on);
-    if (card.hidden) return;
+    $("section-toggle").setAttribute("aria-pressed", String(on));
+    $("section-body").hidden = !on;
+    $("section-toggle").title = on ? "Turn the section off" : "Section the model";
+    if (card.hidden || !on) return;
     // Don't rebuild under a field being typed in.
-    if (card.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;
+    if (!sectionLinked() && card.contains(document.activeElement) && document.activeElement.tagName === "INPUT"
+        && document.activeElement.dataset.axis === section?.axis) return;
     const axis = section?.axis ?? "z";
-    const A = axis.toUpperCase();
+    const A = section?.plane ? "Print Z" : axis.toUpperCase();
     const linked = sectionLinked();
-    const toggle = el("button", { type: "button", class: "section-toggle", "aria-pressed": String(on), title: on ? "Turn the section off" : "Section the model" },
-        icon("section"), el("span", { text: "Section" }));
-    toggle.addEventListener("click", () => postUi(sectionMessage({ enabled: !on })));
-    if (!on) {
-        card.replaceChildren(toggle);
-        return;
-    }
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
         const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
         b.addEventListener("click", () => {
-            if (a !== axis) postUi(sectionMessage({ axis: a, position: midSection(a) }));
+            if (a !== axis) postUi(sectionMessage({ axis: a }));
         });
         axes.append(b);
     }
     let where;
     if (linked) {
         where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: ` layer ${shownLayer() + 1}` }));
+            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: " mid-layer" }));
     } else {
         const [lo] = sectionRange(axis);
-        const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
+        const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "data-axis": axis, "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
             title: axis === "z" ? "Print height: mm above the model's lowest point" : `${A} in model coordinates` });
         input.addEventListener("change", () => {
             const n = Number(input.value);
-            if (input.value.trim() !== "" && Number.isFinite(n)) sectionMove(axis === "z" ? lo + n : n);
+            if (input.value.trim() !== "" && Number.isFinite(n)) sectionMove(axis === "z" && !section.plane ? lo + n : n);
         });
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
@@ -2145,24 +2505,24 @@ function renderSectionCard() {
         b.addEventListener("click", () => postUi(sectionMessage({ keep: k })));
         keep.append(b);
     }
-    const parts = [toggle, axes, where, keep];
-    if (axis === "z" && toolpathOnScreen()) {
-        const link = state.layerLink;
-        const can = Boolean(link?.available);
-        const lk = el("button", { type: "button", class: `link-toggle${linked ? " on" : ""}`, "aria-pressed": String(linked), ...(can ? {} : { disabled: "" }),
-            title: can ? (linked ? "Stop following the layer" : "Follow the layer slider (mid-layer)") : `Can't follow the layer: ${link?.reason ?? "unavailable"}` },
-            icon(linked ? "link" : "unlink"), el("span", { class: "btn-label", text: "Follow layer" }));
-        lk.addEventListener("click", () => postUi({ kind: "section", layerLink: !linked }));
-        parts.push(lk);
+    // The only link control and status: the chain follows the layer, the broken chain moves on its own.
+    let follow = "";
+    if (linkAvailable()) {
+        follow = el("button", { type: "button", class: "link-toggle", "aria-pressed": String(linked), "aria-label": "Link to layer",
+            title: linked ? "Following the layer's mid-plane. Press to move the section on its own." : "Moves on its own. Press to follow the layer's mid-plane." },
+        icon(linked ? "link" : "unlink"));
+        follow.addEventListener("click", () => postUi(sectionMessage({ layerLink: !linked })));
     }
-    card.replaceChildren(...parts);
+    const refocus = document.activeElement?.classList?.contains("link-toggle") && follow;
+    $("section-body").replaceChildren(axes, el("span", { class: "z-pos" }, where, follow), keep);
+    if (refocus) follow.focus();
 }
 
 // The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
 // along the plane normal as drawn on screen to millimetres.
-function axisOnScreen(cam, at, axis, width, height) {
-    const a = project(at, cam, width, height);
-    const b = project(at.clone().add(AXIS_VECTORS[AXIS_INDEX[axis]]), cam, width, height);
+function axisOnScreen(cam, at, section, width, height) {
+    const a = project(toWorld(at), cam, width, height);
+    const b = project(toWorld(at.clone().add(sectionNormal(section))), cam, width, height);
     if (!a || !b) return null;
     return { x: a[0], y: a[1], dx: b[0] - a[0], dy: b[1] - a[1] };
 }
@@ -2170,14 +2530,15 @@ function axisOnScreen(cam, at, axis, width, height) {
 function placePlaneHandle() {
     const handle = $("plane-handle");
     const section = effectiveSection();
-    if (!planeHandleAt || !section?.enabled || !state) {
+    if (!planeHandleAt || !section?.enabled || !state || sectionLinked()) {
+        planeDrag = null;
         handle.hidden = true;
         return;
     }
     const width = glCanvas.clientWidth;
     const height = glCanvas.clientHeight;
     const half = halfWidth(width);
-    const p = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, height);
+    const p = axisOnScreen(viewCamera(), planeHandleAt, section, half, height);
     if (!p || !(p.x >= 0 && p.x <= half && p.y >= 0 && p.y <= height)) {
         handle.hidden = true;
         return;
@@ -2188,29 +2549,28 @@ function placePlaneHandle() {
     p.x = Math.min(p.x, avail - 14);
     handle.style.left = `${p.x}px`;
     handle.style.top = `${p.y}px`;
-    const A = section.axis.toUpperCase();
+    const A = section.plane ? "Print Z" : section.axis.toUpperCase();
     const text = `${A} ${fmt(shownPosition(section))} mm`;
     $("plane-label").textContent = text;
     // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
     const room = avail - p.x;
     handle.classList.toggle("flip", room < $("plane-label").offsetWidth + 24);
-    handle.classList.toggle("linked", sectionLinked());
-    handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}${sectionLinked() ? ", follows the layer" : ""}`);
+    handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}`);
 }
 
 let planeDrag = null;
 $("plane-handle").addEventListener("pointerdown", (event) => {
     const section = effectiveSection();
-    if (!section?.enabled || !planeHandleAt) return;
+    if (!section?.enabled || !planeHandleAt || sectionLinked()) return;
     event.preventDefault();
     event.stopPropagation();
     const width = glCanvas.clientWidth;
     const half = halfWidth(width);
-    const s = axisOnScreen(viewCamera(), planeHandleAt, section.axis, half, glCanvas.clientHeight);
+    const s = axisOnScreen(viewCamera(), planeHandleAt, section, half, glCanvas.clientHeight);
     if (!s) return;
     const len2 = s.dx * s.dx + s.dy * s.dy;
     if (len2 < 1e-6) return; // looking straight down the axis: type a position instead
-    planeDrag = { x: event.clientX, y: event.clientY, start: section.position, dx: s.dx, dy: s.dy, len2, linked: sectionLinked() };
+    planeDrag = { x: event.clientX, y: event.clientY, start: section.position, dx: s.dx, dy: s.dy, len2 };
     $("plane-handle").setPointerCapture(event.pointerId);
 });
 $("plane-handle").addEventListener("pointermove", (event) => {
@@ -2222,16 +2582,14 @@ $("plane-handle").addEventListener("pointermove", (event) => {
 for (const type of ["pointerup", "pointercancel"]) {
     $("plane-handle").addEventListener(type, () => {
         if (!planeDrag) return;
-        const { linked } = planeDrag;
         planeDrag = null;
-        postUi(sectionMessage());
-        if (linked) showToast("The section no longer follows the layer");
+        if (!sectionLinked()) postUi(sectionMessage({ position: effectiveSection().position }));
     });
 }
 $("plane-handle").addEventListener("keydown", (event) => {
     const section = effectiveSection();
     if (!section?.enabled) return;
-    const [lo, hi] = sectionRange(section.axis);
+    const [lo, hi] = sectionRange(section.axis, section.plane);
     const step = event.shiftKey ? 1 : Math.max((hi - lo) / 200, 0.01);
     const moves = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: step * 10, PageDown: -step * 10 };
     let next;
@@ -2274,19 +2632,18 @@ function editValue(button, input, { value, apply, raw = false }) {
     });
     input.addEventListener("blur", close);
 }
-// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2").
+// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2"); a comparison's
+// rail takes print Z only.
 function layerFromText(text) {
-    const tp = state?.toolpath;
+    const tp = railTp();
     const t = text.trim().toLowerCase();
     const n = Number.parseFloat(t);
     if (!tp || !Number.isFinite(n)) return null;
-    if (!t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
-    let best = 0;
-    for (let i = 1; i < tp.layers.length; i++) if (Math.abs(tp.layers[i][0] - n) < Math.abs(tp.layers[best][0] - n)) best = i;
-    return best;
+    if (!comparingToolpaths() && !t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
+    return nearestLayer(tp.layers, n);
 }
 editValue($("layer-top"), $("layer-input"), {
-    value: () => String(shownLayer() + 1),
+    value: () => (comparingToolpaths() ? fmt(railTp().layers[shownLayer()][0], 2) : String(shownLayer() + 1)),
     apply: (text) => {
         const i = layerFromText(text);
         if (i !== null) railMove("top", i);
@@ -2296,7 +2653,6 @@ editValue($("layer-top"), $("layer-input"), {
 
 // The legend starts folded where it would cover much of a small view.
 let legendOpen = !window.matchMedia("(max-width: 720px), (max-height: 560px)").matches;
-$("legend-toggle").prepend(icon("down"));
 $("legend-toggle").addEventListener("click", () => {
     legendOpen = !legendOpen;
     renderLegend();
@@ -2315,7 +2671,6 @@ function renderLegend() {
     $("legend-body").hidden = !legendOpen;
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
-    $("legend-toggle").lastChild.textContent = "Line types";
     // Side by side draws both slices, so a line type that only the other half has is listed too and
     // hides on both halves; Flip and Overlay list what the main slice has.
     const partner = comparePlan()?.mode === "side" ? state.partner : null;
@@ -2384,7 +2739,7 @@ function segmentsObject(points, segments, color) {
 
 // Overlays anchored in the part the section removes are hidden with it, so a view shows only what is
 // measured at or below (or above) the cut.
-const cutAway = (position) => sectionCutting && clipPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
+const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
 
 function renderOverlays() {
     clearGroup(overlayGroup);
@@ -2455,13 +2810,13 @@ function placeLabels() {
     const cam = viewCamera();
     // Labels move off the view's own controls rather than under them.
     const origin = glCanvas.getBoundingClientRect();
-    const placed = ["legend", "section-card", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
+    const placed = ["legend-toggle", "legend-body", "section-toggle", "section-body", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
         .map((n) => {
             const r = n.getBoundingClientRect();
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
         });
     for (const item of labelItems) {
-        const xy = overlayGroup.visible ? project(item.position, cam, w, h) : null;
+        const xy = overlayGroup.visible ? project(toWorld(item.position), cam, w, h) : null;
         item.node.hidden = !xy || Boolean(item.liveHidden);
         if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
@@ -2486,16 +2841,21 @@ function pickSurface(event) {
     const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half) && !ghosted(entry.layer)).map((entry) => entry.mesh);
     const section = effectiveSection();
     for (const hit of raycaster.intersectObjects(targets, false)) {
-        if (section?.enabled && clipPlane.distanceToPoint(hit.point) < -1e-6) continue;
+        if (section?.enabled) {
+            const distance = clipPlane.distanceToPoint(hit.point);
+            // Match the shader's boundary rule, including the discarded side of a ledge.
+            if (distance < -1e-6 || (Math.abs(distance) <= 1e-6 && hit.face?.normal.dot(modelPlane.normal) > 0)) continue;
+        }
         const entry = [...layers.values()].find((e) => e.mesh === hit.object);
         let point = hit.point;
         // Hitting a face from inside means the ray entered material through the cut: the visible
         // surface is the section cap, so pick on the cut plane.
-        if (section?.enabled && hit.face && hit.face.normal.dot(raycaster.ray.direction) > 0) {
+        if (section?.enabled && hit.face && hit.face.normal.clone().transformDirection(frameMatrix).dot(raycaster.ray.direction) > 0) {
             const onPlane = raycaster.ray.intersectPlane(clipPlane, new THREE.Vector3());
             if (onPlane) point = onPlane;
         }
-        return { at: point.toArray().map((v) => Number(v.toFixed(4))), layer: entry.id, entry, tri: hit.faceIndex, onCut: point !== hit.point, hit: hit.point.clone() };
+        // Picks are recorded in model coordinates, whatever frame the model is drawn in.
+        return { at: toModel(point).toArray().map((v) => Number(v.toFixed(4))), layer: entry.id, entry, tri: hit.faceIndex, onCut: point !== hit.point, hit: toModel(hit.point) };
     }
     return null;
 }
@@ -2631,7 +2991,7 @@ function finishPicks() {
 function circleInput(pick) {
     const input = { kind: "circle", at: { at: pick.at, layer: pick.layer } };
     const section = effectiveSection();
-    if (pick.onCut && section?.enabled) input.section = { axis: section.axis, position: section.position };
+    if (pick.onCut && section?.enabled) input.section = { axis: section.axis, position: section.position, printPlane: Boolean(section.plane) };
     return input;
 }
 
@@ -2771,7 +3131,11 @@ function regionObject(entry, region) {
     region.forEach((t, i) => flat.set(entry.positions.subarray(t * 9, t * 9 + 9), i * 9));
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(flat, 3));
     const object = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ color: HOVER_COLOR, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, clippingPlanes: sectionCutting ? [clipPlane] : [] }));
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    if (sectionCutting) {
+        geometry.computeVertexNormals();
+        object.material.onBeforeCompile = clipSection;
+    }
     object.renderOrder = 999;
     return object;
 }
@@ -2779,9 +3143,9 @@ function regionObject(entry, region) {
 // Where a thickness click's ray crosses the wall: the first surface behind the clicked face.
 function wallBehind(pick) {
     const normal = triNormal(pick.entry.positions, pick.tri);
-    const ray = new THREE.Raycaster(pick.hit.clone().addScaledVector(normal, -1e-3), normal.clone().negate());
+    const ray = new THREE.Raycaster(toWorld(pick.hit.clone().addScaledVector(normal, -1e-3)), normal.clone().negate().transformDirection(frameMatrix));
     const hit = ray.intersectObject(pick.entry.mesh, false).find((h) => h.distance > 1e-3);
-    return hit ? hit.point : null;
+    return hit ? toModel(hit.point) : null;
 }
 
 function showHover() {
@@ -2880,7 +3244,7 @@ function openComposer(target) {
     const view = $("viewport").getBoundingClientRect();
     let xy = target.screen;
     const anchor = measurement?.overlay?.anchor;
-    if (!xy && anchor) xy = project(new THREE.Vector3(...anchor), camera, glCanvas.clientWidth, glCanvas.clientHeight);
+    if (!xy && anchor) xy = project(toWorld(anchor), camera, glCanvas.clientWidth, glCanvas.clientHeight);
     if (!xy) xy = [view.width / 2, 60];
     const w = box.offsetWidth;
     const h = box.offsetHeight;
@@ -2973,7 +3337,7 @@ const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", cle
 function focusOn(points) {
     if (!points?.length) return;
     const box = new THREE.Box3();
-    for (const p of points) box.expandByPoint(new THREE.Vector3(...p));
+    for (const p of points) box.expandByPoint(toWorld(p));
     const size = box.getSize(new THREE.Vector3()).length();
     const scene = visibleBounds().getSize(new THREE.Vector3()).length() || 50;
     box.expandByScalar(Math.max(size * 0.6, scene * 0.08, 1));
@@ -3128,7 +3492,7 @@ function drawLabels(ctx, cam, width, height) {
     ctx.textBaseline = "middle";
     const placed = [];
     for (const item of labelItems) {
-        const xy = project(item.position, cam, width, height);
+        const xy = project(toWorld(item.position), cam, width, height);
         if (!xy) continue;
         const text = item.text.length > 60 ? `${item.text.slice(0, 57)}...` : item.text;
         const w = ctx.measureText(text).width + 10;

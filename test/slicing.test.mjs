@@ -227,6 +227,41 @@ test("placement maps the model onto the bed and back", () => {
     back.forEach((v, i) => assert.ok(Math.abs(v - [3, -4, 7][i]) < 1e-9));
 });
 
+test("placement rotates X then Y then Z and drops the lowest actual vertex, not an empty box corner", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [10, 6, 4] }, positions: [0, 0, 0, 10, 6, 0, 0, 6, 4] };
+    const machine = { printable_area: "0x0,200x0,200x180,0x180", printable_height: 8 };
+    const pose = { rotateXDeg: 90, rotateYDeg: 45, rotateZDeg: 90 };
+    const { placement: p } = runner.planPlacement(model, machine, {}, pose);
+    const onBed = (xyz) => apply(p.modelToBed, xyz);
+    assert.ok(Math.abs(onBed([10, 6, 0])[2]) < 1e-9);
+    assert.ok(onBed([10, 0, 0])[2] < -2);
+    assert.deepEqual(onBed([5, 3, 2]).slice(0, 2), [100, 90]);
+    assert.equal(onBed([0, 0, 4])[0] - onBed([0, 0, 0])[0], 4);
+    apply(p.bedToModel, onBed([3, 2, 1])).forEach((v, i) => assert.ok(Math.abs(v - [3, 2, 1][i]) < 1e-9));
+    assert.throws(() => runner.planPlacement(model, machine, {}, { rotateYDeg: 90 }), /build height/);
+});
+
+test("a model face normal points down even after a spin, and ambiguous or invalid tilts are refused", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [1, 1, 1] }, positions: [1, 0, 0, 0, 1, 0, 0, 0, 1] };
+    const place = (options) => runner.planPlacement(model, { printable_area: "0x0,20x0,20x20,0x20" }, {}, options).placement;
+    for (const faceNormal of [[1, 1, 1], [1, -2, 4], [0, 0, 2], [0, 0, -1], [0, 5, 0]]) {
+        const { modelToBed: m } = place({ faceNormal, rotateZDeg: 37 });
+        const o = apply(m, [0, 0, 0]);
+        apply(m, faceNormal).forEach((v, k) => assert.ok(Math.abs(v - o[k] + (k === 2 ? Math.hypot(...faceNormal) : 0)) < 1e-9));
+    }
+    for (const options of [{ faceNormal: [0, 0, 0] }, { faceNormal: [1, 0] }, { faceNormal: [1, 0, 0], rotateYDeg: 1 }, { rotateXDeg: Infinity }]) {
+        assert.throws(() => place(options), { code: "invalid_input" });
+    }
+});
+
+test("fit respects the printable polygon, including a notch crossed only by a triangle edge", () => {
+    const model = { bounds: { min: [0, 0, 0], max: [6, 6, 0] }, positions: [0, 6, 0, 6, 6, 0, 3, 0, 0] };
+    const fit = (printable_area) => runner.planPlacement(model, { printable_area }, {});
+    assert.throws(() => fit("0x5,5x0,10x5,5x10"), /printable_area polygon/);
+    assert.throws(() => fit("0x0,10x0,10x10,6x10,6x6,4x6,4x10,0x10"), /printable_area polygon/);
+    assert.doesNotThrow(() => fit("0x0,10x0,10x10,6x10,6x8,4x8,4x10,0x10"));
+});
+
 test("the input 3MF is a stored zip carrying the mesh and the build transform", () => {
     const tris = boxTriangles([0, 0, 0], [10, 10, 10]);
     const positions = Float32Array.from(tris.flat(2));
@@ -384,6 +419,32 @@ async function sliceSetup(t) {
     return { root, engine, workspace, model, detect: async () => engine };
 }
 
+test("slice takes the matching source's placement snapshot unless explicitly overridden", async (t) => {
+    const { workspace, model, detect, root } = await sliceSetup(t);
+    const { Review } = await import(`${lib}/scene.mjs`);
+    const r = new Review({ workspacePath: workspace, workingDirectory: root });
+    await r.load({ files: [model] });
+    await r.place({ placement: { rotateXDeg: 30 } });
+    const placements = r.slicePlacements();
+    await r.place({ placement: { rotateYDeg: 45 } });
+    const checkout = await r.checkout();
+    const run = (file, placement) => slice({ files: [file], machine: "Acme One 0.4 nozzle", placement },
+        { workspace, checkout, detect, spawn: fakeEngine().spawn, placements });
+    const tilt = await run(model);
+    assert.equal(tilt.placement.rotateXDeg, 30);
+    assert.deepEqual(tilt.placement.center, [100, 90]);
+    assert.equal((await run(model, {})).placement.rotateXDeg, undefined);
+    const copy = path.join(root, "unrelated.stl");
+    writeFileSync(copy, readFileSync(model));
+    assert.equal((await run(copy)).placement.rotateXDeg, undefined);
+    writeFileSync(model, binaryStl(boxTriangles([0, 0, 0], [2, 3, 4])));
+    assert.equal((await run(model)).placement.rotateXDeg, undefined);
+    await r.refreshCatalogue();
+    assert.equal(r.sliceStatus().length, 2);
+    assert.equal(r.sliceStatus().find((s) => s.sliceId === tilt.sliceId).placementId,
+        r.placementStatus().placements.find((p) => p.options.rotateXDeg === 30).id);
+});
+
 test("slice writes the artifact contract from a fake engine run in the sandbox", async (t) => {
     const { engine, workspace, model, detect, root } = await sliceSetup(t);
     const { spawn, calls } = fakeEngine();
@@ -422,7 +483,7 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     // engine.id, profile vendor/source and the placement rotation/centre are the additive fields).
     assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
         "placement", "profiles", "schema", "sliceId"]);
-    assert.deepEqual(Object.keys(job.placement).sort(), ["bedToModel", "center", "modelToBed", "rotateZDeg"]);
+    assert.deepEqual(Object.keys(job.placement).sort(), ["autoCenter", "bedToModel", "center", "modelToBed", "rotateZDeg"]);
     assert.deepEqual([job.placement.rotateZDeg, job.placement.center], [90, [100, 90]]);
     for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name", "vendor"]);
     assert.deepEqual(job.profiles.source, { format: "orca-opc", vendor: "Acme", version: job.profiles.source.version });
@@ -430,7 +491,7 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.deepEqual(job.artifacts, [{ kind: "orca-statistics", file: "statistics.json", sha256: createHash("sha256").update(stats).digest("hex"), bytes: stats.length }]);
     assert.equal(job.sliceId, result.sliceId);
     assert.deepEqual(job.engine, { id: "orca", name: "OrcaSlicer", version: "2.5.3", path: engine.path, teamId: "XQK7C38HH5" });
-    assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256"]);
+    assert.deepEqual(Object.keys(job.inputs[0]).sort(), ["label", "path", "role", "sha256", "sourceKey"]);
     assert.equal(job.inputs[0].role, "model");
     assert.equal(job.profiles.machine.inherits, "Acme One 0.4 nozzle");
     assert.equal(job.profiles.process.inherits, "0.20mm Acme");

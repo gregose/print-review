@@ -122,11 +122,21 @@ For slices, different orientations open side by side on level beds; other toolpa
 
 Check the available settings, units and ranges for the installed presets. An override can appear in the G-code settings without changing any commands for this model. If you change several settings, the comparison reports their combined effect. Different layer schedules can be viewed by height but don't get per-layer deltas.
 
+### Slicing modifiers
+
+> Keep the rest of the part at two walls. Try five walls from 4 to 8 mm, then try five just around this bolt seat. Compare both with the original at the same print height. Check for an extra internal wall and show the time and filament cost.
+
+Ask for one height range, box or cylinder per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
+
+In **Model**, select a slice and choose its target under **Modifiers**. The dashed outline shows the requested boundary. The bracket marks its height on the layer rail. Select it again to return to the previous layer window. **Comparisons** shows the measured paths inside and outside the same region on both sides. **Review** lists mismatches and incomplete checks.
+
 ### Export
 
 > Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
 
 Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the settings, placement, toolpaths and estimates against the reviewed slice. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides. If verification fails, the project stays in the session with an `export.json` report showing which checks failed.
+
+For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Eligible for editable export** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
 
 ## Working with your agent
 

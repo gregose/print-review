@@ -197,7 +197,48 @@ The check excludes comments and blank lines. It needs controlled, verified input
 complete config blocks and toolpaths, a changed request and matching overrides on both sides.
 Quote the reason when unavailable.
 
-**Supports** are ordinary `overrides`, so the same checks apply to every caller. Typed and
+### Slicing modifiers
+
+Use one `slice.modifiers` entry per experiment. First call `list_profiles` with `type: "setting"`,
+`scope: "height"` or `"volume"`, the selected engine and the exact presets. Filter by key or
+`search: "support"` for volume `supportMasks`. Use `supported: true` only. A cold lookup or first
+slice runs a sandboxed control and local test per key, plus editable replay on Bambu Studio.
+`exportEligible` is separate from slice support. `scope: "object"` uses the existing global
+`overrides` for the one printable model.
+
+Examples (alternatives):
+
+```json
+{"modifiers":[{"id":"band","kind":"settings","target":{"shape":"height","fromMm":4,"toMm":8},"overrides":{"wall_loops":5,"layer_height":0.1}}]}
+```
+```json
+{"modifiers":[{"id":"right","label":"Right half","kind":"settings","target":{"shape":"box","centerMm":[10,0,6],"sizeMm":[20,24,12]},"overrides":{"sparse_infill_density":"60%","wall_loops":5}}]}
+```
+```json
+{"modifiers":[{"id":"seat","kind":"support_blocker","target":{"shape":"cylinder","centerMm":[10,0,5],"axis":[0,0,1],"radiusMm":5,"lengthMm":10}}]}
+```
+
+- Height uses print-up mm after placement; the lower endpoint includes a layer midpoint, the upper
+  excludes it. Omit `layer_height` to inherit the global or process height. Volumes use original
+  STL coordinates. Boxes follow the STL axes. Neither the mask nor its centre changes placement.
+- For `support_blocker` set global `enable_support: true`, `support_type: "normal(auto)"`.
+  For `support_enforcer` use `"normal(manual)"`. Keep support options global, never on the mask.
+- To supply the centre from the loaded version, add `source: {modelHash, findingId, inputHash}`
+  or `source: {modelHash, measurementId}` to the modifier instead of supplying `target.centerMm`.
+  A fitted circle also supplies `axis` and `radiusMm`; give the cylinder length. An active Z section
+  can supply one missing endpoint with `source: {modelHash, section: "fromMm"}` or `"toMm"`.
+- Slice a matching control. `inspect_settings.modifiers` separates the request, serialized values
+  and path observations from global settings. `compare_slices.modifiers` measures both jobs in each
+  window. Report inside and outside changes, boundary passes and whole-job cost. Sparse length is
+  not a density measurement. A clear blocker needs a supported control at the same roof.
+- Use `load_gcode`, then `goto_layer` with `modifier` set to its ID and optional `sliceKey` for a
+  comparison side. `null` clears it. Use `analyze` and `list_findings` with rule `slice.modifier`
+  for exceptions. Hand off only a Bambu project that passes `export_project`, including retained
+  parts, settings and independent local replay. Never present a failed export as editable evidence.
+
+### Supports
+
+Global support settings are ordinary `overrides`. Typed and
 range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`, `tree(auto)`,
 `normal(manual)`, `tree(manual)`, `hybrid(auto)`), `support_style`, `support_base_pattern`,
 `support_interface_pattern`, `support_threshold_angle`, `support_on_build_plate_only`,
@@ -443,7 +484,8 @@ The complete loop for a print-settings review, with the canvas's own actions:
 
 ## Support and limits
 
-What print-review needs from a slicer is checked when it is found, not a version number:
+Ordinary slicing checks installed capabilities. Local scopes additionally require a tested native
+project format (the versions below) and a successful path probe for the selected presets.
 
 | | Required (checked at discovery) | Tested with |
 |---|---|---|

@@ -11,6 +11,7 @@ import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader 
 import { readZip } from "./zip.mjs";
 import { gcodeBedOffset, translationXY } from "./extruder-offset.mjs";
 import { apply } from "./mesh.mjs";
+import { recordedModifier } from "./modifiers.mjs";
 export { apply };
 
 export const SLICE_SCHEMA = "print-review/slice@1";
@@ -212,6 +213,8 @@ export async function readSliceFolder(dir) {
     } catch (error) {
         if (error.code !== "file_not_found") statistics = { error: error.message };
     }
+    const modifier = recordedModifier(job);
+    if (modifier && (!transform || !job.placement.modelToBed)) throw new CanvasError("slice_invalid", "Modifier placement is missing");
     return { job, jobSha256, file, buffer, sha256, transform, placementCheck, statistics };
 }
 

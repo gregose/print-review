@@ -9,6 +9,8 @@ import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, roleOf } from "./gcode.mjs";
+import { observeModifier } from "./modifier-paths.mjs";
+import { editableModifier } from "./modifiers.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
 import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameValue, specOf } from "./settings.mjs";
@@ -147,6 +149,7 @@ function identity(art, shown) {
         sliceId: typeof art.job.sliceId === "string" ? art.job.sliceId : null,
         folder: shown,
         jobSha256: art.jobSha256,
+        ...(art.job.modifierDigest && { modifierDigest: art.job.modifierDigest }),
         gcode: { file: art.file, sha256: art.sha256, verified: art.verified, ...(art.plate ? { plate: art.plate } : {}) },
         artifacts: art.raw.artifacts,
         models: inputs.filter(isObject).map((e) => ({ label: e.label ?? null, role: e.role ?? null, sha256: e.sha256 ?? null })),
@@ -545,8 +548,13 @@ export async function inspectSettings(input, { workspace, checkout }) {
     };
     const allSettings = Object.fromEntries([...art.config.entries].map(([key, raw]) => [key, { ...normalizeValue(key, raw), source: Object.hasOwn(overrides, key) ? "override" : "preset" }]));
     const id = identity(art, shown);
+    const local = art.job.modifiers ? {
+        modifierDigest: art.job.modifierDigest, exportEligible: editableModifier(art.job) && Boolean(art.raw.bambuResult),
+        modifiers: art.job.modifiers.map((m) => ({ ...m, serialized: m.overrides,
+            observed: observeModifier(art.tp, art.job.placement, m), retained: "Check export_project for the saved project" })),
+    } : {};
     const report = await saveReport(workspace, bindingName("settings", art.jobSha256, art.sha256), {
-        schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine,
+        schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine, ...local,
         requested: { profiles: art.job.profiles ?? null, overrides }, presets: view.presets, overrides: view.overrideChecks,
         mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support, auxiliary: metrics.auxiliary,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
@@ -554,6 +562,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
     return {
         slice: id,
         engine,
+        ...local,
         requested: boundedData({ note: "job.json: the profiles and overrides that were asked for", profiles: art.job.profiles ?? null, overrides }),
         presets: boundedData(view.presets),
         effective: {
@@ -781,6 +790,56 @@ function layerComparison(ma, mb) {
     return { compared: true, schedule: range(la), changedLayers: changed.length, largestFilamentChanges: largest, all };
 }
 
+// Measure the same window on both sides, including when the control had no target.
+function regionChanges(a, b, comp) {
+    const left = a.job.modifiers?.[0], right = b.job.modifiers?.[0];
+    if (!left && !right) return [];
+    const same = a.job.modifierDigest === b.job.modifierDigest;
+    const windows = left && right && !same && JSON.stringify(left.target) !== JSON.stringify(right.target)
+        ? [[left, "removed"], [right, "added"]]
+        : [[right ?? left, same ? "same" : !left ? "added" : !right ? "removed" : "changed"]];
+    return windows.map(([modifier, change]) => {
+        const { id, target, kind } = modifier;
+        const result = { id, target, kind, change };
+        if (!comp.controlled) return { ...result, status: "unavailable", reason: comp.meaning };
+        const read = (art) => {
+            const own = art.job.modifiers?.[0];
+            const matches = own && JSON.stringify(own.target) === JSON.stringify(target) && own.kind === kind;
+            return observeModifier(art.tp, art.job.placement, matches ? own : { ...modifier, requested: {}, overrides: {} });
+        };
+        const baseline = read(a), candidate = read(b);
+        const diff = (region) => Object.fromEntries(Object.keys(baseline[region]).map((key) =>
+            [key, moveDelta(baseline[region][key], candidate[region][key])]));
+        const inside = diff("inside"), outside = diff("outside");
+        const changed = Object.values(inside).some((v) => v.delta !== null && v.delta !== 0) ||
+            baseline.wallPasses !== candidate.wallPasses || baseline.schedule?.objectLayers !== candidate.schedule?.objectLayers;
+        const mask = kind !== "settings";
+        const control = change === "removed" ? candidate : baseline;
+        const test = change === "removed" ? baseline : candidate;
+        const complete = [baseline, candidate].every((o) => o.schedule && o.coverage.checked);
+        let status = !complete ? "unavailable" : changed ? "observed" : "unchanged";
+        let reason;
+        if (!complete) reason = baseline.reason ?? candidate.reason ?? "Missing target coverage";
+        else if (mask && (!test.contact?.roof || !control.contact?.roof ||
+            test.contact.undersideMm !== control.contact.undersideMm || (kind === "support_blocker" && !control.contact.crossing))) {
+            status = "unavailable";
+            reason = "No matched roof and contact control";
+        } else if (mask && Boolean(test.contact.crossing) === Boolean(control.contact.crossing)) {
+            status = "unchanged";
+            reason = "No change in support contact at the sampled roof";
+        } else if (mask && kind === "support_enforcer" && !test.contact.crossing) {
+            status = "contradicted";
+            reason = "The supported control lost contact at the sampled roof";
+        } else if (!mask && test.status !== "observed") {
+            status = test.status;
+            reason = test.reason;
+        } else if (!changed) {
+            reason = "The measured paths inside the target match";
+        }
+        return { ...result, status, reason, baseline, candidate, inside, outside };
+    });
+}
+
 /** compare_slices: settings, comparability checks and output deltas of two slices. */
 export async function compareSlices(input, { workspace, checkout }) {
     if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate slices");
@@ -792,6 +851,10 @@ export async function compareSlices(input, { workspace, checkout }) {
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
     const settings = settingsChanges(va, vb, a, b);
+    const modifiers = regionChanges(a, b, comp);
+    if (a.job.modifierDigest !== b.job.modifierDigest) {
+        settings.requestedChanges.unshift({ key: "modifiers", baseline: a.job.modifiers ?? [], candidate: b.job.modifiers ?? [] });
+    }
     settings.effect = settingEffect(a, b, va, vb, comp, settings);
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
@@ -821,13 +884,14 @@ export async function compareSlices(input, { workspace, checkout }) {
     const time = { note: "estimatedPrintS is the slicer's estimate for each slice", measuredPrintS: MEASURED_PRINT };
     const report = await saveReport(workspace, bindingName("compare", a.jobSha256, a.sha256, b.jobSha256, b.sha256), {
         schema: COMPARE_REPORT_SCHEMA, createdAt: new Date().toISOString(), baseline, candidate, comparability: comp,
-        settings, totals, accounting, support, auxiliary, materials, features, roles, layers, time,
+        settings, totals, accounting, support, auxiliary, materials, features, roles, layers, time, ...(modifiers.length && { modifiers }),
     });
     const { all: _all, ...layerSummary } = layers;
     return {
         baseline,
         candidate,
         comparability: comp,
+        ...(modifiers.length && { modifiers }),
         settings: { ...settings, changes: boundedData(settings.changes.slice(0, LIMITS.settings)), requestedChanges: boundedData(settings.requestedChanges.slice(0, LIMITS.list)),
             ...(settings.count > LIMITS.settings ? { more: `${settings.count - LIMITS.settings} more changes in the saved report` } : {}) },
         totals,
@@ -946,7 +1010,7 @@ export async function readSliceOverview({ dir, job = {}, sha256, gcode, tp }) {
  * Compare reports in the session workspace that include this G-code (by sha256), newest first, reduced
  * to what the inspector shows. Read-only; unreadable reports are skipped.
  */
-export async function compareSummaries(workspace, gcodeSha256) {
+export async function compareSummaries(workspace, gcodeSha256, modifierDigest) {
     if (!workspace || !HEX64.test(gcodeSha256 ?? "")) return [];
     const dir = path.join(workspace, "files", "print-review", "reports");
     let names;
@@ -965,7 +1029,8 @@ export async function compareSummaries(workspace, gcodeSha256) {
             continue;
         }
         if (!isObject(report) || report.schema !== COMPARE_REPORT_SCHEMA) continue;
-        const role = report.baseline?.gcode?.sha256 === gcodeSha256 ? "baseline" : report.candidate?.gcode?.sha256 === gcodeSha256 ? "candidate" : null;
+        const role = ["baseline", "candidate"].find((side) => report[side]?.gcode?.sha256 === gcodeSha256 &&
+            report[side].modifierDigest === modifierDigest);
         if (!role) continue;
         const other = role === "baseline" ? report.candidate : report.baseline;
         const changes = Array.isArray(report.settings?.changes) ? report.settings.changes : [];

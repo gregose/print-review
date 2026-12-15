@@ -15,7 +15,8 @@ import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
-import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
+import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
+import { editableModifier, maskMesh } from "./modifiers.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
@@ -85,6 +86,10 @@ function runWorker(job, script, positions, options, onTopology) {
             else resolve(result);
         });
     });
+}
+
+function gcodeKey(sha, digest) {
+    return `gcode:${sha.slice(0, 12)}` + (digest ? `:${digest.slice(0, 12)}` : "");
 }
 
 export class Review {
@@ -166,6 +171,9 @@ export class Review {
                 .then((r) => analysisSummary(message.sliceKey ? r.featureSurvival : r.meshIntegrity));
         }
         if (message.kind === "focus_finding") return this.run(() => this.focusFinding(message.id));
+        if (message.kind === "modifier") {
+            return this.run(() => this.gotoLayer({ modifier: message.id, sliceKey: message.sliceKey }));
+        }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
         }
@@ -790,6 +798,40 @@ export class Review {
         return placements;
     }
 
+    modifierSource(input, sha) {
+        const { source, target } = input;
+        const current = this.currentVersion();
+        const fail = (why) => { throw new CanvasError("invalid_input", `${input.id}: ${why}`); };
+        if (!source || source.modelHash !== sha || current?.info.source.sha256 !== sha) fail("select the matching loaded version and give its modelHash");
+        const { findingId, measurementId, section, inputHash } = source;
+        const allowed = findingId ? ["findingId", "inputHash"] : measurementId ? ["measurementId"] : ["section"];
+        if (Object.keys(source).some((key) => key !== "modelHash" && !allowed.includes(key))) fail("unexpected source field");
+        if ([findingId, measurementId, section].filter(Boolean).length !== 1) fail("give one findingId, measurementId or section endpoint");
+        if (section) {
+            const { enabled, plane, position } = this.section;
+            if (!enabled || !plane || this.section.axis !== "z" || target?.shape !== "height" ||
+                !["fromMm", "toMm"].includes(section) || target[section] !== undefined) fail("use an active print Z section for one missing height endpoint");
+            return { ...input, target: { ...target, [section]: position }, source: { modelHash: sha, section, normal: plane.normal } };
+        }
+        if (target?.centerMm !== undefined || !["box", "cylinder"].includes(target?.shape)) fail("a finding or measurement supplies the volume centre");
+        if (findingId) {
+            const a = this.doc.annotations.find((v) => v.id === findingId)?.analysis;
+            const hash = a?.sliceKey ? this.slices.get(a.sliceKey)?.analysis?.inputHash : current.analysis?.inputHash;
+            if (!a?.location.at || !inputHash || hash !== inputHash || a.inputHash !== inputHash || (a.sliceKey && a.modelHash !== sha)) fail("finding or input hash is stale");
+            const bounds = a.location.boundsMm;
+            const centerMm = bounds ? bounds.min.map((v, i) => (v + bounds.max[i]) / 2) : a.location.at;
+            return { ...input, target: { ...target, centerMm }, source: { modelHash: sha, findingId, inputHash } };
+        }
+        const measurement = this.doc.measurements.find((v) => v.id === measurementId);
+        if (!measurement || measurement.modelHash !== sha) fail("measure again on the selected model");
+        const { centerMm, radiusMm, axis } = measurement.result;
+        const anchor = centerMm ?? measurement.overlay?.anchor;
+        if (!anchor) fail("measurement has no location");
+        const fit = target.shape === "cylinder" && measurement.kind === "circle";
+        if (fit && (target.axis || target.radiusMm !== undefined)) fail("the circle supplies axis and radiusMm; give lengthMm");
+        return { ...input, target: { ...target, centerMm: anchor, ...(fit && { radiusMm, axis }) }, source: { modelHash: sha, measurementId } };
+    }
+
     placementStatus() {
         const version = this.currentVersion();
         const attached = new Set([...this.slices.values()].map((s) => s.placementId));
@@ -934,6 +976,8 @@ export class Review {
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates;
+            const modifier = t?.slice?.modifiers?.[0];
+            const rule = e.analysis?.rules.find((r) => r.rule === "slice.modifier");
             return {
                 id: e.key,
                 label: e.label,
@@ -948,8 +992,12 @@ export class Review {
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
                 layers: t ? t.tp.layers.length : null,
+                ...(modifier && { modifiers: [{ ...modifier, title: modifierLabel(modifier),
+                    observed: boundedData(rule?.observed ?? { status: rule?.status, reason: rule?.reason }),
+                    exportEligible: t.slice.exportEligible, selected: this.selectedModifier()?.sliceKey === e.key,
+                }] }),
                 featureSurvival: e.analysis && this.sliceParent(e)?.info.source.sha256 === e.analysis.modelHash
-                    ? analysisSummary(e.analysis) : undefined,
+                    ? analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => r !== rule) }) : undefined,
                 preset: e.preset ?? null,
                 // From the parsed toolpath's overview, else what the slice folder records (slices not parsed now).
                 printTimeS: est?.printTimeS?.value ?? e.estimates?.printTimeS ?? null,
@@ -1001,6 +1049,36 @@ export class Review {
         this.recallPlacement();
         this.evictToolpaths();
         await this.saveSession();
+    }
+
+    selectedModifier() {
+        const f = this.focused;
+        if (!f?.modifier || f.driver !== (this.comparePair()?.rail ?? this.toolpath) || f.comparison !== this.compareView?.id) return null;
+        const t = this.toolpaths.get(f.sliceKey);
+        const m = t?.slice?.modifiers?.[0];
+        if (!this.toolpath?.view.visible || !m || m.id !== f.modifier || (t !== this.toolpath && t !== this.partnerToolpath())) return null;
+        return { sliceKey: f.sliceKey, id: m.id, digest: t.slice.modifierDigest };
+    }
+
+    clearFocus() {
+        const previous = this.focused;
+        this.focused = null;
+        const driver = this.comparePair()?.rail ?? this.toolpath;
+        if (previous && driver === previous.driver && previous.comparison === this.compareView?.id) {
+            if (driver.view.layer === previous.layer && driver.view.below === 0) {
+                driver.setView(previous.window);
+                this.syncPartner(driver);
+            }
+        }
+    }
+
+    focusLayer(t, index, modifier) {
+        const rail = this.comparePair()?.rail ?? t;
+        const { layer, below } = rail.view;
+        const chosen = rail === t ? index : rail.layerAt({ height: t.layerZ(index).bedZ });
+        this.focused = { driver: rail, layer: chosen, window: { layer, below }, comparison: this.compareView?.id, sliceKey: t.key, modifier };
+        rail.setView({ layer: chosen, below: 0 });
+        this.syncPartner(rail);
     }
 
     reviewItem(id) {
@@ -1060,7 +1138,7 @@ export class Review {
                 const layer = pair.rail.layerAt({ height: t.layerZ(saved.toolpath.layer).bedZ });
                 const compare = { id: pair.c.id, mode, showing: e.key === pair.c.a ? "a" : "b" };
                 saved = (await prepareView(this, { input: { camera: saved.camera, compare, toolpath: { layer, below: 0 } } })).view;
-            } else if (saved && contextual && this.shownSlice === t.key) {
+            } else if (saved && contextual && this.shownSlice === t.key && entry.analysis.rule !== "slice.modifier") {
                 const [lo, hi] = entry.analysis.location.layerRange;
                 saved = { ...saved, toolpath: { ...saved.toolpath, layer: Math.max(lo, Math.min(hi, t.view.layer)) } };
             }
@@ -1408,7 +1486,7 @@ export class Review {
                 return k;
             }
             const sha = side.gcode?.sha256;
-            const k = typeof sha === "string" ? `gcode:${sha.slice(0, 12)}` : null;
+            const k = typeof sha === "string" ? gcodeKey(sha, side.modifierDigest) : null;
             if (!k) return null;
             if (!this.slices.has(k)) {
                 const root = await this.checkout(input.checkout, workingDirectory);
@@ -1737,6 +1815,7 @@ export class Review {
             slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement }) =>
                 ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement })),
             shownSlice: this.shownSlice,
+            modifier: this.selectedModifier() && { ...this.selectedModifier(), layer: this.focused.layer, window: this.focused.window },
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
             // Version ids are made at load, so the versions to show again on exit are kept by content.
@@ -1911,6 +1990,17 @@ export class Review {
             if (record.pose) this.view.camera = cameraPose(record.pose);
             if (record.navigation) this.navigation = record.navigation;
             if (Array.isArray(record.history)) this.history = record.history;
+            const selection = record.modifier;
+            const owner = selection && this.toolpaths.get(selection.sliceKey);
+            if (owner?.slice?.modifierDigest && owner.slice.modifierDigest === selection.digest &&
+                owner.slice.modifiers[0].id === selection.id && (owner === this.toolpath || owner === this.partnerToolpath())) {
+                const driver = this.comparePair()?.rail ?? owner;
+                const window = selection.window;
+                const valid = window && Number.isInteger(window.layer) && window.layer >= 0 && window.layer < driver.tp.layers.length &&
+                    Number.isInteger(window.below) && window.below >= 0 && window.below <= MAX_WINDOW_LAYERS;
+                this.focused = { driver, comparison: this.compareView?.id, sliceKey: owner.key, modifier: selection.id,
+                    ...(valid && { layer: selection.layer, window: { layer: window.layer, below: window.below } }) };
+            }
         }
         this.changed();
         await this.persistScene();
@@ -2229,6 +2319,10 @@ export class Review {
             return this.measurementPreview(result);
         }
         const entry = this.doc.addMeasurement(input, result, createdBy, prepared?.view ?? captureView(this, camera));
+        const version = prepared?.version ?? this.currentVersion();
+        const owners = [result.layer, result.from?.layer, result.to?.layer, result.point?.layer].filter(Boolean);
+        if (version && (owners.length ? owners.every((label) => label === version.label && this.layers.filter((l) => l.label === label).length === 1)
+            : this.layers.length === 1 && version.visible)) entry.modelHash = version.info.source.sha256;
         if (createdBy === "user") {
             if (camera) this.view.camera = camera;
             this.navigation = { version: this.navigation.version + 1, selected: entry.id, reveal: false, created: true };
@@ -2565,6 +2659,8 @@ export class Review {
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
             partner: this.partnerState(),
+            modifierOutline: this.focused?.modifier && this.selectedModifier()
+                ? maskMesh(this.toolpaths.get(this.focused.sliceKey).slice.modifiers[0].target) : null,
             rail: this.railStatus(),
             ...this.placementStatus(),
             slices: this.sliceStatus(),
@@ -2646,6 +2742,11 @@ export class Review {
                     loadedAs: this.sliceParent({ parentSha: entry?.sha256, sourceKey: entry?.sourceKey })?.label ?? null })),
             });
             slice.statistics = read.statistics;
+            if (job.modifiers) {
+                slice.modifiers = job.modifiers;
+                slice.modifierDigest = job.modifierDigest;
+                slice.exportEligible = editableModifier(job);
+            }
         }
         if (/\.3mf$/i.test(fileName)) {
             const picked = gcodeFrom3mf(buffer, input.plate);
@@ -2657,6 +2758,7 @@ export class Review {
         if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
         const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
+        if (job.modifiers) layer.modifierPlacement = job.placement;
         layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below,
             ...(typeof input.syncSection === "boolean" ? { syncSection: input.syncSection } : {}) });
         try {
@@ -2664,12 +2766,12 @@ export class Review {
         } catch (error) {
             layer.overview = { error: boundedData(String(error?.message ?? error)) };
         }
-        layer.compares = await compareSummaries(this.workspacePath, source.sha256);
+        layer.compares = await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest);
         const spec = {};
         for (const key of ["file", "slice", "sliceDir", "plate", "transform", "label"]) if (input[key] !== undefined) spec[key] = input[key];
         if (root) spec.checkout = root;
         // Each G-code is a slice in the list; loading the same one again replaces its entry.
-        const key = input.slice !== undefined ? `slice:${input.slice}` : `gcode:${source.sha256.slice(0, 12)}`;
+        const key = input.slice !== undefined ? `slice:${input.slice}` : gcodeKey(source.sha256, slice?.modifierDigest);
         if (expectedKey && expectedKey !== key) throw new CanvasError("slice_mismatch", "The selected slice has changed since it was listed");
         const previous = this.toolpaths.get(key);
         if (previous) this.server.unregisterToolpath(previous.id);
@@ -2709,7 +2811,7 @@ export class Review {
         const section = activate ? sync : { applied: false, reason: "the slice was loaded without being shown" };
         await this.persistScene();
         if (activate && !this.restoring && this.toolpathParent()) await this.saveSession();
-        return { ...layer.summary(), sliceKey: key, section, notice: TOOLPATH_NOTICE };
+        return { ...layer.summary(), sliceKey: key, section, ...(job.modifiers && { modifiers: job.modifiers }), notice: TOOLPATH_NOTICE };
     }
 
     // Keeps at most MAX_TOOLPATHS parsed; the shown slice and an open comparison's two stay.
@@ -2726,7 +2828,7 @@ export class Review {
 
     // Re-reads the compare reports that include the loaded slice, after compare_slices writes one.
     async refreshCompares() {
-        for (const t of this.toolpaths.values()) t.compares = await compareSummaries(this.workspacePath, t.source?.sha256);
+        for (const t of this.toolpaths.values()) t.compares = await compareSummaries(this.workspacePath, t.source?.sha256, t.slice?.modifierDigest);
         await this.refreshCatalogue();
         this.changed();
     }
@@ -2778,9 +2880,28 @@ export class Review {
     }
 
     async gotoLayer(input) {
+        const picks = ["layer", "height", "z", "step", "modifier"].filter((key) => input[key] !== undefined);
+        if (picks.length > 1) throw new CanvasError("input_invalid", "Give one of layer, height, z, step or modifier");
+        if (input.sliceKey !== undefined && input.modifier === undefined) throw new CanvasError("input_invalid", "sliceKey selects a modifier on a shown slice");
+        if (input.modifier !== undefined) {
+            const c = this.comparePair()?.c;
+            const key = input.sliceKey ?? (input.modifier === null ? this.selectedModifier()?.sliceKey : null) ?? this.shownSlice;
+            const source = this.toolpaths.get(key);
+            const m = source?.slice?.modifiers?.[0];
+            if (!m || (key !== this.shownSlice && key !== this.partnerToolpath()?.key) || !this.toolpath?.view.visible ||
+                (input.modifier !== null && input.modifier !== m.id)) throw new CanvasError("not_found", "Select a modifier on a visible slice");
+            this.clearFocus();
+            if (input.modifier !== null) {
+                if (c && this.compareView.mode === "flip" && key !== this.shownSlice) {
+                    await this.openCompare(c, { showing: c.a === key ? "a" : "b" });
+                }
+                const [lo, hi] = m.heightRangeMm;
+                const observed = this.slices.get(key).analysis?.rules.find((r) => r.rule === "slice.modifier")?.observed;
+                const witness = observed?.schedule?.firstMismatch ?? observed?.wallSample ?? observed?.contact?.roof ?? observed?.witnesses?.sparseMm;
+                this.focusLayer(source, witness?.layer ?? source.layerAt({ height: (lo + hi) / 2 }), m.id);
+            }
+        }
         const t = this.requireToolpath();
-        const picks = ["layer", "height", "z", "step"].filter((key) => input[key] !== undefined);
-        if (picks.length > 1) throw new CanvasError("input_invalid", "Give one of layer, height, z or step");
         const view = { below: input.below, hidden: input.hidden, travel: input.travel, syncSection: input.syncSection };
         // In a toolpath comparison a print height or a step moves the shared rail, which runs through the
         // taller print, so heights above the shorter one's top are reachable whichever side is shown.
@@ -2804,6 +2925,7 @@ export class Review {
             view: t.view,
             stats: t.layerStats(t.view.layer),
             ...(pair ? { rail: this.railStatus() } : {}),
+            ...(this.selectedModifier() && { modifier: this.selectedModifier() }),
             section: { sync: section, ...(this.layers.length ? this.sectionReport(input.measure === true) : {}) },
             notice: TOOLPATH_NOTICE,
         };

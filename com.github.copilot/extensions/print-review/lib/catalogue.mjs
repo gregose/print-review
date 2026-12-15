@@ -37,9 +37,16 @@ export function sliceLabel(job, name, includePose = true) {
     if (!recorded && !GENERATED_ID.test(id)) return id;
     const overrides = recorded ? Object.entries(job.overrides) : [];
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
-    const settings = overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
+    const m = job?.modifiers?.[0];
+    const settings = m?.target ? modifierLabel(m) : overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
     const pose = includePose && poseLabel(job?.placement);
     return pose ? `${settings}; ${pose}` : settings;
+}
+
+export function modifierLabel({ label, kind, target, requested }) {
+    const subject = label ?? (target.shape === "height" ? `${target.fromMm}–${target.toMm} mm` : target.shape === "box" ? "Box" : "Cylinder");
+    const values = Object.entries(requested ?? {}).map(([k, v]) => `${settingLabel(k)} ${v}${k === "layer_height" ? " mm" : ""}`);
+    return `${subject} · ${kind === "settings" ? values.join(", ") : String(kind).replace("_", " ")}`;
 }
 
 /** How a slice's placement turned the model, for its name: "rotated X 30°", "face (0, 1, 0) down", or null. */
@@ -226,5 +233,11 @@ export function compareDetail(result) {
         })),
         ...(support ? { support } : {}),
         ...(auxiliary ? { auxiliary } : {}),
+        ...(result.modifiers && { modifiers: result.modifiers.map(({ id, change, status, reason, inside, outside, baseline, candidate }) => ({
+            id, change, status, reason, inside, outside,
+            outsidePasses: [baseline?.outsideWallPasses, candidate?.outsideWallPasses],
+            boundary: [baseline?.boundary?.passes, candidate?.boundary?.passes],
+            passes: [baseline?.wallPasses, candidate?.wallPasses], layers: [baseline?.schedule?.objectLayers, candidate?.schedule?.objectLayers],
+        })) }),
     });
 }

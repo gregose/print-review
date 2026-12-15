@@ -1530,6 +1530,12 @@ function comparisonTitle(c) {
         const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
         if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
     }
+    if (c.detail?.modifiers?.some((m) => m.change !== "same")) {
+        return [c.a, c.b].map((id, i) => {
+            const slice = sliceById(id);
+            return slice?.settingsLabel ?? slice?.label ?? c.labels?.[i ? "b" : "a"];
+        }).join(" vs ");
+    }
     const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
     if (!changes.length) return comparisonName(c);
     const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
@@ -1995,7 +2001,7 @@ function renderObjects() {
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
             lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
+            swatch: sliceSwatch(), name: comparing && !sl.modifiers ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
@@ -2051,6 +2057,7 @@ async function removeItem(id, name) {
 
 function renderInspector() {
     const host = $("inspector");
+    const active = host.contains(document.activeElement) && document.activeElement.dataset.modifier;
     const id = selectedId;
     const layer = id === "model" ? versionsOf().find((v) => v.visible) ?? baseModel() : state.layers.find((l) => l.id === id);
     const slice = sliceById(id);
@@ -2059,6 +2066,7 @@ function renderInspector() {
     else if (slice) host.replaceChildren(...sliceInspector(slice));
     else if (layer) host.replaceChildren(...modelInspector(layer));
     else host.replaceChildren();
+    if (active) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === active)?.focus({ preventScroll: true });
 }
 
 function reviewLink(text, match) {
@@ -2078,7 +2086,7 @@ function analysisFact(summary, inputHash, input) {
     if (!summary) return "Not checked";
     const { findings, incomplete, coverage } = summary;
     const slot = el("div", { class: "integrity", role: "status" });
-    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash));
+    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash && a.analysis.rule !== "slice.modifier"));
     if (!incomplete.length && !findings) slot.append("No findings");
     const pending = incomplete.some((r) => r.status === "pending");
     const interrupted = incomplete.find((r) => r.status === "interrupted");
@@ -2138,6 +2146,44 @@ function survivalFact(slice) {
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
+function modifierButton(slice) {
+    const m = slice.modifiers[0];
+    const button = el("button", { type: "button", class: "modifier-target", "aria-pressed": String(m.selected),
+        "data-modifier": slice.id, text: m.title });
+    button.addEventListener("click", () => {
+        selectedFinding = pendingFocus = null;
+        postAction({ kind: "modifier", sliceKey: slice.id, id: m.selected ? null : m.id }).catch((e) => showToast(e.message, true));
+    });
+    return button;
+}
+
+function modifierFacts(slice) {
+    const m = slice?.modifiers?.[0];
+    if (!m) return [];
+    const o = m.observed;
+    const details = el("div", { class: "modifier-details" }, modifierButton(slice));
+    const lines = [];
+    const [lo, hi] = m.heightRangeMm;
+    lines.push(`${titleCase(m.target.shape)} · ${fmt(lo)}–${fmt(hi)} mm`);
+    if (o.layers) lines.push(`Layers ${o.layers[0] + 1}–${o.layers[1] + 1}`);
+    if (o.wallSample) lines.push(`${o.wallPasses} passes at Z ${fmt(o.wallSample.zMm)} mm`);
+    if (o.boundary) lines.push(`${o.boundary.passes} passes at boundary`);
+    if (m.requested.sparse_infill_density && Number.isFinite(o.inside?.sparseMm)) lines.push(`${fmt(o.inside.sparseMm)} mm sparse path`);
+    if (o.schedule && m.requested.layer_height) lines.push(`${o.schedule.objectLayers} object layers · ${o.schedule.mismatches} mismatches`);
+    if (o.contact) {
+        lines.push(`${fmt(o.inside.supportMm)} mm support · ${fmt(o.inside.interfaceMm)} mm interface`);
+        if (o.contact.crossing) lines.push(`Contact at Z ${fmt(o.contact.crossing.zMm)} mm · ${fmt(o.contact.gapMm)} mm gap`);
+    }
+    if (o.reason) lines.push(o.reason);
+    lines.push(m.exportEligible ? "Eligible for editable export" : "Slice only");
+    details.append(...lines.map((text) => el("span", { text })));
+    const match = (a) => a.analysis?.inputHash === slice.featureSurvival?.inputHash && a.analysis?.rule === "slice.modifier";
+    const finding = state.annotations.find(match);
+    if (finding) details.append(reviewLink(`Review #${pinNo(finding.id)}`, match));
+    return [facts([["Modifiers", el("span", { text: `1 · ${o.status === "pending" ? "Checking…" : o.status ?? "Not checked"}` })]]),
+        m.selected ? details : modifierButton(slice)];
+}
+
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     if (tp) return toolpathInspector(tp);
@@ -2164,7 +2210,7 @@ function findingsFor(id) {
         const ids = new Set(CHANGE_TYPES.flatMap((k) => changes[k].flatMap(({ a, b }) => [a, b])));
         out.push(reviewLink(labels.join(" · "), (a) => ids.has(a.id)));
         if (changes.incomplete.length) {
-            const checks = [...new Set(changes.incomplete.map((rule) => rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "")))];
+            const checks = [...new Set(changes.incomplete.map((rule) => rule === "slice.modifier" ? "Modifiers" : rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "")))];
             out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
         }
     }
@@ -2256,6 +2302,35 @@ function comparisonInspector(c) {
             out.push(el("p", { class: "status",
                 title: d.meaning ?? d.comparability, text: comparisonScope(d) }));
         }
+        if (d.modifiers?.length) {
+            out.push(heading("Modifiers", "gcode"));
+            for (const r of d.modifiers) {
+                const key = r.change === "removed" ? c.a : c.b;
+                const slice = sliceById(key);
+                if (r.change === "changed" && c.open && sliceById(c.a)?.modifiers) out.push(modifierButton(sliceById(c.a)));
+                if (slice?.modifiers && c.open) out.push(modifierButton(slice));
+                else out.push(el("span", { text: slice?.settingsLabel ?? r.id }));
+                const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
+                out.push(el("p", { class: "sub", text: `${side} · ${titleCase(r.change)} · ${r.reason ?? r.status}` }));
+                if (!r.inside) continue;
+                const rows = [];
+                const add = (name, a, b, unit = "") => {
+                    const text = (v) => Number.isFinite(v) ? `${fmt(v)}${unit}` : "–";
+                    if (Number.isFinite(a) || Number.isFinite(b)) rows.push([name, text(a), text(b)]);
+                };
+                add("Wall passes", ...r.passes);
+                if (r.outsidePasses) add("Outside passes", ...r.outsidePasses);
+                if (r.boundary) add("Boundary passes", ...r.boundary);
+                if (r.layers[0] !== r.layers[1]) add("Object layers", ...r.layers);
+                for (const [field, name] of [["sparseMm", "Sparse path"], ["wallMm", "Wall path"], ["supportMm", "Support"], ["transitionMm", "Transition"], ["interfaceMm", "Interface"]]) {
+                    for (const [region, suffix] of [[r.inside, ""], [r.outside, " outside"]]) {
+                        const d = region[field];
+                        if (d?.baseline || d?.candidate) add(name + suffix, d.baseline, d.candidate, " mm");
+                    }
+                }
+                if (rows.length) out.push(deltaTable(["", "A", "B"], rows));
+            }
+        }
         const totals = Object.entries(d.totals ?? {});
         if (totals.length) {
             const formats = { estimatedPrintS: ["Print time", formatSeconds], filamentWeightG: ["Filament", (v) => `${fmt(v)} g`], filamentLengthMm: ["Length", (v) => `${fmt(v / 1000)} m`] };
@@ -2346,6 +2421,7 @@ function toolpathInspector(tp) {
         ["Layers", String(tp.layers.length)],
         survivalFact(sliceById(tp.key)),
     ]));
+    if (toolpathOnScreen()) out.push(...modifierFacts(sliceById(tp.key)));
     if (ov.settings?.length) {
         out.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
     } else if (ov.settingsUnavailable) {
@@ -2899,6 +2975,18 @@ function renderRail() {
         const [start, end] = selected.analysis.location.layerRange.map((i) => source === tp ? i : nearestLayer(tp.layers, source.layers[i][0]));
         bracket.style.top = `${at(end)}%`;
         bracket.style.bottom = `${100 - at(start)}%`;
+    } else {
+        const active = activeModifier();
+        if (active) {
+            const [lo, hi] = active.m.heightRangeMm;
+            const start = tp.layers.findIndex(([z, h]) => z - h / 2 >= lo);
+            const end = tp.layers.findLastIndex(([z, h]) => z - h / 2 < hi);
+            if (start >= 0 && end >= start) {
+                bracket.hidden = false;
+                bracket.style.top = `${at(end)}%`;
+                bracket.style.bottom = `${100 - at(start)}%`;
+            }
+        }
     }
     const z = (i) => fmt(tp.layers[i][0], 2);
     const sides = railSides();
@@ -3574,9 +3662,46 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
 // measured at or below (or above) the cut.
 const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
 
+function activeModifier() {
+    if (!toolpathOnScreen()) return null;
+    for (const tp of [state.toolpath, state.partner]) {
+        if (!tp) continue;
+        const slice = sliceById(tp.key);
+        const m = slice?.modifiers?.[0];
+        if (m?.selected && tp.toBed) return { m, tp, slice };
+    }
+    return null;
+}
+
+function drawModifier(items) {
+    const active = activeModifier();
+    if (!active) return;
+    const { m, tp, slice } = active;
+    if (comparePlan()?.mode === "flip" && tp !== state.toolpath) return;
+    const { layer, finished } = windowOf(tp);
+    const [top, height] = tp.layers[layer], z = top - height / 2;
+    if (finished || z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
+    const positions = state.modifierOutline ?? layers.get(slice.parent)?.positions;
+    if (!positions) return;
+    const cut = cutSegments(positions, new THREE.Vector3(...tp.up), z - tp.toBed[11]);
+    if (!cut.length) return;
+    const half = splitView() ? Number(tp.key === comparePlan().b) : undefined;
+    const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(cut, 3));
+    const lines = new THREE.LineSegments(geometry, new THREE.LineDashedMaterial({
+        color: SELECTED_COLOR, dashSize: height * 2, gapSize: height, depthTest: false, transparent: true,
+    }));
+    lines.computeLineDistances();
+    lines.userData.half = half;
+    lines.renderOrder = 1000;
+    overlayGroup.add(lines);
+    const subject = m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
+    items.push({ half, position: new THREE.Vector3().fromArray(cut), text: `${subject} · Z ${fmt(z, 3)} mm`, cls: "label" });
+}
+
 function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
+    drawModifier(items);
     const linked = state?.annotations.find((a) => a.id === selectedFinding)?.measurementId;
     for (const m of state?.measurements ?? []) {
         const related = linked === m.id && state.navigation.reveal;
@@ -3624,7 +3749,7 @@ function renderOverlays() {
                 add(region);
             }
         }
-        const position = tp && layer ? sliceMarkup(a, layer, tp, add, color, lit) : a.position;
+        const position = tp && layer && a.analysis.rule !== "slice.modifier" ? sliceMarkup(a, layer, tp, add, color, lit) : a.position;
         if (clipped && !tp && cutAway(position)) continue;
         add(pointsObject([position], color, lit ? 14 : 11));
         const tag = !a.decision && a.kind === "finding" ? `${a.severity}: ` : "";
@@ -4393,7 +4518,7 @@ function analysisDetails(a, text, grouped) {
     const { label, inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
     const { sliceKey, location } = a.analysis;
-    let source = `${sliceKey ? "Feature survival" : "Mesh integrity"} · ${label}`;
+    let source = `${a.analysis.rule === "slice.modifier" ? "Modifiers" : sliceKey ? "Feature survival" : "Mesh integrity"} · ${label}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
             const link = changes[type].find((x) => x.a === a.id || x.b === a.id);
@@ -4418,6 +4543,11 @@ function analysisDetails(a, text, grouped) {
             return;
         }
         values.push(`${location.heightRangeMm.map((h) => fmt(h, 3)).join("–")} mm`);
+        if (a.analysis.rule === "slice.modifier") {
+            values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
+            text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+            return;
+        }
         const roles = observed.roles.length ? observed.roles : [observed.expectedRole];
         for (const role of roles) values.push(`${roleName(role)}${findingPath(a) && state.toolpath.view.hidden.includes(role) ? " hidden" : ""}`);
         values.push(`Model ${fmt(observed.modelWidthMm, 3)} mm`, `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);

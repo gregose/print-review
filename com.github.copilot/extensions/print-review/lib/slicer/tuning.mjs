@@ -8,6 +8,8 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { checkFilamentIndexes, typedSettingsFor } from "../typed-settings.mjs";
 import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
 import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
+import { modifierScope, supportScopes } from "../modifiers.mjs";
+import { localProbe } from "./local-probe.mjs";
 
 // A small closed pyramid in millimetres. No probe artifacts enter the session's slice library.
 const corners = [[0, 0, 0], [6, 0, 0], [6, 6, 0], [0, 6, 0], [3, 3, 2]];
@@ -89,10 +91,12 @@ export async function tuningCatalog(engine, catalog, input, tools) {
 }
 
 export async function listSettings(engine, catalog, input, tools) {
+    const scope = input.scope ?? "global";
+    if (!["global", "object", "height", "volume"].includes(scope)) throw new CanvasError("invalid_input", "Expected global, object, height or volume scope");
     const presets = resolvePresets(catalog, input);
     const { machine, process, filaments } = presets;
     const specs = typedSettingsFor(engine.id, machine);
-    const keys = await verifiedKeys(engine, catalog, presets, specs, tools);
+    const keys = scope === "global" ? await verifiedKeys(engine, catalog, presets, specs, tools) : catalog.keys;
     const { search = "", offset = 0, limit = 100 } = input;
     const needle = search.toLowerCase().replaceAll("-", "_");
     const settings = specs.filter(({ key }) => key.includes(needle)).map((spec) => {
@@ -102,11 +106,23 @@ export async function listSettings(engine, catalog, input, tools) {
             : process._config[key] ?? machine._config[key] ?? null;
         const source = catalog.keys.has(key) ? "preset" : keys.has(key) ? "probe" : null;
         const max = spec.unit === "tool" ? filaments.length : spec.max;
-        return { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, supported: source !== null, source, presetValue };
+        const capability = scope === "global" ? { supported: source !== null, source, ...(input.scope && { exportEligible: engine.id === "bambu" && source === "preset" }) }
+            : modifierScope(engine, scope, key, keys);
+        return { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, ...capability, presetValue };
     });
+    const page = settings.slice(offset, offset + limit);
+    const supportMasks = scope === "volume" && !offset ? supportScopes(engine).filter((m) => m.kind.includes(needle)) : [];
+    if (scope === "height" || scope === "volume") {
+        for (const item of [...page, ...supportMasks]) {
+            if (!item.supported) continue;
+            Object.assign(item, await localProbe(engine, catalog, presets, scope, item.key ?? item.kind, tools));
+        }
+    }
     return {
+        scope, ...(scope === "volume" && { supportMasks }),
         profiles: { machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name) },
-        total: settings.length, offset, settings: settings.slice(offset, offset + limit),
-        note: "Typed overrides for this engine. Bounds are tuning limits. presetValue is inherited, not effective; null means not specified. Check inspect_settings after slicing.",
+        total: settings.length, offset, settings: page,
+        note: scope === "object" ? "One model per slice. Use global overrides for the whole object."
+            : "Typed overrides for this engine. Bounds are tuning limits. presetValue is inherited, not effective; null means not specified. Check inspect_settings after slicing.",
     };
 }

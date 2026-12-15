@@ -23,7 +23,10 @@ import {
     rangeHint, resolvePresets, serialized, summarizeLog,
 } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
-import { defaultTools } from "./app.mjs";
+import { defaultTools, presetVersion } from "./app.mjs";
+import { bambuInputProject, overrideSlots } from "./project.mjs";
+import { plateThumbnails } from "./thumbnail.mjs";
+import { checkedLaunch, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetJson } from "./profiles.mjs";
 import { checkFilamentIndexes } from "../typed-settings.mjs";
 
@@ -85,7 +88,24 @@ export function runBambuSlice(job) {
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
-    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+    const ready = { ...job, presets, overrides, placement, bed };
+    const modifier = resolveModifier(ready);
+    if (modifier) {
+        try {
+            overrideSlots(presets, overrides);
+        } catch (error) {
+            throw new CanvasError("invalid_input", `Cannot encode a Bambu modifier project: ${error.message}`);
+        }
+    }
+    return checkedLaunch(ready, modifier, () => serialized(() => execute({ ...ready, modifier })));
+}
+
+export function modifierProject({ model, placement, presets, overrides, engine, modifier, bed }) {
+    return bambuInputProject({
+        positions: model.positions, modelToBed: placement.modelToBed, name: "model", presets, overrides,
+        appVersion: engine.version, presetVersion: presetVersion(engine.version), modifier,
+        thumbnails: plateThumbnails(model.positions, placement.modelToBed, bed),
+    });
 }
 
 async function execute(job) {
@@ -114,7 +134,8 @@ async function execute(job) {
         await writeFile(processFile, presetJson(presets.process._config));
         await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
         const input = path.join(dirs.input, "model.3mf");
-        await writeFile(input, build3mf(model.positions, placement.modelToBed, "model"));
+        const project = job.modifier ? modifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        await writeFile(input, project);
 
         const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out });
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
@@ -169,6 +190,7 @@ async function execute(job) {
 
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
+        recordModifier(record, job.modifier, project);
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         const warnings = [];
         if (!result) warnings.push("Bambu Studio wrote no result.json: time, filament and per-feature estimates are unavailable");

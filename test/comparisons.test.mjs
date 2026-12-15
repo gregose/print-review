@@ -286,6 +286,52 @@ function writeLayeredSlice(dir, name, { n, h, first = h, modelToBed, modelSha, o
         placement: { modelToBed, bedToModel }, gcode: { file: "plate_1.gcode", sha256: createHash("sha256").update(gcode).digest("hex") } }));
 }
 
+test("modifier evidence shares the worker, numbered Review, rail and restored selection", async (t) => {
+    const { recordModifier } = await import("../com.github.copilot/extensions/print-review/lib/modifiers.mjs");
+    const dir = tempDir(t);
+    const file = path.join(dir, "cube.stl");
+    const bytes = binaryStl(boxTriangles());
+    writeFileSync(file, bytes);
+    writeLayeredSlice(dir, "band", { n: 50, h: 0.2, modelSha: createHash("sha256").update(bytes).digest("hex"),
+        modelToBed: [1, 0, 0, 100, 0, 1, 0, 100, 0, 0, 1, 0, 0, 0, 0, 1], config: ["; wall_loops = 1"] });
+    const jobPath = path.join(dir, "files", "print-review", "slices", "band", "job.json");
+    const job = JSON.parse(readFileSync(jobPath));
+    job.engine.id = "orca";
+    job.placement.center = [105, 105];
+    const overrides = { layer_height: "0.1" };
+    recordModifier(job, { version: 1, id: "finer", kind: "settings", frame: "print", target: { shape: "height", fromMm: 4, toMm: 8 },
+        heightRangeMm: [4, 8], requested: overrides, overrides, meshSha256: null }, "fixture");
+    writeFileSync(jobPath, JSON.stringify(job));
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "modifier", { files: [file] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const { sliceKey } = await act("load_gcode", { slice: "band", layer: 8, below: 5 });
+    const { featureSurvival } = await act("analyze", { sliceKey });
+    const rule = featureSurvival.rules.find((r) => r.rule === "slice.modifier");
+    assert.equal(rule.observed.status, "contradicted");
+    const [pin] = (await act("list_findings", { rule: rule.rule })).annotations;
+    assert.deepEqual(pin.analysis.location.layerRange, [20, 39]);
+    assert.equal(pin.analysis.location.at[2], 4.1);
+    assert.equal(pin.analysis.location.moves[0].layer, 20);
+    assert.equal(pin.no, rule.findings[0].no);
+    assert.ok((await post(url, { kind: "modifier", id: "finer", sliceKey })).ok);
+    const selected = await act("status");
+    assert.equal(selected.slices[0].modifiers[0].selected, true);
+    assert.equal(selected.slices[0].modifiers[0].observed.schedule.mismatches, 20);
+    assert.equal((await act("goto_layer", { modifier: null })).view.below, 5);
+    await act("goto_layer", { modifier: "finer" });
+    await act("goto_layer", { layer: 28, below: 1 });
+    assert.equal((await act("goto_layer", { modifier: null })).layer, 28);
+    await assert.rejects(act("goto_layer", { modifier: "stale" }), { code: "not_found" });
+    await act("goto_layer", { modifier: "finer" });
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    assert.equal((await reopened.act(ctx, "status")).slices[0].modifiers[0].selected, true);
+    const cleared = await reopened.act(ctx, "goto_layer", { modifier: null });
+    assert.deepEqual([cleared.layer, cleared.view.below], [28, 1]);
+});
+
 test("Feature survival follows a slice through Review, the linked rail, comparisons and removal", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "rib.stl");

@@ -76,6 +76,9 @@ export function compareAnalysis(a, b, sameFrame) {
     const right = new Map(b.rules.map((r) => [r.rule, r]));
     for (const rule of new Set([...left.keys(), ...right.keys()])) {
         const x = left.get(rule), y = right.get(rule);
+        // A control has no local rule. Its regional evidence comes from the matched A/B windows.
+        if (rule === "slice.modifier" && !x?.findings.length && !y?.findings.length &&
+            (!x || x.status === "completed") && (!y || y.status === "completed")) continue;
         if (!sameFrame || x?.status !== "completed" || y?.status !== "completed" || x.version !== y.version ||
             JSON.stringify([x.scope, x.tolerance]) !== JSON.stringify([y.scope, y.tolerance])) {
             changes.incomplete.push(rule);

@@ -31,6 +31,9 @@ com.github.copilot/extensions/print-review/
   lib/overlay.mjs, lib/overlay-worker.mjs   # exclusive and shared material boundaries
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
+  lib/modifiers.mjs, lib/modifier-paths.mjs # frozen targets, geometry, identity and path observations
+  lib/slicer/local-probe.mjs                # scoped control, sentinel and independent editable replay
+  lib/bambu/parts.mjs                       # editable part ownership, geometry and range verification
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
   web/review.js                             # shared view presets, colors and Review filters
@@ -96,6 +99,10 @@ node scripts/check-manifests.mjs
 
 CI runs these commands without installing either slicer. The tests use fake engines and
 recorded outputs. The following opt-in scripts run installed apps on macOS.
+
+`node --import ./test/support/register.mjs scripts/check-modifiers.mjs` runs the H2D PETG block and
+tee controls on both signed apps, checks regional and whole-command comparisons and independently
+replays the Studio exports. Temporary files stay outside the slice library.
 
 On a Mac with OrcaSlicer installed, `node --import ./test/support/register.mjs
 scripts/check-orca.mjs [--model part.stl --reference plate.gcode.3mf --overrides overrides.json --rotate 30]`
@@ -1053,7 +1060,7 @@ installed slicer. Per-tool lists are checked element by element.
 Where the nozzle diameter is unambiguous it caps both layer heights and absolute bridge width;
 `maxPercent` gives the separate limit for relative bridge width.
 The same table is applied in
-`normalizeOverrides`, the one place every override passes through (the Orca runner, the Bambu runner
+`normalizeOverrides`, the one place every global override passes through (the Orca runner, the Bambu runner
 and the Bambu project export), so there is no second settings contract. A value is refused when
 the slicer rejects it or, worse, silently truncates or reinterprets it (a fractional layer count, a
 `%` on a distance, `organic` supports on Bambu Studio, a threshold of 0 on Bambu Studio); ranges
@@ -1074,6 +1081,60 @@ that match the requests extend the catalog. Neither a user's slice nor an untype
 grant write access. The result is cached per detected app, binary and profile stamp, not per model.
 No probe files enter the session. A Bambu project still needs a preset slot to record each edit:
 probe-only keys are for slicing, not project export.
+
+#### Slicing modifiers
+
+An omitted `modifiers` keeps the minimal single-mesh path. A modified job carries one target on
+the slice, never on the version or placement. The [skill](../skills/print-review/SKILL.md#slicing-modifiers)
+has request examples. Machine, nozzle, process, plate, material and global edits stay selectable.
+The two tested format adapters are Studio 02.09.02.62 and Orca 2.5.3. An unknown build does not
+enable local overrides or prevent ordinary slicing.
+
+`list_profiles` with `type: "setting"` defaults to `global`. There is one printable object, so
+`object` has no additional keys. Local candidates intersect the installed catalogue with typed,
+measurable region settings (`wall_loops`, `sparse_infill_density`; height also `layer_height`).
+`volume` lists normal manual enforcers and automatic blockers separately. On demand the signed
+runner checks a control and a single-key sentinel before the user job takes the queue. An observed
+change needs a discriminating local witness and an exterior check. Both sides of the tee have a
+roof: check the opposite one, not every stroke outside the mask. Studio probes also run the full
+export verifier. The probe's plate and prime-tower choice never change the user's job. Successful
+probes share a promise per signed app/profile catalogue, machine including nozzle, process, filaments,
+scope, key or support operation and fixture revision. Failures are evicted. `unsupported` means
+outside the adapter; `unverified` means no proven effect. `exportEligible` is not verification.
+
+`job.json` retains a versioned target, source, requested and resolved settings, capability evidence,
+print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` and `modifierBinding`
+over the job inputs and G-code hash. Names and Review references don't change semantic identity.
+The writer stores `Metadata/layer_config_ranges.xml` with the required inherited or requested layer
+height, or one `normal_part` and one `modifier_part`, `support_blocker` or `support_enforcer` in
+`Metadata/model_settings.config`. Box and 64-sided cylinder vertices are in STL coordinates, under
+the same build transform as the printable model. Only the model sets fit and centring. Reject rafts,
+continuous or adaptive layers, conflicting support modes, unknown keys, multiple masks and stale
+sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
+
+`inspect_settings` and the shared `slice.modifier` worker rule observe actual extrusion at slab
+midpoints after tool-offset correction. The global config block cannot verify a local setting.
+Report clipped lengths, sparse volume and an unobstructed 6 mm square sample when available,
+straight wall transects, boundary stacks, a sampled bridge/contact column and object Z transitions.
+The [Studio floating vertical shell](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Fill/Fill.cpp)
+is a solid fill, not sparse infill. Missing opportunity or ambiguous evidence stays unavailable.
+Feature survival uses local wall counts away from internal turns. A comparison measures the same
+window even on a control without a target. For example, asking again for the baseline wall count
+can give `unchanged` because the measured paths match. Keep command changes separate.
+
+On the 40 × 24 × 12 mm block the 4–8 mm band changed two passes to five on both engines.
+At 0.1 instead of 0.2 mm it covered 40 rather than 20 object layers. A right-half box with five
+walls and 60% sparse infill left two outside passes and added a seven-pass boundary. A tee blocker
+removed 936 mm (Studio) or 988.76 mm (Orca) of interface at the target while the opposite roof
+kept its interface. The blocker alone cannot establish that removal.
+
+Studio export rebuilds the input and checks its hash. Read back the actual build and component
+chain rather than applying source offsets a second time. Verify each leaf's transformed vertices
+and oriented triangles independent of numbering, part role, options and range ownership. Compare
+the export slice, embedded plate and standalone replay to the reviewed commands and settings,
+and the replay's regional observations and estimates. A different default prime-tower edit on H2D
+or an unmarked `default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained
+project and report. Orca results have no editable export.
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -1129,7 +1190,7 @@ crashes exporting a project without the first two), then the overrides, named by
 (`printer_settings_id`, `print_settings_id`, `filament_settings_id`; `filament_self_index` sized to
 `filament_extruder_variant`, which Bambu Studio checks), one plate with the four PNGs
 (`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`, and the mesh with
-its `modelToBed` build transform. Each override is listed in `different_settings_to_system` under every
+its `modelToBed` build transform. Each global override is listed in `different_settings_to_system` under every
 preset that has the key (entry order: process, filaments, machine), as the app saves an edited system
 preset; plate keys (`curr_bed_type`, `filament_map`, `filament_map_mode`) are project settings and are
 not listed. This matters: when the app opens a project whose preset names a system preset, it resets
@@ -1143,8 +1204,9 @@ the project carries its plate G-code like one saved after slicing in Bambu Studi
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
 recorded `modelToBed` recomputed from the orientation, mesh vertices and `center`.
 
-Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
-`filament_maps` are read back (`readBambuProject`). Three checks stand in for opening it in the app:
+Verification: `readBambuProject` reads back preset names, plate, images and `filament_maps`.
+For ordinary slices it checks aggregate triangle count and bed bounds. Modifier projects use
+`verifyParts` instead. Three checks stand in for opening it in the app:
 each override holds its value; each is listed in its preset's entry and nothing else is (except a
 prime-tower change by Bambu Studio itself); and replaying the app's reset (`appLoadReplay`, comparing
 loaded values, so `1.0` equals `1` and a percent option's `100` equals `100%`; a key a later preset sets

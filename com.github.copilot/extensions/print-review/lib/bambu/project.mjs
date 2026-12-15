@@ -17,6 +17,7 @@
 import { readZip } from "../zip.mjs";
 import { indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
 import { PRESET_META_KEYS, expandedPreset } from "./profiles.mjs";
+import { maskMesh } from "../modifiers.mjs";
 
 const xml = (s) => String(s).replace(/[<>&"']/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[ch]);
 
@@ -184,50 +185,96 @@ export function appLoadReplay(settings, presets) {
 /** The keys appLoadReplay would reset. */
 export const appLoadResets = (settings, presets) => appLoadReplay(settings, presets).resets;
 
-function modelFile(positions, modelToBed, name, appVersion) {
+function meshObject(positions, id, name, type) {
     const { vertices, triangles } = indexMesh(positions);
-    const parts = [
-        '<?xml version="1.0" encoding="UTF-8"?>\n',
-        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n',
-        ` <metadata name="Application">BambuStudio-${xml(appVersion)}</metadata>\n`,
-        ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n',
-        ` <resources>\n  <object id="1" type="model" name="${xml(name)}">\n   <mesh>\n    <vertices>\n`,
-    ];
+    const parts = [`  <object id="${id}" type="${type}" name="${xml(name)}">\n   <mesh>\n    <vertices>\n`];
     for (let i = 0; i < vertices.length; i += 3) parts.push(`     <vertex x="${vertices[i]}" y="${vertices[i + 1]}" z="${vertices[i + 2]}"/>\n`);
     parts.push("    </vertices>\n    <triangles>\n");
     for (let i = 0; i < triangles.length; i += 3) parts.push(`     <triangle v1="${triangles[i]}" v2="${triangles[i + 1]}" v3="${triangles[i + 2]}"/>\n`);
-    parts.push("    </triangles>\n   </mesh>\n  </object>\n </resources>\n");
+    parts.push("    </triangles>\n   </mesh>\n  </object>\n");
+    return parts.join("");
+}
+
+function modelFile(positions, modelToBed, name, generator, modifier) {
+    const mask = modifier && maskMesh(modifier.target);
+    const parts = [
+        '<?xml version="1.0" encoding="UTF-8"?>\n',
+        '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n',
+        ` <metadata name="Application">${xml(generator)}</metadata>\n`,
+        ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n',
+        meshObject(positions, mask ? 2 : 1, name, "model"),
+    ];
+    if (mask) parts.push(meshObject(mask, 3, modifier.id, "other"),
+        '  <object id="1" type="model"><components><component objectid="2"/><component objectid="3"/></components></object>\n');
+    parts.push(" </resources>\n");
     parts.push(` <build>\n  <item objectid="1" transform="${threeMfTransform(modelToBed)}" printable="1"/>\n </build>\n</model>\n`);
     return Buffer.from(parts.join(""), "utf8");
 }
 
-function modelSettings(name, { filamentMap, filamentMapMode }) {
+function modelSettings(name, { filamentMap, filamentMapMode, modifier, thumbnails }) {
     const meta = (k, v) => `    <metadata key="${xml(k)}" value="${xml(v)}"/>\n`;
     const plate = [meta("plater_id", 1), meta("plater_name", ""), meta("locked", "false")];
     if (filamentMapMode) plate.push(meta("filament_map_mode", filamentMapMode));
     if (filamentMap) plate.push(meta("filament_maps", filamentMap));
-    for (const [k, v] of Object.entries(THUMBNAILS)) plate.push(meta(k, v));
+    if (thumbnails) for (const [k, v] of Object.entries(THUMBNAILS)) plate.push(meta(k, v));
+    const parts = [];
+    if (modifier?.frame === "model") {
+        const subtype = modifier.kind === "settings" ? "modifier_part" : modifier.kind;
+        parts.push('    <part id="2" subtype="normal_part">\n', meta("name", name), "    </part>\n",
+            `    <part id="3" subtype="${subtype}">\n`, meta("name", modifier.label ?? modifier.id),
+            ...Object.entries(modifier.overrides).map(([k, v]) => meta(k, v)), "    </part>\n");
+    }
     return Buffer.from([
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n',
-        '  <object id="1">\n', meta("name", name), meta("extruder", 1), "  </object>\n",
+        '  <object id="1">\n', meta("name", name), meta("extruder", 1), ...parts, "  </object>\n",
         "  <plate>\n", ...plate,
         "    <model_instance>\n", "  " + meta("object_id", 1), "  " + meta("instance_id", 0), "  " + meta("identify_id", 1), "    </model_instance>\n",
         "  </plate>\n</config>\n",
     ].join(""), "utf8");
 }
 
+function nativeEntries({ positions, modelToBed, name, generator, modifier, ...plate }) {
+    const entries = [
+        ["3D/3dmodel.model", modelFile(positions, modelToBed, name, generator, modifier)],
+        ["Metadata/model_settings.config", modelSettings(name, { ...plate, modifier })],
+    ];
+    if (modifier?.frame === "print") {
+        const { fromMm, toMm } = modifier.target;
+        const options = Object.entries(modifier.overrides).map(([key, v]) => `<option opt_key="${xml(key)}">${xml(v)}</option>`);
+        entries.push(["Metadata/layer_config_ranges.xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n' +
+            `<objects><object id="1"><range min_z="${fromMm}" max_z="${toMm}">${options.join("")}</range></object></objects>`)]);
+    }
+    return entries;
+}
+
+// Without the native bed and preset IDs Orca silently centres on a different plate.
+export function orcaModifierProject({ model, engine, placement, presets, overrides, modifier }) {
+    const { machine, process, filaments } = presets;
+    const settings = {
+        name: "project_settings", from: "project", version: engine.presetVersion,
+        printable_area: String(overrides.printable_area ?? machine._config.printable_area).split(","),
+        printable_height: overrides.printable_height ?? machine._config.printable_height,
+        printer_settings_id: machine.name, print_settings_id: process.name, filament_settings_id: filaments.map((f) => f.name),
+    };
+    return zipStore([
+        ["[Content_Types].xml", Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')],
+        ["_rels/.rels", Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')],
+        ...nativeEntries({ positions: model.positions, modelToBed: placement.modelToBed, name: "model", generator: `OrcaSlicer-${engine.version}`, modifier }),
+        ["Metadata/project_settings.config", Buffer.from(JSON.stringify(settings))],
+    ]);
+}
+
 /**
  * The Bambu Studio 3MF handed to `--export-3mf`. `thumbnails`: { plate, noLight, top, pick } PNG buffers.
  * `overrides` supplies the plate's filament map when one was chosen.
  */
-export function bambuInputProject({ positions, modelToBed, name, presets, appVersion, presetVersion, thumbnails, overrides = {}, sliceConfig = new Map() }) {
+export function bambuInputProject({ positions, modelToBed, name, presets, appVersion, presetVersion, thumbnails, overrides = {}, sliceConfig = new Map(), modifier }) {
     const filamentMap = overrides.filament_map === undefined ? null : String(overrides.filament_map).split(",").map((s) => s.trim()).join(" ");
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="config" ContentType="text/xml"/></Types>\n')],
         ["_rels/.rels", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/></Relationships>\n')],
-        ["3D/3dmodel.model", modelFile(positions, modelToBed, name, appVersion)],
+        ...nativeEntries({ positions, modelToBed, name, generator: `BambuStudio-${appVersion}`, modifier, thumbnails, filamentMap, filamentMapMode: overrides.filament_map_mode }),
         ["Metadata/project_settings.config", Buffer.from(JSON.stringify(projectSettings(presets, presetVersion, overrides, sliceConfig), null, 4) + "\n", "utf8")],
-        ["Metadata/model_settings.config", modelSettings(name, { filamentMap, filamentMapMode: overrides.filament_map_mode })],
         [THUMBNAILS.thumbnail_file, thumbnails.plate],
         [THUMBNAILS.thumbnail_no_light_file, thumbnails.noLight],
         [THUMBNAILS.top_file, thumbnails.top],
@@ -277,7 +324,7 @@ function parseModel(text) {
  * project settings, plates and generator. Returns { entries, generator, settings, plates, objects, items, triangles,
  * worldVertices } or throws when it is not a readable project.
  */
-export function readBambuProject(buffer) {
+export function readBambuProject(buffer, { flatten = true } = {}) {
     const entries = readZip(buffer, { maxEntryBytes: MAX_PROJECT_ENTRY });
     const text = (name) => (entries.has(name) ? entries.get(name)().toString("utf8") : null);
     const root = text("3D/3dmodel.model");
@@ -305,7 +352,7 @@ export function readBambuProject(buffer) {
     };
     for (const item of main.items) {
         objects.push({ id: item.objectid, name: main.objects.get(item.objectid)?.name ?? null, transform: item.transform });
-        visit(main, item.objectid, item.transform, 0);
+        if (flatten) visit(main, item.objectid, item.transform, 0);
     }
     let settings = null;
     const config = text("Metadata/project_settings.config");

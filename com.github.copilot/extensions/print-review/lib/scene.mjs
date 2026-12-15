@@ -18,6 +18,7 @@ import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.m
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
+import { sliceAnalysis } from "./survival.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
@@ -73,13 +74,13 @@ export async function readCanvasRecord(file) {
 
 function runWorker(job, positions, options, onTopology) {
     return new Promise((resolve, reject) => {
-        const worker = new Worker(new URL("./integrity-worker.mjs", import.meta.url), {
+        const worker = new Worker(new URL(onTopology ? "./integrity-worker.mjs" : "./survival-worker.mjs", import.meta.url), {
             workerData: { positions, options }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 768 },
         });
         job.worker = worker;
         let result;
         worker.on("message", (message) => {
-            if (message.rules.some((r) => r.status === "pending")) onTopology(message);
+            if (onTopology && message.rules.some((r) => r.status === "pending")) onTopology(message);
             else result = message;
         });
         worker.once("error", reject);
@@ -146,7 +147,11 @@ export class Review {
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
         if (message.kind === "analyze") {
-            return this.analyze({ version: message.version }).then((r) => analysisSummary(r.meshIntegrity));
+            return this.analyze({ version: message.version, sliceKey: message.sliceKey }, true)
+                .then((r) => analysisSummary(message.sliceKey ? r.featureSurvival : r.meshIntegrity));
+        }
+        if (message.kind === "focus_finding") {
+            return this.run(() => this.focusFinding(message.id));
         }
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
@@ -317,6 +322,7 @@ export class Review {
 
     async close() {
         this.closed = true;
+        for (const e of this.slices.values()) e.check?.worker?.terminate();
         for (const layer of this.checks.keys()) this.cancelCheck(layer);
         await this.workerTail;
         await this.queue;
@@ -383,7 +389,9 @@ export class Review {
             for (const layer of this.layers) this.server.unregisterMesh(layer.meshId);
             for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
             this.toolpaths.clear();
+            for (const e of this.slices.values()) e.check?.worker?.terminate();
             this.slices.clear();
+            this.focused = null;
             this.shownSlice = null;
             this.placedVersion = null;
             this.compareView = null;
@@ -874,6 +882,8 @@ export class Review {
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
                 layers: t ? t.tp.layers.length : null,
+                featureSurvival: e.analysis && this.sliceParent(e)?.info.source.sha256 === e.analysis.modelHash
+                    ? analysisSummary(e.analysis) : undefined,
                 preset: e.preset ?? null,
                 // From the parsed toolpath's overview, else what the slice folder records (slices not parsed now).
                 printTimeS: est?.printTimeS?.value ?? e.estimates?.printTimeS ?? null,
@@ -903,7 +913,11 @@ export class Review {
     async ensureSlice(key, incoming = [key]) {
         const entry = this.slices.get(key);
         if (!entry) throw new CanvasError("not_found", `No slice ${key}`);
-        if (this.toolpaths.has(key)) return this.toolpaths.get(key);
+        if (this.toolpaths.has(key)) {
+            const t = this.toolpaths.get(key);
+            if (!entry.analysis || entry.analysis.modelHash !== this.sliceParent(entry)?.info.source.sha256) this.startSurvival(t);
+            return t;
+        }
         await this.loadGcode(entry.spec, this.workingDirectory, { activate: false, incoming, expectedKey: key });
         const t = this.toolpaths.get(key);
         if (!t) throw new CanvasError("slice_mismatch", `Slice ${key} changed since it was listed`);
@@ -920,6 +934,55 @@ export class Review {
         this.sceneSpec = { ...this.sceneSpec, gcode: this.slices.get(key).spec };
         this.recallPlacement();
         this.evictToolpaths();
+        await this.saveSession();
+    }
+
+    async focusFinding(id) {
+        const previous = this.focused;
+        this.focused = null;
+        const driver = this.comparePair()?.rail ?? this.toolpath;
+        if (previous && driver === previous.driver && previous.comparison === this.compareView?.id) {
+            if (driver.view.layer === previous.layer && driver.view.below === 0) {
+                driver.setView(previous.window);
+                this.syncPartner(driver);
+            }
+            if (!previous.comparison && this.layerLink().linked) {
+                this.section = previous.section;
+                this.layerUnlinked = previous.unlinked;
+            }
+        }
+        if (id !== null) {
+            const a = this.doc.annotations.find((item) => item.id === id);
+            const key = a?.analysis?.sliceKey;
+            if (!key || !this.slices.has(key)) throw new CanvasError("not_found", "Slice unavailable");
+            const t = await this.ensureSlice(key);
+            const e = this.slices.get(key);
+            if (!this.sliceParent(e) || e.analysis?.inputHash !== a.analysis.inputHash) {
+                throw new CanvasError("slice_mismatch", "Slice unavailable");
+            }
+            const c = this.openComparison();
+            if (c?.kind === "toolpath" && [c.a, c.b].includes(key)) {
+                if (this.compareView.mode === "flip" && this.shownSlice !== key) {
+                    await this.openCompare(c, { showing: c.a === key ? "a" : "b" });
+                }
+            } else {
+                await this.showSlice(key);
+                this.showVersion(this.sliceParent(e));
+                if (a.status === "open") a.visible = true;
+            }
+            const rail = this.comparePair()?.rail ?? t;
+            const { layer, below } = rail.view;
+            const [lo, hi] = a.analysis.location.layerRange;
+            const target = Math.max(lo, Math.min(hi, t.view.layer));
+            const chosen = rail === t ? target : rail.layerAt({ height: t.layerZ(target).bedZ });
+            this.focused = { driver: rail, layer: chosen, window: { layer, below }, section: { ...this.section },
+                unlinked: this.layerUnlinked, comparison: this.compareView?.id };
+            rail.setView({ layer: chosen, below: 0 });
+            if (!this.compareView) this.requestSection(true);
+            this.syncPartner(rail);
+        }
+        this.changed();
+        await this.persistScene();
         await this.saveSession();
     }
 
@@ -1037,6 +1100,14 @@ export class Review {
             out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
         if (c.detail) out.detail = c.detail;
+        if (c.kind === "toolpath") {
+            const x = this.slices.get(c.a), y = this.slices.get(c.b);
+            if (x?.analysis && y?.analysis) {
+                const same = this.sliceParent(x) && this.sliceParent(x) === this.sliceParent(y) &&
+                    JSON.stringify(x.analysis.placement) === JSON.stringify(y.analysis.placement);
+                out.findingChanges = compareAnalysis(x.analysis, y.analysis, same);
+            }
+        }
         if (out.open && c.kind === "toolpath") {
             const at = (key) => this.toolpaths.get(key)?.view.layer ?? null;
             out.layers = { a: at(c.a), b: at(c.b) };
@@ -1092,6 +1163,7 @@ export class Review {
         }
         if (input.show) await this.openCompare(c, input);
         else {
+            if (c.kind === "toolpath") await this.checkPair(c);
             this.changed();
             await this.persistScene();
         }
@@ -1140,10 +1212,24 @@ export class Review {
         const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result), summary: cleanSummary(summary) });
         if (show) await this.openCompare(c, {});
         else {
+            await this.checkPair(c);
             this.changed();
             await this.persistScene();
         }
         return c.id;
+    }
+
+    async checkPair(c) {
+        for (const key of [c.a, c.b]) {
+            if (this.sliceParent(this.slices.get(key))) await this.ensureSlice(key);
+        }
+    }
+
+    async sliceChanges(id) {
+        const c = this.comparisons.find((item) => item.id === id);
+        if (!c) return;
+        await Promise.all([c.a, c.b].map((key) => this.slices.get(key)?.check?.done));
+        return this.publicComparison(c).findingChanges;
     }
 
     async openCompare(c, { mode, showing } = {}) {
@@ -1265,6 +1351,11 @@ export class Review {
             if (layer.group === "version" && !this.versions().some((l) => l.visible)) this.versions()[0].visible = true;
         } else if (sliceKey) {
             const entry = this.slices.get(sliceKey);
+            if (entry.check) {
+                entry.check.worker?.terminate();
+                entry.check = null;
+                entry.analysis = null;
+            }
             undo.slices.push(entry);
             const t = this.toolpaths.get(sliceKey);
             if (t) {
@@ -1295,6 +1386,13 @@ export class Review {
     // Takes a layer out of the scene, keeping what an undo needs to put it back.
     takeLayer(layer) {
         this.cancelCheck(layer);
+        for (const entry of this.slices.values()) {
+            if (entry.check && this.sliceParent(entry) === layer) {
+                entry.check.worker?.terminate();
+                entry.check = null;
+                entry.analysis = null;
+            }
+        }
         const index = this.layers.indexOf(layer);
         const mesh = this.positions.get(layer.id);
         this.server.unregisterMesh(layer.meshId);
@@ -1333,6 +1431,9 @@ export class Review {
             this.layers.splice(Math.min(index, this.layers.length), 0, layer);
         }
         await this.checkLayers(undo.layers.map(({ layer }) => layer).filter((l) => l.meshIntegrity?.incomplete.some((r) => r.status === "pending")));
+        for (const t of this.toolpaths.values()) {
+            if (undo.layers.some(({ layer }) => this.sliceParent(this.slices.get(t.key)) === layer)) this.startSurvival(t);
+        }
         for (const entry of undo.slices) {
             this.slices.set(entry.key, entry);
             this.dismissedSlices.delete(entry.key);
@@ -1719,21 +1820,80 @@ export class Review {
         if (changed) await this.saveSession();
     }
 
-    async analyze({ version, deep = true } = {}) {
-        const { target, job } = await this.run(() => {
-            const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : this.currentVersion();
-            if (!target) throw new CanvasError("not_found", "Select a loaded model version");
-            if (!deep) return { target };
-            const job = this.checks.get(target) ?? this.startCheck(target, true);
-            if (!job.done) this.changed();
-            return { target, job };
+    startSurvival(t, retry = false) {
+        const entry = this.slices.get(t.key);
+        const parent = this.sliceParent(entry);
+        const reason = t.slice?.inputs?.length > 1 ? "Multiple model inputs" : entry.placementError;
+        const options = sliceAnalysis(t, parent?.info.source.sha256, reason);
+        const { inputHash } = options.result;
+        if (entry.analysis?.inputHash === inputHash && (!retry || entry.check)) return entry.check;
+        const previous = entry.analysis?.inputHash === inputHash ? entry.analysis : null;
+        entry.check?.worker?.terminate();
+        const job = {};
+        entry.analysis = previous && options.data ? { ...previous, rules: previous.rules.map((r) => ({ ...r, status: "pending" })) } : options.result;
+        entry.check = null;
+        if (!options.data) return;
+        options.retry = retry || this.doc.deepChecks.has(inputHash);
+        const positions = this.positions.get(parent.id);
+        if (positions.length / 9 > MAX_FACES) {
+            for (const r of entry.analysis.rules) unavailable(r, "interrupted", "Mesh face limit reached");
+            return;
+        }
+        entry.check = job;
+        const current = () => !this.closed && this.slices.get(t.key)?.check === job && this.layers.includes(parent);
+        this.workerTail = this.workerTail.then(async () => {
+            if (!current()) return;
+            try {
+                return await runWorker(job, positions, options);
+            } catch (error) {
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : `Feature survival interrupted: ${error.message}`;
+                const result = previous ?? options.result;
+                for (const r of result.rules) unavailable(r, "interrupted", reason);
+                return result;
+            }
         });
-        await job?.done;
+        job.done = this.workerTail.then((result) => this.run(async () => {
+            if (!result || !current()) return;
+            const e = this.slices.get(t.key);
+            e.analysis = result;
+            e.check = null;
+            if (retry) this.doc.deepChecks.add(inputHash);
+            const added = this.doc.recordAnalysis(result, e.label);
+            this.changed();
+            if (added || retry) await this.saveSession();
+        }));
+        return job;
+    }
+
+    async analyze({ version, sliceKey, deep = true } = {}, panel = false) {
+        const { target, job, key, check } = await this.run(async () => {
+            const selected = this.slices.get(sliceKey);
+            if (sliceKey !== undefined && !selected) throw new CanvasError("not_found", "Select a listed slice");
+            const parent = this.sliceParent(selected);
+            if (selected && !parent) throw new CanvasError("not_found", "Sliced model not loaded");
+            const target = version ? this.layers.find((l) => l.id === version && l.group !== "diff") : parent ?? this.currentVersion();
+            if (!target) throw new CanvasError("not_found", "Select a loaded model version");
+            if (version && selected && parent !== target) throw new CanvasError("input_invalid", "Slice does not belong to this version");
+            const shown = !panel && this.toolpath?.view.visible && this.sliceParent(this.slices.get(this.shownSlice)) === target;
+            const key = sliceKey ?? (shown ? this.shownSlice : null);
+            if (!deep) return { target, key };
+            const t = key && await this.ensureSlice(key);
+            const check = t && this.startSurvival(t, true);
+            const job = panel && sliceKey ? null : this.checks.get(target) ?? this.startCheck(target, true);
+            if (t || !job?.done) this.changed();
+            return { target, job, key, check };
+        });
+        await Promise.all([job?.done, check?.done]);
         if (!this.layers.includes(target)) throw new CanvasError("not_found", "Model version was removed");
+        const entry = key && this.slices.get(key);
+        if (key && !entry) throw new CanvasError("not_found", "Slice was removed");
+        if (entry && this.sliceParent(entry) !== target) throw new CanvasError("slice_mismatch", "Sliced model changed");
         const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
-        return { version: target.id, meshIntegrity: { ...target.analysis, rules: target.analysis.rules.map((rule) => ({
+        const numbered = (analysis) => ({ ...analysis, rules: analysis.rules.map((rule) => ({
             ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
-        })) } };
+        })) });
+        return { version: target.id, meshIntegrity: numbered(target.analysis),
+            ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis) : null }) };
     }
 
     async saveSession() {
@@ -2188,6 +2348,7 @@ export class Review {
             createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec,
             parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, placement: boundedData(job.placement), placementId: undefined, placementError: undefined });
         this.associatePlacement(this.slices.get(key));
+        this.startSurvival(layer);
         this.dismissedSlices.delete(key);
         if (activate) {
             if (!this.restoring) this.closeCompare();

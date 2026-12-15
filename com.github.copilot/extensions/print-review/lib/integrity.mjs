@@ -117,7 +117,7 @@ function triangles(m, exact, small, duplicate) {
     }
 }
 
-function borders(m, rule, open) {
+function borders(m, rule, open, splits) {
     for (const ids of groups(m, open, (e) => ends(m, e))) {
         if (rule.status === "interrupted") break;
         const edges = ids.map((e) => ends(m, e));
@@ -136,10 +136,27 @@ function borders(m, rule, open) {
         const at = scale(points.reduce(add), 1 / points.length);
         locate(m, rule, `Open border · ${edges.length} edges`, ids.map((e) => m.ET[e * 2]),
             { loop, edges: edges.length, perimeterMm, spanMm, spanSampleStep: step }, { edges, at });
+        // A split corner leaves two copies of the same two edges. Only contacts
+        // between the two vertex fans belong to that border, not nearby crossings.
+        if (loop && edges.length === 4 && rule.status === "completed") {
+            for (const a of degree.keys()) {
+                const b = [...degree.keys()].find((v) => v !== a && !edges.some((e) => e.includes(a) && e.includes(v)));
+                if (b === undefined || a >= b) continue;
+                const p = m.vertex(a), q = m.vertex(b);
+                const gap = length(sub(p, q));
+                const rounding = Math.max(...p.map((x, k) => Math.abs(x) * Number(x !== q[k]))) * 2 ** -24;
+                if (gap <= 1e-4 + rounding && gap < lengths[0]) {
+                    const f = rule.findings.at(-1);
+                    f.observed.cornerGapMm = gap;
+                    splits.set(a, { other: b, border: f });
+                    splits.set(b, { other: a, border: f });
+                }
+            }
+        }
     }
 }
 
-function topology(m, border, junction, pinch, winding) {
+function topology(m, border, junction, pinch, winding, splits) {
     const open = [], multiple = [], inconsistent = [];
     // A corner belongs to one fan. Link corners at the same endpoint across every incident edge.
     const fans = sets(m.T.length);
@@ -159,7 +176,7 @@ function topology(m, border, junction, pinch, winding) {
             fans.join(corner(faces[0], b), corner(faces[i], b));
         }
     }
-    borders(m, border, open);
+    borders(m, border, open, splits);
     for (const [ids, rule, label] of [[multiple, junction, "Non-manifold edge"], [inconsistent, winding, "Inconsistent winding"]]) {
         for (const patch of groups(m, ids, (e) => ends(m, e))) {
             const faces = unique(patch.flatMap((e) => m.incident(e)));
@@ -252,7 +269,8 @@ export function checkIntegrity(positions, { inputHash, exactPositions, grid, tra
     result.grid = { ...counts(grid), gridMm: GRID_MM };
     component.observed = { exact: result.exact, grid: result.grid };
     triangles(m, exact, small, duplicate);
-    topology(m, border, junction, pinch, winding);
+    const splits = new Map();
+    topology(m, border, junction, pinch, winding, splits);
     if (result.grid.openEdges !== result.exact.openEdges) {
         for (const f of border.findings) Object.assign(f.observed, { exactOpenEdges: result.exact.openEdges, gridOpenEdges: result.grid.openEdges, gridMm: GRID_MM });
     }
@@ -279,7 +297,17 @@ export function checkIntegrity(positions, { inputHash, exactPositions, grid, tra
     if (!m.bvh) m.buildBvh();
     const { tested, pairs, reason } = intersections(m, PAIRS * budget, HITS * budget);
     Object.assign(crossing.coverage, { candidatePairs: tested, intersectingPairs: pairs.length });
-    for (const patch of groups(m, pairs, ([a, b]) => [...corners(m, a), ...corners(m, b)])) {
+    const separate = !splits.size ? pairs : pairs.filter(([a, b]) => {
+        for (const v of corners(m, a)) {
+            const split = splits.get(v);
+            if (!split || !corners(m, b).includes(split.other)) continue;
+            const { observed } = split.border;
+            observed.intersectingPairs = (observed.intersectingPairs ?? 0) + 1;
+            return false;
+        }
+        return true;
+    });
+    for (const patch of groups(m, separate, ([a, b]) => [...corners(m, a), ...corners(m, b)])) {
         locate(m, crossing, "Intersecting faces", unique(patch.flat()), { pairs: patch.length, facePairs: patch.slice(0, 32) });
     }
     if (reason) unavailable(crossing, "interrupted", reason);

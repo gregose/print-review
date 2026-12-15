@@ -84,6 +84,12 @@ Ask your agent to find compatible printer, nozzle, process and filament presets.
 
 In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
+**Feature survival** shows which features made it into a placed slice. Select the slice and open the finding count below **Layers**. Choose a numbered row in **Review** to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
+
+> Slice `fixtures/wall-ladder.stl` twice, changing only the wall generator from Classic to Arachne. Show the thinnest wall at layer 26 and compare its model and planned widths.
+
+On the [measured pair](docs/development.md#feature-survival), Classic omitted the 0.20 and 0.40 mm walls over 40 layers. Arachne restored both with 0.383 mm lines. The comparison shows **2 resolved** and **1 new**: the 0.20 mm wall is now wider than the model.
+
 ### Compare
 
 > Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.

@@ -91,7 +91,12 @@ const actionHandlers = {
     layer_stats: async (ctx) => (await review(ctx)).run((r) => r.layerStats(ctx.input)),
     inspect_path: async (ctx) => (await review(ctx)).run((r) => r.inspectPath(ctx.input)),
     set_visibility: async (ctx) => (await review(ctx)).run((r) => r.setVisibility(ctx.input)),
-    compare: async (ctx) => (await review(ctx)).run((r) => r.compare(ctx.input, "agent", workingDirectory(ctx))),
+    compare: async (ctx) => {
+        const entry = await review(ctx);
+        const comparison = await entry.run((r) => r.compare(ctx.input, "agent", workingDirectory(ctx)));
+        if (comparison.kind !== "toolpath") return comparison;
+        return { ...comparison, findingChanges: await entry.sliceChanges(comparison.id) };
+    },
     remove: async (ctx) => (await review(ctx)).run((r) => r.remove(ctx.input, "agent")),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
     // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
@@ -129,7 +134,7 @@ const actionHandlers = {
             await r.refreshCompares();
             return r.registerSliceCompare(input, report, workingDirectory(ctx), { show, summary });
         }).catch(() => null);
-        return comparisonId ? { ...report, comparisonId } : report;
+        return comparisonId ? { ...report, comparisonId, findingChanges: await entry.sliceChanges(comparisonId) } : report;
     },
 };
 

@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -181,7 +181,7 @@ function setFrame(m) {
     clipPlane.copy(modelPlane).applyMatrix4(m);
 }
 
-const toWorld = (p) => (p.isVector3 ? p.clone() : new THREE.Vector3(...p)).applyMatrix4(frameMatrix);
+const toWorld = (p, matrix = frameMatrix) => (p.isVector3 ? p.clone() : new THREE.Vector3(...p)).applyMatrix4(matrix);
 const toModel = (v) => v.clone().applyMatrix4(frameInverse);
 
 // Whether a model layer is drawn; half is 0 (left, A) or 1 (right, B) in side by side.
@@ -1075,7 +1075,7 @@ let gridKey = "";
 async function applyState(next) {
     const previous = state;
     state = next;
-    if (next.compare?.id !== previous?.compare?.id && previous?.annotations.some((a) => a.id === selectedFinding && a.analysis)) selectedFinding = null;
+    if (next.compare?.id !== previous?.compare?.id && !pendingFocus && previous?.annotations.some((a) => a.id === selectedFinding && a.analysis)) selectedFinding = null;
     if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
         expandedVersions.add(next.placement.version);
@@ -1133,7 +1133,7 @@ async function applyState(next) {
     appliedVersion = next.version;
     if (pendingFocus && selectedFinding === pendingFocus) {
         const item = next.annotations.find((a) => a.id === pendingFocus);
-        if (item && pinShown(item)) focusRegion(item);
+        if (item && (pinShown(item) || item.analysis?.sliceKey && findingPath(item))) focusRegion(item);
     }
     renderPanels();
     showMessage(next.error, Boolean(next.error));
@@ -1382,12 +1382,37 @@ function pinNo(id) {
 // A note made in a comparison pins only while that comparison is open.
 // During a comparison only its own findings pin; the model's measurements and notes wait until it closes.
 function analysisLayer(a) {
+    if (a.analysis.sliceKey) {
+        const parent = sliceById(a.analysis.sliceKey)?.parent;
+        return state.layers.find((l) => l.id === parent && l.info.source.sha256 === a.analysis.modelHash);
+    }
     const matching = state.layers.filter((l) => l.group !== "diff" && l.info.source.sha256 === a.analysis.inputHash);
     return matching.find((l) => layerShown(l)) ?? matching[0];
 }
 
+function findingPath(a) {
+    const key = a?.analysis?.sliceKey;
+    if (!key || !toolpathOnScreen() || sliceById(key)?.featureSurvival?.inputHash !== a.analysis.inputHash) return null;
+    if (state.toolpath.key === key) return state.toolpath;
+    return comparePlan()?.mode !== "flip" && state.partner?.key === key ? state.partner : null;
+}
+
+function selectedPair() {
+    return comparePlan()?.c.findingChanges?.remaining.find((p) => p.a === selectedFinding || p.b === selectedFinding);
+}
+
 function pinShown(a) {
     if (!a.position || a.status !== "open") return false;
+    if (a.analysis?.sliceKey) {
+        const tp = findingPath(a);
+        if (!tp) return false;
+        const { layer, finished } = windowOf(tp);
+        const [lo, hi] = a.analysis.location.layerRange;
+        if (finished || layer < lo || layer > hi) return false;
+        if (!state.compare) return a.visible !== false;
+        const pair = selectedPair();
+        return a.id === selectedFinding || (splitView() && (pair?.a === a.id || pair?.b === a.id));
+    }
     if (a.visible === false && !(a.analysis && state.compare && selectedFinding === a.id)) return false;
     if (!a.analysis) return (a.comparisonId ?? null) === (state?.compare?.id ?? null);
     const layer = analysisLayer(a);
@@ -1401,9 +1426,19 @@ let selectedFinding = null;
 let pendingFocus = null;
 function selectFinding(id) {
     pendingFocus = null;
+    const previous = state.annotations.find((item) => item.id === selectedFinding);
     selectedFinding = selectedFinding === id ? null : id;
     const a = state.annotations.find((item) => item.id === selectedFinding);
-    if (a?.analysis && a.position) focusRegion(a);
+    if (a?.analysis?.sliceKey || previous?.analysis?.sliceKey) {
+        const target = a?.analysis?.sliceKey ? a.id : null;
+        pendingFocus = target;
+        postAction({ kind: "focus_finding", id: target }).catch((error) => {
+            pendingFocus = null;
+            showToast(error.message, true);
+        });
+    }
+    if (a?.analysis && !a.analysis.sliceKey && a.position) focusRegion(a);
+    if (toolpathOnScreen()) renderRail();
     renderOverlays();
     renderReview();
 }
@@ -1703,17 +1738,19 @@ function reviewLink(text, match) {
     return link;
 }
 
-function integrityFact(layer) {
-    const { findings, incomplete } = layer.meshIntegrity;
+function analysisFact(summary, inputHash, input) {
+    if (!summary) return "Not checked";
+    const { findings, incomplete, coverage } = summary;
     const slot = el("div", { class: "integrity", role: "status" });
-    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === layer.info.source.sha256));
+    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash));
     if (!incomplete.length && !findings) slot.append("No findings");
     const pending = incomplete.some((r) => r.status === "pending");
     const interrupted = incomplete.find((r) => r.status === "interrupted");
     if (pending) slot.append(el("span", { text: "Checking…" }));
-    if (interrupted || (!pending && incomplete.length && !findings)) {
+    if (interrupted || (!pending && incomplete.length && (!findings || coverage))) {
         const label = interrupted ? "Interrupted" : "Skipped";
         slot.append(el("span", { class: "muted", text: `${label} · ${(interrupted ?? incomplete[0]).reason}` }));
+        if (coverage?.checked) slot.append(el("span", { class: "muted", text: `${coverage.checked}/${coverage.total} layers checked` }));
     }
     if (interrupted && !pending) {
         const run = el("button", { type: "button", text: "Retry" });
@@ -1721,7 +1758,7 @@ function integrityFact(layer) {
             run.disabled = true;
             run.textContent = "Checking…";
             try {
-                await postAction({ kind: "analyze", version: layer.id });
+                await postAction({ kind: "analyze", ...input });
             } catch (error) {
                 run.disabled = false;
                 run.textContent = "Retry";
@@ -1747,7 +1784,7 @@ function modelInspector(layer) {
             ["Lowest point", `z ${fmt(min[2])} mm`],
             layer.meshIntegrity ? ["Volume", volumeText(layer.volume, layer.meshIntegrity.volumeReason)] : null,
             ["Triangles", layer.info.triangles.toLocaleString()],
-            layer.meshIntegrity ? ["Integrity", integrityFact(layer)] : null,
+            layer.meshIntegrity ? ["Integrity", analysisFact(layer.meshIntegrity, layer.info.source.sha256, { version: layer.id })] : null,
         ]),
         heading("Source", "source"),
         facts([
@@ -1760,6 +1797,11 @@ function modelInspector(layer) {
     ];
 }
 
+function survivalFact(slice) {
+    const result = slice.featureSurvival;
+    return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
+}
+
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     if (tp) return toolpathInspector(tp);
@@ -1770,6 +1812,7 @@ function sliceInspector(slice) {
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
             slice.sliceId ? ["Folder", `slices/${slice.sliceId}`, { cls: "mono" }] : null,
             ["G-code", "Read when shown", { cls: "na" }],
+            survivalFact(slice),
         ]),
     ];
 }
@@ -1785,7 +1828,7 @@ function findingsFor(id) {
         const ids = new Set(CHANGE_TYPES.flatMap((k) => changes[k].flatMap(({ a, b }) => [a, b])));
         out.push(reviewLink(labels.join(" · "), (a) => ids.has(a.id)));
         if (changes.incomplete.length) {
-            const checks = changes.incomplete.map((rule) => rule.replace(/^mesh\./, ""));
+            const checks = [...new Set(changes.incomplete.map((rule) => rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "")))];
             out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
         }
     }
@@ -1927,6 +1970,7 @@ function toolpathInspector(tp) {
         ...(ov.presets ?? []).map((p) => [p.what, presetText(p), p.status === "mismatch" ? { cls: "bad", title: "The slice used a different preset than requested" } : {}]),
         ov.sliceId ? ["Slice", ov.sliceId, { cls: "mono" }] : null,
         ["Layers", String(tp.layers.length)],
+        survivalFact(sliceById(tp.key)),
     ]));
     if (ov.settings?.length) {
         out.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
@@ -2362,6 +2406,16 @@ function renderRail() {
     bottom.style.top = `${at(low)}%`;
     $("layer-fill").style.top = `${at(layer)}%`;
     $("layer-fill").style.bottom = `${100 - at(low)}%`;
+    const bracket = $("finding-span");
+    const selected = state.annotations.find((a) => a.id === selectedFinding);
+    const source = findingPath(selected);
+    bracket.hidden = !source;
+    bracket.className = source ? selected.severity ?? "" : "";
+    if (source) {
+        const [start, end] = selected.analysis.location.layerRange.map((i) => source === tp ? i : nearestLayer(tp.layers, source.layers[i][0]));
+        bracket.style.top = `${at(end)}%`;
+        bracket.style.bottom = `${100 - at(start)}%`;
+    }
     const z = (i) => fmt(tp.layers[i][0], 2);
     const sides = railSides();
     if (sides.length) {
@@ -2430,7 +2484,10 @@ function railMove(handle, index, { commit = true } = {}) {
         renderSectionCard();
     }
     renderRail();
-    enqueue(() => applyToolpath());
+    enqueue(async () => {
+        await applyToolpath();
+        if (state.annotations.some((a) => a.analysis?.sliceKey && (a.visible || a.id === selectedFinding))) renderOverlays();
+    });
     if (commit) commitRail();
 }
 
@@ -2831,6 +2888,80 @@ function segmentsObject(points, segments, color) {
     return object;
 }
 
+// Rebuild only the selected cut, from the same mesh and packed moves as the scene.
+// Keep the role colours underneath the two outlines.
+function sliceMarkup(a, layer, tp, add, color, lit) {
+    const { location, observed } = a.analysis;
+    const index = windowOf(tp).layer;
+    const [top, height] = tp.layers[index];
+    const z = top - height / 2;
+    const up = new THREE.Vector3(...tp.up);
+    const anchor = new THREE.Vector3(...location.at).addScaledVector(up, z - location.cutHeightMm);
+    if (!lit) return anchor.toArray();
+    const bounds = new THREE.Box3(new THREE.Vector3(...location.boundsMm.min), new THREE.Vector3(...location.boundsMm.max));
+    const radius = Math.max(observed.modelWidthMm, observed.plannedWidthMm) / 2;
+    bounds.expandByScalar(radius);
+    const draw = (points, dashed) => {
+        if (!points.length) return;
+        // A single move or triangle edge can span the entire part.
+        const clipped = [];
+        for (let i = 0; i < points.length; i += 2) {
+            const p = points[i], q = points[i + 1];
+            let lo = 0, hi = 1;
+            for (const k of ["x", "y", "z"]) {
+                const step = q[k] - p[k];
+                if (!step) {
+                    if (p[k] < bounds.min[k] || p[k] > bounds.max[k]) hi = -1;
+                    continue;
+                }
+                const x = (bounds.min[k] - p[k]) / step, y = (bounds.max[k] - p[k]) / step;
+                lo = Math.max(lo, Math.min(x, y));
+                hi = Math.min(hi, Math.max(x, y));
+            }
+            if (lo < hi) clipped.push(p.clone().lerp(q, lo), p.clone().lerp(q, hi));
+        }
+        if (!clipped.length) return;
+        const geometry = new THREE.BufferGeometry().setFromPoints(clipped);
+        const options = { color, depthTest: false, transparent: true };
+        const material = dashed ? new THREE.LineDashedMaterial({ ...options, dashSize: height, gapSize: height }) : new THREE.LineBasicMaterial(options);
+        const object = new THREE.LineSegments(geometry, material);
+        if (dashed) object.computeLineDistances();
+        object.renderOrder = 1000;
+        add(object);
+    };
+    const section = cutSegments(layers.get(layer.id).positions, up, z - tp.toBed[11]);
+    const outline = [];
+    for (let i = 0; i < section.length; i += 6) {
+        const p = new THREE.Vector3().fromArray(section, i), q = new THREE.Vector3().fromArray(section, i + 3);
+        if (bounds.intersectsBox(new THREE.Box3().setFromPoints([p, q]))) outline.push(p, q);
+    }
+    draw(outline, true);
+    const data = toolpathData.get(`${tp.id}:${index}`);
+    if (data) {
+        const roles = new Set(tp.roles.filter(({ role }) => observed.roles.includes(role) && !state.toolpath.view.hidden.includes(role)).map((r) => r.index));
+        const edges = [];
+        for (let i = 0; i < data.length; i += SEGMENT_FLOATS) {
+            const code = data[i + 8];
+            if ((code >> 5) !== EXTRUDE || !roles.has(code % 32)) continue;
+            const p = new THREE.Vector3().fromArray(data, i).addScaledVector(up, -height / 2);
+            const q = new THREE.Vector3().fromArray(data, i + 3).addScaledVector(up, -height / 2);
+            const r = data[i + 6] / 2;
+            if (!bounds.intersectsBox(new THREE.Box3().setFromPoints([p, q]).expandByScalar(r))) continue;
+            const offset = q.clone().sub(p).cross(up).normalize().multiplyScalar(r);
+            edges.push(p.clone().add(offset), q.clone().add(offset), q.clone().sub(offset), p.clone().sub(offset));
+            for (const end of [q, p]) {
+                for (let angle = 0; angle < Math.PI; angle += SWEEP_STEP_RAD) {
+                    edges.push(end.clone().add(offset));
+                    offset.applyAxisAngle(up, SWEEP_STEP_RAD);
+                    edges.push(end.clone().add(offset));
+                }
+            }
+        }
+        draw(edges, false);
+    }
+    return anchor.toArray();
+}
+
 // Overlays anchored in the part the section removes are hidden with it, so a view shows only what is
 // measured at or below (or above) the cut.
 const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
@@ -2855,16 +2986,17 @@ function renderOverlays() {
     }
     for (const a of state?.annotations ?? []) {
         if (!pinShown(a)) continue;
-        const lit = a.id === selectedFinding;
+        const tp = findingPath(a);
+        const lit = a.id === selectedFinding || Boolean(tp && splitView() && state.compare);
         const layer = a.analysis && analysisLayer(a);
-        const half = layer && splitView() ? Number(layer.id === comparePlan().b) : undefined;
+        const half = layer && splitView() ? Number((tp?.key ?? layer.id) === comparePlan().b) : undefined;
         const add = (object) => {
             object.userData.half = half;
             overlayGroup.add(object);
         };
         const color = SEVERITY_COLORS[a.severity] ?? 0x0969da;
         const clipped = !layer || (layer.cut !== false && layer.group !== "other");
-        if (lit && layer) {
+        if (lit && layer && !tp) {
             const { faces, edges } = a.analysis.location;
             if (edges?.length) {
                 const lines = segmentsObject(edges.flat(), edges.map((_, i) => [2 * i, 2 * i + 1]), color);
@@ -2878,10 +3010,11 @@ function renderOverlays() {
                 add(region);
             }
         }
-        if (clipped && cutAway(a.position)) continue;
-        add(pointsObject([a.position], color, lit ? 14 : 11));
+        const position = tp && layer ? sliceMarkup(a, layer, tp, add, color, lit) : a.position;
+        if (clipped && !tp && cutAway(position)) continue;
+        add(pointsObject([position], color, lit ? 14 : 11));
         const tag = a.kind === "finding" ? `${a.severity}: ` : "";
-        items.push({ id: a.id, half, position: new THREE.Vector3(...a.position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
+        items.push({ id: a.id, half, position: new THREE.Vector3(...position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
     }
     const host = $("labels");
     // Pins and measurement labels are their number until hovered or selected; screenshots draw the full text.
@@ -2920,7 +3053,13 @@ function unstack(box, placed, down, height = Infinity) {
     return dy;
 }
 
-// In side by side, labels sit over the left (A) half.
+function labelPoint(item, cam, width, height) {
+    const p = toWorld(item.position, item.half === 1 ? modelMatrix(1) : frameMatrix);
+    const xy = project(p, cam, width, height);
+    if (splitView() && xy && (xy[0] < 0 || xy[0] > width)) return null;
+    return xy;
+}
+
 function placeLabels() {
     const { clientWidth: fullW, clientHeight: h } = glCanvas;
     const w = halfWidth(fullW);
@@ -2933,11 +3072,11 @@ function placeLabels() {
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
         });
     for (const item of labelItems) {
-        const xy = overlayGroup.visible ? project(toWorld(item.position), cam, w, h) : null;
-        if (xy && item.half === 1) xy[0] += w;
+        const xy = overlayGroup.visible ? labelPoint(item, cam, w, h) : null;
         item.node.hidden = !xy || Boolean(item.liveHidden);
         if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
+            if (splitView()) xy[0] = (item.half === 1 ? w : 0) + Math.max(bw / 2, Math.min(w - bw / 2, xy[0]));
             const pin = item.cls.includes("pin");
             const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin, h);
             item.node.style.left = `${xy[0]}px`;
@@ -3452,10 +3591,10 @@ for (const button of document.querySelectorAll("[data-tool]")) button.addEventLi
 const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", clearance: "Clearance", angle: "Angle", circle: "Circle", extents: "Size and volume", thickness: "Thickness", min_wall: "Thinnest wall" };
 
 // Frames the camera on a measurement's overlay or a pin, keeping the current viewing direction.
-function focusOn(points, padding = 0.6) {
+function focusOn(points, padding = 0.6, matrix = frameMatrix) {
     if (!points?.length) return;
     const box = new THREE.Box3();
-    for (const p of points) box.expandByPoint(toWorld(p));
+    for (const p of points) box.expandByPoint(toWorld(p, matrix));
     const size = box.getSize(new THREE.Vector3()).length();
     const scene = visibleBounds().getSize(new THREE.Vector3()).length() || 50;
     box.expandByScalar(Math.max(size * padding, scene * 0.08, 1));
@@ -3473,8 +3612,10 @@ function focusRegion(a) {
     const layer = analysisLayer(a);
     if (!layer) return;
     const plan = comparePlan();
-    if (plan && (plan.kind !== "geometry" || ![plan.a, plan.b].includes(layer.id))) return;
-    if (!plan && !layer.visible) {
+    if (a.analysis.sliceKey) {
+        pendingFocus = null;
+    } else if (plan && (plan.kind !== "geometry" || ![plan.a, plan.b].includes(layer.id))) return;
+    else if (!plan && !layer.visible) {
         pendingFocus = a.id;
         postUi(layer.group === "version" ? { kind: "show_version", id: layer.id, visible: true }
             : { kind: "visibility", object: layer.id, visible: true });
@@ -3488,14 +3629,16 @@ function focusRegion(a) {
     }
     const box = a.analysis.location.boundsMm;
     const points = box ? Array.from({ length: 8 }, (_, i) => box.min.map((x, k) => i & (1 << k) ? box.max[k] : x)) : [a.position];
-    focusOn(points, 0.1);
+    const sideB = plan?.mode === "side" && plan.b === a.analysis.sliceKey;
+    focusOn(points, 0.1, sideB ? modelMatrix(1) : frameMatrix);
     if (narrow.matches) setDrawer(false);
 }
 
 function analysisDetails(a, text) {
     const { label, inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
-    let source = `Mesh integrity · ${label}`;
+    const { sliceKey, location } = a.analysis;
+    let source = `${sliceKey ? "Feature survival" : "Mesh integrity"} · ${label}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
             const link = changes[type].find((x) => x.a === a.id || x.b === a.id);
@@ -3509,6 +3652,21 @@ function analysisDetails(a, text) {
     text.append(el("span", { class: "in-compare", text: source, title: inputHash }));
     if (a.id !== selectedFinding) return;
     const values = [];
+    if (sliceKey) {
+        const slice = sliceById(sliceKey);
+        const [lo, hi] = location.layerRange;
+        if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Slice unavailable");
+        values.push(lo === hi ? `Layer ${lo + 1}` : `Layers ${lo + 1}–${hi + 1}`);
+        values.push(`${location.heightRangeMm.map((h) => fmt(h, 3)).join("–")} mm`);
+        const roles = observed.roles.length ? observed.roles : [observed.expectedRole];
+        for (const role of roles) values.push(`${roleName(role)}${findingPath(a) && state.toolpath.view.hidden.includes(role) ? " hidden" : ""}`);
+        values.push(`Model ${fmt(observed.modelWidthMm, 3)} mm`, `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+        if (observed.expectedPerimeters !== undefined) values.push(`${observed.plannedPerimeters}/${observed.expectedPerimeters} perimeters`);
+        if (observed.requiredDepthMm !== undefined) values.push(`Depth ${fmt(observed.plannedDepthMm, 3)}/${fmt(observed.requiredDepthMm, 3)} mm`);
+        values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
+        text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+        return;
+    }
     for (const [key, value] of Object.entries(observed)) {
         if (key === "spanSampleStep" || Array.isArray(value) || (key === "edges" && observed.loop !== undefined)) continue;
         const name = key.replace(/Mm2?$/, "").replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`);
@@ -3664,7 +3822,7 @@ function drawLabels(ctx, cam, width, height) {
     ctx.textBaseline = "middle";
     const placed = [];
     for (const item of labelItems) {
-        const xy = project(toWorld(item.position), cam, width, height);
+        const xy = labelPoint(item, cam, width, height);
         if (!xy) continue;
         const text = item.text.length > 60 ? `${item.text.slice(0, 57)}...` : item.text;
         const w = ctx.measureText(text).width + 10;

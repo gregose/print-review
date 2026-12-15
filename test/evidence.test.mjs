@@ -323,10 +323,10 @@ const ORCA_FEATURES = {
 };
 
 // Replaces the cube slice's G-code and engine output; `engine` is "orca" (statistics.json), "bambu" (result.json) or "none".
-function synthetic(copy, name, { engine = "orca", ...options } = {}) {
+function synthetic(copy, name, { engine = "orca", text, ...options } = {}) {
     const features = options.support === false ? { "Outer wall": ORCA_FEATURES["Outer wall"] } : ORCA_FEATURES;
     return copy("mk4s-cube-10mm", name, (job, dir) => {
-        const gcode = Buffer.from(supportGcode(options));
+        const gcode = Buffer.from(text ?? supportGcode(options));
         writeFileSync(path.join(dir, "plate_1.gcode"), gcode);
         job.gcode = { ...job.gcode, sha256: sha(gcode), bytes: gcode.length };
         unlinkSync(path.join(dir, "statistics.json"));
@@ -340,6 +340,62 @@ function synthetic(copy, name, { engine = "orca", ...options } = {}) {
         }
     });
 }
+
+test("raft and draft shield are separate in settings, saved reports, comparisons and panel rows", async (t) => {
+    const { copy, ctx, workspace } = setup(t);
+    const plain = supportGcode({ support: false }).replace("; raft_layers = 0", "; raft_layers = 0\n; draft_shield = disabled");
+    const text = plain.replace("; CHANGE_LAYER", `; CHANGE_LAYER
+; Z_HEIGHT: 0.05
+; LAYER_HEIGHT: 0.05
+G1 Z0.05
+; FEATURE: Skirt
+G1 X10 E1
+; FEATURE: Support
+G1 X20 E2
+; CHANGE_LAYER
+; Z_HEIGHT: 0.1
+; LAYER_HEIGHT: 0.05
+G1 Z0.1
+; FEATURE: Support interface
+G1 X30 E3
+; CHANGE_LAYER`).replace("raft_layers = 0", "raft_layers = 2").replace("draft_shield = disabled", "draft_shield = enabled");
+    const baseline = { sliceDir: synthetic(copy, "plain", { text: plain, support: false }) };
+    for (const engine of ["orca", "bambu"]) {
+        const candidate = { sliceDir: synthetic(copy, engine, { text, engine }) };
+        const result = await inspectSettings(candidate, ctx);
+        assert.equal(result.support.total.moves, 0);
+        assert.equal(result.support.observation.status, "consistent");
+        assert.match(result.support.observation.note, /raft lines are counted separately/);
+        assert.equal(result.support.roles.support.estimate.timeS.value, null);
+        const roles = result.auxiliary.roles;
+        assert.equal(roles.raft.observed.filamentMm.value, 5);
+        assert.equal(roles.raft.observed.weightG.value, grams(5, 1.24));
+        assert.equal(roles.draft_shield.observed.filamentMm.value, 1);
+        assert.equal(roles.draft_shield.estimate.weightG.value, null);
+        assert.equal(roles.raft.estimate.weightG.value, null);
+        assert.deepEqual(JSON.parse(readFileSync(path.join(workspace, result.report.path))).auxiliary, result.auxiliary);
+        const comparison = await compareSlices({ baseline, candidate }, ctx);
+        assert.equal(comparison.support.total.observed.filamentMm.delta, 0);
+        assert.equal(comparison.accounting.supportBaseWeightG.status, "unavailable");
+        assert.equal(comparison.accounting.supportInterfaceWeightG.status, "unavailable");
+        assert.equal(comparison.auxiliary.roles.raft.observed.filamentMm.delta, 5);
+        assert.equal(comparison.auxiliary.roles.draft_shield.observed.filamentMm.delta, 1);
+        assert.deepEqual(JSON.parse(readFileSync(path.join(workspace, comparison.report.path))).auxiliary, comparison.auxiliary);
+        const overview = sliceOverview(await readSliceArtifact(candidate.sliceDir));
+        assert.equal(overview.support, undefined);
+        assert.deepEqual(overview.auxiliary.rows.map((r) => r.role), ["raft", "draft_shield"]);
+        assert.deepEqual(compareDetail(comparison).auxiliary.rows.map((r) => [r.role, r.a, r.b]),
+            [["raft", 0, grams(5, 1.24)], ["draft_shield", 0, grams(1, 1.24)]]);
+    }
+    const uncertain = { sliceDir: synthetic(copy, "uncertain", { text: text.replace("raft_layers = 2", "raft_layers = 3").replace("draft_shield = enabled", "draft_shield = unknown") }) };
+    const r = await compareSlices({ baseline, candidate: uncertain }, ctx);
+    assert.equal(r.support.observation.candidate.status, "unknown");
+    assert.equal(r.support.total.observed.weightG.status, "unavailable");
+    assert.equal(r.support.roles.support.moves.delta, null);
+    assert.equal(r.roles.support.filamentMm.status, "unavailable");
+    assert.equal(r.auxiliary.roles.raft.observed.weightG.status, "unavailable");
+    assert.equal(r.auxiliary.roles.draft_shield.observed.filamentMm.status, "unavailable");
+});
 
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {
     const { copy, ctx } = setup(t);

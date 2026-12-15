@@ -236,6 +236,12 @@ the view.
   (for example Bambu Studio reports support time but not support material) names its reason. A
   support interface is a line type, not a material switch; when imported G-code selects more than one
   tool, `byTool` says which tool printed it. The toolpath legend and the slice and comparison panels show the same breakdown.
+- **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
+  and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
+  before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
+  quote it separately. Both slicers may group raft with support and draft shield with skirt in their
+  estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
+  keys in `goto_layer.hidden` or toggle the corresponding Line types in the panel.
 - **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
@@ -294,7 +300,7 @@ Limits to state when they matter:
 - macOS only. Other hosts get `engine_unavailable`; nothing runs unsandboxed.
 - Bambu Studio slicing and export: one model, one plate, one filament.
 - G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
-  control codes such as `T1000` are not tools, a raft reads as support and support interface, and
+  control codes such as `T1000` are not tools, separating raft and draft shield needs effective settings and toolpath evidence, and
   per-tool figures exist only when more than one tool extruded.
 - Toolpaths are nominal beads from the G-code's widths and layer heights, not a simulation of the
   printed shape.

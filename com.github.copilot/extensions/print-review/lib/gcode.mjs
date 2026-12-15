@@ -9,7 +9,7 @@ import { StringDecoder } from "node:string_decoder";
 export const ROLES = [
     "other", "outer_wall", "inner_wall", "overhang_wall", "sparse_infill", "solid_infill", "top_surface",
     "bottom_surface", "bridge", "gap_fill", "skirt", "brim", "support", "support_interface",
-    "support_transition", "ironing", "prime_tower", "custom",
+    "support_transition", "ironing", "prime_tower", "custom", "raft", "raft_or_support", "draft_shield",
 ];
 export const ROLE_COLORS = {
     other: [0.6, 0.6, 0.6], outer_wall: [1.0, 0.5, 0.0], inner_wall: [1.0, 0.85, 0.2], overhang_wall: [0.15, 0.25, 1.0],
@@ -17,6 +17,7 @@ export const ROLE_COLORS = {
     bottom_surface: [0.45, 0.65, 0.3], bridge: [0.3, 0.55, 0.85], gap_fill: [1.0, 1.0, 1.0], skirt: [0.0, 0.55, 0.55],
     brim: [0.0, 0.55, 0.55], support: [0.2, 0.8, 0.2], support_interface: [0.1, 0.55, 0.1],
     support_transition: [0.4, 0.7, 0.4], ironing: [1.0, 0.6, 0.7], prime_tower: [0.7, 0.9, 0.95], custom: [0.4, 0.4, 0.4],
+    raft: [0.95, 0.35, 0.78], raft_or_support: [0.78, 0.64, 0.86], draft_shield: [0.1, 0.8, 1.0],
 };
 const ROLE_NAMES = new Map(Object.entries({
     "outer wall": "outer_wall", "external perimeter": "outer_wall", perimeter: "inner_wall", "inner wall": "inner_wall",
@@ -28,6 +29,7 @@ const ROLE_NAMES = new Map(Object.entries({
     "gap fill": "gap_fill", skirt: "skirt", "skirt/brim": "skirt", brim: "brim", support: "support",
     "support material": "support", "support interface": "support_interface",
     "support material interface": "support_interface", "support transition": "support_transition",
+    raft: "raft", "raft interface": "raft", "draft shield": "draft_shield",
     ironing: "ironing", "prime tower": "prime_tower", "wipe tower": "prime_tower", custom: "custom",
 }));
 
@@ -66,6 +68,7 @@ const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer
     "nozzle_diameter", "printer_model", "printer_settings_id", "print_settings_id", "filament_settings_id",
     "filament_type", "filament_density", "line_width", "outer_wall_line_width", "wall_loops", "perimeters",
     "sparse_infill_density", "fill_density", "enable_support", "support_material"]);
+const AUX_KEYS = new Set(["raft_layers", "raft_contact_distance", "enable_support", "draft_shield", "skirt_height"]);
 
 // `T<n>` selects tool n (a virtual filament, 0-based). Slicers also emit large `T` values as firmware control
 // codes (T1001, T65279, T65535); those are not materials, so anything from MAX_TOOL up is reported, not selected.
@@ -241,12 +244,16 @@ export class GcodeParser {
     comment(text) {
         const body = text.trimStart();
         if (this.inConfig) {
-            if (body.startsWith("CONFIG_BLOCK_END")) this.inConfig = false;
-            else this.configLine(body);
+            if (body.startsWith("CONFIG_BLOCK_END")) {
+                this.inConfig = false;
+                if (!this.configClosed) Object.assign(this.config, this.auxConfig);
+                this.configClosed = true;
+            } else this.configLine(body);
             return;
         }
         if (body.startsWith("CONFIG_BLOCK_START")) {
             this.inConfig = true;
+            this.auxConfig = {};
             return;
         }
         if (body.startsWith("CHANGE_LAYER") || body.startsWith("LAYER_CHANGE")) {
@@ -295,6 +302,7 @@ export class GcodeParser {
         if (eq < 0) return;
         const key = body.slice(0, eq).trim();
         if (CONFIG_KEYS.has(key)) this.config[key] ??= body.slice(eq + 3).trim();
+        if (this.inConfig && AUX_KEYS.has(key)) this.auxConfig[key] ??= body.slice(eq + 3).trim();
     }
 
     line(raw) {
@@ -482,6 +490,102 @@ function usedTools(tp) {
 
 const round = (v, d = 3) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
+const MODEL_ROLES = new Set(["outer_wall", "inner_wall", "overhang_wall", "sparse_infill", "solid_infill",
+    "top_surface", "bottom_surface", "bridge", "gap_fill", "ironing"]);
+
+// Both engines can interleave independent support layers below the first model extrusion.
+// Follow the contact interface back by bead height, not by layer index or a Z cutoff.
+function classifyRaft(tp, count) {
+    const base = ROLES.indexOf("support"), face = ROLES.indexOf("support_interface");
+    const raft = ROLES.indexOf("raft"), shared = ROLES.indexOf("raft_or_support");
+    const before = [];
+    let model = null;
+    for (const layer of tp.layers) {
+        let hasBase = false, hasFace = false;
+        for (let i = layer.firstMove; i < layer.endMove; i++) {
+            if (tp.kind[i] !== EXTRUDE) continue;
+            const role = tp.roles[i];
+            if (MODEL_ROLES.has(ROLES[role])) {
+                model = { z: layer.z, height: tp.heights[i] };
+                break;
+            }
+            if (role === base) hasBase = true;
+            if (role === face) hasFace = true;
+        }
+        if (model) break;
+        if (hasBase || hasFace) before.push({ layer, hasFace });
+    }
+    const unknown = "The G-code does not identify a complete raft stack below the first model layer.";
+    if (!model || !Number.isFinite(model.z) || before.length < count) return { reason: unknown };
+    const gap = tp.config.raft_contact_distance;
+    if (gap !== undefined && (!gap || !Number.isFinite(Number(gap)) || Number(gap) < 0)) return { reason: unknown };
+    let z = gap !== undefined && model.height > 0 ? model.z - model.height - Number(gap) : null;
+    const stack = [];
+    for (let j = before.length - 1; j >= 0 && stack.length < count; j--) {
+        const { layer, hasFace } = before[j];
+        if (!Number.isFinite(layer.z) || layer.z >= model.z) return { reason: unknown };
+        if (z !== null && Math.abs(layer.z - z) > 0.001) continue;
+        if (!stack.length && !hasFace) return { reason: unknown };
+        const role = hasFace ? face : base;
+        stack.push({ layer, role });
+        if (stack.length === count) break;
+        // LAYER_HEIGHT at the marker may be the gap from an interleaved support layer;
+        // the slicer writes the actual height again at the extrusion.
+        let height = 0;
+        for (let i = layer.firstMove; i < layer.endMove; i++) {
+            if (tp.kind[i] !== EXTRUDE || tp.roles[i] !== role) continue;
+            if (height && height !== tp.heights[i]) return { reason: unknown };
+            height = tp.heights[i];
+        }
+        if (!(height > 0) && before.length !== count) return { reason: unknown };
+        z = height > 0 ? layer.z - height : null;
+    }
+    if (stack.length !== count || stack.at(-1).layer !== before[0].layer) return { reason: unknown };
+    // A common foundation for the model and its supports has just one feature label.
+    // No boundary in that extrusion tells us how much belongs to either.
+    const mixed = !/^(0|false)$/i.test(tp.config.enable_support);
+    for (const { layer, role } of stack) {
+        for (let i = layer.firstMove; i < layer.endMove; i++) {
+            if (tp.kind[i] === EXTRUDE && tp.roles[i] === role) tp.roles[i] = mixed && role === base ? shared : raft;
+        }
+    }
+    return { firstModelZMm: model.z, contactZMm: stack[0].layer.z, layers: stack.length };
+}
+
+function classifyAuxiliary(tp, parser) {
+    if (parser.inConfig && !parser.configClosed) {
+        const reason = "The G-code config block is incomplete.";
+        return { raft: { reason }, draftShield: { reason } };
+    }
+    const { raft_layers: layers, draft_shield: mode, skirt_height: height } = tp.config;
+    const result = {};
+    if (layers !== undefined && layers !== "0") {
+        result.raft = /^\d+$/.test(layers) && Number(layers) > 0 && tp.markers.layerMarkers
+            ? classifyRaft(tp, Number(layers)) : { reason: "Raft layer count or layer markers unavailable." };
+    }
+    if (mode !== undefined && mode !== "disabled") {
+        const limited = mode === "limited" && /^\d+$/.test(height) && Number(height) > 0;
+        const skirt = ROLES.indexOf("skirt"), shield = ROLES.indexOf("draft_shield");
+        if ((mode !== "enabled" && !limited) || !tp.markers.layerMarkers || Object.keys(tp.featureNames).some((name) => name.toLowerCase() === "skirt/brim")) {
+            result.draftShield = { reason: "Draft shield mode, skirt height or separate skirt markers unavailable." };
+        } else {
+            let printed = 0;
+            for (const layer of tp.layers) {
+                let found = false;
+                for (let i = layer.firstMove; i < layer.endMove; i++) {
+                    if (tp.kind[i] !== EXTRUDE || tp.roles[i] !== skirt) continue;
+                    found = true;
+                    tp.roles[i] = shield;
+                }
+                if (found) printed++;
+                if (limited && printed >= Number(height)) break;
+            }
+            result.draftShield = { layers: printed };
+        }
+    }
+    return result;
+}
+
 /** Parsed toolpath: typed move arrays plus layers, header totals and settings. Coordinates are bed coordinates. */
 export class Toolpath {
     constructor(p) {
@@ -519,6 +623,7 @@ export class Toolpath {
         this.unmodelled = [...p.unmodelled].map(([command, e]) => ({
             command, count: e.count, firstLine: e.firstLine, meaning: UNMODELLED.get(command), ...(e.values.size ? { values: [...e.values].sort((a, b) => a - b) } : {}),
         }));
+        this.auxiliary = classifyAuxiliary(this, p);
         this.totals = this.computeTotals();
     }
 
@@ -708,6 +813,7 @@ export function summarizeHeader(tp) {
         header: tp.header,
         settings: tp.config,
         featureNames: tp.featureNames,
+        ...(Object.keys(tp.auxiliary).length ? { auxiliary: tp.auxiliary } : {}),
         ...(tools ? { tools } : {}),
         ...(tp.unmodelled.length ? { unmodelledCommands: tp.unmodelled } : {}),
         ...(unknown.length ? { unknownFeatures: unknown } : {}),

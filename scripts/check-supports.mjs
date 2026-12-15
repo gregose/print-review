@@ -5,7 +5,8 @@
 //   node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu]
 //
 // For each engine (X1C 0.4, one filament, default presets): supports off, on with zero interface layers, and on
-// with same-material interface layers. Each slice is read back through inspect_settings (effective support
+// with same-material interface layers; raft with and without supports, ordinary skirt and draft shield.
+// Each slice is read back through inspect_settings (effective support
 // settings, the toolpath's support roles, estimate kept apart from the G-code count) and the slices are compared
 // through compare_slices (per-role deltas, off vs on and zero vs interface). Out-of-range typed values, and a
 // support filament the job does not load, are refused before a slicer runs.
@@ -56,6 +57,10 @@ async function engineChecks(engine) {
     const off = await run("off", { ...base, overrides: { ...base.overrides, enable_support: false } });
     const zero = await run("zero interface", withSupport({ support_interface_top_layers: 0, support_interface_bottom_layers: 0 }));
     const faced = await run("interface", withSupport({ support_interface_top_layers: 2, support_interface_bottom_layers: 2 }));
+    const raft = await run("raft", withSupport({ enable_support: false, raft_layers: 2 }));
+    const mixed = await run("raft with support", withSupport({ raft_layers: 2 }));
+    const skirt = await run("skirt", withSupport({ enable_support: false, skirt_loops: 1, skirt_height: 2, draft_shield: "disabled" }));
+    const shield = await run("draft shield", withSupport({ enable_support: false, skirt_loops: 1, skirt_height: 2, draft_shield: "enabled" }));
 
     const s = (r) => r.settings.support;
     check(`${engine}: supports off`, moves(s(off), "support") === 0 && moves(s(off), "support_interface") === 0 && s(off).settings.enabled === false
@@ -74,6 +79,23 @@ async function engineChecks(engine) {
     const compare = (a, b) => compareSlices({ baseline: { sliceId: a.sliced.sliceId }, candidate: { sliceId: b.sliced.sliceId } }, ctx);
     const offOn = await compare(off, zero);
     const zeroFace = await compare(zero, faced);
+    const raftDelta = await compare(off, raft);
+    const mixedDelta = await compare(raft, mixed);
+    const shieldDelta = await compare(skirt, shield);
+    const aux = (r) => r.settings.auxiliary.roles;
+    check(`${raft.sliced.engine}: raft without supports`, s(raft).total.moves === 0 && s(raft).observation.status === "consistent"
+        && raftDelta.support.total.observed.weightG.delta === 0 && raftDelta.auxiliary.roles.raft.observed.weightG.delta > 0
+        && raftDelta.accounting.supportWeightG.status === "unavailable" && aux(raft).raft.estimate.weightG.value === null,
+        `${aux(raft).raft.observed.filamentMm.value} mm raft; ${raft.settings.auxiliary.observation.raft}`);
+    check(`${engine}: raft, common base and interleaved supports`, aux(mixed).raft.observed.moves > 0 && aux(mixed).raft_or_support.observed.moves > 0
+        && mixedDelta.support.total.observed.weightG.delta > 0 && mixedDelta.support.roles.support.estimate.weightG.status === "unavailable"
+        && mixedDelta.auxiliary.roles.raft_or_support.observed.weightG.delta > 0,
+        `${aux(mixed).raft.observed.filamentMm.value} mm raft, ${aux(mixed).raft_or_support.observed.filamentMm.value} mm shared, ${s(mixed).total.filamentMm.value} mm support`);
+    check(`${engine}: ordinary skirt vs draft shield`, !skirt.settings.mismatches.length && !shield.settings.mismatches.length
+        && shieldDelta.roles.skirt.filamentMm.baseline > 0 && shieldDelta.roles.skirt.filamentMm.candidate === 0
+        && aux(skirt).draft_shield.observed.moves === 0 && shieldDelta.auxiliary.roles.draft_shield.observed.weightG.delta > 0
+        && aux(shield).draft_shield.estimate.weightG.value === null,
+        `${aux(shield).draft_shield.observed.filamentMm.value} mm draft shield; ${shield.settings.auxiliary.observation.draftShield}`);
     check(`${engine}: compare off vs on shows support added`, offOn.support.roles.support.observed.weightG.delta > 0 && offOn.support.roles.support.moves.baseline === 0,
         `support ${offOn.support.roles.support.observed.weightG.baseline} -> ${offOn.support.roles.support.observed.weightG.candidate} g`);
     check(`${engine}: compare zero vs interface shows interface added`, zeroFace.support.roles.support_interface.moves.baseline === 0

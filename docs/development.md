@@ -13,10 +13,11 @@ CHANGELOG.md                                # release history (Keep a Changelog)
 SECURITY.md                                 # security architecture and its limits
 THIRD_PARTY_NOTICES.md                      # vendored three.js, screenshot credits, slicers and fixtures
 assets/logo.svg, logo.png                   # project logo: vector source and 512x512 PNG (plugin.json logo)
+assets/social-preview.html, social-preview.png # README header and GitHub social preview
 assets/preview.png                          # 1280x720 Extensions gallery preview
 skills/print-review/SKILL.md                # how agents use the canvas
 docs/images/                                # full-panel README captures
-docs/screenshots.md                         # maintainer recipe for README and gallery captures
+docs/screenshots.md                         # maintainer recipe for README, social and gallery captures
 .github/plugin/marketplace.json             # marketplace entry; keep in sync with plugin.json
 com.github.copilot/extensions/print-review/
   extension.json                            # activation manifest: canvas, open input, actions

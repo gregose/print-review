@@ -1,11 +1,31 @@
-# Regenerate the README screenshots and gallery preview
+# Regenerate the README images and previews
+
+## README header and GitHub social preview
+
+Edit [social-preview.html](../assets/social-preview.html) next to [logo.svg](../assets/logo.svg).
+The card uses Avenir Next on macOS. From the repository root, render it with the installed
+Chrome and a temporary browser profile:
+
+```sh
+profile=$(mktemp -d)
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" \
+  --headless=new --disable-gpu --hide-scrollbars --no-first-run --no-default-browser-check \
+  --user-data-dir="$profile" --force-device-scale-factor=1 --window-size=1280,640 \
+  --virtual-time-budget=1500 --screenshot=assets/social-preview.png \
+  "file://$PWD/assets/social-preview.html"
+```
+
+Discard the temporary profile after Chrome exits. Check that the [PNG](../assets/social-preview.png)
+is 1280 × 640 and under 1 MB, and update the README heading's alt text if the wording changes.
+Commit the source and PNG together. The maintainer uploads the same PNG under
+**Settings → General → Social preview** on GitHub.
+
+## Prepare the model and the comparison
 
 Use the release build in a fresh session, with an empty review and the dark theme. Check
 `status.provider.build` against the version being released. Capture the **whole panel** for the
 README and just the **viewport** for the gallery. Both include controls that the `screenshot`
 action omits.
-
-## Prepare the model and the comparison
 
 The examples use [Copilot by Martin Woodward](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl)
 under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Keep all STLs, reports
@@ -102,7 +122,7 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    Check the central **600 × 600** square starting at (340, 60): both earpieces, the goggles
    and the colored extrusion paths should fit inside. Publish the full 16:9 PNG.
 
-### README
+### README screenshots
 
 1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
    Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
@@ -134,9 +154,9 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
   chrome or desktop. Inspect each at full size, including panel titles, paths, tooltips and
   report links. Check PNG metadata too. Exclude account names, hostnames, local paths,
   addresses, tokens and session IDs. Reframe and recapture if any are visible.
-- Check the [README](../README.md) prompts, alt text, measurements, layer heights, weights
+- Check the [README](../README.md) version badge, prompts, alt text, measurements, layer heights, weights
   and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots)
   current, including the source revision, checksum, edits and license for each model and
   derived screenshot. Update release notes that refer to the examples.
-- Review the staged filenames and PNG sizes. Commit only the four captures and related
-  documentation, never the model, comparison data, browser profile or slicer output.
+- Review the staged filenames and PNG sizes. Keep the model, comparison data, browser profile
+  and slicer output outside the checkout.

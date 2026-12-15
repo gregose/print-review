@@ -40,6 +40,9 @@ into a shared Copilot canvas. The changes below are relative to 0.3.0.
 ### Fixed
 - Faces on the section plane no longer break into stripes when the camera moves
   ([#21](https://github.com/gregose/print-review/pull/21)).
+- Toolpaths now line up with the model on printers with an extruder offset. The viewer
+  corrects the 2 mm shift on the X1 Carbon without re-slicing existing jobs
+  ([#23](https://github.com/gregose/print-review/pull/23)).
 
 ## 0.3.0 - 2026-12-14
 

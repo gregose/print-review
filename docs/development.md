@@ -143,8 +143,8 @@ project-scoped extension shadows the installed one.
   Picks are converted back to STL coordinates
   before they are stored or sent; the picking plane is derived from the model-space section plane
   for each render. Entering or leaving slice view refits the camera in its current direction; the
-  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates unless
-  given a transform; without placement it cannot drive a model cut.
+  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates (G-code plus
+  the extruder offset) unless given a transform; without placement it cannot drive a model cut.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on
@@ -473,7 +473,13 @@ A slice artifact is a folder `files/print-review/slices/<sliceId>/` holding the 
 optional `statistics.json` and `job.json` (schema `print-review/slice@1`). The canvas reads
 `gcode.file` (a plain file name in the folder), checks `gcode.sha256`, and applies
 `placement.bedToModel` so toolpaths are in model coordinates; the view draws a placed slice back on
-the bed with the inverse (see Slice view). Matrices are 4x4, row-major, acting on
+the bed with the inverse (see Slice view). Slicers write G-code as the bed position minus the
+printer profile's `extruder_offset` (X1 Carbon: `0x2`, so a part centred at Y 128 prints around Y 126).
+The G-code's own config block records that offset per extruder, and the canvas adds it, using the
+extruder `filament_map` assigns to each tool, before applying `bedToModel`. `bedBounds`, `toBed`,
+`inspect_path` (`fromBed`/`toBed` on the bed, `fromGcode`/`toGcode` as written) and the summary's
+`extruderOffsetMm` follow it. Extruders with different offsets are reported in `extruderOffsetNote`
+and positions use the first tool's. Matrices are 4x4, row-major, acting on
 column vectors (`[x, y, z, 1]`), given as four rows or 16 numbers; `bedToModel` times `modelToBed`
 must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/plate_<n>.gcode`).
 
@@ -833,7 +839,7 @@ printer. `slice` snapshots the choices before dispatch and inherits only the one
 source actually read. An explicit `placement` replaces the entire request (`{}` for upright).
 
 Placement matrices are flat arrays of 16 numbers: 4×4, row-major, for column vectors in millimetres: a G-code point `p` (bed
-coordinates, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
+coordinates plus the extruder offset, with the layer Z) maps to the STL as `bedToModel · [x y z 1]ᵀ`. The model's bounding-box
 centre moves to `placement.center` (default the centre of the printer's `printable_area` bounds).
 `slice` applies right-handed rotations in degrees around fixed X, Y and Z in that order, or
 turns a nonzero outward `faceNormal` to -Z by the shortest rotation (about X for +Z), then

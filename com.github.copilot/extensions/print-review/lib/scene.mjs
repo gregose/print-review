@@ -2188,7 +2188,9 @@ export class Review {
         return {
             ...t.describeMove(move),
             distanceMm: distanceMm === undefined ? undefined : round(distanceMm, 4),
-            coordinates: t.frame === "model" ? "from/to in model coordinates; fromBed/toBed as written" : "bed coordinates as written",
+            coordinates: t.shifted
+                ? `${t.frame === "model" ? "from/to in model coordinates; " : ""}fromBed/toBed on the bed (G-code plus the extruder offset); fromGcode/toGcode as written`
+                : t.frame === "model" ? "from/to in model coordinates; fromBed/toBed as written" : "bed coordinates as written",
             notice: TOOLPATH_NOTICE,
         };
     }

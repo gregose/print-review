@@ -24,8 +24,9 @@ Commit the source and PNG together. The maintainer uploads the same PNG under
 
 Use a dark 1100 × 754 panel. Make a 10 mm cube with `boxTriangles()` and `binaryStl()` from
 `test/support/fixtures.mjs`. Save the complete cube as `revision.stl` and a copy without
-triangle 2 (zero-based) as `cube.stl`. These examples use the v0.4.0 inspector on the left
-and the current inspector on the right.
+triangle 2 (zero-based) as `cube.stl`. The model and comparison inspector examples show v0.4.0
+on the left and the current build on the right. The Review and automatic check examples show the
+current build.
 
 Open `cube.stl`. The missing triangle leaves a three-edge opening.
 

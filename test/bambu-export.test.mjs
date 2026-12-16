@@ -481,7 +481,7 @@ test("export and round-trip argv refuse anything but their one job", () => {
     assert.throws(() => exporter.validateExportArgv([...base, "--orient", "1"]), /--orient/);
     assert.throws(() => exporter.validateExportArgv(base.map((a, i) => (base[i - 1] === "--arrange" ? "1" : a))), /--arrange 0/);
     assert.throws(() => exporter.validateExportArgv(base.filter((a, i) => a !== "--slice" && base[i - 1] !== "--slice")), /--slice 1/);
-    assert.deepEqual(exporter.buildRoundTripArgv({ datadir: "d", input: "p.3mf", out: "o" }), ["--datadir", "d", "--arrange", "0", "--slice", "1", "--outputdir", "o", "--debug", "2", "p.3mf"]);
+    assert.deepEqual(exporter.buildRoundTripArgv({ datadir: "d", input: "p.3mf", out: "o" }), ["--datadir", "d", "--arrange", "0", "--ensure-on-bed", "--slice", "1", "--outputdir", "o", "--debug", "2", "p.3mf"]);
     assert.throws(() => exporter.validateRoundTripArgv(["--slice", "1", "--load-settings", "m", "p.3mf"]), /--load-settings/);
     assert.throws(() => exporter.validateRoundTripArgv(["--wall-loops=2", "--slice", "1", "p.3mf"]), /--wall-loops/);
 });
@@ -537,16 +537,17 @@ test("the app-load check replays Bambu Studio's reset of unlisted keys and requi
 test("the app-load replay compares loaded values, skips keys a later preset sets, and reports keys the app drops", () => {
     const { appLoadReplay, projectSettings } = projectLib;
     const presets = {
-        machine: { name: "M", _config: { best_object_pos: "0.3x0.5", retired_key: "1" } },
+        machine: { name: "M", _config: { best_object_pos: "0.3x0.5", default_wipe_tower_pos: "0.0x1.0", retired_key: "1" } },
         process: { name: "P", compatiblePrinters: ["M", "M2"], _config: { top_shell_thickness: "1.0", top_surface_density: "100", pre_start_fan_time: ["0"], wall_loops: "2" } },
         filaments: [{ name: "F", _config: { pre_start_fan_time: ["2"], filament_id: "GFG02" } }],
     };
-    const loaded = { best_object_pos: "0.3,0.5", top_shell_thickness: "1", top_surface_density: "100%", pre_start_fan_time: ["2"], wall_loops: "2",
+    const loaded = { best_object_pos: "0.3,0.5", default_wipe_tower_pos: "0,1", top_shell_thickness: "1", top_surface_density: "100%", pre_start_fan_time: ["2"], wall_loops: "2",
         different_settings_to_system: ["", "", ""] };
     const { resets, dropped } = appLoadReplay(loaded, presets);
     assert.deepEqual(resets, [], "formatting is not a change, and the filament's pre_start_fan_time wins over the process's");
     assert.deepEqual(dropped.map((d) => d.key), ["retired_key"]);
     assert.deepEqual(appLoadReplay({ ...loaded, top_shell_thickness: "1.2" }, presets).resets.map((r) => r.key), ["top_shell_thickness"]);
+    assert.deepEqual(appLoadReplay({ ...loaded, default_wipe_tower_pos: "0,0.9" }, presets).resets.map((r) => r.key), ["default_wipe_tower_pos"]);
 
     // Project-level keys come from the reviewed slice's config block, falling back to Bambu Studio's new-project defaults.
     const fallback = projectSettings(presets, "02.09.02.62");

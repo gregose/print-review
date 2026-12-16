@@ -1207,11 +1207,10 @@ chain rather than applying source offsets a second time. Verify each leaf's tran
 and oriented triangles independent of numbering, part role, options and range ownership. Compare
 the export slice, embedded plate and standalone replay to the reviewed commands and settings,
 and the replay's regional observations and estimates. All seven H2D PETG cases verified with
-the default prime tower, including the off-centre box rotated 17°. An unmarked
-`default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained project and
-report. In the five-wall height example the project value `0,1` would reset to `0.0x1.0`
-on open. This is a project reset, not a difference in the two G-code settings blocks.
-All three stages showed unchanged extrusion. Orca results have no editable export.
+the default prime tower, including the off-centre box rotated 17°. The A1 five-wall height
+example verifies too. Its project writes `default_wipe_tower_pos` as `0,1`
+(`ConfigOptionPoint::serialize` in `src/libslic3r/Config.hpp`), which Bambu Studio loads as the
+same point as the preset's `0.0x1.0`. Orca results have no editable export.
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -1299,7 +1298,12 @@ exactly centred copy verified. Slice and export inputs write each part in the fo
 binary32 vertices about the exact midpoint of their binary32 extremes (round-to-nearest is
 symmetric, so the extremes are exact negatives and the loaded part is already centred),
 nine-digit rotation and translation, and a Z that puts the lowest model-part vertex on the bed, as
-`--ensure-on-bed` does. A single part carries its centre in the build item. With a mask, each
+`--ensure-on-bed` does. Nine digits can't always hold that lift exactly, and Studio drops any
+nonzero remainder (`ModelObject::ensure_on_bed`). The export and the round trip pass
+`--ensure-on-bed` as the reviewed slice does, matching the app, which drops each object when it
+opens a project (`ensure_on_bed(is_project_file)` in `src/slic3r/GUI/Plater.cpp`). Without it,
+`copilot.stl` tilted 45° about X with supports re-sliced with 2,514–3,014 changed extrusion moves
+on the A1, X1C and H2D. A single part carries its centre in the build item. With a mask, each
 part's centre is its component translation. `placement.modelToBed` is unchanged and still maps
 toolpaths to the STL. The off-centre `copilot.stl` (rotated 17°) and an off-centre lobed mesh, flat
 and tilted 33° about X, now verify, and box and cylinder modifier exports save both parts as written.
@@ -1313,7 +1317,7 @@ each override holds its value; each is listed in its preset's entry and nothing 
 prime-tower change by Bambu Studio itself); and replaying the app's reset (`appLoadReplay`, comparing
 loaded values, so `1.0` equals `1` and a percent option's `100` equals `100%`; a key a later preset sets
 is skipped; preset keys the installed app no longer has are reported, not reset) changes nothing. Then the project alone is sliced in fresh folders
-(`--datadir --arrange 0 --slice 1 --outputdir --debug 2 <project>`, nothing else allowed) and both the
+(`--datadir --arrange 0 --ensure-on-bed --slice 1 --outputdir --debug 2 <project>`, nothing else allowed) and both the
 export's own G-code and the round trip's are compared with the reviewed slice. Required: identical
 G-code outside the header and config blocks except a consistent renumbering of `; OBJECT_ID:` labels,
 equal `result.json` predictions and per-filament usage, and no config-block difference except Bambu
@@ -1321,7 +1325,12 @@ Studio's project handling, each matched on its exact values and reported in `exp
 `different_settings_to_system` listing the overrides, `enable_prime_tower` 1 to 0 with that list
 gaining it (single filament, `disable_wipe_tower_after_mapping`), the `filament_dev_*` drying lists (a project keeps the preset's
 list per filament, a mesh slice its first value; `filament_dev_options` in `PrintConfig.cpp`), and
-`extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
+`extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. An ordinary A1, A1 mini or A2L
+slice doesn't verify. When `--load-settings` loads a printer, the command line lowers
+`machine_max_acceleration_*` to the nonzero `cli_safe_*` limits in `profiles/BBL/cli_config.json`
+(X, Y and travel 6000 mm/s², A2L travel 8000; `CLI::run` in `src/BambuStudio.cpp`). The project
+keeps the preset's limits, as the app does, so the re-slice's `M201` line, settings and estimates
+differ. A modifier slice is sliced from a project and isn't capped. The output folder
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
 the file hashes and provider `build`), `roundtrip.gcode` and `roundtrip-result.json` when produced.

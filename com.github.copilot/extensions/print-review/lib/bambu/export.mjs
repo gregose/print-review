@@ -77,17 +77,21 @@ export function buildExportArgv({ datadir, input, out }) {
     ]);
 }
 
-/** Round-trip argv: slice the project alone; no presets, filaments or settings from the command line. */
+/**
+ * Round-trip argv: slice the project alone; no presets, filaments or settings from the command line. It drops each
+ * object onto the bed as the app does when it opens a project (`ensure_on_bed(is_project_file)` in `Plater.cpp`), so
+ * a lift that the saved nine-digit transform can't hold exactly is applied as in the reviewed slice.
+ */
 export function validateRoundTripArgv(argv) {
     if (!Array.isArray(argv) || argv.some((a) => typeof a !== "string" || a.includes("\0"))) throw new Error("argv must be an array of strings");
     if (!argv.includes("--slice")) throw new Error("refusing to launch Bambu Studio without --slice: it would start the GUI");
-    const bad = argv.find((a) => /^--/.test(a) && !["--datadir", "--slice", "--outputdir", "--debug", "--arrange"].includes(a));
+    const bad = argv.find((a) => /^--/.test(a) && !["--datadir", "--slice", "--outputdir", "--debug", "--arrange", "--ensure-on-bed"].includes(a));
     if (bad) throw new Error(`refusing Bambu Studio argument ${bad} in a round-trip slice: the project alone must carry the settings`);
     return argv;
 }
 
 export const buildRoundTripArgv = ({ datadir, input, out }) =>
-    validateRoundTripArgv(["--datadir", datadir, "--arrange", "0", "--slice", "1", "--outputdir", out, "--debug", "2", input]);
+    validateRoundTripArgv(["--datadir", datadir, "--arrange", "0", "--ensure-on-bed", "--slice", "1", "--outputdir", out, "--debug", "2", input]);
 
 const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 

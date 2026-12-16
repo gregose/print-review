@@ -129,11 +129,16 @@ placed `section` report for horizontal cuts on a tilted part. A point is `[x, y,
 which snaps to the mesh. `auto` takes a vertex or sharp edge within `toleranceMm` (default 0.5),
 else the face.
 
+When Auto puts both Distance picks on one edge, `measure` returns `preview: true` with
+`result.sameEdge`, `result.from` and `result.to` instead of recording it. For a wall,
+pick opposite faces or use `thickness`. For an intentional span along that edge, repeat
+with `keepSameEdge: true`. Two explicit `edge` picks record directly.
+
 | `kind` | Input | Returns |
 |---|---|---|
 | `min_wall` | `layer` (needed when several are visible), `method: "ray"` (default) or `"sections"`, `stepMm`, `heightRangeMm` ([low, high], both methods) | Thinnest sampled wall between roughly parallel faces, its location (`at.midMm`, `printHeightMm`) and the next lowest separated spots. Report the sampled minimum. Check `scope` for the method, angle filter and excluded samples, and `taperWarnings` for thin slopes. |
 | `thickness` | `at` | Wall thickness behind a surface point, along the inward normal |
-| `distance` | `from`, `to` | Length and ΔX/ΔY/ΔZ |
+| `distance` | `from`, `to` | Length, ΔX/ΔY/ΔZ, resolved points, snap kinds and `sameEdge` |
 | `point_plane` | `point`, `plane` (`{axis, position}`, `{point, normal}` or `{face: point}`) | Signed distance to the plane |
 | `clearance` | `a`, `b` (`{layer, shell}`; default the two visible layers) | Smallest gap and the two closest points |
 | `angle` | `points` (3, vertex in the middle), `faces` (2) or `edges` (2) | Angle in degrees |

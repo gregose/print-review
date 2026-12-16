@@ -330,6 +330,38 @@ test("a panel preview measures without recording, numbering or bumping the versi
     assert.equal(review.doc.toJSON().nextNo, 1);
 });
 
+test("Auto on one edge waits for confirmation and preserves the resolved span and picks on Keep", async (t) => {
+    const root = tempDir(t);
+    const review = await open(t, root);
+    const version = review.version;
+    const from = { at: [1, .01, 0], snap: "auto" };
+    const to = { at: [1.0042, 0, .2], snap: "auto" };
+    const input = { kind: "distance", from, to };
+    const preview = await review.handleUi({ kind: "measure", input });
+    assert.deepEqual(await review.measure(input), preview);
+    assert.equal(preview.preview, true);
+    assert.equal(preview.result.sameEdge, true);
+    assert.deepEqual([preview.result.from.snap, preview.result.to.snap], ["edge", "edge"]);
+    assert.deepEqual(preview.overlay.points, [[1, 0, 0], [1.0042, 0, 0]]);
+    assert.equal(preview.headline, "0.0042 mm");
+    assert.equal(preview.overlay.text, preview.headline);
+    assert.equal(review.version, version);
+    assert.equal(review.doc.measurements.length, 0);
+    const kept = await review.handleUi({ kind: "measure", input: { ...input, keepSameEdge: true } });
+    assert.equal(kept.no, 1);
+    assert.equal(kept.headline, preview.headline);
+    assert.match(kept.summary, /0\.0042 mm.*Same edge/);
+    const exact = await review.measure({ ...input, from: { ...from, snap: "edge" }, to: { ...to, snap: "edge" } });
+    assert.equal(exact.no, 2);
+    const again = await open(t, root);
+    assert.deepEqual(again.doc.measurements[0].input, input);
+    assert.deepEqual(again.doc.measurements[0].result, preview.result);
+    assert.equal(again.publicState().measurements[0].headline, "0.0042 mm");
+    const zero = await again.measure({ ...input, to: from });
+    assert.equal(zero.result.distanceMm, 0);
+    assert.equal(zero.headline, "0.00 mm");
+});
+
 test("a panel measure identical to a visible one selects it instead of adding a copy; the agent still adds", async (t) => {
     const review = await open(t, tempDir(t));
     const input = { kind: "distance", from: [0, 0, 0], to: [1, 2, 3] };

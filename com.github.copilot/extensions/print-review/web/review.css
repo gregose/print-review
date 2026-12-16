@@ -95,6 +95,13 @@
 #labels .label .add-note { flex: none; width: 23px; padding: 2px 4px; color: var(--accent); border-left: 1px solid var(--line); border-radius: 0; }
 #labels .add-note:hover, #labels .add-note:focus-visible { background: var(--selected); }
 
+#snap-options { display: flex; gap: 5px; }
+#viewport:not(.has-toolpath) #tool-strip:has(#snap-options:not([hidden])) { max-width: calc(100% - 20px); }
+#tool-strip:has(#snap-options:not([hidden])) #tool-hint { color: var(--kind-toolpath); }
+#snap-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
+#snap-leaders path, #snap-leaders circle, #snap-leaders rect { fill: var(--bg); stroke: var(--cut); stroke-width: 2; }
+#snap-leaders text { fill: var(--fg); font-weight: var(--font-weight-semibold, 600); text-anchor: middle; }
+
 #plane-handle { width: 60px; height: 60px; transform: translate(-50%, -50%); }
 #viewport:has(#plane-handle.dragging), #plane-handle.dragging { cursor: grabbing; }
 #section-range {

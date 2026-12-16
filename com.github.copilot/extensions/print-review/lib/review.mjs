@@ -73,13 +73,14 @@ export function compactOverlay(overlay) {
         points.push(last);
     }
     const out = { points: points.map(r4), segments, anchor: overlay.anchor ? r4(overlay.anchor) : null, text: overlay.text };
+    if (points.length === 2 && out.points[0].every((value, i) => value === out.points[1][i])) out.points = points;
     if (overlay.labels?.length) out.labels = overlay.labels.map(({ anchor, text }) => ({ anchor: r4(anchor), text }));
     return out;
 }
 
 export function lineFor(result) {
     switch (result.kind) {
-        case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})`;
+        case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})${result.sameEdge ? " · Same edge" : ""}`;
         case "point_plane": return `point to plane ${result.distanceMm} mm`;
         case "clearance": return `clearance ${result.clearanceMm} mm between ${result.between.join(" and ")}`;
         case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg}° (${result.mode})`;
@@ -105,7 +106,7 @@ const f2 = (v) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : 
 export function headlineFor(kind, result) {
     if (!result) return null;
     switch (kind) {
-        case "distance": return `${f2(result.distanceMm)} mm`;
+        case "distance": return `${M.distanceText(result.distanceMm)} mm`;
         case "point_plane": return `${f2(result.distanceMm)} mm to plane`;
         case "clearance": return `${f2(result.clearanceMm)} mm clearance`;
         case "angle": return `${f2(result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg)}°`;

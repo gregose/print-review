@@ -176,7 +176,7 @@ export class Review {
         }
         if (message.kind === "measure") {
             return this.run((r) => r.measure(message.input ?? {}, "user", { reuse: true, capture: message.capture }))
-                .then((result) => ({ id: result.id, no: result.no, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary,
+                .then((result) => result.preview ? result : ({ id: result.id, no: result.no, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary,
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
@@ -2058,8 +2058,10 @@ export class Review {
         if (!input || typeof input !== "object" || ["clear", "min_wall"].includes(input.kind)) {
             throw new CanvasError("input_invalid", "Preview a distance, point_plane, clearance, angle, circle, extents or thickness measurement");
         }
-        const result = this.runMeasure(input);
-        const same = this.sameMeasurement(input);
+        return this.measurementPreview(this.runMeasure(input), this.sameMeasurement(input));
+    }
+
+    measurementPreview(result, same) {
         return {
             preview: true,
             kind: result.kind,
@@ -2098,7 +2100,7 @@ export class Review {
     }
 
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
-    async measure({ view, ...input }, createdBy = "agent", { reuse = false, capture } = {}) {
+    async measure({ view, keepSameEdge, ...input }, createdBy = "agent", { reuse = false, capture } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
         if (input.kind === "clear") {
             const removed = this.doc.removeMeasurements(input.ids ?? "all");
@@ -2111,6 +2113,9 @@ export class Review {
         if (same) return { id: same.id, itemId: same.itemId, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
         const prepared = view === undefined ? null : await prepareView(this, { input: view, camera });
         const result = this.runMeasure(input, prepared);
+        if (result.sameEdge && keepSameEdge !== true && (input.from.snap === "auto" || input.to.snap === "auto")) {
+            return this.measurementPreview(result);
+        }
         const entry = this.doc.addMeasurement(input, result, createdBy, prepared?.view ?? captureView(this, camera));
         if (createdBy === "user") {
             if (camera) this.view.camera = camera;

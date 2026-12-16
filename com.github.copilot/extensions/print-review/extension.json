@@ -467,6 +467,7 @@
                         ],
                         "properties": {
                             "view": { "type": "object", "description": "View to save with the measurement without moving the user. Same fields as set_view. Defaults to the current view." },
+                            "keepSameEdge": { "type": "boolean", "description": "Record an intentional distance along one edge. Otherwise an Auto snap to the same edge returns a preview with result.sameEdge, both resolved targets and no Review number." },
                             "kind": {
                                 "type": "string",
                                 "enum": [

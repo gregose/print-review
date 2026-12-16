@@ -53,10 +53,15 @@
 <main>
   <div id="viewport">
     <canvas id="gl"></canvas>
+    <svg id="snap-leaders" aria-hidden="true"></svg>
     <div id="labels"></div>
     <div id="tool-strip" class="overlay" hidden>
       <strong id="tool-name"></strong>
       <span id="tool-hint"></span>
+      <span id="snap-options" hidden>
+        <button type="button" id="snap-again">Pick again</button>
+        <button type="button" id="snap-keep" class="primary">Keep</button>
+      </span>
       <label id="snap-field">Snap
         <select id="measure-snap"><option value="auto">Auto</option><option value="vertex">Vertex</option><option value="edge">Edge</option><option value="face">Face</option><option value="centroid">Face centroid</option><option value="none">Off</option></select>
       </label>

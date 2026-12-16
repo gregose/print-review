@@ -553,6 +553,14 @@ the sweep never fails on tall parts: past 600 planes it coarsens the step to fit
 how coarse it was. Each warning's `scope` repeats it, and its `sampling` text says so too. The
 `sections` method still refuses more than 600 planes. A reversed `heightRangeMm` is an error.
 `snap: "auto"` takes a vertex or sharp edge only within `toleranceMm` (default 0.5 mm), else the face.
+Distance compares the two resolved edges on the same mesh. The mesh index identifies each
+edge by its unordered vertex pair. If either pick used Auto and both landed on one edge,
+`measure` returns a preview before numbering. The Distance strip identifies both endpoints
+and offers Pick again or Keep. Keep repeats the request with `keepSameEdge: true` and
+saves the accepting view. Explicit Edge picks record directly. The same-edge check uses
+no distance threshold: a 0.0042 mm span along a recess edge and a 0.42 mm wall between
+faces stay distinct. A nonzero distance that rounds to zero uses the result's precision
+in Review, markup and screenshots.
 An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
 Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
 cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a

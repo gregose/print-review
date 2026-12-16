@@ -1145,6 +1145,7 @@ async function applyState(next) {
     } else if (!planeDrag && !slider.matches(":active")) localSection = null;
     if (switched && !next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
     const wanted = new Set(next.layers.map((layer) => layer.id));
+    if (snapCheck && (navigate || switched || !wanted.has(snapCheck.input.from.layer))) clearSnapCheck();
     for (const [id, entry] of layers) {
         if (!wanted.has(id)) {
             disposeLayer(entry);
@@ -2978,7 +2979,7 @@ function visibleCorner() {
     const origin = glCanvas.getBoundingClientRect();
     const width = halfWidth(origin.width), height = origin.height, cam = viewCamera();
     const radius = parseFloat(getComputedStyle(handle).width) / 2;
-    const obstacles = [...document.querySelectorAll("#viewport .overlay, #section-body, #labels .label, #triad, #side-labels .ab, #view-menu, #model-color")]
+    const obstacles = [...document.querySelectorAll("#viewport .overlay, #section-body, #labels .label, #snap-leaders rect, #triad, #side-labels .ab, #view-menu, #model-color")]
         .map((n) => n.getBoundingClientRect()).filter((r) => r.width && r.height);
     const limit = railLeft();
     cam.updateMatrixWorld();
@@ -3177,6 +3178,7 @@ const raycaster = new THREE.Raycaster();
 let tool = null;
 let picks = [];
 let busy = false;
+let snapCheck = null;
 
 function clearGroup(group) {
     for (const child of [...group.children]) {
@@ -3397,6 +3399,7 @@ function placeLabels() {
             const r = n.getBoundingClientRect();
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
         });
+    if (snapCheck) placeSnaps(placed, available, h);
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? labelPoint(item, cam, w, h) : null;
         item.node.hidden = !xy || Boolean(item.liveHidden) || xy[0] < 0 || xy[0] > w || xy[1] < 0 || xy[1] > h;
@@ -3411,6 +3414,35 @@ function placeLabels() {
             item.node.style.top = `${xy[1] + dy}px`;
         }
     }
+}
+
+// Draw each leader from its own resolved point, even when both project to one pixel.
+function placeSnaps(placed, width, height) {
+    const host = $("snap-leaders");
+    host.replaceChildren();
+    const add = (tag, attrs) => {
+        const node = document.createElementNS(SVG_NS, tag);
+        for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+        host.append(node);
+        return node;
+    };
+    const top = $("tool-strip").getBoundingClientRect().bottom - glCanvas.getBoundingClientRect().top;
+    const projected = [snapCheck.result.from, snapCheck.result.to].map((p) =>
+        project(toWorld(p.mm), camera, glCanvas.clientWidth, height));
+    for (const [i, point] of projected.entries()) {
+        if (!point) continue;
+        const [x, y] = point;
+        const left = projected[1 - i] && x !== projected[1 - i][0] ? x < projected[1 - i][0] : i === 0;
+        const cx = Math.min(width - 36, Math.max(36, x + (left ? -100 : 100)));
+        const above = y > top + 110;
+        const cy = Math.max(top + 18, Math.min(height - 18, y + (above ? -1 : 1) * (i ? 60 : 90)));
+        const dy = unstack({ x: cx - 34, y: cy - 14, w: 68, h: 28 }, placed, !above, height);
+        add("path", { d: `M${x} ${y}L${cx} ${cy + dy}` });
+        add("rect", { x: cx - 32, y: cy + dy - 12, width: 64, height: 24, rx: 5 });
+        const target = i ? snapCheck.result.to : snapCheck.result.from;
+        add("text", { x: cx, y: cy + dy + 4 }).textContent = `${i + 1} · ${titleCase(target.snap)}`;
+    }
+    for (const point of projected) if (point) add("circle", { cx: point[0], cy: point[1], r: 6 });
 }
 
 // First visible surface under the pointer, ignoring material removed by the section cut.
@@ -3475,27 +3507,50 @@ const TOOL_INFO = {
 function renderToolStrip() {
     const strip = $("tool-strip");
     strip.hidden = !tool;
+    $("snap-options").hidden = !snapCheck;
     $("viewport").classList.toggle("tool-active", Boolean(tool));
     if (!tool) return;
     const info = TOOL_INFO[tool];
     $("tool-name").textContent = info.name;
     const hint = info.hint[Math.min(picks.length, info.hint.length - 1)];
-    $("tool-hint").textContent = hoverText ?? `${hint}.`;
+    $("tool-hint").textContent = snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
     $("snap-field").hidden = !info.snap;
     $("thinnest").hidden = tool !== "thickness";
 }
+
+function clearSnapCheck() {
+    snapCheck = null;
+    $("snap-leaders").replaceChildren();
+    clearGroup(pendingGroup);
+    renderToolStrip();
+    requestRender();
+}
+
+$("snap-again").addEventListener("click", () => {
+    clearSnapCheck();
+    $("measure-snap").focus();
+});
+$("snap-keep").addEventListener("click", () => {
+    if (!snapCheck) return;
+    const pending = snapCheck;
+    submit({ kind: "measure", input: { ...pending.input, keepSameEdge: true } }, () => {
+        if (pending === snapCheck) clearSnapCheck();
+        showTab("review");
+    });
+});
+$("measure-snap").addEventListener("change", () => {
+    if (snapCheck) clearSnapCheck();
+});
 
 function setTool(next, { keepComposer = false } = {}) {
     if (next && toolBlocked(next)) return;
     tool = tool === next ? null : next;
     picks = [];
     clearHover();
-    clearGroup(pendingGroup);
+    clearSnapCheck();
     if (!keepComposer) closeComposer();
     for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
     $("viewport").classList.toggle("picking", Boolean(tool));
-    renderToolStrip();
-    requestRender();
 }
 
 $("tool-cancel").addEventListener("click", () => setTool(null));
@@ -3531,6 +3586,17 @@ async function submit(message, done) {
     if (message.kind === "measure") showToast(`Measuring ${(TOOL_INFO[message.input.kind]?.name ?? MEASURE_NAMES[message.input.kind] ?? message.input.kind).toLowerCase()}…`);
     try {
         const result = await postAction(message);
+        if (result?.preview) {
+            if (tool !== "distance") return;
+            clearHover();
+            snapCheck = { ...result, input: message.input };
+            clearGroup(pendingGroup);
+            renderToolStrip();
+            showToast($("tool-hint").textContent, false, null, true);
+            $("snap-again").focus({ preventScroll: true });
+            requestRender();
+            return;
+        }
         if (result?.existing) {
             // Already measured: select that one rather than adding a copy.
             showToast(`Already measured: ${pinNo(result.existing)}`);
@@ -3743,6 +3809,7 @@ function wallBehind(pick) {
 
 function showHover() {
     hoverFrame = 0;
+    if (snapCheck) return;
     const event = hoverEvent;
     clearGroup(hoverGroup);
     const before = hoverText;
@@ -3806,7 +3873,7 @@ function previewCircle(pick) {
 }
 
 glCanvas.addEventListener("pointermove", (event) => {
-    if (!tool || event.buttons) return;
+    if (!tool || snapCheck || event.buttons) return;
     hoverEvent = event;
     if (!hoverFrame) hoverFrame = requestAnimationFrame(showHover);
 });
@@ -3941,7 +4008,7 @@ glCanvas.addEventListener("pointerdown", (event) => {
 });
 glCanvas.addEventListener("pointerup", (event) => {
     // A click, not an orbit drag.
-    if (!tool || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
+    if (!tool || busy || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
     const pick = pickSurface(event);
     if (!pick) return;
     const rect = glCanvas.getBoundingClientRect();

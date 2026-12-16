@@ -55,6 +55,8 @@ Select a number in the viewport or an item in **Review** to return to its camera
 
 Each number shows its type. Select a measurement and use the pin on its label to attach a note without leaving the close-up.
 
+If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
+
 Use **Review → Filter** to combine status, minimum severity, kind, input, rule and category. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
 Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.

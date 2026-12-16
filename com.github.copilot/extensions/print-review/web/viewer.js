@@ -28,7 +28,6 @@ const el = (tag, props = {}, ...children) => {
 const glCanvas = $("gl");
 const RAIL_INSET = parseFloat(getComputedStyle($("viewport")).getPropertyValue("--rail-inset"));
 const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, alpha: true, stencil: true });
-renderer.setPixelRatio(window.devicePixelRatio || 1);
 renderer.setClearColor(0x000000, 0);
 
 const scene = new THREE.Scene();
@@ -407,7 +406,8 @@ function resize() {
     const { clientWidth: w, clientHeight: h } = glCanvas;
     if (!w || !h) return;
     const size = renderer.getSize(new THREE.Vector2());
-    if (size.x !== w || size.y !== h) renderer.setSize(w, h, false);
+    const ratio = window.devicePixelRatio || 1;
+    if (size.x !== w || size.y !== h || renderer.getPixelRatio() !== ratio) renderer.setDrawingBufferSize(w, h, ratio);
     // A single view frames the space left of the layer rail and draws on under it.
     const inset = splitView() ? 0 : splitInset(w);
     const key = `${w}x${h}-${inset}`;
@@ -1188,6 +1188,11 @@ async function applyState(next) {
     selectedFinding = next.navigation.selected;
     if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
     const panel = navigate && next.navigation.panel;
+    // Open new links once. Later redraws and filters respect a closed group.
+    if (!panel && next.annotations.some((a) => a.measurementId)) {
+        const known = new Set(previous?.annotations.map((a) => a.id));
+        for (const a of next.annotations) if (a.measurementId && !known.has(a.id)) expanded.add(a.measurementId);
+    }
     if (panel) {
         expanded.clear();
         for (const id of panel.expanded) expanded.add(id);
@@ -1599,6 +1604,13 @@ function selectFinding(id) {
     const tab = $("panel-review").hidden ? "scene" : "review";
     const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
         scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded] };
+    // Re-selecting the same pin at the same camera causes no scene update.
+    if (entry.measurementId && id === selectedFinding && !expanded.has(entry.measurementId)) {
+        expanded.add(entry.measurementId);
+        showTab("review");
+        renderReview();
+        $(`finding-${id}`)?.scrollIntoView({ block: "nearest" });
+    }
     postAction({ kind: "select_review_item", itemId: entry.itemId, panel }).catch((error) => showToast(error.message, true));
 }
 
@@ -3407,7 +3419,7 @@ function clearGroup(group) {
     for (const child of [...group.children]) {
         group.remove(child);
         child.geometry.dispose();
-        child.material.dispose();
+        if (child.material !== snapMaterial) child.material.dispose();
     }
 }
 
@@ -3425,6 +3437,64 @@ function segmentsObject(points, segments, color) {
     object.renderOrder = 1000;
     return object;
 }
+
+// Stretch a disc between the projected ends for a round-capped stroke. Coincident
+// ends give a point. Offsets are in viewport pixels, independent of zoom and DPI.
+const snapDisc = new THREE.CircleGeometry(1, 24, Math.PI / 24);
+const snapMaterial = new THREE.ShaderMaterial({
+    depthTest: false, depthWrite: false, transparent: true,
+    uniforms: { viewport: { value: new THREE.Vector4() } },
+    vertexShader: `
+        uniform vec4 viewport;
+        attribute vec3 startPoint, endPoint;
+        attribute vec4 stroke;
+        varying vec3 ink;
+        void main() {
+            ink = stroke.rgb;
+            vec4 a = projectionMatrix * modelViewMatrix * vec4(startPoint, 1.);
+            vec4 b = projectionMatrix * modelViewMatrix * vec4(endPoint, 1.);
+            // Clip at the near plane before dividing by w.
+            float da = a.z + a.w, db = b.z + b.w;
+            if (max(da, db) < 0.) { gl_Position = vec4(0., 0., 2., 1.); return; }
+            if (da < 0.) a = mix(a, b, da / (da - db));
+            else if (db < 0.) b = mix(b, a, db / (db - da));
+            vec2 axis = (b.xy / b.w - a.xy / a.w) * viewport.zw;
+            vec2 u = length(axis) > .0001 ? normalize(axis) : vec2(1., 0.);
+            vec2 offset = position.x * u + position.y * vec2(-u.y, u.x);
+            gl_Position = position.x < 0. ? a : b;
+            gl_Position.xy += offset * stroke.w * gl_Position.w / viewport.zw;
+        }`,
+    fragmentShader: `
+        varying vec3 ink;
+        void main() {
+            gl_FragColor = vec4(ink, 1.);
+            #include <colorspace_fragment>
+        }`,
+});
+
+function snapMarks(color, points, lines = []) {
+    const ink = new THREE.Color(color).toArray();
+    const strokes = [];
+    // Outline the whole path first so a rim has uninterrupted ink at every join.
+    for (const border of [3, 0]) {
+        const rgb = border ? [1, 1, 1] : ink;
+        for (const [a, b] of lines) strokes.push(...a, ...b, ...rgb, 3 + border);
+        for (const p of points) strokes.push(...p, ...p, ...rgb, 9 + border);
+    }
+    const data = new THREE.InstancedInterleavedBuffer(new Float32Array(strokes), 10);
+    const geometry = new THREE.InstancedBufferGeometry().copy(snapDisc);
+    geometry.setAttribute("startPoint", new THREE.InterleavedBufferAttribute(data, 3, 0));
+    geometry.setAttribute("endPoint", new THREE.InterleavedBufferAttribute(data, 3, 3));
+    geometry.setAttribute("stroke", new THREE.InterleavedBufferAttribute(data, 4, 6));
+    geometry.instanceCount = data.count;
+    const mesh = new THREE.Mesh(geometry, snapMaterial);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = lines.length ? 1001 : 1002;
+    mesh.onBeforeRender = (r) => r.getViewport(snapMaterial.uniforms.viewport.value);
+    return mesh;
+}
+
+const overlayLines = ({ points, segments = [] }) => segments.map(([a, b]) => [points[a], points[b]]);
 
 // Rebuild only the selected cut, from the same mesh and packed moves as the scene.
 // Keep the role colours underneath the two outlines.
@@ -3516,13 +3586,15 @@ function renderOverlays() {
         const shownLabels = labels.filter((l) => !cutAway(l.anchor));
         if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
         const lit = m.id === selectedFinding || related;
-        const color = lit ? SELECTED_COLOR : MEASURE_COLOR;
-        if (segments?.length) overlayGroup.add(segmentsObject(points, segments, color));
-        // Endpoints only for short polylines; long loops would be a cloud of dots.
-        if (points.length <= 8) overlayGroup.add(pointsObject(points, color, lit ? 10 : 7));
+        const endpoints = m.kind !== "circle" && points.length <= 8;
+        if (lit) overlayGroup.add(snapMarks(SELECTED_COLOR, endpoints ? points : [], overlayLines(m.overlay)));
+        else {
+            if (segments?.length) overlayGroup.add(segmentsObject(points, segments, MEASURE_COLOR));
+            if (endpoints) overlayGroup.add(pointsObject(points, MEASURE_COLOR));
+        }
         const no = pinNo(m.id);
         // Same words as the Review list. Part labels (ΔX, radii) show live only while selected.
-        if (anchor && !cutAway(anchor)) items.push({ id: m.id, measurement: m, position: new THREE.Vector3(...anchor), no,
+        if (anchor && !cutAway(anchor)) items.push({ id: m.id, measurement: m, position: new THREE.Vector3(...anchor), no, rim: lit && m.kind === "circle",
             text: measureText(m), cls: `label numbered${lit ? " lit open" : ""}` });
         for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label", liveHidden: Boolean(anchor) && !cutAway(anchor) && !lit });
     }
@@ -3610,6 +3682,20 @@ function labelPoint(item, cam, width, height) {
     return xy;
 }
 
+// Keep labels off a selected rim without reserving the empty space inside a large hole.
+function reserveRim(placed, cam, width, height) {
+    const circle = labelItems.find((item) => item.rim);
+    if (!circle) return;
+    const { points, segments = [] } = circle.measurement.overlay;
+    const projected = points.map((p) => project(toWorld(p), cam, width, height));
+    for (const [i, j] of segments) {
+        const a = projected[i], b = projected[j];
+        if (!a || !b) continue;
+        placed.push({ x: Math.min(a[0], b[0]) - 5, y: Math.min(a[1], b[1]) - 5,
+            w: Math.abs(a[0] - b[0]) + 10, h: Math.abs(a[1] - b[1]) + 10 });
+    }
+}
+
 function placeLabels() {
     const { clientWidth: fullW, clientHeight: h } = glCanvas;
     const w = halfWidth(fullW);
@@ -3623,6 +3709,7 @@ function placeLabels() {
             return { x: r.left - origin.left, y: r.top - origin.top, w: r.width, h: r.height };
         });
     if (snapCheck) placeSnaps(placed, available, h);
+    reserveRim(placed, cam, w, h);
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? labelPoint(item, cam, w, h) : null;
         item.node.hidden = !xy || Boolean(item.liveHidden) || xy[0] < 0 || xy[0] > w || xy[1] < 0 || xy[1] > h;
@@ -3763,6 +3850,7 @@ $("snap-keep").addEventListener("click", () => {
 });
 $("measure-snap").addEventListener("change", () => {
     if (snapCheck) clearSnapCheck();
+    if (picks.length) drawPicks();
 });
 
 function setTool(next, { keepComposer = false } = {}) {
@@ -3814,6 +3902,7 @@ async function submit(message, done) {
             clearHover();
             snapCheck = { ...result, input: message.input };
             clearGroup(pendingGroup);
+            pendingGroup.add(snapMarks(MEASURE_COLOR, [], overlayLines(result.overlay)));
             renderToolStrip();
             showToast($("tool-hint").textContent, false, null, true);
             $("snap-again").focus({ preventScroll: true });
@@ -4039,39 +4128,44 @@ function showHover() {
     hoverText = null;
     const pick = tool && event ? pickSurface(event) : null;
     if (pick) {
-        const add = (object) => hoverGroup.add(object);
         if (tool === "thickness") {
             const far = pick.onCut ? null : wallBehind(pick);
-            add(pointsObject([pick.at], HOVER_COLOR, 9));
-            if (far) {
-                add(segmentsObject([pick.at, far.toArray()], [[0, 1]], HOVER_COLOR));
-                add(pointsObject([far.toArray()], HOVER_COLOR, 9));
-                hoverText = `${fmt(far.distanceTo(new THREE.Vector3(...pick.at)))} mm along the surface normal here.`;
-            }
+            const points = far ? [pick.at, far.toArray()] : [pick.at];
+            hoverGroup.add(snapMarks(HOVER_COLOR, points, far ? [points] : []));
+            if (far) hoverText = `${fmt(far.distanceTo(new THREE.Vector3(...pick.at)))} mm along the surface normal here.`;
         } else if (tool === "circle") {
-            add(pointsObject([pick.at], HOVER_COLOR, 7));
+            hoverGroup.add(snapMarks(HOVER_COLOR, [pick.at]));
             previewCircle(pick);
+        } else if (tool === "note") {
+            hoverGroup.add(pointsObject([pick.at], HOVER_COLOR, 10));
         } else {
-            const snap = TOOL_INFO[tool].snap ? $("measure-snap").value : "none";
+            const snap = $("measure-snap").value;
             const target = snapTarget(pick, snap);
-            if (target.region) add(regionObject(pick.entry, target.region));
-            if (target.edge) add(segmentsObject(target.edge.map((v) => v.toArray()), [[0, 1]], HOVER_COLOR));
-            add(pointsObject([target.point.toArray()], HOVER_COLOR, 10));
+            if (target.region) hoverGroup.add(regionObject(pick.entry, target.region));
+            const point = target.point.toArray();
+            const lines = target.edge ? [target.edge.map((v) => v.toArray())] : [];
             const last = picks.at(-1);
-            if (last) add(segmentsObject([last.at, target.point.toArray()], [[0, 1]], HOVER_COLOR));
+            if (last) lines.push([last.marker, point]);
+            hoverGroup.add(snapMarks(HOVER_COLOR, [point], lines));
             if (snap !== "none") hoverText = `Snaps to ${target.kind === "centroid" ? "the face centre" : target.kind === "none" ? "this point" : `this ${target.kind}`}.`;
         }
-    }
+    } else clearHover();
     if (hoverText !== before) renderToolStrip();
     requestRender();
 }
 
 // A circle a click would measure, from the extension without recording it.
+function drawCirclePreview(overlay) {
+    if (overlay?.segments?.length) hoverGroup.add(snapMarks(HOVER_COLOR, [], overlayLines(overlay)));
+}
+
 function previewCircle(pick) {
     const input = circleInput(pick);
     const key = JSON.stringify(input);
     if (previewShown?.key === key) {
-        if (previewShown.overlay?.segments?.length) hoverGroup.add(segmentsObject(previewShown.overlay.points, previewShown.overlay.segments, HOVER_COLOR));
+        clearTimeout(previewTimer);
+        previewKey = key;
+        drawCirclePreview(previewShown.overlay);
         hoverText = previewShown.text;
         return;
     }
@@ -4087,7 +4181,7 @@ function previewCircle(pick) {
         }
         if (previewKey !== key || tool !== "circle") return;
         const overlay = result?.overlay ?? result?.result?.overlay;
-        if (overlay?.segments?.length) hoverGroup.add(segmentsObject(overlay.points, overlay.segments, HOVER_COLOR));
+        drawCirclePreview(overlay);
         hoverText = result?.error ? `${result.error}.` : `${result?.headline ?? overlay?.text ?? result?.summary ?? ""}`.trim() || null;
         previewShown = { key, overlay, text: hoverText };
         renderToolStrip();
@@ -4212,9 +4306,7 @@ $("composer").addEventListener("submit", (event) => {
     if (state?.compare?.id && !composing?.measurementId) input.comparisonId = state.compare.id;
     if (composing?.measurementId) input.measurementId = composing.measurementId;
     else input.at = composing.at;
-    const target = composing;
     submit({ kind: "annotate", input }, () => {
-        if (target.measurementId) expanded.add(target.measurementId);
         closeComposer();
         showToast(severity ? `${titleCase(severity)} finding added` : "Note added");
     });
@@ -4224,6 +4316,28 @@ $("note-text").addEventListener("keydown", (event) => {
 });
 
 // ---------- Picking ----------
+
+function drawPicks() {
+    clearGroup(pendingGroup);
+    if (tool === "note") pendingGroup.add(pointsObject([picks[0].at], MEASURE_COLOR, 9));
+    else {
+        const lines = [];
+        const snap = tool === "circle" || tool === "thickness" ? "none" : $("measure-snap").value;
+        for (const [i, pick] of picks.entries()) {
+            const target = snapTarget(pick, snap);
+            // Keep the raw hit for the measurement request and its resolved marker for the preview.
+            pick.marker = target.point.toArray();
+            if (target.edge) lines.push(target.edge.map((v) => v.toArray()));
+            if (i) lines.push([picks[i - 1].marker, pick.marker]);
+        }
+        if (tool === "circle" && previewShown?.overlay && previewShown.key === JSON.stringify(circleInput(picks[0]))) {
+            lines.push(...overlayLines(previewShown.overlay));
+        }
+        if (lines.length) pendingGroup.add(snapMarks(MEASURE_COLOR, [], lines));
+        pendingGroup.add(snapMarks(MEASURE_COLOR, picks.map((p) => p.marker)));
+    }
+    requestRender();
+}
 
 let pointerDown = null;
 glCanvas.addEventListener("pointerdown", (event) => {
@@ -4237,11 +4351,8 @@ glCanvas.addEventListener("pointerup", (event) => {
     const rect = glCanvas.getBoundingClientRect();
     pick.screen = [event.clientX - rect.left, event.clientY - rect.top];
     picks.push(pick);
-    clearGroup(hoverGroup);
-    clearGroup(pendingGroup);
-    pendingGroup.add(pointsObject(picks.map((p) => p.at), MEASURE_COLOR, 9));
-    if (picks.length > 1) pendingGroup.add(segmentsObject(picks.map((p) => p.at), picks.slice(1).map((_, i) => [i, i + 1]), MEASURE_COLOR));
-    requestRender();
+    clearHover();
+    drawPicks();
     renderToolStrip();
     if (picks.length >= TOOL_PICKS[tool]) finishPicks();
 });
@@ -4466,6 +4577,42 @@ function featureGroup(key, members, shown) {
     return el("li", { class: "feature-group" }, head, children);
 }
 
+function measurementRow(m, notes, filtering) {
+    const no = pinNo(m.id);
+    const kind = el("span", { class: "kind" });
+    const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
+        el("span", { class: "value", text: degrees(m.headline ?? m.summary) }), kind);
+    what.addEventListener("click", () => selectFinding(m.id));
+    const details = el("div", { id: `details-${m.id}` },
+        notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
+        el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }));
+    const count = notes.filter((a) => matchesFinding(a, filters)).length;
+    const summary = filtering ? `${count} ${count === 1 ? "match" : "matches"}` : `${count} linked`;
+    const toggle = iconButton("down", "Show details", () => {
+        if (expanded.has(m.id)) expanded.delete(m.id);
+        else expanded.add(m.id);
+        reflectDetails();
+    }, { id: `toggle-${m.id}`, "aria-controls": details.id });
+    function reflectDetails() {
+        const open = expanded.has(m.id);
+        details.hidden = !open;
+        toggle.title = open ? "Hide details" : "Show details";
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.replaceChildren(icon(open ? "up" : "down"));
+        kind.textContent = [!open && notes.length && summary, m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ");
+    }
+    reflectDetails();
+    const actions = el("span", { class: "row-actions" },
+        iconButton(m.visible ? "eye" : "eyeOff", m.visible ? "Hide in the view" : "Show in the view", () => submit({ kind: "measurement", id: m.id, visible: !m.visible })),
+        toggle,
+        iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
+    return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
+        filtering && !notes.length ? el("span", { class: "review-context", text: "Outside filter" }) : "",
+        el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
+        details);
+}
+
 function renderReview() {
     const measurements = state?.measurements ?? [];
     const annotations = state?.annotations ?? [];
@@ -4487,29 +4634,8 @@ function renderReview() {
             hasMesh ? el("p", { class: "muted", text: "Measure or pin a note from the toolbar." }) : "");
     }
     const filtering = Object.keys(filters).length > 0;
-    const rows = measurements.filter((m) => !filtering || byMeasurement.has(m.id) || m.id === selectedFinding).map((m) => {
-        const open = expanded.has(m.id);
-        const no = pinNo(m.id);
-        const kindName = MEASURE_NAMES[m.kind] ?? m.kind;
-        const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
-            el("span", { class: "value", text: degrees(m.headline ?? m.summary) }),
-            el("span", { class: "kind", text: [m.label, kindName].filter(Boolean).join(" · ") }));
-        what.addEventListener("click", () => selectFinding(m.id));
-        const actions = el("span", { class: "row-actions" },
-            iconButton(m.visible ? "eye" : "eyeOff", m.visible ? "Hide in the view" : "Show in the view", () => submit({ kind: "measurement", id: m.id, visible: !m.visible })),
-            iconButton(open ? "up" : "down", open ? "Hide details" : "Show details", () => {
-                if (open) expanded.delete(m.id);
-                else expanded.add(m.id);
-                renderReview();
-            }, { "aria-expanded": String(open) }),
-            iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
-        const notes = byMeasurement.get(m.id) ?? [];
-        return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
-            filtering && !notes.length ? el("span", { class: "review-context", text: "Outside filter" }) : "",
-            el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
-            notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
-            open ? el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }) : "");
-    });
+    const rows = measurements.filter((m) => !filtering || byMeasurement.has(m.id) || m.id === selectedFinding)
+        .map((m) => measurementRow(m, byMeasurement.get(m.id) ?? [], filtering));
     const features = new Map();
     for (const a of annotations) {
         const key = featureOf(a);
@@ -4526,7 +4652,10 @@ function renderReview() {
         } else rows.push(el("li", { class: "review-row" }, noteLine(a)));
     }
     if (filtering && !rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
-    $("review-list").replaceChildren(...rows);
+    const list = $("review-list");
+    const focus = list.contains(document.activeElement) && document.activeElement.id;
+    list.replaceChildren(...rows);
+    if (focus) $(focus)?.focus({ preventScroll: true });
     // Hide all / Show all covers every measurement and pinned note.
     const hideable = [...measurements, ...annotations.filter((a) => a.position)];
     const anyShown = hideable.some((x) => x.visible !== false);
@@ -4581,6 +4710,7 @@ function drawLabels(ctx, cam, width, height) {
     ctx.font = `${fontSize}px ${cssVar("--font-sans", "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif")}`;
     ctx.textBaseline = "middle";
     const placed = [];
+    reserveRim(placed, cam, width, height);
     for (const item of labelItems) {
         const xy = labelPoint(item, cam, width, height);
         if (!xy) continue;

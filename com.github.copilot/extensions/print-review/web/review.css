@@ -166,6 +166,7 @@ dl.volume-summary {
 #tool-strip:has(#snap-options:not([hidden])) #tool-hint { color: var(--kind-toolpath); }
 #snap-leaders { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 3; }
 #snap-leaders path, #snap-leaders circle, #snap-leaders rect { fill: var(--bg); stroke: var(--cut); stroke-width: 2; }
+#snap-leaders circle { fill: var(--cut); stroke: #fff; stroke-width: 1.5; }
 #snap-leaders text { fill: var(--fg); font-weight: var(--font-weight-semibold, 600); text-anchor: middle; }
 
 #section-range {

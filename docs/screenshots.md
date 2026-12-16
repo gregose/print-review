@@ -159,8 +159,9 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    Wait for **Mesh integrity** and **Feature survival**. Orbit from (450, 340) by (−36, 56),
    wheel −520, pan by (44, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
    to `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Select
-   **18.22 mm** in **Review**. Check the label's Distance and Add note icons, layer 58 at
-   11.6 mm, the linked 11.5 mm cut and alignment of the colored walls with the mesh.
+   **18.22 mm** in **Review**. Check the outlined endpoints and line, the label's Distance
+   and Add note icons, layer 58 at 11.6 mm, the linked 11.5 mm cut and alignment of the
+   colored walls with the mesh.
    Linked Z shows no Section slider. The original's intersecting faces prevent a solid volume.
 2. **`docs/images/geometry-comparison.png`** — 1280 × 754, title **Copilot · Earpiece clearance**.
    Run `diff` with `copilot.stl` as baseline, `copilot-earpiece.stl` as candidate and `diff`

@@ -478,8 +478,10 @@ with Z up. `visible` lists model IDs, `placement` names a placement ID, `toolpat
 the layer and use `section: {"axis":"z","layerLink":true}`. Use `set_view` with these
 same fields only when moving the shared view is the goal.
 
-The user can select a measurement and use the pin on its viewport label to attach a
-note in the current view. For a close-up cut, use the Section slider or enter mm.
+Selecting a measurement highlights its points and edges or the full circle rim.
+The pin on its viewport label attaches a note in the current view. In **Review** the
+chevron folds the measurement's details and linked notes without hiding the marks.
+For a close-up cut, use the Section slider or enter mm.
 Drag the orange ring at a visible corner along the chevrons. Linked Z moves with the layer rail alone.
 
 For decisions, read `status` and `list_findings` first. Create related close-ups first.

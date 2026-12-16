@@ -205,7 +205,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
   the pointer, matching the extension's snap rules), for Thickness the ray to the wall behind and
   its length, and for Circle the circle a click would record, asked of the extension with
-  `preview: true` (nothing is recorded). Circle measures the round edge clicked, and the section's
+  `preview: true` (nothing is recorded). Hover, pending picks and selected measurements use
+  outlined points and strokes sized in screen pixels. Circle highlights the measured rim;
+  labels move clear of the selected rim in the view and in screenshots.
+  Circle measures the round edge clicked, and the section's
   loop only when the click lands on the cut face; a loop that isn't round is refused with "Not a
   circle". Measuring a feature that already has an identical visible measurement selects that one.
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
@@ -329,8 +332,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
   versions Exit shows again (kept by content hash, since version ids are made at load), survive a
   restart.
-- **Review tab:** measurements (details on expand) with show/hide
-  and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
+- **Review tab:** a measurement's chevron folds its description, linked notes, decisions
+  and evidence together. Closed rows count linked items or filter matches. Selecting a
+  linked pin or adding a note opens its group. Back restores the previous groups.
+  Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to
+  change visibility. Every row's eye sits in the
   same column (third from the right; notes keep the slot of an absent action). Filter and
   `list_findings` share one predicate: exact status, kind, input hash, rule and category,
   and inclusive minimum severity. The filtered count excludes measurement context and
@@ -1379,6 +1385,11 @@ For a quick check with bundled fixtures, slice `tube.stl` upright at 0.2 mm on t
 0.4 mm preset. Open layer index 29 with `syncSection: true` and check the 5.9 mm midpoint
 and 6 mm hole. Unlink, step, hide and restore the cut, then relink. Only relinking should snap
 it back to the layer. Orbit a cut coincident with a flat face and check it stays solid.
+
+Preview and measure the hole with **Circle**. The whole rim should stay outlined as
+you orbit and zoom. Attach two notes, collapse the measurement, then filter for notes.
+Check that both notes count as matches, the group stays closed and the pins stay visible.
+Select a pin and use Back to check the group opens and closes with the saved views.
 
 Compare two versions with different custom colors, then reverse their order. In Flip,
 Overlay and Side by side the letters should swap, while each model keeps its color.

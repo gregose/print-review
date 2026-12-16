@@ -53,7 +53,7 @@ Switch from **Solid** to **Translucent** beside **View** to see recesses and pas
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
 
-Each number shows its type. Select a measurement and use the pin on its label to attach a note without leaving the close-up.
+Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, the measurement's chevron folds its details and linked notes together. The eye controls visibility on the model.
 
 If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
 

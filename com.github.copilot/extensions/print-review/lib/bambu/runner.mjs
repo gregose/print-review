@@ -17,7 +17,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { build3mf } from "../orca/project.mjs";
+import { PART_ENCODING, build3mf } from "../orca/project.mjs";
 import {
     DEFAULT_TIMEOUT_MS, SCHEMA, artifactRecord, newSliceId, normalizeOverrides, overrideArgs, planPlacement,
     rangeHint, resolvePresets, serialized, summarizeLog,
@@ -165,6 +165,7 @@ async function execute(job) {
             },
             overrides,
             placement,
+            encoding: PART_ENCODING,
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,

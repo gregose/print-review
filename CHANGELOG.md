@@ -21,6 +21,9 @@ Earlier versions were not tagged.
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Fixed
+- Bambu Studio exports of off-centre models verify. Parts are written as Bambu Studio saves them,
+  so the project's own re-slice matches the reviewed slice. Slice again before exporting a slice
+  made by an earlier build.
 - Recognize a unique copy of the sliced model without applying another source's placement.
 - Report a tiny split corner once under Mesh integrity, with the intersection count on the open border.
 - Withhold volume, centroid, solid mass and dependent deltas when the mesh has no verified solid interpretation.

@@ -152,7 +152,7 @@ When the re-slice is available and its placement checks out, **Comparisons** lis
 
 ![Review marks an extra inner-wall pass on the Copilot mascot at layer 39, 7.8 mm. Finding 119 points to line 18794 on B only.](docs/images/export-differences.png)
 
-On this A1 export, the export slice and the plate embedded in the project matched the reviewed extrusion. **The standalone re-slice differed.** On layer 39, B makes one extra short move along the inner wall before travelling to the next pass.
+On this A1 export from an earlier build, the export slice and the plate embedded in the project matched the reviewed extrusion. **The standalone re-slice differed.** On layer 39, B makes one extra short move along the inner wall before travelling to the next pass.
 
 ## Working with your agent
 

@@ -166,8 +166,8 @@ test("a Bambu slice passes expanded system presets and overrides, and writes the
     const dir = path.join(workspace, result.artifact.folder);
     assert.deepEqual(readdirSync(dir).sort(), ["job.json", "plate_1.gcode", "result.json"]);
     const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
-    assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
-        "placement", "profiles", "schema", "sliceId"]);
+    assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "encoding", "engine", "exitCode", "gcode", "inputs",
+        "overrides", "placement", "profiles", "schema", "sliceId"]);
     assert.deepEqual(job.engine, { id: "bambu", name: "Bambu Studio", version: "02.09.02.62", path: engine.path, teamId: "T3UBR9Y3B2" });
     assert.deepEqual(job.profiles.machine, { name: "Acme A1 0.4 nozzle", inherits: "Acme A1 0.4 nozzle", vendor: "BBL", settingId: "GM900",
         chain: ["Acme A1 0.4 nozzle", "fdm_machine_common"], include: ["Acme A1 0.4 nozzle template machine_start_gcode"], sha256: sha(presetBytes[0]) });

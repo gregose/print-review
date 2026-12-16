@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { verifyParts } from "../com.github.copilot/extensions/print-review/lib/bambu/parts.mjs";
-import { zipStore } from "../com.github.copilot/extensions/print-review/lib/orca/project.mjs";
+import { encodeParts, indexMesh, threeMfTransform, zipStore } from "../com.github.copilot/extensions/print-review/lib/orca/project.mjs";
 
 const root = "3D/3dmodel.model";
 const file = "3D/Objects/renamed.model";
@@ -77,6 +77,41 @@ test("Studio renumbering, cyclic face rotations and recentering preserve separat
     const detail = checks.find((c) => c.name.startsWith("modifier_part")).detail;
     assert.match(detail, /vertex 0.*RMS/);
     assert.ok(Math.abs(Number(detail.match(/max (\S+) mm/)[1]) - 3.9e-6) < 1e-12);
+});
+
+// The project Studio saves from print-review's encoding: each part's vertices as sent, its centre as a component.
+function encodedFixture() {
+    const f = fixture();
+    const { parts: [body, part], item } = encodeParts([positions, maskPositions], modelToBed);
+    const object = (id, type, local) => {
+        const { vertices: v, triangles: t } = indexMesh(local);
+        const rows = (n, row) => Array.from({ length: n }, (_, i) => row(3 * i)).join("");
+        return `<object id="${id}" type="${type}"><mesh><vertices>${rows(v.length / 3, (i) => `<vertex x="${v[i]}" y="${v[i + 1]}" z="${v[i + 2]}"/>`)}</vertices>`
+            + `<triangles>${rows(t.length / 3, (i) => `<triangle v1="${t[i]}" v2="${t[i + 1]}" v3="${t[i + 2]}"/>`)}</triangles></mesh></object>`;
+    };
+    const component = (id, shift) => `<component p:path="/${file}" objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${shift.join(" ")}"/>`;
+    f.files[root] = model(`<object id="41" type="model"><components>${component(17, part.shift)}${component(29, body.shift)}</components></object>`,
+        `<item objectid="41" transform="${threeMfTransform(item)}" printable="1"/>`);
+    f.files[file] = model(object(17, "other", part.local) + object(29, "model", body.local));
+    return { ...f, mask: part };
+}
+const saved = (f, files = f.files) => Object.fromEntries(verifyParts(archive(files), f.expected).filter((c) => c.saved).map((c) => [c.name.split(" ")[0], c.saved]));
+
+test("parts saved as print-review wrote them are exact; one binary32 step or a ninth-digit move is reported", () => {
+    const f = encodedFixture();
+    verified(f);
+    assert.deepEqual(saved(f), { normal_part: { exact: true, detail: "saved as sent" }, modifier_part: { exact: true, detail: "saved as sent" } });
+    // Recentred Studio-style parts keep their placement within tolerance, but don't reload unchanged.
+    assert.equal(saved(fixture()).normal_part.exact, false);
+    const x = f.mask.local[0];
+    const step = new Float32Array([x]);
+    new Int32Array(step.buffer)[0] += 1;
+    const nudged = saved(f, { ...f.files, [file]: f.files[file].replace(`x="${x}"`, `x="${step[0]}"`) });
+    assert.deepEqual(nudged.modifier_part, { exact: false, detail: "moved on save: 1 of 5 vertices (sent 5)" });
+    assert.equal(nudged.normal_part.exact, true);
+    const shift = f.mask.shift.join(" ");
+    const moved = saved(f, { ...f.files, [root]: f.files[root].replace(` ${shift}"`, ` ${f.mask.shift[0] + 1e-8} ${f.mask.shift.slice(1).join(" ")}"`) });
+    assert.match(moved.modifier_part.detail, /^moved on save: transform entries by up to 1\.\d+e-8$/);
 });
 
 test("each ancestor transform contributes exactly once, without changing the part's settings owner", () => {

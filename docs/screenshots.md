@@ -56,11 +56,12 @@ centring in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`, `0.20mm Sta
 `Bambu PETG HF @BBL A1` and `High Temp Plate`. Add a **Reinforcement** height modifier
 (`band`) with five wall loops from 4 to 8 mm. Export the reviewed slice as an editable 3MF.
 
-For this capture the export and embedded plate matched the reviewed extrusion, but the
-standalone re-slice differed. Both files are unedited. In **Review**, filter by
-`export.extrusion` and select **Extra pass · layer 39 · B only**. Check B line 18794:
-`G1 X125.425 Y123.57 E.00668` ends the inner wall before travel. Use the actual findings
-if a different build changes the result.
+Capture this with print-review at `fd158dd`. For this capture the export and embedded plate
+matched the reviewed extrusion, but the standalone re-slice differed. Both files are unedited.
+Later builds write parts as Bambu Studio saves them (part encoding 1), and the re-slice then
+matches. The export stays unverified only for the A1's unlisted `default_wipe_tower_pos`.
+In **Review**, filter by `export.extrusion` and select **Extra pass · layer 39 · B only**.
+Check B line 18794: `G1 X125.425 Y123.57 E.00668` ends the inner wall before travel.
 
 Keep **Flip** on B and show layers 1–39 (0.2–7.8 mm). Set the camera target to
 `[9.15,3,4.8]`, direction `[-0.27,-1,0.46]` and distance `32`. Collapse **Line inspector**

@@ -17,7 +17,7 @@ const { readOpc } = await import(`${lib}/orca/opc.mjs`);
 const { evaluateCondition } = await import(`${lib}/orca/condition.mjs`);
 const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${lib}/orca/catalog.mjs`);
 const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
-const { apply, computePlacement, bedFromPrintableArea, build3mf, multiply, zipStore } = await import(`${lib}/orca/project.mjs`);
+const { apply, computePlacement, bedFromPrintableArea, build3mf, encodeParts, multiply, partMatrix, placementRotation, zipStore } = await import(`${lib}/orca/project.mjs`);
 const runner = await import(`${lib}/orca/runner.mjs`);
 const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
 const { checkFilamentIndexes } = await import(`${lib}/typed-settings.mjs`);
@@ -262,7 +262,7 @@ test("fit respects the printable polygon, including a notch crossed only by a tr
     assert.doesNotThrow(() => fit("0x0,10x0,10x10,6x10,6x8,4x8,4x10,0x10"));
 });
 
-test("the input 3MF is a stored zip carrying the mesh and the build transform", () => {
+test("the input 3MF is a stored zip carrying the centred mesh and the build transform", () => {
     const tris = boxTriangles([0, 0, 0], [10, 10, 10]);
     const positions = Float32Array.from(tris.flat(2));
     const p = computePlacement({ min: [0, 0, 0], max: [10, 10, 10] }, { min: [0, 0], max: [200, 180] });
@@ -270,9 +270,57 @@ test("the input 3MF is a stored zip carrying the mesh and the build transform", 
     assert.equal(zip.readUInt32LE(0), 0x04034b50);
     const text = zip.toString("latin1");
     assert.match(text, /3D\/3dmodel\.model/);
-    assert.match(text, /<item objectid="1" transform="1 0 0 0 1 0 0 0 1 95 85 0"\/>/);
+    assert.match(text, /<item objectid="1" transform="1 0 0 0 1 0 0 0 1 100 90 5"\/>/);
     assert.equal((text.match(/<vertex /g) ?? []).length, 8);
+    assert.deepEqual(new Set(text.match(/(?<= [xyz]=")[^"]+/g)), new Set(["-5", "5"]));
     assert.equal((text.match(/<triangle /g) ?? []).length, 12);
+});
+
+// Bambu Studio and OrcaSlicer recentre each part they load on its binary32 bounding box, and save transforms at
+// nine significant digits. Parts written already in that form load and save unchanged, and keep their placement.
+test("parts are written as the slicers reload and save them, without moving the placed model", () => {
+    let seed = 7;
+    const random = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const soup = (n, scale, offset) => Float32Array.from({ length: n * 9 }, (_, i) => offset[i % 3] + (random() - 0.5) * scale[i % 3]);
+    const meshes = [
+        soup(40, [20, 20, 20], [0, 0, 0]),
+        soup(40, [31.7, 12.9, 8.3], [-1234.567, 987.65, -45.3]),
+        soup(40, [0.003, 400, 7], [1e-3, -250, 1e3]),
+    ];
+    const placements = [{ rotateZDeg: 30 }, { rotateXDeg: 33, rotateZDeg: -71 }, { faceNormal: [1, 2, 3] }];
+    const clean = (v) => Number(v.toPrecision(9)) === v;
+    for (const positions of meshes) {
+        for (const pose of placements) {
+            const modelToBed = placementRotation(pose);
+            modelToBed[3] = 117.25;
+            modelToBed[7] = 93.5;
+            for (const parts of [[positions], [positions, soup(20, [5, 6, 7], [3, -4, 9])]]) {
+                const { parts: encoded, item } = encodeParts(parts, modelToBed);
+                assert.ok(item.slice(0, 12).every(clean) && encoded.every(({ shift }) => shift.every(clean)));
+                let low = Infinity, drop;
+                const extent = Math.max(...parts.flatMap((part) => [...part].map(Math.abs)), 1);
+                encoded.forEach(({ local, shift }, p) => {
+                    for (let k = 0; k < 3; k++) {
+                        const axis = local.filter((_, i) => i % 3 === k);
+                        assert.equal(Math.min(...axis), -Math.max(...axis), "the slicer finds the part already centred");
+                    }
+                    const placed = partMatrix(item, shift);
+                    // Every part moves with the model: the same in XY, and by one drop onto the bed in Z.
+                    let error = 0;
+                    for (let i = 0; i < local.length; i += 3) {
+                        const a = apply(placed, [local[i], local[i + 1], local[i + 2]]);
+                        const b = apply(modelToBed, [parts[p][i], parts[p][i + 1], parts[p][i + 2]]);
+                        if (p === 0) low = Math.min(low, a[2]);
+                        drop ??= a[2] - b[2];
+                        error = Math.max(error, Math.hypot(a[0] - b[0], a[1] - b[1]), Math.abs(a[2] - b[2] - drop));
+                    }
+                    assert.ok(error < extent * 2 ** -23, `placed within one binary32 step at the object's extent (${error} mm)`);
+                });
+                const digit = 10 ** (Math.floor(Math.log10(Math.abs(item[11]))) - 8);
+                assert.ok(Math.abs(low) <= digit / 2, `the lowest model vertex is on the bed to the lift's ninth digit, as --ensure-on-bed puts it (${low} mm)`);
+            }
+        }
+    }
 });
 
 // Discovery tools that stand in for plutil, codesign and the sandboxed `--help` probe.
@@ -470,7 +518,8 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.deepEqual(datadir, ["Acme.opc", "OrcaFilamentLibrary.opc"]);
     assert.deepEqual(presets.map((p) => [p.type, p.from, p.inherits, p.version]), [
         ["machine", "User", "Acme One 0.4 nozzle", "2.5.3.0"], ["process", "User", "0.20mm Acme", "2.5.3.0"], ["filament", "User", "Acme PETG", "2.5.3.0"]]);
-    assert.match(input.toString("latin1"), /transform="0 1 0 -1 0 0 0 0 1 100 90 2"/);
+    // The part is written about its bounding-box centre, which the build item carries.
+    assert.match(input.toString("latin1"), /transform="0 1 0 -1 0 0 0 0 1 100 90 5"/);
 
     assert.equal(result.layers, 50);
     assert.equal(result.maxZ, 10);
@@ -485,8 +534,8 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
     assert.equal(job.schema, "print-review/slice@1");
     // The slice artifact contract shared with the viewer and settings reader: exactly these keys (artifacts,
     // engine.id, profile vendor/source and the placement rotation/centre are the additive fields).
-    assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "engine", "exitCode", "gcode", "inputs", "overrides",
-        "placement", "profiles", "schema", "sliceId"]);
+    assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "encoding", "engine", "exitCode", "gcode", "inputs",
+        "overrides", "placement", "profiles", "schema", "sliceId"]);
     assert.deepEqual(Object.keys(job.placement).sort(), ["autoCenter", "bedToModel", "center", "modelToBed", "rotateZDeg"]);
     assert.deepEqual([job.placement.rotateZDeg, job.placement.center], [90, [100, 90]]);
     for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name", "vendor"]);

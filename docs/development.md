@@ -1065,7 +1065,8 @@ and generated `from: User` presets that `inherit` the chosen system presets. Ove
 against preset and verified tuning keys (plus `curr_bed_type`, `filament_map`, `filament_map_mode`),
 passed as kebab-case `--key=value` arguments. Scripts, G-code templates, profile inputs and output
 renaming are refused even if listed in presets. The model
-is written as a one-object 3MF with an explicit build transform and sliced with `--arrange 0
+is written as a one-object 3MF with an explicit build transform (in the part encoding described under
+**Project export**) and sliced with `--arrange 0
 --ensure-on-bed --slice 0 --export-statistics`. The binary is spawned directly with an argument
 array, never through a shell or `open`, under `sandbox-exec` with a deny-by-default profile: reads of
 the app and the job folder, writes to the job's output and datadir only, no network, and no
@@ -1132,10 +1133,10 @@ print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` 
 over the job inputs and G-code hash. Names and Review references don't change semantic identity.
 The writer stores `Metadata/layer_config_ranges.xml` with the required inherited or requested layer
 height, or one `normal_part` and one `modifier_part`, `support_blocker` or `support_enforcer` in
-`Metadata/model_settings.config`. Box and 64-sided cylinder vertices are in STL coordinates, under
-the same build transform as the printable model. Only the model sets fit and centring. Reject rafts,
-continuous or adaptive layers, conflicting support modes, unknown keys, multiple masks and stale
-sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
+`Metadata/model_settings.config`. Box and 64-sided cylinder masks are defined in STL coordinates and
+share the printable model's build item, each part written about its own centre (**Part encoding**).
+Only the model sets fit and centring. Reject rafts, continuous or adaptive layers, conflicting
+support modes, unknown keys, multiple masks and stale sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
 
 The slice inspector separates global overrides from **Modifiers**. Its row and `goto_layer.modifier`
 show the target without seeking, reframing or adding Back history. Hover and keyboard focus
@@ -1272,8 +1273,8 @@ same expanded system presets, the reviewed slice's project-level keys (`filament
 crashes exporting a project without the first two), then the overrides, named by the system presets
 (`printer_settings_id`, `print_settings_id`, `filament_settings_id`; `filament_self_index` sized to
 `filament_extruder_variant`, which Bambu Studio checks), one plate with the four PNGs
-(`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`, and the mesh with
-its `modelToBed` build transform. Each global override is listed in `different_settings_to_system` under every
+(`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`, and the mesh in
+the part encoding below. Each global override is listed in `different_settings_to_system` under every
 preset that has the key (entry order: process, filaments, machine), as the app saves an edited system
 preset; plate keys (`curr_bed_type`, `filament_map`, `filament_map_mode`) are project settings and are
 not listed. This matters: when the app opens a project whose preset names a system preset, it resets
@@ -1286,6 +1287,24 @@ process and clear its list), in the slicing sandbox, after the signature recheck
 the project carries its plate G-code like one saved after slicing in Bambu Studio. Before launching,
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
 recorded `modelToBed` recomputed from the orientation, mesh vertices and `center`.
+
+**Part encoding** (`encodeParts` in `lib/orca/project.mjs`, version `PART_ENCODING` 1). Bambu Studio
+and OrcaSlicer recentre every volume they load on its binary32 bounding box
+(`ModelVolume::center_geometry_after_creation`, `src/libslic3r/Model.cpp`, called from
+`bbs_3mf.cpp` when a 3MF volume is added) and save transforms at nine significant digits. A part
+written in its STL frame therefore moves by about half a nanometre when Studio saves the project
+and the re-slice loads it. That was enough to change paths: with Bambu Studio 02.09.02.62 and the
+H2D, the off-centre `copilot.stl` export re-sliced with 907 changed moves from layer 1, while an
+exactly centred copy verified. Slice and export inputs write each part in the form the slicers keep:
+binary32 vertices about the exact midpoint of their binary32 extremes (round-to-nearest is
+symmetric, so the extremes are exact negatives and the loaded part is already centred),
+nine-digit rotation and translation, and a Z that puts the lowest model-part vertex on the bed, as
+`--ensure-on-bed` does. A single part carries its centre in the build item. With a mask, each
+part's centre is its component translation. `placement.modelToBed` is unchanged and still maps
+toolpaths to the STL. The off-centre `copilot.stl` (rotated 17°) and an off-centre lobed mesh, flat
+and tilted 33° about X, now verify, and box and cylinder modifier exports save both parts as written.
+`job.json` records `encoding`. `export_project` refuses a slice without the current version with
+`slice_outdated`, because Studio would move its parts.
 
 Verification: `readBambuProject` reads back preset names, plate, images and `filament_maps`.
 For ordinary slices it checks aggregate triangle count and bed bounds. Modifier projects use
@@ -1306,6 +1325,9 @@ list per filament, a mesh slice its first value; `filament_dev_options` in `Prin
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
 the file hashes and provider `build`), `roundtrip.gcode` and `roundtrip-result.json` when produced.
+`export.json` `encoding.saved` lists, per part, whether Studio saved its vertices (as binary32) and
+transform exactly as written. It doesn't decide `verified`. An unverified export names any part
+Studio moved ("Saved geometry: …").
 Failures with slicer logs also keep `bambu.log`.
 
 **Unverified projects.** Only the strict checks above determine `verified`. On `export_unverified`,
@@ -1366,7 +1388,8 @@ Studio copies the supplied thumbnails' entries unchanged.
   `result.json`, a file that does not match its hash is to be rejected), per-profile `vendor` and for
   Bambu Studio `settingId`, `chain`, `include` and `sha256`, `profiles.source`
   (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg`, `center`
-  and, for tilted jobs, `rotateXDeg` and `rotateYDeg` or `faceNormal`. `placement.autoCenter: true`
+  and, for tilted jobs, `rotateXDeg` and `rotateYDeg` or `faceNormal`. `encoding` is the part encoding
+  version the slice input was written with (**Part encoding**). `placement.autoCenter: true`
   distinguishes printer centring from explicit XY. `inputs[].sourceKey` hashes the resolved path,
   source kind, commit and content digest. An exact source owns its pose. A unique other-source
   byte match sets `loadedAs` and `matchedBy: "content"` without switching pose or linking

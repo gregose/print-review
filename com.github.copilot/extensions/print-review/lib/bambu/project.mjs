@@ -15,7 +15,7 @@
 // The exporter runs with no presets or settings on the command line, so it keeps these settings and that list.
 
 import { readZip } from "../zip.mjs";
-import { indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
+import { encodeParts, indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
 import { PRESET_META_KEYS, expandedPreset } from "./profiles.mjs";
 import { maskMesh } from "../modifiers.mjs";
 
@@ -201,17 +201,19 @@ function meshObject(positions, id, name, type) {
 
 function modelFile(positions, modelToBed, name, generator, modifier) {
     const mask = modifier && maskMesh(modifier.target);
+    const { parts: [model, part], item } = encodeParts(mask ? [positions, mask] : [positions], modelToBed);
+    const component = (id, shift) => `<component objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${shift.join(" ")}"/>`;
     const parts = [
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n',
         ` <metadata name="Application">${xml(generator)}</metadata>\n`,
         ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n',
-        meshObject(positions, mask ? 2 : 1, name, "model"),
+        meshObject(model.local, mask ? 2 : 1, name, "model"),
     ];
-    if (mask) parts.push(meshObject(mask, 3, modifier.id, "other"),
-        '  <object id="1" type="model"><components><component objectid="2"/><component objectid="3"/></components></object>\n');
+    if (mask) parts.push(meshObject(part.local, 3, modifier.id, "other"),
+        `  <object id="1" type="model"><components>${component(2, model.shift)}${component(3, part.shift)}</components></object>\n`);
     parts.push(" </resources>\n");
-    parts.push(` <build>\n  <item objectid="1" transform="${threeMfTransform(modelToBed)}" printable="1"/>\n </build>\n</model>\n`);
+    parts.push(` <build>\n  <item objectid="1" transform="${threeMfTransform(item)}" printable="1"/>\n </build>\n</model>\n`);
     return Buffer.from(parts.join(""), "utf8");
 }
 

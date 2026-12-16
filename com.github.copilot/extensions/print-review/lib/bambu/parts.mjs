@@ -2,7 +2,7 @@
 // Read back the editable, one-object subset written by Studio. Never use the flattened project mesh or
 // source-history matrices for this check: each leaf has its own placement, topology and settings owner.
 
-import { apply, indexMesh, multiply, placedBounds } from "../orca/project.mjs";
+import { apply, encodeParts, indexMesh, multiply, partMatrix, placedBounds } from "../orca/project.mjs";
 import { readZip } from "../zip.mjs";
 
 const ROOT = "3D/3dmodel.model";
@@ -353,6 +353,40 @@ function compare(mesh, positions, modelToBed) {
     return `${mesh.key}: ${n} vertices, ${t.length / 3} oriented triangles; max ${max} mm (vertex ${witness}), RMS ${Math.sqrt(sum / n)} mm; ${bounds}`;
 }
 
+// Whether Studio saved a part exactly as encodeParts wrote it (binary32 vertices and the part's transform).
+// Otherwise reloading the project moves the part by its rounding, which can change its paths.
+function savedAsSent(mesh, { local, shift }, item) {
+    const { vertices } = indexMesh(local);
+    const sent = new Set();
+    for (let i = 0; i < vertices.length; i += 3) sent.add(`${vertices[i]},${vertices[i + 1]},${vertices[i + 2]}`);
+    const v = mesh.vertices;
+    let changed = 0;
+    for (let i = 0; i < v.length; i += 3) if (!sent.has(`${Math.fround(v[i])},${Math.fround(v[i + 1])},${Math.fround(v[i + 2])}`)) changed++;
+    const matrix = partMatrix(item, shift);
+    const delta = Math.max(...matrix.slice(0, 12).map((x, j) => Math.abs(x - mesh.matrix[j])));
+    const exact = !changed && !delta && v.length === vertices.length;
+    const what = [(changed || v.length !== vertices.length) && `${changed} of ${v.length / 3} vertices (sent ${vertices.length / 3})`,
+        delta && `transform entries by up to ${delta}`].filter(Boolean);
+    return { exact, detail: exact ? "saved as sent" : `moved on save: ${what.join(", ")}` };
+}
+
+/** Whether Studio saved a project's one model part exactly as sent. */
+export function savedModel(buffer, { positions, modelToBed }) {
+    try {
+        const entries = readZip(buffer, { maxEntryBytes: 512 * 1024 * 1024 });
+        const read = (path, root) => {
+            requireMatch(entries.has(path), `missing ${path}`);
+            return parse(entries.get(path)().toString("utf8"), root);
+        };
+        const { meshes } = readMeshes(entries, read);
+        requireMatch(meshes.size === 1, `expected one part, found ${meshes.size}`);
+        const { parts: [part], item } = encodeParts([positions], modelToBed);
+        return { part: "normal_part", ...savedAsSent([...meshes.values()][0], part, item) };
+    } catch (error) {
+        return { part: "normal_part", exact: false, detail: error.message };
+    }
+}
+
 /** Compare the Studio-written project against the reviewed STL-frame soups, not the package we sent it. */
 export function verifyParts(buffer, { positions, modelToBed, modifier, maskPositions }) {
     const checks = [];
@@ -389,12 +423,15 @@ export function verifyParts(buffer, { positions, modelToBed, modifier, maskPosit
         requireMatch(entries.has(RANGES) === band, band ? "missing height range" : "unexpected height range");
         if (band) checkRanges(read, modifier);
         checks.push({ name, ok: true, detail: `plate 1, object ${project.id}, ${modifier.id}: ${subtype ?? `${target.fromMm}–${target.toMm} mm`}, ${JSON.stringify(overrides)}` });
+        const { parts: sent, item } = encodeParts(maskPositions ? [positions, maskPositions] : [positions], modelToBed);
         for (const [role, mesh] of parts) {
             name = `${role} geometry`;
+            const normal = role === "normal_part";
             try {
-                checks.push({ name, ok: true, detail: compare(mesh, role === "normal_part" ? positions : maskPositions, modelToBed) });
+                checks.push({ name, ok: true, detail: compare(mesh, normal ? positions : maskPositions, modelToBed),
+                    saved: savedAsSent(mesh, sent[normal ? 0 : 1], item) });
             } catch (error) {
-                checks.push({ name, ok: false, detail: error.message });
+                checks.push({ name, ok: false, detail: error.message, saved: savedAsSent(mesh, sent[normal ? 0 : 1], item) });
             }
         }
     } catch (error) {

@@ -18,7 +18,7 @@ const exporter = await import(`${lib}/bambu/export.mjs`);
 const projectLib = await import(`${lib}/bambu/project.mjs`);
 const { readBambuProject } = projectLib;
 const { readZip } = await import(`${lib}/zip.mjs`);
-const { zipStore } = await import(`${lib}/orca/project.mjs`);
+const { placedBounds, zipStore } = await import(`${lib}/orca/project.mjs`);
 const { explainStage } = await import(`${lib}/bambu/differences.mjs`);
 const { Review, readCanvasRecord } = await import(`${lib}/scene.mjs`);
 const { sameView } = await import(`${lib}/views.mjs`);
@@ -59,6 +59,17 @@ function fakeEngine({ exportMode = "ok", roundTrip = {}, body } = {}) {
             }
             if (kind === "export") {
                 let project = readFileSync(argv.at(-1));
+                if (exportMode === "nudged") {
+                    // Studio moves one vertex by one binary32 step when it saves.
+                    const files = new Map([...readZip(project)].map(([name, read]) => [name, read()]));
+                    const root = "3D/3dmodel.model";
+                    const text = files.get(root).toString();
+                    const x = Number(text.match(/<vertex x="([^"]+)"/)[1]);
+                    const step = new Float32Array([x]);
+                    new Int32Array(step.buffer)[0] += 1;
+                    files.set(root, Buffer.from(text.replace(`<vertex x="${x}"`, `<vertex x="${step[0]}"`)));
+                    project = zipStore([...files]);
+                }
                 if (exportMode === "misplaced" || exportMode === "missingReplay") {
                     const files = new Map([...readZip(project)].map(([name, read]) => [name, read()]));
                     files.set("Metadata/plate_1.gcode", Buffer.from(gcodeText({ move: "G1 X3 Y1 E1" })));
@@ -123,7 +134,11 @@ test("export_project reproduces a face-down pose and rejects inconsistent orient
     const file = path.join(workspace, "files", "print-review", "slices", sliceId, "job.json");
     const job = JSON.parse(readFileSync(file));
     assert.equal((await exportProject({ sliceId }, { ...ctx, spawn })).verified, true);
-    assert.deepEqual(readBambuProject(calls[0].input).items[0].transform, job.placement.modelToBed);
+    const placed = placedBounds(boxTriangles([0, 0, 0], [20, 20, 20]).flat(2), job.placement.modelToBed);
+    const sent = readBambuProject(calls[0].input).worldVertices;
+    for (let k = 0; k < 3; k++) {
+        assert.ok(Math.abs(Math.min(...sent.map((v) => v[k])) - placed.min[k]) < 1e-6 && Math.abs(Math.max(...sent.map((v) => v[k])) - placed.max[k]) < 1e-6);
+    }
     job.placement.faceNormal = [0, 0, -1];
     writeFileSync(file, JSON.stringify(job));
     await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn }), /placement can't be reproduced/);
@@ -173,6 +188,7 @@ test("export_project has Bambu Studio export the reviewed slice and verifies it 
     assert.deepEqual(readdirSync(dir).sort(), ["cube.3mf", "export.json", "roundtrip-result.json", "roundtrip.gcode"]);
     const report = JSON.parse(readFileSync(path.join(dir, "export.json"), "utf8"));
     assert.deepEqual([report.schema, report.mode, report.verified, report.slice.sliceId], ["print-review/bambu-project@1", "sandboxed", true, sliceId]);
+    assert.deepEqual(report.encoding, { version: 1, saved: [{ part: "normal_part", exact: true, detail: "saved as sent" }] });
     assert.ok(!JSON.stringify(report).includes(engine.path), "no app path in the report");
 });
 
@@ -305,6 +321,17 @@ test("a missing replay keeps independent export evidence without a listing", asy
     assert.ok(report.project && !report.verified);
 });
 
+test("an unverified export reports a part Studio saved differently from the one print-review wrote", async (t) => {
+    const { ctx, sliceId, workspace } = await sliced(t);
+    const { spawn } = fakeEngine({ exportMode: "nudged", roundTrip: { move: "G1 X1 Y1 E1.5" } });
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn }),
+        (e) => e.code === "export_unverified" && /\nSaved geometry: normal_part moved on save: 1 of 8 vertices \(sent 8\)\n/.test(e.message));
+    const dir = path.join(workspace, "files", "print-review", "projects");
+    const report = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0], "export.json")));
+    assert.equal(report.encoding.saved[0].exact, false);
+    assert.ok(["mesh", "placement"].every((name) => report.checks.find((c) => c.check === name).ok), "within placement tolerance");
+});
+
 test("unverified placement keeps stage evidence but does not offer a comparison", async (t) => {
     const { ctx, sliceId, workspace } = await sliced(t);
     const { spawn } = fakeEngine({ exportMode: "misplaced", roundTrip: { move: "G1 X1 Y1 E1.5" } });
@@ -421,6 +448,11 @@ test("export_project refuses a changed model, app version or non-Bambu slice bef
     const orca = path.join(import.meta.dirname, "..", "fixtures", "slices", "mk4s-cube-10mm");
     await assert.rejects(exportProject({ sliceDir: orca }, { ...ctx, spawn }), (e) => e.code === "invalid_input" && /engine bambu/.test(e.message));
     await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn, verify: async () => ({ ok: false, detail: "invalid signature" }) }), (e) => e.code === "engine_untrusted");
+    const file = path.join(ctx.workspace, "files", "print-review", "slices", sliceId, "job.json");
+    const { encoding, ...earlier } = JSON.parse(readFileSync(file));
+    assert.equal(encoding, 1);
+    writeFileSync(file, JSON.stringify(earlier));
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn }), (e) => e.code === "slice_outdated" && /slice again/.test(e.message));
     assert.equal(calls.length, 0);
     assert.ok(root);
 });

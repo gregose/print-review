@@ -29,7 +29,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { readConfigBlock, sameDryingValue } from "../settings.mjs";
-import { placedBounds } from "../orca/project.mjs";
+import { PART_ENCODING, placedBounds } from "../orca/project.mjs";
 import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools, presetVersion } from "./app.mjs";
@@ -37,7 +37,7 @@ import { expandedPreset } from "./profiles.mjs";
 import { appLoadReplay, bambuInputProject, differenceSlots, overrideSlots, projectValue, readBambuProject } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
 import { modifierProject } from "./runner.mjs";
-import { verifyParts } from "./parts.mjs";
+import { savedModel, verifyParts } from "./parts.mjs";
 import { maskMesh, recordedModifier, resolveModifier } from "../modifiers.mjs";
 import { observeModifier } from "../modifier-paths.mjs";
 import { parseGcode } from "../gcode.mjs";
@@ -321,6 +321,9 @@ export function exportBambuProject(job) {
     }
     const input = record.inputs?.find((i) => i.role === "model");
     if (!input || input.sha256 !== job.model.sha256) throw new CanvasError("model_changed", "The model no longer matches the sha256 the slice recorded; slice it again, review, then export");
+    if (record.encoding !== PART_ENCODING) {
+        throw new CanvasError("slice_outdated", "This slice was made by an earlier print-review, which wrote parts that Bambu Studio moves slightly when it saves a project; slice again, review, then export");
+    }
     const profiles = record.profiles ?? {};
     const presets = resolvePresets(job.catalog, {
         machine: profiles.machine?.name, process: profiles.process?.name, filaments: (profiles.filaments ?? []).map((f) => f.name),
@@ -417,6 +420,8 @@ function explainFailure(job, report, project, exportGcode, exportResult, replay,
     report.aligned = !stages.standalone.unplaced && ["plates", ...required].every((name) => report.checks.some((c) => c.check === name && c.ok));
     const names = { standalone: "Standalone re-slice", export: "Export slice", embedded: "Embedded plate" };
     const details = Object.entries(stages).map(([key, value]) => `${names[key]}: ${describeStage(value)}`);
+    const moved = (report.encoding?.saved ?? []).filter((part) => !part.exact);
+    if (moved.length) details.push(`Saved geometry: ${moved.map((part) => `${part.part} ${part.detail}`).join("; ")}`);
     if (!report.aligned) details.push("Comparison unavailable: model or placement not verified");
     return details;
 }
@@ -483,8 +488,11 @@ async function execute(job) {
         } catch (error) {
             throw await fail("export_invalid", `Bambu Studio wrote a project print-review can't read: ${error.message}`);
         }
-        const partChecks = job.modifier ? verifyParts(project, { positions: model.positions, modelToBed: placement.modelToBed,
-            modifier: job.modifier, maskPositions: maskMesh(job.modifier.target) }).map(({ name, ...c }) => ({ check: name, ...c })) : undefined;
+        const parts = job.modifier ? verifyParts(project, { positions: model.positions, modelToBed: placement.modelToBed,
+            modifier: job.modifier, maskPositions: maskMesh(job.modifier.target) }) : undefined;
+        const partChecks = parts?.map(({ name, saved, ...c }) => ({ check: name, ...c }));
+        report.encoding = { version: PART_ENCODING, saved: parts ? parts.filter((c) => c.saved).map((c) => ({ part: c.name.replace(/ geometry$/, ""), ...c.saved }))
+            : [savedModel(project, { positions: model.positions, modelToBed: placement.modelToBed })] };
         report.checks = checkProject(parsed, { appVersion: engine.version, presets, model, modelToBed: placement.modelToBed, overrides, partChecks });
         // The export's own slice: the settings it was given produce the reviewed G-code.
         const exportGcode = await readFile(path.join(dirs.out, "plate_1.gcode")).catch(() => null);

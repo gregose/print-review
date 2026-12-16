@@ -342,7 +342,8 @@ project. On failure:
   records the nozzle layout while slicing.
 - The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
 - It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
-  Bambu Studio version or its presets changed since the slice: slice again, review, then export.
+  Bambu Studio version or its presets changed since the slice, and `slice_outdated` for a slice made
+  by an earlier print-review: slice again, review, then export.
 - The GUI load check replays Bambu Studio's load rule without launching the app.
 - A "reversed faces" warning on the hollow-cube fixture comes from its cavity. Check the
   indicated faces on other models. A tilted tee with supports has produced inconsistent

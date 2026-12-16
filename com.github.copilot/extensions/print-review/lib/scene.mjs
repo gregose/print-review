@@ -2389,8 +2389,13 @@ export class Review {
             const c = this.publicComparison(open);
             const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay", side: "side by side" }[this.compareView.mode];
             lines.push(`${c.kind === "toolpath" ? "Toolpath" : "Geometry"} comparison: A ${c.labels.a} vs B ${c.labels.b} (${mode})`);
-            if (c.material) lines.push(c.material.status === "completed" ? "Only A: teal. Only B: violet. Both: ice blue."
-                : `Classification ${c.material.status}${c.material.reason ? `: ${c.material.reason}` : ""}`);
+            if (c.material?.status === "completed") {
+                const [a, b] = this.comparisonVersions(open).map(({ modelColor }) =>
+                    modelColor.name === "Custom" ? modelColor.hex : modelColor.name.toLowerCase());
+                lines.push(`Only A: ${a}. Only B: ${b}. Both: ice blue.`);
+            } else if (c.material) {
+                lines.push(`Classification ${c.material.status}${c.material.reason ? `: ${c.material.reason}` : ""}`);
+            }
             if (rail) lines.push(this.railCaption(c, rail));
         }
         const shown = this.doc.measurements.filter((m) => m.visible);

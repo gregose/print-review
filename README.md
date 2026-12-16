@@ -110,11 +110,13 @@ On the [measured pair](docs/development.md#feature-survival), Classic omitted th
 
 ![Geometry Overlay shows the teal baseline, the violet earpiece extension and its numbered clearance note.](docs/images/geometry-comparison.png)
 
-**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline in teal and the [report's added material](docs/development.md#diff-report-format) in violet.
+**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline and the [report's added material](docs/development.md#diff-report-format) in the two versions' **Auto** colors.
 
-For two closed solids, **Overlay** calculates the material in each version directly from the STLs. Teal belongs only to A, violet only to B, and ice blue to both. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends. Geometry comparisons use the original STL coordinates, regardless of print placement.
+**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it any time in **Model → Versions**. In **Flip**, choose a version or press **Space** to switch.
 
-Compare versions or slices in **Flip**, **Overlay** or **Side by side**. Different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
+For two closed solids, **Overlay** calculates the material in each version from the original STL coordinates, regardless of print placement. In **Volumes**, compare each version's **Total** with the material **Only here**. **Both** is shared material, shown in ice blue. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends.
+
+For slices, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 

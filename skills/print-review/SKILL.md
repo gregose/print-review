@@ -392,8 +392,10 @@ one the user removed unless asked. To hand over a review, add the comparison tha
 moving the user's view, use `show: false` and set the item's `view.compare`.
 
 - **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
-  `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for only A (teal),
-  only B (violet) and shared solid material (ice blue). These come from the two STLs,
+  `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for material unique
+  to A, unique to B and shared by both (ice blue). In **Volumes**, **Only here** is
+  the exclusive volume and **Difference (B − A)** compares the two **Total** values.
+  These come from the two STLs,
   with or without a diff report. An enclosed version has zero exclusive volume.
   Diagonal stripes distinguish separate depths. Use **Section** to inspect the boundary.
   For `interrupted`, report `reason` and retry with `compare` using `op: "show"`, `id`
@@ -409,6 +411,9 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
   (teal only in A, violet only in B, grey in both). Entering it expands the window downwards,
   up to 200 layers below the current one; adjust `below` afterwards. Different layer schedules
   can narrow the window further. This is approximate path matching, not a geometry diff.
+- **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
+  Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
+  reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
 - **Controls:** **Line types** filters both halves in Side by side; Flip lists the shown side.
   Overlay shows the change key instead. The **Section** palette and its chain button are hidden
   in toolpath comparisons. While comparing, only that comparison's notes pin; the user's

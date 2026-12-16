@@ -760,7 +760,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
     }
     body.drawer-open #side { transform: none; visibility: visible; transition: transform 160ms ease-out; }
     body.drawer-open #pop, body.drawer-open #toast { z-index: 31; }
-    .toolbar .btn-label { display: none; }
+    .toolbar .btn-label, .exit-comparison .btn-label { display: none; }
     button:has(svg.i) { padding: 0 5px; }
 }
 

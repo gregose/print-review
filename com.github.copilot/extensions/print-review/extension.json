@@ -162,7 +162,7 @@
                 },
                 {
                     "name": "diff",
-                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) to classify material in Only A (teal), Only B (violet) and Both (ice blue). Or supply diffDir with report.json and optional added or removed STLs. Check diff.inputHashCheck before quoting a report. Returns comparisonId and material.",
+                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) to classify material unique to each version in its own color and shared material in ice blue. Or supply diffDir with report.json and optional added or removed STLs. Check diff.inputHashCheck before quoting a report. Returns comparisonId and material.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1332,7 +1332,7 @@
                 },
                 {
                     "name": "set_model_color",
-                    "description": "Set a version or Other model's display color across placements. Returns its choice, assigned Auto color and resolved name and hex.",
+                    "description": "Set a version or Other model's display color across placements. Geometry comparisons keep each version's color. Returns its choice, assigned Auto color and resolved name and hex.",
                     "inputSchema": {
                         "type": "object", "additionalProperties": false, "required": ["object", "color"],
                         "properties": {
@@ -1691,7 +1691,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material: Only A (teal), Only B (violet) and Both (ice blue) in STL coordinates. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
+                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material in STL coordinates: a and b are exclusive to each version in its own color, both is shared material in ice blue. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

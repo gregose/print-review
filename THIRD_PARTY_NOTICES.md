@@ -34,7 +34,7 @@ The following README screenshots and gallery preview are also licensed under **C
 | Screenshot | Changes and presentation |
 |---|---|
 | [Measurement and section](docs/images/model-measurement.png) | Original model, measured across the earpieces and sectioned at layer 58 with OrcaSlicer paths. |
-| [Geometry comparison](docs/images/geometry-comparison.png) | A copy stretches the positive-X earpiece: vertices beyond X = 16.5 mm move outward in proportion to their distance from that plane, by up to 2 mm. The added region is violet over the teal baseline. |
+| [Geometry comparison](docs/images/geometry-comparison.png) | A copy stretches the positive-X earpiece: vertices beyond X = 16.5 mm move outward in proportion to their distance from that plane, by up to 2 mm. The versions' Auto colors show the baseline in teal and the added region in violet. |
 | [Toolpath comparison](docs/images/toolpath-comparison.png) | Original sliced upright and at −45° about X, with tree supports. Both views show layers 1–61. |
 | [Extensions gallery preview](assets/preview.png) | Original model sliced upright in OrcaSlicer, sectioned at layer 58 and framed for a square crop. |
 

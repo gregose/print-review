@@ -237,8 +237,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
   the inspector shows the model. Then, without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
-    when it differs), the base version always first: show/hide one at a time, or A/B tags while a
-    geometry comparison is open. The current version expands by default. Disclosure doesn't
+    when it differs), the base version always first: show/hide one at a time. In a geometry
+    comparison the eyes are hidden and the color swatches remain editable.
+    The current version expands by default. Disclosure doesn't
     switch versions. A check marks the active placement; **+ Add placement** is the last child
     even with just Upright. Selecting a placement shows that model without paths.
   - **Slices:** a version and placement label above a flat, full-width list for that selection,
@@ -265,7 +266,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   `user`; reviews saved with `maintainer` or `you` read back as `user`.
   While a comparison is open, the other kind's rows are dimmed and inert (slices during a geometry
   comparison, versions during a toolpath one).
-  All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
+  All three lists share one row layout (optional eye or slice tag, a 16 px swatch or icon column, name
   over details, a fixed trailing trash column; no trash on the base version or default Upright).
   `remove` accepts a placement id only if no slice is attached, even hidden or unparsed.
   Removing an active choice selects Upright on that version. Undo restores the placement.
@@ -278,14 +279,17 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
-- **Comparison sides:** A uses teal and B uses violet for row tags, compared swatches,
-  the Overlay key, the toolpath change map, the geometry in every mode and supplied regions
-  (removed in A's colour, added in B's). Exit restores the versions' own colours. Flip has
-  one label, Side by side one per half and Geometry Overlay names the versions in its key.
+- **Geometry comparisons:** A and B indicate order. Each version keeps its own color,
+  including for removed material (A) and added material (B). Reversing the pair swaps
+  the letters, not the colors. Only the letter ink adjusts for contrast. The letter and
+  version name appear on the Flip switch, in the Overlay key or above each half in
+  Side by side. Space switches sides in Flip. The outlined Exit button closes the view
+  and keeps the comparison in the list.
 - **Compare bar:** while a comparison is open, at the top left of the view (where the tool strip goes): its kind icon, Flip / Overlay /
-  Side by side, Flip's A/B switch (tags only, Space flips) or Overlay's key, and Exit.
+  Side by side, Flip's A/B switch or Overlay's key, and Exit.
   Both means shared solid material (ice blue) for geometry and matching paths (grey) for
-  toolpaths. The Line types palette hides for geometry comparisons and toolpath overlays.
+  toolpaths. Toolpath tags and the path change map use teal for A and violet for B.
+  The Line types palette hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each slice is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -441,7 +445,7 @@ and each loaded candidate match the report. The report belongs to that ordered c
 When classification is unavailable, Overlay shows the matching added or removed regions
 with the named source for context, or the loaded surfaces if no regions match. A missing
 mesh gives no evidence of zero volume. The [README example](screenshots.md#prepare-the-model-and-the-comparison)
-has intersecting faces: **Baseline** and **Added** identify the two meshes drawn.
+has intersecting faces: the key names **A - Baseline** and **B - copilot-earpiece.stl · Added**.
 
 ### Geometry Overlay
 
@@ -449,8 +453,11 @@ has intersecting faces: **Baseline** and **Added** identify the two meshes drawn
 in `status.comparisons` for the open pair. `pending` includes the solid checks on both
 versions. A missing candidate or invalid solid gives `unavailable` with a reason. `completed`
 gives `a`, `b` and `both`, each with `triangles` and `volumeMm3`. These are exclusive A,
-exclusive B and their solid intersection. The inspector lists these volumes separately
-from the two source volumes and any supplied report. Only a computed empty region reads zero.
+exclusive B and their solid intersection. In **Volumes (mm³)** the inspector shows each
+version's source volume under **Total** and its exclusive volume under **Only here**.
+**Both** gives the intersection and **Difference (B − A)** compares the totals. The
+inspector shows available columns and keeps any supplied report separate. Only a
+computed empty region reads zero.
 
 The worker runs after [Mesh integrity](#mesh-integrity) confirms both solids. It traverses
 the other mesh's exact BVH for each source face. An intersecting triangle splits a convex
@@ -1372,6 +1379,10 @@ For a quick check with bundled fixtures, slice `tube.stl` upright at 0.2 mm on t
 0.4 mm preset. Open layer index 29 with `syncSection: true` and check the 5.9 mm midpoint
 and 6 mm hole. Unlink, step, hide and restore the cut, then relink. Only relinking should snap
 it back to the layer. Orbit a cut coincident with a flat face and check it stays solid.
+
+Compare two versions with different custom colors, then reverse their order. In Flip,
+Overlay and Side by side the letters should swap, while each model keeps its color.
+Give both models the same color and check the names, **Volumes** rows and **Exit**.
 
 ## Historical canvas results
 

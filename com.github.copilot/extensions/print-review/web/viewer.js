@@ -229,11 +229,21 @@ function reportMatches(plan) {
     return checks?.baseline === "match" && (!plan.b || checks.candidate === "match");
 }
 
-function tintSide(layer) {
-    const plan = comparePlan();
-    if (plan?.kind !== "geometry") return null;
-    if (layer.group === "diff") return /^added/.test(layer.role ?? "") ? "b" : /^removed/.test(layer.role ?? "") ? "a" : null;
-    return layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
+function geometryRgb(c, side, region) {
+    const version = layers.get(c[side])?.layer;
+    // A report can supply an added region without loading the candidate.
+    return version ? modelRgb(version) : region?.color;
+}
+
+function layerRgb(layer) {
+    if (layer.group === "diff") {
+        const plan = comparePlan();
+        if (plan?.kind === "geometry") {
+            if (layer.role.startsWith("added")) return geometryRgb(plan, "b", layer);
+            if (layer.role.startsWith("removed")) return geometryRgb(plan, "a", layer);
+        }
+    }
+    return modelRgb(layer);
 }
 
 let overlay = null;
@@ -333,8 +343,9 @@ function drawModels(cam, width, height) {
         const plan = comparePlan();
         const plane = (id) => sectionCutting && layers.get(id)?.layer.cut !== false ? planeGroup : null;
         const a = plane(plan.a), b = plane(plan.b);
-        const cuts = plan.c.material.status === "completed" ? [a, b, a && b] : overlayInputs(plan).map((r) => r && plane(r.id));
-        overlay.draw(cam, modelBounds(), cuts);
+        const inputs = overlayInputs(plan);
+        const cuts = plan.c.material.status === "completed" ? [a, b, a && b] : inputs.map((r) => r && plane(r.id));
+        overlay.draw(cam, modelBounds(), cuts, geometryRgb(plan, "a", inputs[0]), geometryRgb(plan, "b", inputs[1]));
         return renderer.render(scene, cam);
     }
     const shown = state?.view.translucent ? modelSurfaces() : [];
@@ -765,8 +776,7 @@ function applySection() {
     for (const entry of layers.values()) {
         const { layer } = entry;
         const shown = layerShown(layer);
-        const side = tintSide(layer);
-        const color = side ? SIDE_RGB[side] : modelRgb(layer);
+        const color = layerRgb(layer);
         const tint = srgb(color);
         const pigment = layer.modelColor && !state.compare && !toolpathOnScreen();
         // Retain lit surfaces and a distinct cut even for custom black.
@@ -1486,16 +1496,24 @@ function sliceSource(sl, includeVersion = true) {
         sl.engine?.replace(/ [\d.]+$/, ""), placement ? sl.settingsLabel ?? sl.label : sl.label].filter(Boolean).join(" · ");
 }
 
+function geometryVersion(c, side) {
+    const layer = layers.get(c[side])?.layer;
+    return layer ? versionName(layer) : c.labels?.[side] ?? "?";
+}
+
+function sideOption(c, side) {
+    if (c.id !== state.compare?.id) return;
+    const layer = layers.get(c[side])?.layer;
+    const question = state.annotations.find((a) => a.id === selectedFinding && a.comparisonId === c.id);
+    return question?.decision?.options.find((o) => o.version.source === layer?.sourceKey);
+}
+
 function sideName(c, side) {
-    const id = c[side];
     if (c.kind === "geometry") {
-        const layer = state.layers.find((l) => l.id === id);
-        const question = state.annotations.find((a) => a.id === selectedFinding && a.comparisonId === c.id);
-        const option = question?.decision?.options.find((o) => o.version.source === layer?.sourceKey);
-        if (option && c.id === state.compare?.id) return `${option.role}: ${option.name}`;
-        return layer ? versionName(layer) : c.labels?.[side] ?? "?";
+        const option = sideOption(c, side);
+        return option ? `${option.role}: ${option.name}` : geometryVersion(c, side);
     }
-    const slice = sliceById(id);
+    const slice = sliceById(c[side]);
     return slice ? sliceSource(slice, versionsOf().length > 1) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
@@ -1646,9 +1664,9 @@ function eyeButton(label, on, onClick) {
     return iconButton(on ? "eye" : "eyeOff", `${on ? "Hide" : "Show"} ${label}`, onClick, { class: "icon eye", "aria-pressed": String(on) });
 }
 
-// One row shape for every list: lead (eye or A/B tag), swatch, name, meta, remove.
+// One row shape for every list: optional eye or slice tag, swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
+function rowItem({ id, off = false, inert = false, lead = el("span", { class: "icon-space" }), swatch, name, meta, disclosure, remove, onOpen, title }) {
     const selected = id === selectedId;
     const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
     if (inert) {
@@ -1657,7 +1675,7 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, dis
     }
     const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name });
     const slot = el("span", { class: "slot" }, swatch ?? "");
-    const layer = !state.compare && !toolpathOnScreen() && state.layers.find((l) => l.id === id && l.modelColor);
+    const layer = !inert && !toolpathOnScreen() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
     if (!layer) select.append(slot);
     select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
     // Clicking the selected row again clears the selection, back to the model.
@@ -1667,7 +1685,7 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, dis
         selectObject(id);
     });
     if (disclosure) row.append(disclosure);
-    row.append(lead ?? el("span", { class: "icon-space" }));
+    if (lead) row.append(lead);
     if (layer) row.append(colorTrigger(layer, slot));
     row.append(select, removeControl(remove));
     return row;
@@ -1785,13 +1803,19 @@ function showColor(choice, typing = false) {
     return hex;
 }
 
+function updateModelColor(id, hex) {
+    const anchor = colorButton(id);
+    if (anchor) anchor.querySelector(".swatch").style.background = hex;
+    applySection();
+    if (comparePlan()?.kind === "geometry") renderCompareBar();
+}
+
 function chooseColor(choice, typing = false) {
     const { id } = editingColor;
     const hex = showColor(choice, typing);
     const pick = { choice, hex, rgb: rgb(hex) };
     pendingColors.set(id, pick);
-    colorButton(id).querySelector(".swatch").style.background = hex;
-    applySection();
+    updateModelColor(id, hex);
     // Native color wells can send many inputs during a drag. Skip superseded writes in the view queue.
     pendingView = pendingView.then(async () => {
         if (pendingColors.get(id) !== pick) return;
@@ -1804,9 +1828,7 @@ function chooseColor(choice, typing = false) {
     }).catch((error) => {
         const layer = state.layers.find((l) => l.id === id);
         if (pendingColors.has(id) || !layer) return showToast(error.message, true);
-        const anchor = colorButton(id);
-        if (anchor) anchor.querySelector(".swatch").style.background = layer.modelColor.hex;
-        applySection();
+        updateModelColor(id, layer.modelColor.hex);
         if (editingColor?.id !== id) return showToast(error.message, true);
         showColor(layer.modelColor.choice);
         colorError(error.message);
@@ -1858,9 +1880,7 @@ function sliceSwatch() {
     return el("span", { class: "kind-icon toolpath", role: "img", "aria-label": "Toolpath", title: "Toolpath" }, icon("kindToolpath"));
 }
 
-// The comparison side tag that stands in for an eye while that kind is compared.
-function sideTag(plan, kind, id) {
-    if (plan?.kind !== kind) return null;
+function sliceSideTag(plan, id) {
     const side = plan.a === id ? "a" : plan.b === id ? "b" : null;
     if (!side) return el("span", { class: "icon-space" });
     const flip = plan.mode === "flip";
@@ -1892,8 +1912,8 @@ function versionBranch(v, plan) {
     const geometry = plan?.kind === "geometry";
     const side = geometry && [plan.a, plan.b].includes(v.id);
     const row = rowItem({ id: v.id, disclosure, off: geometry ? !side : !v.visible, inert: plan?.kind === "toolpath",
-        lead: sideTag(plan, "geometry", v.id) ?? eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
-        swatch: swatchOf(side ? sideCss(plan.a === v.id ? "a" : "b") : colorCss(v.color)),
+        lead: geometry ? null : eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
+        swatch: swatchOf(colorCss(v.color)),
         name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
         onOpen: () => {
             if (plan || (v.visible && state.placement.version === v.id)) return;
@@ -1962,7 +1982,7 @@ function renderObjects() {
             Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ");
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
-            lead: sideTag(plan, "toolpath", sl.id) ?? eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
+            lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
             swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
             onOpen: () => {
                 if (plan || sl.shown) return;
@@ -2164,10 +2184,56 @@ function deltaCell(delta, format, reason = "") {
     return el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "", text: text || "Unavailable", title: reason });
 }
 
+function geometryText(name) {
+    const label = el("span", { class: "nm" });
+    for (const piece of name.split(/(?<=[_/])/)) {
+        if (label.hasChildNodes()) label.append(el("wbr"));
+        label.append(piece);
+    }
+    return label;
+}
+
+const volumeAmount = (n) => !Number.isFinite(n) ? "Unavailable" : n > 0 && n < 0.005 ? "<0.01" : fmt(n);
+
+function geometryVolumes(c) {
+    const totals = c.volumesMm3;
+    const material = c.material?.status === "completed" ? c.material : null;
+    if (!totals && !material) return [];
+    const head = heading("Volumes", "stl");
+    head.querySelector("h3").append(el("span", { class: "volume-unit", text: " (mm³)" }));
+    const columns = ["Version"];
+    if (totals) columns.push("Total");
+    if (material) columns.push("Only here");
+    const body = el("tbody");
+    const table = el("table", { class: "volumes", "aria-label": "Volumes in cubic millimeters" },
+        el("thead", {}, el("tr", {}, ...columns.map((text) => el("th", { scope: "col", text })))), body);
+    const reasons = [];
+    for (const side of ["a", "b"]) {
+        const letter = side.toUpperCase();
+        const label = el("span", { class: "volume-version" }, el("span", { text: `${letter} - ` }), geometryText(geometryVersion(c, side)));
+        const row = el("tr", {}, el("th", { scope: "row" }, label));
+        if (totals) {
+            row.append(el("td", { text: volumeAmount(totals[side]) }));
+            const reason = totals[`reason${letter}`];
+            if (!Number.isFinite(totals[side]) && reason) reasons.push(el("p", { class: "muted", text: `${letter}: ${reason}` }));
+        }
+        if (material) row.append(el("td", { text: volumeAmount(material[side]?.volumeMm3) }));
+        body.append(row);
+    }
+    const results = [];
+    if (material) results.push(["Both", volumeAmount(material.both?.volumeMm3)]);
+    if (totals) results.push(["Difference (B − A)", signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "Unavailable"]);
+    const summary = facts(results);
+    summary.classList.add("volume-summary");
+    return [head, table, summary, ...reasons];
+}
+
 function comparisonInspector(c) {
+    const byline = el("p", { class: "sub sides" }, el("span", { text: c.by === "agent" ? "By the agent" : "By the user" }));
+    if (c.kind === "toolpath") byline.append(sideLabel(c, "a"), sideLabel(c, "b"));
     const out = [
         el("h2", { text: `${KIND_NAMES[c.kind]} comparison` }),
-        el("p", { class: "sub sides" }, el("span", { text: c.by === "agent" ? "By the agent" : "By the user" }), sideLabel(c, "a"), sideLabel(c, "b")),
+        byline,
         c.summary ? el("p", { class: "summary", text: c.summary }) : "",
         ...findingsFor(c.id),
     ];
@@ -2214,15 +2280,7 @@ function comparisonInspector(c) {
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
     }
-    if (c.volumesMm3) {
-        const v = c.volumesMm3;
-        out.push(heading("Volumes", "stl"), facts([["A", volumeText(v.a, v.reasonA)], ["B", volumeText(v.b, v.reasonB)],
-            ["Δ", Number.isFinite(v.delta) ? `${signed(v.delta, (x) => fmt(x, 2))} mm³` : "Unavailable"]]));
-    }
-    if (c.material?.status === "completed") {
-        out.push(heading("Material", "stl"), facts(["a", "b", "both"].map((role) =>
-            [regionName(c, role), materialVolume(c.material[role])])));
-    }
+    out.push(...geometryVolumes(c));
     const diff = c.diffReport;
     if (diff?.mode === "report") {
         const report = diff.report;
@@ -2316,6 +2374,43 @@ function toolpathInspector(tp) {
 
 // ---------- Compare bar ----------
 
+function flipSwitch(plan) {
+    const geometry = plan.kind === "geometry";
+    const group = el("div", { class: "seg showing", role: "radiogroup", "aria-label": "On screen (Space flips)" });
+    const show = (showing) => {
+        if (!geometry || showing !== plan.showing) postUi({ kind: "compare", op: "show", id: plan.id, showing });
+    };
+    for (const side of ["a", "b"]) {
+        const checked = plan.showing === side;
+        const button = el("button", { type: "button", role: "radio", "aria-checked": String(checked) });
+        if (geometry) {
+            const label = sideLabel(plan.c, side);
+            button.setAttribute("aria-label", label.textContent);
+            button.tabIndex = checked ? 0 : -1;
+            button.append(label);
+        } else {
+            button.title = sideName(plan.c, side);
+            button.setAttribute("aria-label", `${side.toUpperCase()}: ${button.title}`);
+            button.append(el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }));
+        }
+        button.addEventListener("click", () => show(side));
+        group.append(button);
+    }
+    if (geometry) {
+        group.setAttribute("aria-keyshortcuts", "Space");
+        group.addEventListener("keydown", (event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey) return;
+            if (![" ", "ArrowUp", "ArrowLeft", "ArrowRight", "ArrowDown", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (event.key === "Home") show("a");
+            else if (event.key === "End") show("b");
+            else if (!event.repeat) flipSides();
+        });
+    }
+    return group;
+}
+
 function renderCompareBar() {
     const bar = $("compare-bar");
     const plan = comparePlan();
@@ -2323,9 +2418,13 @@ function renderCompareBar() {
     const split = plan?.mode === "side";
     $("viewport").classList.toggle("split", split);
     bar.hidden = !plan;
-    // Overlay names the versions in its key; the other modes label the visible side or halves.
+    const geometry = plan?.kind === "geometry";
+    const focused = geometry && bar.contains(document.activeElement) ? document.activeElement : null;
+    bar.classList.toggle("geometry-bar", geometry);
     const sides = $("side-labels");
-    sides.hidden = !plan || plan.mode === "overlay";
+    sides.hidden = !split && (geometry || plan?.mode !== "flip");
+    sides.setAttribute("aria-hidden", String(!geometry || !split));
+    if (sides.hidden) sides.replaceChildren();
     if (!plan) return;
     const c = plan.c;
     const modes = el("div", { class: "seg", role: "group", "aria-label": "Compare view" });
@@ -2335,17 +2434,10 @@ function renderCompareBar() {
         modes.append(b);
     }
     let onScreen;
-    if (plan.mode === "flip") {
-        onScreen = el("div", { class: "seg showing", role: "radiogroup", "aria-label": "On screen (Space flips)" });
-        for (const side of ["a", "b"]) {
-            const b = el("button", { type: "button", role: "radio", "aria-checked": String(plan.showing === side), "aria-label": `${side.toUpperCase()}: ${sideName(c, side)}`, title: sideName(c, side) },
-                el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }));
-            b.addEventListener("click", () => postUi({ kind: "compare", op: "show", id: c.id, showing: side }));
-            onScreen.append(b);
-        }
-    } else if (plan.mode === "overlay") {
+    if (plan.mode === "flip") onScreen = flipSwitch(plan);
+    else if (plan.mode === "overlay") {
         onScreen = el("span", { class: "on-screen key", role: "list", "aria-label": "Key" }, ...overlayKey(plan).map(([swatch, label, title]) =>
-            el("span", { class: "key-item", role: "listitem", title }, swatch, el("span", { text: label }))));
+            el("span", { class: "key-item", role: "listitem", title }, swatch, geometry ? geometryText(label) : el("span", { text: label }))));
         const m = c.material;
         if (m && m.status !== "completed") {
             const message = m.status === "pending" ? "Classifying…" : `${m.status === "interrupted" ? "Interrupted" : "Classification unavailable"} · ${m.reason}`;
@@ -2357,47 +2449,80 @@ function renderCompareBar() {
             }
         }
     }
-    const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
+    const exit = el("button", { type: "button", text: "Exit", class: geometry ? "exit-comparison" : "quiet",
+        title: geometry ? "Exit comparison" : "Close the comparison (it stays in the list)" });
+    if (geometry) {
+        decorate(exit, "close");
+        exit.setAttribute("aria-label", "Exit comparison");
+    }
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
     const finished = el("span", { class: "finished-note muted", role: "status", title: "The rail is above this slice's last layer" });
     bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
     renderFinished();
-    if (plan.mode === "side") sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
-    else if (plan.mode === "flip") sides.replaceChildren(el("span", {}, sideLabel(c, plan.showing)));
+    if (split) sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
+    else if (!sides.hidden) sides.replaceChildren(el("span", {}, sideLabel(c, plan.showing)));
+    if (focused?.classList.contains("exit-comparison")) exit.focus({ preventScroll: true });
+    else if (focused?.closest(".seg")) {
+        const next = onScreen?.querySelector('[aria-checked="true"]') ?? modes.querySelector('[aria-pressed="true"]');
+        next.focus({ preventScroll: true });
+    }
 }
 
-// A side's tag and name, in its colour.
+function geometryName(c, side, suffix = "") {
+    const version = geometryVersion(c, side);
+    const option = sideOption(c, side);
+    const name = version + suffix;
+    if (!option) return name;
+    return `${name} · ${option.role}${option.name === version ? "" : `: ${option.name}`}`;
+}
+
+// Flip, Overlay and the two panes share the mark. Only the letter ink adapts to the model color.
+function geometrySide(c, side, suffix) {
+    const letter = side.toUpperCase();
+    const mark = el("span", { class: "swatch side-mark", text: letter });
+    const color = geometryRgb(c, side);
+    if (color) {
+        const { r, g, b } = srgb(color);
+        mark.style.background = colorCss(color);
+        mark.style.color = 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "#000" : "#fff";
+    }
+    const name = geometryName(c, side, suffix);
+    return [el("span", { class: "side-prefix" }, mark, " - "), name, `${letter} - ${name}`];
+}
+
 function sideLabel(c, side) {
+    if (c.kind === "geometry") {
+        const [mark, name] = geometrySide(c, side);
+        return el("span", { class: "ab geometry-id" }, mark, geometryText(name));
+    }
     const name = sideName(c, side);
     return el("span", { class: "ab", title: name }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: name }));
 }
 
-const regionName = (c, role) => role === "both" ? "Both" : `Only ${sideName(c, role)}`;
-const materialVolume = (r) => r.volumeMm3 > 0 && r.volumeMm3 < .005 ? "<0.01 mm³" : `${fmt(r.volumeMm3, 2)} mm³`;
-
 function overlayKey(plan) {
     const c = plan.c;
-    const sw = (color) => {
-        const swatch = el("span", { class: "swatch" });
-        swatch.style.background = color;
-        return swatch;
-    };
     if (plan.kind === "toolpath") return [
-        [sw(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`],
-        [sw(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`],
-        [sw(changeCss(CHANGE_BOTH)), "Both", "Matching paths in both slices"],
+        [swatchOf(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`],
+        [swatchOf(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`],
+        [swatchOf(changeCss(CHANGE_BOTH)), "Both", "Matching paths in both slices"],
     ];
     const inputs = overlayInputs(plan);
-    return ["a", "b", "both"].map((role, i) => {
+    return ["a", "b", "both"].map((side, i) => {
         if (c.material.status === "completed") {
-            const r = c.material[role];
-            const name = regionName(c, role);
-            return [sw(sideCss(role)), name + (r.triangles ? "" : " · 0 mm³"), `${name}: ${materialVolume(r)}`];
+            const n = c.material[side].volumeMm3;
+            const [mark, text, name] = side === "both" ? [swatchOf(sideCss("both")), "Both", "Both"] : geometrySide(c, side, " only");
+            const amount = Number.isFinite(n) ? `${volumeAmount(n)} mm³` : "Unavailable";
+            return [mark, n === 0 || !Number.isFinite(n) ? `${text} · ${amount}` : text, `${name}: ${amount}`];
         }
         const input = inputs[i];
         if (!input) return null;
-        const name = input.group === "diff" ? titleCase(input.role) : sideName(c, input.id === plan.a ? "a" : "b");
-        return [sw(sideCss(role === "both" ? "context" : role)), name, name];
+        if (side === "both") {
+            const name = geometryVersion(c, input.id === plan.a ? "a" : "b");
+            return [swatchOf(sideCss("context")), name, name];
+        }
+        if (input.group !== "diff") return geometrySide(c, side);
+        const role = titleCase(input.role);
+        return c[side] ? geometrySide(c, side, ` · ${role}`) : [swatchOf(colorCss(input.color)), role, role];
     }).filter(Boolean);
 }
 
@@ -4550,8 +4675,11 @@ async function screenshot(request) {
         ctx.fillRect(Math.round(width / 2), 0, 1, height);
         ctx.fillStyle = themeColor("--fg", "#1f2328");
         ctx.textBaseline = "top";
-        ctx.fillText(`A · ${sideName(plan.c, "a")}`, 12, 10);
-        ctx.fillText(`B · ${sideName(plan.c, "b")}`, width / 2 + 12, 10);
+        for (const [i, side] of ["a", "b"].entries()) {
+            const x = i * width / 2 + 12, letter = side.toUpperCase();
+            if (plan.kind === "geometry") ctx.fillText(`${letter} - ${geometryName(plan.c, side)}`, x, 10, width / 2 - 24);
+            else ctx.fillText(`${letter} · ${sideName(plan.c, side)}`, x, 10);
+        }
     }
 
     if (request.caption?.length) {

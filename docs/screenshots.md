@@ -168,9 +168,11 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Use `annotate` with the returned
    `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm farther.
    Check clearance on this side.” Choose **Review → Filter → Kind → Note**, then close
-   Filter. The key shows **Baseline** (teal) and **Added** (violet). Both inputs have
-   intersecting faces, so the supplied mesh shows the extension and the key gives the
-   reason classification is unavailable.
+   Filter. Leave both version swatches on **Auto**. Check **A - Baseline** and
+   **B - copilot-earpiece.stl · Added** in the key, with the letters on the versions'
+   colors and the outlined **× Exit** button on the right. Both inputs have intersecting
+   faces, so the supplied mesh shows the extension and the key gives the reason
+   classification is unavailable.
 3. **`docs/images/toolpath-comparison.png`** — 1600 × 906, title **Copilot · Print orientation**.
    Load the original and open the view. Collapse the placements under **Working tree** with
    its chevron first: a toolpath comparison hides the model and dims the version rows,

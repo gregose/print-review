@@ -130,6 +130,36 @@ test("Overlay can retry a failed worker and cannot publish stale geometry after 
     assert.equal(review.status().compare, null);
 });
 
+test("Overlay captions follow the versions' colors through edits, reversal and mode changes", async (t) => {
+    const dir = tempDir(t);
+    const baseline = path.join(dir, "base.stl"), candidate = path.join(dir, "wider.stl");
+    writeFileSync(baseline, binaryStl(boxTriangles()));
+    writeFileSync(candidate, binaryStl(boxTriangles([5, 0, 0], [15, 10, 10])));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    await review.run(() => review.diffScene({ baseline, candidate }, dir));
+    assert.equal((await review.waitForOverlay()).status, "completed");
+    const [base, wider] = review.versions();
+    const key = () => review.captionLines().find((line) => line.startsWith("Only A:"));
+    await review.setModelColor({ object: base.id, color: "Coral" });
+    await review.handleUi({ kind: "set_model_color", object: wider.id, color: "#0099ab" });
+    assert.equal(key(), "Only A: coral. Only B: #0099AB. Both: ice blue.");
+    const { id } = await review.compare({ op: "add", kind: "geometry", a: wider.id, b: base.id, show: true });
+    assert.equal(key(), "Only A: #0099AB. Only B: coral. Both: ice blue.");
+    for (const mode of ["flip", "side"]) {
+        await review.compare({ op: "show", id, mode });
+        assert.equal(key(), undefined);
+    }
+    await review.setModelColor({ object: base.id, color: "#0099AB" });
+    await review.compare({ op: "show", id, mode: "overlay" });
+    assert.equal(key(), "Only A: #0099AB. Only B: #0099AB. Both: ice blue.");
+    await review.setModelColor({ object: wider.id, color: "Auto" });
+    assert.equal(key(), "Only A: violet. Only B: #0099AB. Both: ice blue.");
+    await review.compare({ op: "exit" });
+    assert.equal(key(), undefined);
+    assert.deepEqual(review.status().versions.map((v) => v.modelColor.choice), ["#0099AB", "Auto"]);
+});
+
 test("a preset screenshot renders from that preset without moving the shared or saved camera", async (t) => {
     const dir = tempDir(t);
     writeFileSync(path.join(dir, "part.stl"), binaryStl(boxTriangles()));

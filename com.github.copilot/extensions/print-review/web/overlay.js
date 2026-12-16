@@ -92,7 +92,7 @@ export function materialOverlay(renderer, scene, inputs, equation, makeStencil) 
     const texture = (i) => ({ value: passes[i]?.target.texture ?? empty });
     const uniforms = {
         A: texture(0), B: texture(1), C: texture(2),
-        aColor: { value: new THREE.Vector3(...SIDE_RGB.a) }, bColor: { value: new THREE.Vector3(...SIDE_RGB.b) },
+        aColor: { value: new THREE.Vector3() }, bColor: { value: new THREE.Vector3() },
         mixColor: { value: new THREE.Vector3(...(inputs[2]?.owned ? SIDE_RGB.both : SIDE_RGB.context)) },
         pixel: { value: new THREE.Vector2() }, ratio: { value: 1 },
     };
@@ -168,7 +168,9 @@ export function materialOverlay(renderer, scene, inputs, equation, makeStencil) 
             [passes[0], passes[1]] = [passes[1], passes[0]];
             [uniforms.A.value, uniforms.B.value] = [uniforms.B.value, uniforms.A.value];
         },
-        draw(cam, bounds, planes) {
+        draw(cam, bounds, planes, aColor, bColor) {
+            if (aColor) uniforms.aColor.value.fromArray(aColor);
+            if (bColor) uniforms.bColor.value.fromArray(bColor);
             const size = renderer.getDrawingBufferSize(new THREE.Vector2());
             cam.updateMatrixWorld();
             const origin = -bounds.getCenter(new THREE.Vector3()).applyMatrix4(cam.matrixWorldInverse).z;

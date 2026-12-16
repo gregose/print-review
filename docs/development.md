@@ -231,7 +231,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the palette in favour of its Only A / Only B / Both key.
   When line times are available the palette shows whole-print estimates, with separate A and B
-  figures in Side by side. Travel keeps its time even when hidden. Unmatched or ambiguous times
+  figures in Side by side. The same A/B marks identify the panes and their figures. Slice rows
+  retain the whole-print estimates. Captions omit shared version, placement and engine details;
+  the full source remains in the title. Lengths in metres and weights in grams use two decimal
+  places, with `<0.01` for smaller positive amounts and exact values in the title.
+  Travel keeps its time even when hidden. Unmatched or ambiguous times
   keep their engine names and have no switch. Filament length counts extrusion rather than path
   distance; mass uses each tool's recorded diameter and density. Missing values stay unavailable.
   **Total** and **Slices** use the slicer's print estimates. Never sum the rows: for the Studio
@@ -1133,7 +1137,9 @@ Back restores the view at departure. Neither overwrites a later eye choice.
 
 Volumes use the same STL-space mesh as the job; height ranges span the
 placed model's XY bounds between two print-Z planes. The whole target remains visible outside
-the range. Outlined dashes mark occluded edges. The short dashed intersection follows the layer midpoint. The rail bracket belongs
+the range. A cylinder's two sides follow the silhouette of the actual faceted rims as the
+camera orbits. Outlined dashes mark occluded edges. The short dashed intersection follows
+the layer midpoint. The rail bracket belongs
 to the selected Review finding, not the modifier. Comparisons keep regional measurements
 but show only resulting paths, with no target controls.
 

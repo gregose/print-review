@@ -598,6 +598,12 @@ test("the panel's support rows list the line types either side extrudes, in gram
     assert.match(u.rows[0].reason, /density/);
 });
 
+test("print columns distinguish tiny nonzero amounts from zero without switching units", async () => {
+    const { gramsText, filamentText } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    assert.deepEqual([0, 7.4, 10, 100].map(filamentText), ["0.00 m", "<0.01 m", "0.01 m", "0.10 m"]);
+    assert.deepEqual([0, 0.001, 0.29, 0.3].map(gramsText), ["0.00 g", "<0.01 g", "0.29 g", "0.30 g"]);
+});
+
 test("line material uses extrusion, not path distance, and each tool's own diameter and density", async (t) => {
     const { copy } = setup(t);
     const text = supportGcode({ tools: 2 }).replace("1.75,1.75", "1.75,2.85");

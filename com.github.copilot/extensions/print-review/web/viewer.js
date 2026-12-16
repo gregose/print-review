@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding } from "./review.js";
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText, cylinderOffsets } from "./review.js";
 import { translucentModel } from "./translucent.js";
 import { materialOverlay } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
@@ -379,6 +379,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
         setFrame(modelMatrix());
+        if (updateCylinder) updateCylinder(toModel(cam.position));
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
         drawModels(cam, width, height);
@@ -1463,9 +1464,6 @@ function shortDuration(seconds) {
     return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
-const gramsText = (g) => g > 0 && g < 0.01 ? "<0.01 g" : `${fmt(g)} g`;
-const filamentText = (mm) => mm > 0 && mm < 10 ? (mm < 0.1 ? "<0.1 mm" : `${fmt(mm, 1)} mm`) : `${(mm / 1000).toFixed(2)} m`;
-
 function printFigures(estimates) {
     return [
         ["duration", "Estimated print time", estimates?.printTimeS, shortDuration, "s"],
@@ -1480,9 +1478,22 @@ function figure([cls, label, entry, format, unit]) {
     return { class: cls, title: `${label}: ${source}`, text: present ? format(entry.value) : "" };
 }
 
-function sliceNames(slices) {
+function sliceNames(slices, paired = false) {
     const names = new Map();
-    for (const [label, group] of Map.groupBy(slices, (s) => s.settingsLabel ?? s.label)) {
+    const labelOf = (s) => s.settingsLabel ?? s.label;
+    const labelFor = (s) => {
+        if (!paired || slices.length !== 2) return labelOf(s);
+        const [a, b] = slices;
+        const context = [
+            a.parent !== b.parent && s.parent && versionName(versionsOf().find((v) => v.id === s.parent)),
+            slicePlacement(a)?.label !== slicePlacement(b)?.label && slicePlacement(s)?.label,
+            a.engine !== b.engine && s.engine,
+        ].filter(Boolean);
+        // For the same job in two poses, the poses alone identify the sides.
+        if (!context.length || labelOf(a) !== labelOf(b)) context.unshift(labelOf(s));
+        return context.join(" · ");
+    };
+    for (const [label, group] of Map.groupBy(slices, labelFor)) {
         const field = ["engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
         group.forEach((s, i) => names.set(s, group.length === 1 ? label : `${label} · ${field ? s[field] : `#${i + 1}`}`));
     }
@@ -1533,10 +1544,11 @@ function versionName(layer) {
 }
 
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
+const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
 function sliceSource(sl, includeVersion = true) {
     const version = versionsOf().find((v) => v.id === sl.parent);
-    const placement = state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
+    const placement = slicePlacement(sl);
     return [version && includeVersion ? versionName(version) : "", placement?.label,
         sl.engine?.replace(/ [\d.]+$/, ""), placement ? sl.settingsLabel ?? sl.label : sl.label].filter(Boolean).join(" · ");
 }
@@ -1559,7 +1571,7 @@ function sideName(c, side) {
         return option ? `${option.role}: ${option.name}` : geometryVersion(c, side);
     }
     const slice = sliceById(c[side]);
-    return slice ? sliceSource(slice, versionsOf().length > 1) : c.labels?.[side] ?? "?";
+    return slice ? sliceNames([sliceById(c.a), sliceById(c.b)].filter(Boolean), true).get(slice) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
 // A setting value with its unit, unless the slicer already wrote one ("15%").
@@ -1570,12 +1582,7 @@ function comparisonTitle(c) {
         const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
         if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
     }
-    if (c.detail?.modifiers?.some((m) => m.change !== "same")) {
-        return [c.a, c.b].map((id, i) => {
-            const slice = sliceById(id);
-            return slice?.settingsLabel ?? slice?.label ?? c.labels?.[i ? "b" : "a"];
-        }).join(" vs ");
-    }
+    if (c.detail?.modifiers?.some((m) => m.change !== "same")) return comparisonName(c);
     const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
     if (!changes.length) return comparisonName(c);
     const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
@@ -2034,18 +2041,17 @@ function renderObjects() {
     else if (current) rows.push(sliceScope(current, state.placement));
     if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No slices" }));
     const catalogue = [...listed, ...unassigned];
-    const names = sliceNames(catalogue);
+    const names = sliceNames(catalogue, comparing);
     for (const sl of catalogue) {
         if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
         const figures = printFigures(sl.estimates).map(figure);
         const values = figures.map((f) => f.text).filter(Boolean);
         const title = [sl.placementError, sliceSource(sl), sl.engine, sl.preset, sl.sliceId, ...figures.map((f) => f.title)].filter(Boolean).join("\n");
-        const meta = comparing ? [sl.engine?.replace(/ [\d.]+$/, ""), sl.preset].filter(Boolean).join(" · ")
-            : values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
+        const meta = values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
             lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : names.get(sl), meta, title,
+            swatch: sliceSwatch(), name: names.get(sl), meta, title,
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
@@ -2319,9 +2325,11 @@ function signed(delta, format) {
     return `${value === format(0) ? "±" : delta > 0 ? "+" : "−"}${value}`;
 }
 
-function deltaCell(delta, format, reason = "") {
-    const text = signed(delta, format);
-    return el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "", text: text || "Unavailable", title: reason });
+function comparisonFigures({ a, b, delta, reason }, format, unit) {
+    const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: `${v} ${unit}` }) : "–";
+    const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
+    return [value(a), value(b), el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "",
+        text: text || "Unavailable", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
 
 function geometryText(name) {
@@ -2415,22 +2423,15 @@ function comparisonInspector(c) {
         }
         const totals = Object.entries(d.totals ?? {});
         if (totals.length) {
-            const formats = { estimatedPrintS: ["Print time", formatSeconds], filamentWeightG: ["Filament", (v) => `${fmt(v)} g`], filamentLengthMm: ["Length", (v) => `${fmt(v / 1000)} m`] };
+            const formats = { estimatedPrintS: ["Print time", formatSeconds, "s"], filamentWeightG: ["Filament", gramsText, "g"], filamentLengthMm: ["Length", filamentText, "mm"] };
             out.push(heading("Estimates", "estimate"), deltaTable(["", "A", "B", "Δ"], totals.map(([key, t]) => {
-                const [label, f] = formats[key];
-                const ok = Number.isFinite(t.a) && Number.isFinite(t.b);
-                const delta = deltaCell(ok ? t.delta : null, f);
-                return [label, ok ? f(t.a) : "–", ok ? f(t.b) : "–", delta];
+                const [label, format, unit] = formats[key];
+                return [label, ...comparisonFigures(t, format, unit)];
             })));
         }
         for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
             if (!block) continue;
-            const grams = (v) => `${fmt(v)} g`;
-            const row = (s) => {
-                const ok = Number.isFinite(s.a) && Number.isFinite(s.b) && Number.isFinite(s.delta);
-                const delta = deltaCell(ok ? s.b - s.a : null, grams, s.reason ?? "");
-                return [s.role === "total" ? "Total" : roleName(s.role), Number.isFinite(s.a) ? grams(s.a) : "–", Number.isFinite(s.b) ? grams(s.b) : "–", delta];
-            };
+            const row = (s) => [s.role === "total" ? "Total" : roleName(s.role), ...comparisonFigures(s, gramsText, "g")];
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", "A", "B", "Δ"], rows.map(row)));
         }
@@ -2525,12 +2526,13 @@ function toolpathInspector(tp) {
     for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
         if (!block) continue;
         out.push(heading(label, "gcode"));
-        const grams = (v) => `${fmt(v)} g`;
+        const mass = (label, value, reason) => Number.isFinite(value) ? [label, gramsText(value), { title: `${value} g` }]
+            : [label, "Unavailable", { cls: "na", title: reason }];
         if (!block.rows.length) {
             out.push(el("p", { class: "muted", text: block.reason ?? "Supports are on, but the G-code has no support lines." }));
         } else {
-            out.push(facts([...block.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
-                block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? ["Total", grams(block.totalWeightG)] : null]));
+            out.push(facts([...block.rows.map((r) => mass(roleName(r.role), r.weightG, r.reason)),
+                block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? mass("Total", block.totalWeightG) : null]));
         }
     }
     return out;
@@ -2555,7 +2557,7 @@ function flipSwitch(plan) {
         } else {
             button.title = sideName(plan.c, side);
             button.setAttribute("aria-label", `${side.toUpperCase()}: ${button.title}`);
-            button.append(el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }));
+            button.append(toolpathMark(side));
         }
         button.addEventListener("click", () => show(side));
         group.append(button);
@@ -2583,11 +2585,11 @@ function renderCompareBar() {
     $("viewport").classList.toggle("split", split);
     bar.hidden = !plan;
     const geometry = plan?.kind === "geometry";
-    const focused = geometry && bar.contains(document.activeElement) ? document.activeElement : null;
+    const focused = bar.contains(document.activeElement) ? document.activeElement : null;
     bar.classList.toggle("geometry-bar", geometry);
     const sides = $("side-labels");
     sides.hidden = !split && (geometry || plan?.mode !== "flip");
-    sides.setAttribute("aria-hidden", String(!geometry || !split));
+    sides.setAttribute("aria-hidden", String(sides.hidden));
     if (sides.hidden) sides.replaceChildren();
     if (!plan) return;
     const c = plan.c;
@@ -2613,12 +2615,9 @@ function renderCompareBar() {
             }
         }
     }
-    const exit = el("button", { type: "button", text: "Exit", class: geometry ? "exit-comparison" : "quiet",
-        title: geometry ? "Exit comparison" : "Close the comparison (it stays in the list)" });
-    if (geometry) {
-        decorate(exit, "close");
-        exit.setAttribute("aria-label", "Exit comparison");
-    }
+    const exit = el("button", { type: "button", text: "Exit", class: "exit-comparison", title: "Exit comparison" });
+    decorate(exit, "close");
+    exit.setAttribute("aria-label", "Exit comparison");
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
     const finished = el("span", { class: "finished-note muted", role: "status", title: "The rail is above this slice's last layer" });
     bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
@@ -2654,13 +2653,20 @@ function geometrySide(c, side, suffix) {
     return [el("span", { class: "side-prefix" }, mark, " - "), name, `${letter} - ${name}`];
 }
 
+function toolpathMark(side) {
+    return el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() });
+}
+
 function sideLabel(c, side) {
     if (c.kind === "geometry") {
         const [mark, name] = geometrySide(c, side);
         return el("span", { class: "ab geometry-id" }, mark, geometryText(name));
     }
     const name = sideName(c, side);
-    return el("span", { class: "ab", title: name }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: name }));
+    const slice = sliceById(c[side]);
+    const title = slice ? [sliceSource(slice), slice.preset, slice.sliceId].filter(Boolean).join("\n") : name;
+    return el("span", { class: "ab", title, "aria-description": title },
+        el("span", { class: "side-prefix" }, toolpathMark(side), " - "), el("span", { class: "nm", text: name }));
 }
 
 function overlayKey(plan) {
@@ -3545,7 +3551,7 @@ function lineFigures({ tp, side, byRole, extra }, key, kind, paired) {
     const cells = metrics.map(figure);
     const name = total ? "Total" : feature?.name ?? (kind === "extra" ? key : roleName(key));
     const description = [side, tp.label, name, "Whole print", ...cells.map((c) => c.title)].filter(Boolean).join(" · ");
-    return el("span", { class: "line-figures", "data-side": paired ? side : "", title: description },
+    return el("span", { class: "line-figures", title: description }, paired ? toolpathMark(side.toLowerCase()) : "",
         ...cells.map((cell) => el("span", { ...cell, text: cell.text || "—" })));
 }
 
@@ -3782,6 +3788,7 @@ const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new T
 
 let modifierHover = false;
 let modifierVolume = null;
+let updateCylinder = null;
 
 function highlightModifier(on, viewport = false) {
     if (on && (tool || snapCheck || composing || state.compare || !toolpathOnScreen())) return;
@@ -3830,11 +3837,39 @@ function hiddenBoundary(vertices) {
     return snapMarks(SELECTED_COLOR, [], dashes, { width: 1.2, outline: 1.3, material: hiddenStroke });
 }
 
+function boundary(geometry, color) {
+    const edges = new THREE.LineSegments(geometry,
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: modifierHover ? 1 : 0.86, depthWrite: false }));
+    edges.renderOrder = 902;
+    const occluded = hiddenBoundary(geometry.attributes.position);
+    occluded.renderOrder = 903;
+    overlayGroup.add(edges, occluded);
+    return [edges, occluded];
+}
+
+function cylinderBoundary(target, rim, color) {
+    const axis = new THREE.Vector3(...target.axis);
+    const center = new THREE.Vector3(...target.centerMm);
+    const end = axis.clone().multiplyScalar(target.lengthMm / 2);
+    const points = [center.clone().sub(end), center.clone().add(end)];
+    const sides = [0, 1].map(() => boundary(new THREE.BufferGeometry().setFromPoints(points), color));
+    return (eye) => {
+        const offsets = cylinderOffsets(eye, center, axis, target.radiusMm, rim);
+        sides.forEach((pair, i) => {
+            for (const stroke of pair) {
+                stroke.visible = Boolean(offsets[i]);
+                if (stroke.visible) stroke.position.copy(offsets[i]);
+            }
+        });
+    };
+}
+
 function drawModifier(items) {
     const tp = state?.toolpath;
     const m = toolpathOnScreen() && !state.compare && tp.toBed ? sliceById(tp.key)?.modifiers?.[0] : null;
     const parent = m && layers.get(tp.parent);
     modifierVolume = null;
+    updateCylinder = null;
     if (!parent || !(m.selected || (modifierHover && !m.hidden))) return;
     const solid = regionMesh(tp, parent, m);
     solid.computeVertexNormals();
@@ -3845,15 +3880,13 @@ function drawModifier(items) {
         transparent: true, opacity: modifierHover ? 0.16 : 0.085, side: THREE.FrontSide, depthWrite: false, depthTest: false,
     }));
     modifierVolume.renderOrder = 901;
-    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid, 15),
-        new THREE.LineBasicMaterial({ color, transparent: true, opacity: modifierHover ? 1 : 0.86, depthWrite: false }));
-    edges.renderOrder = 902;
-    const occluded = hiddenBoundary(edges.geometry.attributes.position);
-    occluded.renderOrder = 903;
-    overlayGroup.add(modifierVolume, edges, occluded);
+    overlayGroup.add(modifierVolume);
+    const edges = new THREE.EdgesGeometry(solid, 15);
+    boundary(edges, color);
+    if (m.target.shape === "cylinder") updateCylinder = cylinderBoundary(m.target, edges.attributes.position, color);
     const band = m.target.shape === "height";
     const text = band ? `${regionName(m)} · ${regionExtent(m)}` : regionName(m);
-    items.push({ text, cls: "label region", regionVertices: edges.geometry.attributes.position });
+    items.push({ text, cls: "label region", regionVertices: edges.attributes.position });
 
     const [top, height] = tp.layers[windowOf(tp).layer], z = top - height / 2;
     if (z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
@@ -5130,8 +5163,8 @@ async function screenshot(request) {
         ctx.textBaseline = "top";
         for (const [i, side] of ["a", "b"].entries()) {
             const x = i * width / 2 + 12, letter = side.toUpperCase();
-            if (plan.kind === "geometry") ctx.fillText(`${letter} - ${geometryName(plan.c, side)}`, x, 10, width / 2 - 24);
-            else ctx.fillText(`${letter} · ${sideName(plan.c, side)}`, x, 10);
+            const name = plan.kind === "geometry" ? geometryName(plan.c, side) : sideName(plan.c, side);
+            ctx.fillText(`${letter} - ${name}`, x, 10, width / 2 - 24);
         }
     }
 

@@ -18,6 +18,26 @@ export const MODEL_COLORS = {
 export const rgb = (hex) => hex.slice(1).match(/../g).map((v) => parseInt(v, 16) / 255);
 export const SIDE_RGB = { a: rgb(MODEL_COLORS.Teal), b: rgb(MODEL_COLORS.Violet), both: rgb("#C3E2FF"), context: rgb(MODEL_COLORS.Silver) };
 
+export const gramsText = (g) => `${g > 0 && g < 0.01 ? "<0.01" : g.toFixed(2)} g`;
+export const filamentText = (mm) => `${mm > 0 && mm < 10 ? "<0.01" : (mm / 1000).toFixed(2)} m`;
+
+// Looking down the cylinder axis, the two extreme rays from the eye touch the
+// actual faceted rims. Return the offsets of the generators in the STL frame.
+export function cylinderOffsets(eye, center, axis, radius, rim) {
+    const view = eye.clone().sub(center).projectOnPlane(axis);
+    if (view.lengthSq() <= radius * radius) return [];
+    const across = axis.clone().cross(view);
+    const point = eye.clone();
+    let lo = Infinity, hi = -Infinity, left, right;
+    for (let i = 0; i < rim.count; i++) {
+        point.fromBufferAttribute(rim, i).sub(eye);
+        const slope = point.dot(across) / point.dot(view);
+        if (slope < lo) { lo = slope; left = i; }
+        if (slope > hi) { hi = slope; right = i; }
+    }
+    return [left, right].map((i) => eye.clone().fromBufferAttribute(rim, i).sub(center).projectOnPlane(axis));
+}
+
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];
 

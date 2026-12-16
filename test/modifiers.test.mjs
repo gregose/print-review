@@ -6,6 +6,7 @@ import "./support/register.mjs";
 
 const lib = "../com.github.copilot/extensions/print-review/lib/";
 const { maskMesh, modifierDigest, recordedModifier, recordModifier, resolveModifier } = await import(`${lib}modifiers.mjs`);
+const { cylinderOffsets } = await import(`${lib}../web/review.js`);
 const { Review } = await import(`${lib}scene.mjs`);
 const { listSettings } = await import(`${lib}slicer/tuning.mjs`);
 const { localProbe } = await import(`${lib}slicer/local-probe.mjs`);
@@ -41,6 +42,30 @@ test("a volume follows a tipped part; oblique cylinders reproduce the exact inpu
     assert.equal(a.meshSha256, b.meshSha256);
     assert.ok(containsPoint(a.target, [4, 7, 8], 6));
     assert.ok(!containsPoint(a.target, [6, 5, 5], 4));
+});
+
+test("cylinder sides follow the perspective silhouette of a tilted mask as the eye orbits", async () => {
+    const { BufferGeometry, EdgesGeometry, Float32BufferAttribute, Vector3 } = await import("three");
+    const center = new Vector3(4, 2, 8);
+    const axis = new Vector3(1, 2, 3).normalize();
+    const mesh = maskMesh({ shape: "cylinder", centerMm: center.toArray(), axis: axis.toArray(), radiusMm: 3, lengthMm: 8 });
+    const rim = new EdgesGeometry(new BufferGeometry().setAttribute("position", new Float32BufferAttribute(mesh, 3)), 15).attributes.position;
+    const offsets = (eye) => cylinderOffsets(eye, center, axis, 3, rim);
+    assert.deepEqual(offsets(center.clone().addScaledVector(axis, 20)), []);
+    for (const eye of [new Vector3(-6, 4, 2), new Vector3(16, 4, 15)]) {
+        const sides = offsets(eye);
+        assert.equal(sides.length, 2);
+        assert.ok(sides[0].distanceTo(sides[1]) > 5);
+        for (const offset of sides) {
+            // A plane through the eye and a silhouette edge touches both rims without cutting either.
+            const edge = center.clone().add(offset);
+            const normal = eye.clone().sub(edge).cross(axis).normalize();
+            const distances = [];
+            for (let i = 0; i < rim.count; i++) distances.push(new Vector3().fromBufferAttribute(rim, i).sub(edge).dot(normal));
+            assert.ok(Math.min(...distances) > -1e-5 || Math.max(...distances) < 1e-5);
+            assert.ok(distances.filter((d) => Math.abs(d) < 1e-5).length >= 4);
+        }
+    }
 });
 
 test("reject ambiguous geometry, scope and support modes before launching", () => {

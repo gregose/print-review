@@ -71,7 +71,7 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length and weight. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Slices** list use the slicer's estimates for the whole print.
+Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Slices** list use the slicer's estimates for the whole print.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 

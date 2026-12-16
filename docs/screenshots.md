@@ -175,18 +175,20 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    colors and the outlined **× Exit** button on the right. Both inputs have intersecting
    faces, so the supplied mesh shows the extension and the key gives the reason
    classification is unavailable.
-3. **`docs/images/toolpath-comparison.png`** — 1600 × 906, title **Copilot · Print orientation**.
-   Load the original and open the view. Collapse the placements under **Working tree** with
-   its chevron first: a toolpath comparison hides the model and dims the version rows,
-   so they can't be collapsed after it opens. Then use `compare_slices` with upright as
+3. **`docs/images/toolpath-comparison.png`** — 1600 × 965, title **Copilot · Print orientation**.
+   Load the original and open the view. Expand the placements under **Working tree** with
+   its chevron first: a toolpath comparison hides the model and dims the version rows.
+   Then use `compare_slices` with upright as
    baseline, tilted as candidate, `show: true` and a one-line summary of the result from
    `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
    less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
-   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −95, pan by (0, −208).
-   Scroll **Model** to **Slices** and **Line inspector** to **Overhang wall**.
-   Wait for Feature survival on both slices. Check that neither green support base is
-   obscured and the inspector shows both support weights and their difference.
+   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −65, pan by (0, −238).
+   Scroll **Model** to align the filename with the top and **Line inspector** to the bottom. Check that
+   **Overhang wall** through **Travel** show both A and B above **Total**, with no clipped rows.
+   Wait for Feature survival on both slices. Check **A - Upright** and **B - X −45°**, the
+   outlined **× Exit**, both slice estimates and both green support bases. **Support material**
+   should show 0.32 g, 0.44 g and +0.12 g.
 
 ## Before publishing
 

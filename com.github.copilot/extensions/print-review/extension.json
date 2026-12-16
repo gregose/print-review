@@ -1511,6 +1511,8 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "modifier": { "type": ["string", "null"], "description": "Show a modifier by id on the individual slice, or null to hide its volume. Keeps the layer window." },
+                            "sliceKey": { "type": "string", "description": "With modifier, require this slice to be on screen." },
                             "layer": {
                                 "type": "integer",
                                 "minimum": 0
@@ -1928,6 +1930,48 @@
                                 },
                                 "description": "Filament preset names, one per extruder used, compatible with the printer and process. Default: the printer's first default filament."
                             },
+                            "modifiers": {
+                                "type": "array", "minItems": 1, "maxItems": 1,
+                                "description": "One local change. Height in print mm; box and cylinder in original STL coordinates. Discover supported settings with list_profiles scope height or volume. Support masks take no overrides.",
+                                "items": {
+                                    "type": "object", "additionalProperties": false, "required": ["id", "kind", "target"],
+                                    "properties": {
+                                        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$" },
+                                        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+                                        "kind": { "enum": ["settings", "support_enforcer", "support_blocker"] },
+                                        "target": {
+                                            "type": "object", "additionalProperties": false, "required": ["shape"],
+                                            "properties": {
+                                                "shape": { "enum": ["height", "box", "cylinder"] },
+                                                "fromMm": { "type": "number", "minimum": 0 },
+                                                "toMm": { "type": "number", "exclusiveMinimum": 0 },
+                                                "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                                "sizeMm": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 },
+                                                "axis": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                                "radiusMm": { "type": "number", "exclusiveMinimum": 0 },
+                                                "lengthMm": { "type": "number", "exclusiveMinimum": 0 }
+                                            }
+                                        },
+                                        "overrides": {
+                                            "type": "object", "additionalProperties": false, "minProperties": 1,
+                                            "properties": {
+                                                "wall_loops": { "type": "integer", "minimum": 0 },
+                                                "sparse_infill_density": { "type": "string", "description": "Percentage, for example 60%." },
+                                                "layer_height": { "type": "number", "description": "Height targets only, in mm." }
+                                            }
+                                        },
+                                        "source": {
+                                            "type": "object", "additionalProperties": false, "required": ["modelHash"],
+                                            "description": "Use the active model's SHA-256 and one of findingId + inputHash, measurementId or section. Omit the supplied centre or endpoint. A fitted circle also supplies cylinder axis and radius.",
+                                            "properties": {
+                                                "modelHash": { "type": "string" }, "inputHash": { "type": "string" },
+                                                "findingId": { "type": "string" }, "measurementId": { "type": "string" },
+                                                "section": { "enum": ["fromMm", "toMm"] }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
                             "overrides": {
                                 "type": "object",
                                 "maxProperties": 200,
@@ -2027,6 +2071,10 @@
                             "type"
                         ],
                         "properties": {
+                            "scope": {
+                                "enum": ["global", "object", "height", "volume"],
+                                "description": "For type setting. Global by default. Check supported and exportEligible separately; volume also returns supportMasks."
+                            },
                             "type": {
                                 "type": "string",
                                 "enum": [

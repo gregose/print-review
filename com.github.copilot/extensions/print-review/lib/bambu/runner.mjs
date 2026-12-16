@@ -7,7 +7,7 @@
 //    inherits) and written under their system names, so the G-code names them as Bambu Studio does. Nothing is
 //    read from or written to the maintainer's own Bambu Studio profile folder; the datadir is a fresh job folder.
 //  - Overrides are Bambu Studio setting keys from the installed profiles (plus the plate and filament-map project
-//    keys), passed as --key=value; anything else is refused before launch.
+//    keys), passed as --key=value for ordinary jobs or stored in the native modifier project.
 //  - Slice only (`--slice 1`), never a project export: that is export_project's own run (./export.mjs).
 //  - One model, one plate and one filament for now.
 
@@ -23,7 +23,10 @@ import {
     rangeHint, resolvePresets, serialized, summarizeLog,
 } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
-import { defaultTools } from "./app.mjs";
+import { defaultTools, presetVersion } from "./app.mjs";
+import { bambuInputProject, overrideSlots } from "./project.mjs";
+import { plateThumbnails } from "./thumbnail.mjs";
+import { checkedLaunch, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetJson } from "./profiles.mjs";
 import { checkFilamentIndexes } from "../typed-settings.mjs";
 
@@ -40,12 +43,15 @@ export function validateArgv(argv) {
 }
 
 /** Builds the CLI argv for a prepared job directory. */
-export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out }) {
+export function buildArgv({ datadir, machineFile, processFile, filamentFiles, overrides, input, out, nativeProject = false }) {
+    // Reloading presets over a native project remaps its filament and can disable the prime tower.
     return validateArgv([
         "--datadir", datadir,
-        "--load-settings", `${machineFile};${processFile}`,
-        "--load-filaments", filamentFiles.join(";"),
-        ...overrideArgs(overrides),
+        ...(nativeProject ? [] : [
+            "--load-settings", `${machineFile};${processFile}`,
+            "--load-filaments", filamentFiles.join(";"),
+            ...overrideArgs(overrides),
+        ]),
         "--arrange", "0",
         "--ensure-on-bed",
         "--slice", "1",
@@ -85,7 +91,24 @@ export function runBambuSlice(job) {
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
-    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+    const ready = { ...job, presets, overrides, placement, bed };
+    const modifier = resolveModifier(ready);
+    if (modifier) {
+        try {
+            overrideSlots(presets, overrides);
+        } catch (error) {
+            throw new CanvasError("invalid_input", `Cannot encode a Bambu modifier project: ${error.message}`);
+        }
+    }
+    return checkedLaunch(ready, modifier, () => serialized(() => execute({ ...ready, modifier })));
+}
+
+export function modifierProject({ model, placement, presets, overrides, engine, modifier, bed }) {
+    return bambuInputProject({
+        positions: model.positions, modelToBed: placement.modelToBed, name: "model", presets, overrides,
+        appVersion: engine.version, presetVersion: presetVersion(engine.version), modifier,
+        thumbnails: plateThumbnails(model.positions, placement.modelToBed, bed),
+    });
 }
 
 async function execute(job) {
@@ -110,13 +133,17 @@ async function execute(job) {
         const machineFile = path.join(dirs.input, "machine.json");
         const processFile = path.join(dirs.input, "process.json");
         const filamentFiles = presets.filaments.map((_, i) => path.join(dirs.input, `filament-${i + 1}.json`));
-        await writeFile(machineFile, presetJson(presets.machine._config));
-        await writeFile(processFile, presetJson(presets.process._config));
-        await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
+        if (!job.modifier) {
+            await writeFile(machineFile, presetJson(presets.machine._config));
+            await writeFile(processFile, presetJson(presets.process._config));
+            await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
+        }
         const input = path.join(dirs.input, "model.3mf");
-        await writeFile(input, build3mf(model.positions, placement.modelToBed, "model"));
+        const project = job.modifier ? modifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        await writeFile(input, project);
 
-        const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out });
+        const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out,
+            nativeProject: Boolean(job.modifier) });
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
         const run = await runProcess(spawn, SANDBOX_EXEC, sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv),
             { cwd: dirs.out, env, timeoutMs });
@@ -169,6 +196,7 @@ async function execute(job) {
 
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
+        recordModifier(record, job.modifier, project);
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         const warnings = [];
         if (!result) warnings.push("Bambu Studio wrote no result.json: time, filament and per-feature estimates are unavailable");

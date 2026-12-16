@@ -17,6 +17,8 @@ import { readSliceFolder } from "./toolpath.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 import { listSettings, tuningCatalog } from "./slicer/tuning.mjs";
+import { checkLocal } from "./slicer/local-probe.mjs";
+import { editableModifier } from "./modifiers.mjs";
 
 // Each engine: its detector, catalog builder, runner and the action input that names a non-standard app location.
 export const ENGINES = {
@@ -62,6 +64,7 @@ const engineInfo = (engine) => ({
 });
 
 export async function listProfiles(input, { detect, spawn, timeoutMs, verify } = {}) {
+    if (input.scope !== undefined && input.type !== "setting") throw new CanvasError("invalid_input", "scope applies to type setting");
     const selected = selectEngine(input);
     const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
     const catalog = await catalogFor(engine);
@@ -162,7 +165,7 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
  * Slices one STL. `input`: { files: [source], engine?, machine, process?, filaments?, overrides?, placement?,
  * orcaslicer? | bambustudio? }; a source is anything `load` takes.
  */
-export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements } = {}) {
+export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements, resolveSource } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
@@ -177,6 +180,11 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     } catch (error) {
         throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
     }
+    let modifiers = input.modifiers;
+    if (modifiers?.[0]?.source !== undefined) {
+        if (!resolveSource || !Array.isArray(modifiers) || modifiers.length !== 1) throw new CanvasError("invalid_input", "A single source target requires the loaded review");
+        modifiers = [await resolveSource(modifiers[0], origin.sha256)];
+    }
     const result = await selected.run({
         engine,
         catalog: await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify }),
@@ -185,14 +193,20 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         process: input.process,
         filaments: input.filaments,
         overrides: input.overrides,
+        modifiers,
+        checkLocal: (presets, modifier) => checkLocal(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
         placement: input.placement === undefined ? placements?.get(sourceKey) : input.placement,
         artifactRoot: path.join(workspace, "files", "print-review", "slices"),
         spawn,
         timeoutMs,
         verify,
     });
-    if (selected.id === "bambu") return { ...bambuSummary(result, { workspace }), slicer: engineInfo(engine) };
-    return { ...sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor }), slicer: engineInfo(engine) };
+    const summary = selected.id === "bambu" ? bambuSummary(result, { workspace })
+        : sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
+    return { ...summary, slicer: engineInfo(engine), ...(result.record.modifiers && {
+        modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
+        exportEligible: editableModifier(result.record) && Boolean(result.result),
+    }) };
 }
 
 /** A file name for the project from the model's label: its base name, without .stl, in safe characters. */
@@ -240,6 +254,7 @@ export async function exportProject(input, { workspace, checkout, detect, spawn,
         exportId,
         sliceId: art.job.sliceId,
         verified: report.verified,
+        ...(report.modifier && { modifier: report.modifier }),
         project: rel(report.project.file),
         report: rel("export.json"),
         roundTripGcode: rel("roundtrip.gcode"),

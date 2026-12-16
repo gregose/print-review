@@ -6,7 +6,7 @@
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { boundedData } from "./toolpath.mjs";
-import { KEY_SETTINGS } from "./evidence.mjs";
+import { KEY_SETTINGS, printEstimates } from "./evidence.mjs";
 import { specOf } from "./settings.mjs";
 import { headerTotals } from "./gcode.mjs";
 
@@ -37,9 +37,16 @@ export function sliceLabel(job, name, includePose = true) {
     if (!recorded && !GENERATED_ID.test(id)) return id;
     const overrides = recorded ? Object.entries(job.overrides) : [];
     const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
-    const settings = overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
+    const m = job?.modifiers?.[0];
+    const settings = m?.target ? modifierLabel(m) : overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
     const pose = includePose && poseLabel(job?.placement);
     return pose ? `${settings}; ${pose}` : settings;
+}
+
+export function modifierLabel({ label, kind, target, requested }) {
+    const subject = label ?? (target.shape === "height" ? `${target.fromMm}–${target.toMm} mm` : target.shape === "box" ? "Box" : "Cylinder");
+    const values = Object.entries(requested ?? {}).map(([k, v]) => `${settingLabel(k)} ${v}${k === "layer_height" ? " mm" : ""}`);
+    return `${subject} · ${kind === "settings" ? values.join(", ") : String(kind).replace("_", " ")}`;
 }
 
 /** How a slice's placement turned the model, for its name: "rotated X 30°", "face (0, 1, 0) down", or null. */
@@ -63,12 +70,10 @@ const TAIL_BYTES = 256 * 1024;
 // Folder and G-code hash to estimates, so listing slices again doesn't re-read them.
 const estimateCache = new Map();
 const MAX_CACHED = 500;
-const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /**
- * Print time and filament weight for a listed slice without parsing its toolpath: statistics.json's
- * summary when the folder has one, else the G-code's own header and footer comments. Null when neither
- * says; a parsed slice's overview replaces these.
+ * Print time, filament length and weight without parsing a listed slice's toolpath. A parsed
+ * slice's overview replaces these estimates.
  */
 export async function sliceEstimates(dir, job) {
     const key = typeof job?.gcode?.sha256 === "string" ? `${dir}\n${job.gcode.sha256}` : null;
@@ -111,10 +116,7 @@ async function readEstimates(dir, job) {
             await handle?.close().catch(() => undefined);
         }
     }
-    return {
-        printTimeS: finite(stats?.time) ?? finite(h?.totalTimeSeconds),
-        filamentWeightG: finite(h?.filamentG) ?? finite(stats?.weight),
-    };
+    return printEstimates(h, stats);
 }
 
 /** A readable name for a slicer setting key: the overview's label, else the key in words. */
@@ -226,5 +228,11 @@ export function compareDetail(result) {
         })),
         ...(support ? { support } : {}),
         ...(auxiliary ? { auxiliary } : {}),
+        ...(result.modifiers && { modifiers: result.modifiers.map(({ id, change, status, reason, inside, outside, baseline, candidate }) => ({
+            id, change, status, reason, inside, outside,
+            outsidePasses: [baseline?.outsideWallPasses, candidate?.outsideWallPasses],
+            boundary: [baseline?.boundary?.passes, candidate?.boundary?.passes],
+            passes: [baseline?.wallPasses, candidate?.wallPasses], layers: [baseline?.schedule?.objectLayers, candidate?.schedule?.objectLayers],
+        })) }),
     });
 }

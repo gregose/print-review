@@ -28,7 +28,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promi
 import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { readConfigBlock } from "../settings.mjs";
+import { readConfigBlock, sameDryingValue } from "../settings.mjs";
 import { placedBounds } from "../orca/project.mjs";
 import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, serialized, summarizeLog } from "../orca/runner.mjs";
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
@@ -36,6 +36,12 @@ import { defaultTools, presetVersion } from "./app.mjs";
 import { expandedPreset } from "./profiles.mjs";
 import { appLoadReplay, bambuInputProject, differenceSlots, overrideSlots, projectValue, readBambuProject } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
+import { modifierProject } from "./runner.mjs";
+import { verifyParts } from "./parts.mjs";
+import { maskMesh, recordedModifier, resolveModifier } from "../modifiers.mjs";
+import { observeModifier } from "../modifier-paths.mjs";
+import { parseGcode } from "../gcode.mjs";
+import { gcodeFrom3mf } from "../toolpath.mjs";
 
 export const EXPORT_SCHEMA = "print-review/bambu-project@1";
 const PROJECT_FILE = "project.3mf";
@@ -127,15 +133,6 @@ export function compareBodies(a, b) {
     return { same: true, labels: [...forward], first: null };
 }
 
-// Bambu Studio's filament options stored as a variable-length list per filament (PrintConfig.cpp
-// filament_dev_options): a project keeps the preset's whole list, a slice from a mesh keeps its first value.
-const FILAMENT_DEV = new Set([
-    "filament_dev_ams_drying_ams_limitations", "filament_dev_ams_drying_temperature", "filament_dev_ams_drying_time",
-    "filament_dev_ams_drying_heat_distortion_temperature", "filament_dev_chamber_drying_bed_temperature", "filament_dev_chamber_drying_time",
-    "filament_dev_drying_softening_temperature", "filament_dev_drying_cooling_temperature",
-]);
-const list = (v) => String(v ?? "").split(/[;,]/);
-
 /** A G-code config block string list (`"a;b";"";c`): entries separated by `;`, optionally quoted with C escapes. */
 export function stringList(text) {
     const out = [];
@@ -180,7 +177,7 @@ export function explainDifference({ key, reviewed, roundTrip }, { filaments, bod
             return "lists the overrides (and any prime tower change above) as edits of the system presets, as Bambu Studio saves them";
         }
     }
-    if (FILAMENT_DEV.has(key) && filaments === 1 && reviewed !== null && roundTrip !== null && list(roundTrip)[0] === reviewed) {
+    if (filaments === 1 && sameDryingValue(key, reviewed, roundTrip)) {
         return "a filament device (drying) list: the project keeps the filament preset's whole list, the reviewed slice its first value; not used in the G-code";
     }
     return null;
@@ -234,7 +231,7 @@ export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult
 }
 
 /** Checks an exported project against what was reviewed: generator, one plate and object, mesh, placement, preset names. */
-export function checkProject(project, { appVersion, presets, model, modelToBed, overrides }) {
+export function checkProject(project, { appVersion, presets, model, modelToBed, overrides, partChecks }) {
     const s = project.settings ?? {};
     const near = (p, q) => p.every((v, i) => Math.abs(v - q[i]) <= 1e-3);
     const { min, max } = placedBounds(model.positions, modelToBed);
@@ -252,8 +249,10 @@ export function checkProject(project, { appVersion, presets, model, modelToBed, 
     const checks = [
         { check: "generator", ok: project.generator === `BambuStudio-${appVersion}`, detail: String(project.generator) },
         { check: "plates", ok: project.plates.length === 1 && project.items.length === 1, detail: `${project.plates.length} plate(s), ${project.items.length} build item(s)` },
-        { check: "mesh", ok: project.triangles === model.triangles, detail: `${project.triangles} triangles (model ${model.triangles})` },
-        { check: "placement", ok: got !== null && near(got, want), detail: got ? `bed bounds ${got.map((v) => +v.toFixed(3)).join(", ")}` : "no vertices" },
+        ...(partChecks ?? [
+            { check: "mesh", ok: project.triangles === model.triangles, detail: `${project.triangles} triangles (model ${model.triangles})` },
+            { check: "placement", ok: got !== null && near(got, want), detail: got ? `bed bounds ${got.map((v) => +v.toFixed(3)).join(", ")}` : "no vertices" },
+        ]),
         { check: "presets", ok: s.printer_settings_id === presets.machine.name && s.print_settings_id === presets.process.name
             && filamentIds.length === presets.filaments.length && filamentIds.every((f, i) => f === presets.filaments[i].name),
         detail: `${s.printer_settings_id} / ${s.print_settings_id} / ${filamentIds.join(", ")}` },
@@ -354,7 +353,36 @@ export function exportBambuProject(job) {
     if (!Array.isArray(flat) || flat.length !== 16 || flat.some((v, i) => !Number.isFinite(v) || Math.abs(v - placement.modelToBed[i]) > 1e-9)) {
         throw new CanvasError("slice_invalid", "job.json placement.modelToBed does not match the recorded orientation and center; the placement can't be reproduced");
     }
-    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+    const ready = { ...job, presets, overrides, placement, bed };
+    const saved = recordedModifier(record);
+    if (saved) {
+        const { id, label, kind, target, source, requested } = saved;
+        const input = { id, label, kind, target, source, ...(kind === "settings" && { overrides: requested }) };
+        ready.modifier = resolveModifier({ ...ready, modifiers: [input] });
+        if (sha256(job.slice.gcode) !== record.gcode.sha256 || sha256(modifierProject(ready)) !== record.projectSha256) {
+            throw new CanvasError("slice_mismatch", "Cannot reproduce the reviewed modifier project; slice it again before export");
+        }
+    }
+    return serialized(() => execute(ready));
+}
+
+async function checkRegion(job, project, replay, report, marked) {
+    const { modifier, placement, slice } = job;
+    const embedded = gcodeFrom3mf(project, 1);
+    const plate = compareRoundTrip({ reviewedGcode: slice.gcode, roundTripGcode: embedded.buffer, marked });
+    report.checks.push(...plate.checks.filter((c) => c.check !== "estimates").map((c) => ({ ...c, check: `embedded ${c.check}` })));
+    const observe = async (buffer) => observeModifier(await parseGcode(buffer), placement, modifier);
+    const reviewed = await observe(slice.gcode);
+    // The body checks cover every command (including widths, feeds and outside travel).
+    // Compare measurements too, without tying a witness to its absolute header line number.
+    const roundTrip = await observe(replay);
+    const metrics = ({ coverage, inside, outside, wallPasses, schedule, contact }) =>
+        JSON.stringify({ coverage, inside, outside, wallPasses, schedule, contact }, (key, v) => key === "line" ? undefined : v);
+    const complete = reviewed.coverage.checked > 0 && reviewed.coverage.checked + reviewed.coverage.excluded === reviewed.coverage.total;
+    const ok = complete && metrics(reviewed) === metrics(roundTrip) && embedded.plates.length === 1;
+    report.modifier = { id: modifier.id, retained: report.checks.find((c) => c.check === "editable parts")?.ok === true, reviewed, roundTrip };
+    report.checks.push({ check: "modifier paths", ok, detail: !complete ? reviewed.reason ?? "No regional coverage"
+        : ok ? `${modifier.id}: ${reviewed.coverage.checked} layers, inside and outside measurements match` : "Regional coverage or measurements differ" });
 }
 
 async function launch(job, dirs, argv, timeoutMs) {
@@ -411,7 +439,7 @@ async function execute(job) {
         await Promise.all(Object.values(dirs).map((d) => mkdir(d)));
         const inputFile = path.join(dirs.input, "model.3mf");
         await writeFile(inputFile, bambuInputProject({
-            positions: model.positions, modelToBed: placement.modelToBed, name: job.name, presets, overrides,
+            positions: model.positions, modelToBed: placement.modelToBed, name: job.name, presets, overrides, modifier: job.modifier,
             appVersion: engine.version, presetVersion: presetVersion(engine.version), thumbnails: plateThumbnails(model.positions, placement.modelToBed, bed),
             sliceConfig: readConfigBlock(job.slice.gcode)?.entries ?? new Map(),
         }));
@@ -427,16 +455,18 @@ async function execute(job) {
         }
         let parsed;
         try {
-            parsed = readBambuProject(project);
+            parsed = readBambuProject(project, { flatten: !job.modifier });
         } catch (error) {
             throw await fail("export_invalid", `Bambu Studio wrote a project print-review can't read: ${error.message}`);
         }
-        report.checks = checkProject(parsed, { appVersion: engine.version, presets, model, modelToBed: placement.modelToBed, overrides });
+        const partChecks = job.modifier ? verifyParts(project, { positions: model.positions, modelToBed: placement.modelToBed,
+            modifier: job.modifier, maskPositions: maskMesh(job.modifier.target) }).map(({ name, ...c }) => ({ check: name, ...c })) : undefined;
+        report.checks = checkProject(parsed, { appVersion: engine.version, presets, model, modelToBed: placement.modelToBed, overrides, partChecks });
         // The export's own slice: the settings it was given produce the reviewed G-code.
         const exportGcode = await readFile(path.join(dirs.out, "plate_1.gcode")).catch(() => null);
         if (exportGcode) {
             const same = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: exportGcode, reviewedResult: job.slice.result, roundTripResult: exportResult?.data ?? null, filaments: presets.filaments.length, marked });
-            report.checks.push(...same.checks.filter((c) => c.check !== "estimates").map((c) => ({ ...c, check: `export ${c.check}` })));
+            report.checks.push(...same.checks.filter((c) => job.modifier || c.check !== "estimates").map((c) => ({ ...c, check: `export ${c.check}` })));
         } else {
             report.checks.push({ check: "export settings", ok: false, detail: "the export wrote no plate_1.gcode to compare with the reviewed slice" });
         }
@@ -470,6 +500,13 @@ async function execute(job) {
             durationMs: sliced.durationMs,
             ...comparison,
         };
+        if (job.modifier) {
+            try {
+                await checkRegion(job, project, rtGcode, report, marked);
+            } catch (error) {
+                report.checks.push({ check: "modifier paths", ok: false, detail: error.message });
+            }
+        }
         report.verified = report.checks.every((c) => c.ok) && comparison.checks.every((c) => c.ok);
         if (!report.verified) {
             const failed = [...report.checks, ...comparison.checks].filter((c) => !c.ok).map((c) => `${c.check} (${c.detail})`);

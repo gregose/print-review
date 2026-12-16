@@ -197,7 +197,55 @@ The check excludes comments and blank lines. It needs controlled, verified input
 complete config blocks and toolpaths, a changed request and matching overrides on both sides.
 Quote the reason when unavailable.
 
-**Supports** are ordinary `overrides`, so the same checks apply to every caller. Typed and
+### Slicing modifiers
+
+Use one `slice.modifiers` entry per experiment. First call `list_profiles` with `type: "setting"`,
+`scope: "height"` or `"volume"`, the selected engine and the exact presets. Filter by key or
+`search: "support"` for volume `supportMasks`. Use `supported: true` only. A cold lookup or first
+slice runs a sandboxed control and local test per key or mask on the detected build. A slicer update
+triggers a new check. Report the reason for `unverified`; don't substitute a global change.
+Studio also probes editable replay. `exportEligible` is separate from slice support.
+`scope: "object"` uses the existing global
+`overrides` for the one printable model.
+
+Examples (alternatives):
+
+```json
+{"modifiers":[{"id":"band","kind":"settings","target":{"shape":"height","fromMm":4,"toMm":8},"overrides":{"wall_loops":5,"layer_height":0.1}}]}
+```
+```json
+{"modifiers":[{"id":"right","label":"Right half","kind":"settings","target":{"shape":"box","centerMm":[10,0,6],"sizeMm":[20,24,12]},"overrides":{"sparse_infill_density":"60%","wall_loops":5}}]}
+```
+```json
+{"modifiers":[{"id":"seat","kind":"support_blocker","target":{"shape":"cylinder","centerMm":[10,0,5],"axis":[0,0,1],"radiusMm":5,"lengthMm":10}}]}
+```
+
+- Height uses print-up mm after placement; the lower endpoint includes a layer midpoint, the upper
+  excludes it. Omit `layer_height` to inherit the global or process height. Volumes use original
+  STL coordinates. Boxes follow the STL axes. Neither the mask nor its centre changes placement.
+- For `support_blocker` set global `enable_support: true`, `support_type: "normal(auto)"`.
+  For `support_enforcer` use `"normal(manual)"`. Keep support options global, never on the mask.
+- To supply the centre from the loaded version, add `source: {modelHash, findingId, inputHash}`
+  or `source: {modelHash, measurementId}` to the modifier instead of supplying `target.centerMm`.
+  A fitted circle also supplies `axis` and `radiusMm`; give the cylinder length. An active Z section
+  can supply one missing endpoint with `source: {modelHash, section: "fromMm"}` or `"toMm"`.
+- Slice a matching control. `inspect_settings.modifiers` separates the request, serialized values
+  and path observations from global settings. `compare_slices.modifiers` measures both jobs in each
+  window. Report inside and outside changes, boundary passes and whole-job cost. Sparse length is
+  not a density measurement. A clear blocker needs a supported control at the same roof.
+- Use `load_gcode` to show the individual slice with its model loaded, then `goto_layer` with
+  `modifier` set to its ID to show the volume or `null` to hide it. Optional `sliceKey` checks
+  the shown slice. This preserves the camera, layer window, cut and rendering mode. Use
+  `syncSection: true` to expose paths inside a solid model, or `set_view` with `translucent: true`
+  to look through it. Selecting a modifier finding temporarily reveals an untouched target at
+  the witness layer. An explicit hide or show survives Review navigation, Back and reload.
+  Comparisons show paths, not volumes. Use `analyze` and `list_findings` with rule `slice.modifier`
+  for exceptions. Hand off only a Bambu project that passes `export_project`, including retained
+  parts, settings and independent local replay. Never present a failed export as editable evidence.
+
+### Supports
+
+Global support settings are ordinary `overrides`. Typed and
 range-checked for both slicers: `enable_support`, `support_type` (`normal(auto)`, `tree(auto)`,
 `normal(manual)`, `tree(manual)`, `hybrid(auto)`), `support_style`, `support_base_pattern`,
 `support_interface_pattern`, `support_threshold_angle`, `support_on_build_plate_only`,
@@ -207,7 +255,7 @@ the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
 filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
-Line types palette show Support, Support interface and Support transition separately. Many slicer
+Line inspector show Support, Support interface and Support transition separately. Many slicer
 presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
 or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
 than one filament for now. For example, compare `{"enable_support":false}` with
@@ -358,13 +406,13 @@ fails and says so.
   extruding tool, `byTool` in the inspection identifies them. For example, read
   `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
   on comparison (candidate minus baseline). Comparison observations have `baseline` and
-  `candidate` fields. **Line types** filters paths; the inspector shows material.
+  `candidate` fields. **Line inspector** filters paths; the slice inspector shows support material.
 - **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
   and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
   before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
   quote it separately. Both slicers may group raft with support and draft shield with skirt in their
   estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
-  keys in `goto_layer.hidden` or toggle the corresponding Line types in the panel.
+  keys in `goto_layer.hidden` or toggle the corresponding paths in **Line inspector**.
 - **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
@@ -414,7 +462,10 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
 - **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
   Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
   reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
-- **Controls:** **Line types** filters both halves in Side by side; Flip lists the shown side.
+- **Controls:** **Line inspector** filters both halves in Side by side; Flip lists the shown side.
+  Times are slicer estimates for the whole print. Per-line filament length comes from extrusion
+  moves and weight uses each tool's diameter and density. Use the reported **Total** or the
+  **Slices** row for the print estimate, not the sum of line times, which can overlap.
   Overlay shows the change key instead. The **Section** palette and its chain button are hidden
   in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
   measuring tools are disabled, but Note and the agent's `measure` remain available.
@@ -443,7 +494,9 @@ The complete loop for a print-settings review, with the canvas's own actions:
 
 ## Support and limits
 
-What print-review needs from a slicer is checked when it is found, not a version number:
+Discovery checks the installed app's capabilities and profile format, not a release list.
+Local scopes additionally require measured path evidence for the selected presets.
+The versions below identify the builds used for the fixtures.
 
 | | Required (checked at discovery) | Tested with |
 |---|---|---|

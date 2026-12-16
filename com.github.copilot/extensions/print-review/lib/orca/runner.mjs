@@ -21,6 +21,8 @@ import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.m
 import { bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
 import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
+import { orcaModifierProject } from "../bambu/project.mjs";
+import { checkedLaunch, recordModifier, resolveModifier } from "../modifiers.mjs";
 
 export { SANDBOX_PROFILE };
 
@@ -234,7 +236,9 @@ export function runSlice(job) {
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "OrcaSlicer", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
-    return serialized(() => execute({ ...job, presets, overrides, placement, bed }));
+    const ready = { ...job, presets, overrides, placement, bed };
+    const modifier = resolveModifier(ready);
+    return checkedLaunch(ready, modifier, () => serialized(() => execute({ ...ready, modifier })));
 }
 
 export function validatePlacement(placementOptions) {
@@ -301,7 +305,8 @@ async function execute(job) {
         await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits, engine.presetVersion))));
 
         const input = path.join(dirs.input, "model.3mf");
-        await writeFile(input, build3mf(model.positions, placement.modelToBed, "model"));
+        const project = job.modifier ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        await writeFile(input, project);
 
         const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out };
         const sandboxed = (argv) => sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv);
@@ -366,6 +371,7 @@ async function execute(job) {
         if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
         record.artifacts = statistics ? [artifactRecord("orca-statistics", "statistics.json", statistics)] : [];
+        recordModifier(record, job.modifier, project);
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         return { record, artifactDir, gcode, statistics: statistics ? JSON.parse(statistics.toString("utf8")) : null };
     } finally {

@@ -31,6 +31,9 @@ com.github.copilot/extensions/print-review/
   lib/overlay.mjs, lib/overlay-worker.mjs   # exclusive and shared material boundaries
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
+  lib/modifiers.mjs, lib/modifier-paths.mjs # frozen targets, geometry, identity and path observations
+  lib/slicer/local-probe.mjs                # scoped control, sentinel and independent editable replay
+  lib/bambu/parts.mjs                       # editable part ownership, geometry and range verification
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
   web/review.js                             # shared view presets, colors and Review filters
@@ -96,6 +99,10 @@ node scripts/check-manifests.mjs
 
 CI runs these commands without installing either slicer. The tests use fake engines and
 recorded outputs. The following opt-in scripts run installed apps on macOS.
+
+`node --import ./test/support/register.mjs scripts/check-modifiers.mjs` runs the H2D PETG block and
+tee controls on both signed apps, checks regional and whole-command comparisons and independently
+replays the Studio exports. Temporary files stay outside the slice library.
 
 On a Mac with OrcaSlicer installed, `node --import ./test/support/register.mjs
 scripts/check-orca.mjs [--model part.stl --reference plate.gcode.3mf --overrides overrides.json --rotate 30]`
@@ -199,7 +206,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   independently of Review navigation. In Translucent, separate targets retain the nearest
   entry, exit and far wall. The composite uses depth and normal changes for rims, including
   softer hidden lines and darker pigment contours on light backgrounds. Picks still intersect
-  the original surfaces and section caps. Screenshots use the same renderer.
+  the original surfaces and section caps. Single slices keep the model eye, swatch and
+  rendering control. Opaque path colors draw after the translucent composite but still
+  depth-test against Solid and other paths. Screenshots use the same renderer.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
   use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
@@ -216,17 +225,27 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
   number to type a layer or height in mm. During a toolpath comparison the slider is the print-height rail: it steps the
   taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
-  it has finished, and typing takes a height. The **Line types** palette at the bottom left hides or shows
-  each line type and travel; hidden types are dimmed. Both hide with the toolpath. In Side by side
+  it has finished, and typing takes a height. **Line inspector** at the bottom left hides or shows
+  each line type and travel; hiding a type dims its swatch and name, not its figures. In Side by side
   the palette lists the line types of both halves, so a type only the other slice has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the palette in favour of its Only A / Only B / Both key.
-- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line types and
-  Section are separate palettes on the bottom row. The Line types button folds the list
+  When line times are available the palette shows whole-print estimates, with separate A and B
+  figures in Side by side. Pane captions, the Line inspector and comparison tables share the same
+  A/B marks. Print times and differences use the same compact format (`13m 16s`, `+24s`). Slice rows
+  retain the whole-print estimates. Captions omit shared version, placement and engine details;
+  the full source remains in the title. Lengths in metres and weights in grams use two decimal
+  places, with `<0.01` for smaller positive amounts and exact values in the title.
+  Travel keeps its time even when hidden. Unmatched or ambiguous times
+  keep their engine names and have no switch. Filament length counts extrusion rather than path
+  distance; mass uses each tool's recorded diameter and density. Missing values stay unavailable.
+  **Total** and **Slices** use the slicer's print estimates. Never sum the rows: for the Studio
+  right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s.
+- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line inspector and
+  Section are separate palettes on the bottom row. The Line inspector button folds the list
   above it without changing filters. Only the list scrolls. The Section button turns orange
   when the cut is on, with the controls attached to its right. Press it again to turn the cut
-  off. In a narrow viewport, the buttons stack at the left, Line types above Section.
-  Neither button moves when a palette opens or closes.
+  off. In a narrow viewport, the buttons stack at the left, Line inspector above Section.
   Select Z/X/Y and the side to keep. In model view the position field and corner handle move
   the plane continuously. With a matching placed slice visible, an enabled Z cut follows the layer
   rail by default and a read-only midpoint replaces the field and handle. A chain button beside the Z
@@ -276,7 +295,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Neither operation changes the source or slice files.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles, integrity) and source; a slice's read-only overview (engine, presets used against requested, key
-  settings, overrides, estimates, support material by line type and time by line type; unavailable
+  settings, overrides, modifiers and support material by line type; unavailable
   values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
@@ -292,7 +311,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Side by side, Flip's A/B switch or Overlay's key, and Exit.
   Both means shared solid material (ice blue) for geometry and matching paths (grey) for
   toolpaths. Toolpath tags and the path change map use teal for A and violet for B.
-  The Line types palette hides for geometry comparisons and toolpath overlays.
+  Line inspector hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each slice is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -359,7 +378,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   attaches the new item by `measurementId` and stores its own view. Cancel keeps the selection.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
-  toolbar shows icons only, Line types starts folded and the view overlays stay. With a toolpath
+  toolbar shows icons only, Line inspector starts folded and the view overlays stay. With a toolpath
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
   under it; the section grip and labels stay clear of the rail and the view's own
   controls.
@@ -382,8 +401,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 
 When G-code loads, `sliceOverview` in `lib/evidence.mjs` reads the G-code's own config block
 and the slice folder's `job.json` and statistics once. The overview's `estimates` contains
-the values and their sources; the former `measured` text is omitted. The slice list
-comes from `lib/catalogue.mjs`, which scans the session workspace's slice folders. A toolpath
+the values and their sources. The slice list comes from `lib/catalogue.mjs`, which reads a bounded
+G-code header and footer and available summary without parsing each toolpath. The parsed overview
+replaces those estimates and supplies `featureTimes` and `lineMaterial` to Line inspector. A toolpath
 comparison of two slice folders runs the same computation as `compare_slices` and keeps its
 report path. A plain G-code file has no slice folder; the comparison is visual only and
 `detail.unavailable` explains why.
@@ -1053,7 +1073,7 @@ installed slicer. Per-tool lists are checked element by element.
 Where the nozzle diameter is unambiguous it caps both layer heights and absolute bridge width;
 `maxPercent` gives the separate limit for relative bridge width.
 The same table is applied in
-`normalizeOverrides`, the one place every override passes through (the Orca runner, the Bambu runner
+`normalizeOverrides`, the one place every global override passes through (the Orca runner, the Bambu runner
 and the Bambu project export), so there is no second settings contract. A value is refused when
 the slicer rejects it or, worse, silently truncates or reinterprets it (a fractional layer count, a
 `%` on a distance, `organic` supports on Bambu Studio, a threshold of 0 on Bambu Studio); ranges
@@ -1075,6 +1095,111 @@ grant write access. The result is cached per detected app, binary and profile st
 No probe files enter the session. A Bambu project still needs a preset slot to record each edit:
 probe-only keys are for slicing, not project export.
 
+#### Slicing modifiers
+
+An omitted `modifiers` keeps the minimal single-mesh path. A modified job carries one target on
+the slice, never on the version or placement. The [skill](../skills/print-review/SKILL.md#slicing-modifiers)
+has request examples. Machine, nozzle, process, plate, material and global edits stay selectable.
+The fixture measurements below used Bambu Studio 02.09.02.62 and OrcaSlicer 2.5.3. Any build
+that passes signed-app, CLI and profile-format discovery can run the local checks.
+
+`list_profiles` with `type: "setting"` defaults to `global`. There is one printable object, so
+`object` has no additional keys. Local candidates intersect the installed catalogue with typed,
+measurable region settings (`wall_loops`, `sparse_infill_density`; height also `layer_height`).
+`volume` lists normal manual enforcers and automatic blockers separately. On demand the signed
+runner checks a control and a single-key sentinel before the user job takes the queue. An observed
+change needs a discriminating local witness and an exterior check. Both sides of the tee have a
+roof: check the opposite one, not every stroke outside the mask. Studio probes also run the full
+export verifier separately. Probes share a promise per signed app/profile catalogue, engine ID
+and version, machine including nozzle, process, filaments, scope, key or support operation and
+fixture revision. An update requires a new probe. Failures are evicted. `unsupported` means
+outside the available typed candidates; `unverified` gives the reason the local effect was not
+proven. A failed Studio handoff leaves proven slicing available with `exportEligible: false`
+and `exportReason`. A successful probe does not verify the user's project.
+
+`job.json` retains a versioned target, source, requested and resolved settings, capability evidence,
+print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` and `modifierBinding`
+over the job inputs and G-code hash. Names and Review references don't change semantic identity.
+The writer stores `Metadata/layer_config_ranges.xml` with the required inherited or requested layer
+height, or one `normal_part` and one `modifier_part`, `support_blocker` or `support_enforcer` in
+`Metadata/model_settings.config`. Box and 64-sided cylinder vertices are in STL coordinates, under
+the same build transform as the printable model. Only the model sets fit and centring. Reject rafts,
+continuous or adaptive layers, conflicting support modes, unknown keys, multiple masks and stale
+sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
+
+The slice inspector separates global overrides from **Modifiers**. Its row and `goto_layer.modifier`
+show the target without seeking, reframing or adding Back history. Hover and keyboard focus
+preview an untouched target. The eye and `modifier: null` hide it without closing the details.
+The scene remembers each explicit choice by slice key, G-code hash, modifier ID and digest,
+independently of the parsed cache and Review history. A matching selected `slice.modifier`
+finding can reveal an untouched target at its witness layer. It keeps the current rendering
+mode and respects an explicit hide. A saved measurement or note restores its recorded mode;
+Back restores the view at departure. Neither overwrites a later eye choice.
+
+Volumes use the same STL-space mesh as the job; height ranges span the
+placed model's XY bounds between two print-Z planes. The whole target remains visible outside
+the range. A cylinder's two sides follow the silhouette of the actual faceted rims as the
+camera orbits. Outlined dashes mark occluded edges. The short dashed intersection follows
+the layer midpoint. The rail bracket belongs
+to the selected Review finding, not the modifier. Comparisons keep regional measurements
+but show only resulting paths, with no target controls.
+
+The reference cylinder has radius 8 mm. Its 64-sided inscribed ring (252 triangles including
+the caps) measured **0.009636 mm** maximum inward deviation at the chord midpoints, below the
+fixture's 0.012 mm slicer resolution. At 32 sides that deviation would be 0.038522 mm.
+The error scales with radius as `radiusMm * (1 - cos(pi / 64))`. The writer, outline and
+path checks use the same polygon, not an ideal circle or a fixed error tolerance.
+
+`inspect_settings` and the shared `slice.modifier` worker rule observe actual extrusion at slab
+midpoints after tool-offset correction. The global config block cannot verify a local setting.
+Report clipped lengths, sparse volume and an unobstructed 6 mm square sample when available,
+straight wall transects, boundary stacks, a sampled bridge/contact column and object Z transitions.
+The [Studio floating vertical shell](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Fill/Fill.cpp)
+is a solid fill, not sparse infill. Missing opportunity or ambiguous evidence stays unavailable.
+Feature survival uses local wall counts away from internal turns. A comparison measures the same
+window even on a control without a target. For example, asking again for the baseline wall count
+can give `unchanged` because the measured paths match. Keep command changes separate.
+
+The **6 × 6 mm** sample reproduces the paired core windows centred at model X ±10, Y 0 on
+the block. Each window stays 7 mm clear of the box split and the outer X edge, and its corners
+fit within the 8 mm radius. At print Z 6 mm the Studio right-hand window measured 12.23 mm
+of sparse path in the control and 52.98 mm with the box. Its 1.3568 mm regular pitch allows
+several crossings in 6 mm. Report pitch only for at least three regularly spaced crossings.
+Omit the sample if the square leaves the target, contains other bead types or has no sparse
+path. The 36 mm² denominator is for the sampled layer only; full-region totals and replay
+checks use the entire target.
+
+On the 40 × 24 × 12 mm block the 4–8 mm band changed two passes to five on both engines.
+At 0.1 instead of 0.2 mm it covered 40 rather than 20 object layers. A right-half box with five
+walls and 60% sparse infill left two outside passes and added a seven-pass boundary. A tee blocker
+removed 936 mm (Studio) or 988.76 mm (Orca) of interface at the target while the opposite roof
+kept its interface. The blocker alone cannot establish that removal.
+
+**Why paths change outside a height range.** On the H2D PETG block, Studio kept two outside
+walls (9,848.67 mm of wall path), but sparse path outside fell from 10,426.68 to 10,169.88 mm.
+To maintain vertical shell thickness where the wall stack widens and narrows, Studio replaced
+some sparse fill with solid shell and bridge paths on layers 16–20 and 41–42 (print Z 3.2–4.0
+and 8.2–8.4 mm). The walls-only run reproduced the 256.80 mm decrease. Density alone and a
+range matching the global settings did not. In a diagnostic CLI pair with
+`ensure_vertical_shell_thickness` disabled, both slices had 10,426.68 mm outside. The outside
+totals include these transitions; the local density setting did not extend past the band.
+
+In a controlled Studio mesh-versus-modifier comparison, both jobs must show one filament, the
+same single extruding tool and zero filament changes before comparing only active slots.
+Ignore a device list expansion with the same first value, repeated flush multipliers and unused
+off-diagonal flush transitions. Explicit edits stay visible. Inspection retains the raw values;
+these comparison rules do not relax project verification. The outline label uses the layer's
+print Z like the rail; its geometry still intersects the target at the slab midpoint.
+
+Studio export rebuilds the input and checks its hash. Read back the actual build and component
+chain rather than applying source offsets a second time. Verify each leaf's transformed vertices
+and oriented triangles independent of numbering, part role, options and range ownership. Compare
+the export slice, embedded plate and standalone replay to the reviewed commands and settings,
+and the replay's regional observations and estimates. All seven H2D PETG cases verified with
+the default prime tower, including the off-centre box rotated 17°. An unmarked
+`default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained project and
+report. Orca results have no editable export.
+
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
 with OrcaSlicer): the `bambustudio` input or `PRINT_REVIEW_BAMBUSTUDIO`, else
@@ -1094,14 +1219,21 @@ whose parent or include is missing is not offered. Per-nozzle-variant arrays
 (`*_extruder_variant` and the matching value arrays) are kept as they are and Bambu Studio picks the
 variant. Compatibility uses `compatible_printers`/`compatible_prints` (Bambu profiles have no
 conditions). Bambu Studio's command line does not resolve `inherits` for presets loaded from files,
-so the runner writes each fully expanded preset, keeping its system `name` and `from: system`, into
+so for ordinary slices the runner writes each fully expanded preset, keeping its system `name` and `from: system`, into
 the job folder, with an empty `--datadir`: Bambu Studio's own machine G-code and preset identities go
 in, nothing is translated from OrcaSlicer, and nothing is read from the user's own profiles.
 `job.json` records, per preset, the vendor, `settingId`, the `chain`, the `include` list and the
-sha256 of the expanded preset file the slicer read.
+sha256 of the expanded preset.
+
+For modifier slices the native 3MF already carries the expanded presets, process compatibility,
+filament mapping and global edits. Pass it alone. Reloading `--load-settings` and `--load-filaments`
+over that project changed the H2D single-filament default `enable_prime_tower` from 1 to 0 in
+the reviewed slice and added a process edit. Studio's standalone export kept 1, as did the
+ordinary control. Using the project alone preserves both the default and explicit edits without
+relaxing the settings comparison.
 
 Overrides are validated against Bambu Studio's preset and verified tuning keys, with the same refusals as
-OrcaSlicer, and passed as `--key=value`; filament keys such as `nozzle_temperature` apply this way
+OrcaSlicer, and passed as `--key=value` on ordinary slices; filament keys such as `nozzle_temperature` apply this way
 too (checked in the G-code `CONFIG_BLOCK` by `scripts/check-bambu.mjs`). The run is slice only:
 `--arrange 0 --ensure-on-bed --slice 1 --outputdir … --debug 2`, under the same sandbox, timeout and
 serialisation as OrcaSlicer; the argument list must contain `--slice` and none of `--export-3mf`,
@@ -1129,7 +1261,7 @@ crashes exporting a project without the first two), then the overrides, named by
 (`printer_settings_id`, `print_settings_id`, `filament_settings_id`; `filament_self_index` sized to
 `filament_extruder_variant`, which Bambu Studio checks), one plate with the four PNGs
 (`lib/bambu/thumbnail.mjs`, top-down silhouettes) and the overrides' `filament_maps`, and the mesh with
-its `modelToBed` build transform. Each override is listed in `different_settings_to_system` under every
+its `modelToBed` build transform. Each global override is listed in `different_settings_to_system` under every
 preset that has the key (entry order: process, filaments, machine), as the app saves an edited system
 preset; plate keys (`curr_bed_type`, `filament_map`, `filament_map_mode`) are project settings and are
 not listed. This matters: when the app opens a project whose preset names a system preset, it resets
@@ -1143,8 +1275,9 @@ the project carries its plate G-code like one saved after slicing in Bambu Studi
 the slice's `job.json` must match: Bambu Studio version, model sha256, preset file hashes, and the
 recorded `modelToBed` recomputed from the orientation, mesh vertices and `center`.
 
-Verification: the project's mesh triangle count, bed bounds, preset names, plate, images and
-`filament_maps` are read back (`readBambuProject`). Three checks stand in for opening it in the app:
+Verification: `readBambuProject` reads back preset names, plate, images and `filament_maps`.
+For ordinary slices it checks aggregate triangle count and bed bounds. Modifier projects use
+`verifyParts` instead. Three checks stand in for opening it in the app:
 each override holds its value; each is listed in its preset's entry and nothing else is (except a
 prime-tower change by Bambu Studio itself); and replaying the app's reset (`appLoadReplay`, comparing
 loaded values, so `1.0` equals `1` and a percent option's `100` equals `100%`; a key a later preset sets

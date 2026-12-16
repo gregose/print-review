@@ -146,7 +146,7 @@ Capture [assets/preview.png](../assets/preview.png) before adding measurements o
 The gallery reads this file from the pinned revision. Keep `assets/logo.png` as the plugin logo.
 
 1. Set the panel to **1580 × 762**. Load the original and show the upright slice at index 57
-   with `below: 0` and `syncSection: true`. Leave **Line types** and **Section** open.
+   with `below: 0` and `syncSection: true`. Leave **Line inspector** and **Section** open.
 2. From **Front**, orbit from (645, 365) by (−44, 69), wheel −270, then pan 8 pixels left.
    Check layer 58 at 11.6 mm and the linked 11.5 mm section.
 3. Capture the **1280 × 720** viewport at (0, 42), excluding the toolbar and inspector.
@@ -158,7 +158,7 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
 1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
    Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
    Wait for **Mesh integrity** and **Feature survival**. Orbit from (450, 340) by (−36, 56),
-   wheel −520, pan by (44, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
+   wheel −520, pan by (85, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
    to `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Select
    **18.22 mm** in **Review**. Check the outlined endpoints and line, the label's Distance
    and Add note icons, layer 58 at 11.6 mm, the linked 11.5 mm cut and alignment of the
@@ -175,17 +175,22 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    colors and the outlined **× Exit** button on the right. Both inputs have intersecting
    faces, so the supplied mesh shows the extension and the key gives the reason
    classification is unavailable.
-3. **`docs/images/toolpath-comparison.png`** — 1600 × 906, title **Copilot · Print orientation**.
-   Load the original and open the view. Collapse the placements under **Working tree** with
-   its chevron first: a toolpath comparison hides the model and dims the version rows,
-   so they can't be collapsed after it opens. Then use `compare_slices` with upright as
+3. **`docs/images/toolpath-comparison.png`** — 1600 × 965, title **Copilot · Print orientation**.
+   Load the original and open the view. Expand the placements under **Working tree** with
+   its chevron first: a toolpath comparison hides the model and dims the version rows.
+   Then use `compare_slices` with upright as
    baseline, tilted as candidate, `show: true` and a one-line summary of the result from
    `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
-   less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
+   less support, 24s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
-   **Line types** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
-   Wait for Feature survival on both slices. Check that neither green support base is
-   obscured and the inspector shows both support weights and their difference.
+   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −65, pan by (0, −238).
+   Scroll **Model** until the filename is just out of view (18 px past its top) and **Line
+   inspector** to the bottom. Check that
+   **Overhang wall** through **Travel** show both A and B above **Total**, with no clipped rows.
+   Wait for Feature survival on both slices. Check **A - Upright** and **B - X −45°**, the
+   outlined **× Exit**, both slice estimates and both green support bases. Match the A/B marks
+   in **Estimates**, **Support material** and **Current layer** to the panes. Print time should
+   show 13m 16s, 13m 40s and +24s; support should show 0.32 g, 0.44 g and +0.12 g.
 
 ## Before publishing
 

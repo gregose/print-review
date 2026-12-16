@@ -71,7 +71,9 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
+Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Slices** list use the slicer's estimates for the whole print.
+
+**Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
 With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
@@ -122,11 +124,27 @@ For slices, different orientations open side by side on level beds; other toolpa
 
 Check the available settings, units and ranges for the installed presets. An override can appear in the G-code settings without changing any commands for this model. If you change several settings, the comparison reports their combined effect. Different layer schedules can be viewed by height but don't get per-layer deltas.
 
+### Slicing modifiers
+
+> Keep the rest of the part at two walls. Try five walls from 4 to 8 mm, then try five just around this bolt seat. Compare both with the original at the same print height. Check for an extra internal wall and show the time and filament cost.
+
+Ask for one height range, box or cylinder per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
+
+After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
+
+In **Model**, select a slice to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
+
+The model keeps its own eye, color and **Solid** or **Translucent** setting. Long dashes trace hidden edges of the target; short dashes mark the current layer's intersection. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
+
+**Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
+
 ### Export
 
 > Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
 
 Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the settings, placement, toolpaths and estimates against the reviewed slice. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides. If verification fails, the project stays in the session with an `export.json` report showing which checks failed.
+
+For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Editable 3MF → Settings supported** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
 
 ## Working with your agent
 

@@ -122,6 +122,37 @@ test("compare_slices of a slice with itself is identical output with zero deltas
     assert.equal(r.layers.changedLayers, 0);
 });
 
+test("Studio mesh vs modifier compares the active filament without hiding real changes", async (t) => {
+    const { copy, ctx } = setup(t);
+    const { recordModifier } = await import("../com.github.copilot/extensions/print-review/lib/modifiers.mjs");
+    const sliceDir = "fixtures/slices/h2d-cube-10mm-bambu";
+    const project = (name, changed = false) => copy(sliceDir, name, (job, dir) => {
+        const file = path.join(dir, job.gcode.file);
+        const gcode = readFileSync(file, "utf8")
+            .replace("; filament_dev_ams_drying_ams_limitations = 1", "; filament_dev_ams_drying_ams_limitations = 1;0;2;3")
+            .replace("; filament_dev_ams_drying_temperature = 65", `; filament_dev_ams_drying_temperature = ${changed ? 60 : 65},65,55,55`)
+            .replace("; flush_multiplier = 1", `; flush_multiplier = 1,${changed ? 2 : 1}`)
+            .replace("; flush_multiplier_fast = 1.2", "; flush_multiplier_fast = 1.2,1.2")
+            .replace(/; flush_volumes_matrix = .*/, "; flush_volumes_matrix = 0,0");
+        writeFileSync(file, gcode);
+        job.gcode.sha256 = sha(gcode);
+        job.gcode.bytes = Buffer.byteLength(gcode);
+        if (changed) job.overrides.flush_volumes_matrix = "0,0";
+        const overrides = { layer_height: "0.1" };
+        recordModifier(job, { version: 1, id: "band", kind: "settings", frame: "print", target: { shape: "height", fromMm: 4, toMm: 8 },
+            heightRangeMm: [4, 8], requested: overrides, overrides, meshSha256: null }, "fixture");
+    });
+    const mesh = { sliceDir }, native = { sliceDir: project("native") };
+    for (const [baseline, candidate] of [[mesh, native], [native, mesh]]) {
+        const result = await compareSlices({ baseline, candidate }, ctx);
+        assert.deepEqual(result.settings.changes, []);
+        assert.equal(result.settings.requestedChanges[0].key, "modifiers");
+    }
+    const edits = await compareSlices({ baseline: mesh, candidate: { sliceDir: project("edited", true) } }, ctx);
+    assert.deepEqual(edits.settings.changes.map((c) => c.key).sort(),
+        ["filament_dev_ams_drying_temperature", "flush_multiplier", "flush_volumes_matrix"]);
+});
+
 test("an accepted override can leave commands unchanged; a fan command still counts even with identical moves", async (t) => {
     const { copy, ctx } = setup(t);
     const compare = (name, command, request = "3") => {
@@ -298,7 +329,7 @@ test("a Bambu Studio result.json is normalized without inventing length, flush o
         return_code: 0, error_string: "", plate_index: 1,
         sliced_plates: [{
             total_predication: 95.5, main_predication: 90,
-            feature_type_times: { "Outer wall": 40.25, "Sparse infill": 30, Flush: 0, Travel: 5 },
+            feature_type_times: { "Outer wall": 40.25, "Sparse infill": 30, Flush: 4, Travel: 5, "Internal solid infill": 10, "Skirt/brim": 8 },
             filaments: [{ id: 1, filament_id: "GG002", main_used_g: 0.8, total_used_g: 0.9 }],
             filament_change_times: 0,
         }],
@@ -310,7 +341,13 @@ test("a Bambu Studio result.json is normalized without inventing length, flush o
     job.artifacts = [{ kind: "bambu-result", file: "result.json", sha256: sha(result), bytes: result.length }];
     writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
 
-    const m = metricsOf(await readSliceArtifact(dir));
+    const art = await readSliceArtifact(dir);
+    const overview = sliceOverview(art);
+    assert.deepEqual(Object.fromEntries(overview.featureTimes.map((f) => [f.name, f.role])), {
+        "Outer wall": "outer_wall", "Sparse infill": "sparse_infill", Flush: null, Travel: "travel", "Internal solid infill": "solid_infill", "Skirt/brim": null,
+    });
+    assert.equal(overview.estimates.printTimeS.value, 95.5);
+    const m = metricsOf(art);
     assert.deepEqual(m.totals.estimatedPrintS, { value: 95.5, source: "result.json total_predication" });
     assert.deepEqual(m.totals.filamentLengthMm, { value: 54.05, source: "G-code header" });
     assert.deepEqual(m.totals.filamentChanges, { value: 0, source: "result.json filament_change_times" });
@@ -559,6 +596,26 @@ test("the panel's support rows list the line types either side extrudes, in gram
     const u = (await detail(off, bare)).support;
     assert.equal(u.rows[0].b, null);
     assert.match(u.rows[0].reason, /density/);
+});
+
+test("print columns distinguish tiny nonzero amounts from zero without switching units", async () => {
+    const { gramsText, filamentText } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    assert.deepEqual([0, 7.4, 10, 100].map(filamentText), ["0.00 m", "<0.01 m", "0.01 m", "0.10 m"]);
+    assert.deepEqual([0, 0.001, 0.29, 0.3].map(gramsText), ["0.00 g", "<0.01 g", "0.29 g", "0.30 g"]);
+});
+
+test("line material uses extrusion, not path distance, and each tool's own diameter and density", async (t) => {
+    const { copy } = setup(t);
+    const text = supportGcode({ tools: 2 }).replace("1.75,1.75", "1.75,2.85");
+    const { lineMaterial } = sliceOverview(await readSliceArtifact(synthetic(copy, "ov-tools", { text })));
+    assert.equal(lineMaterial.outer_wall.filamentMm.value, 4);
+    assert.equal(lineMaterial.outer_wall.weightG.value, grams(4, 1.24));
+    assert.equal(lineMaterial.support_interface.filamentMm.value, 3);
+    assert.equal(lineMaterial.support_interface.weightG.value, +(3 * Math.PI * (2.85 / 2) ** 2 * 1.27 / 1000).toFixed(5));
+    const bare = sliceOverview(await readSliceArtifact(synthetic(copy, "ov-unknown", { density: false })));
+    assert.equal(bare.lineMaterial.outer_wall.filamentMm.value, 4);
+    assert.equal(bare.lineMaterial.outer_wall.weightG.value, null);
+    assert.match(bare.lineMaterial.outer_wall.weightG.reason, /density/);
 });
 
 test("the slice overview lists support grams per line type, and nothing when supports are off with no support lines", async (t) => {

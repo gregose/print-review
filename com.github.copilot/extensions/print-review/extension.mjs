@@ -126,7 +126,8 @@ const actionHandlers = {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
         const placements = await entry.run((r) => r.slicePlacements());
-        const result = await slice(ctx.input, { workspace: workspaceOf(ctx), checkout, placements });
+        const result = await slice(ctx.input, { workspace: workspaceOf(ctx), checkout, placements,
+            resolveSource: (input, sha) => entry.run((r) => r.modifierSource(input, sha)) });
         await entry.run(async (r) => {
             await r.refreshCatalogue();
             r.changed();

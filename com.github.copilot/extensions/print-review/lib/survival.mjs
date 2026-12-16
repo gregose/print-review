@@ -6,6 +6,7 @@ import { MeshIndex, apply, GRID_MM } from "./mesh.mjs";
 import { sectionCut, sectionLoops, fitCircle2d, isRound, round } from "./measure.mjs";
 import { EXTRUDE, ROLES } from "./gcode.mjs";
 import { parseExtruderOffsets } from "./extruder-offset.mjs";
+import { containsPoint, observeModifier } from "./modifier-paths.mjs";
 
 const walls = new Set(["outer_wall", "inner_wall", "overhang_wall"]);
 const material = new Set([...walls, "solid_infill", "top_surface", "bottom_surface", "bridge", "gap_fill"]);
@@ -33,7 +34,9 @@ const COPY_BYTES = 184 * 1024 * 1024;
 
 export function sliceAnalysis(t, modelHash, reason) {
     const { key: sliceKey, inverse, transform, source, tp } = t;
-    const inputHash = hash([sliceKey, modelHash, source.sha256, source.plate, t.bedPlacement, transform, t.gcodeOffset]);
+    const modifier = t.slice?.modifiers?.[0];
+    const inputHash = hash([sliceKey, modelHash, source.sha256, source.plate, t.bedPlacement, transform, t.gcodeOffset,
+        ...(modifier ? [t.slice.modifierDigest, 1] : [])]);
     const coverage = { checked: 0, total: tp.layers.length, excluded: 0 };
     const rules = Object.keys(names).map((key) => ruleResult({
         rule: `slice.${key}`, version: 1, inputHash, scope: "Placed model", category: "process risk",
@@ -41,6 +44,8 @@ export function sliceAnalysis(t, modelHash, reason) {
         tolerance: { gridMm: GRID_MM, spacing: "half a line width" }, coverage: { ...coverage },
     }));
     const result = { inputHash, modelHash, sliceKey, placement: t.bedPlacement, rules };
+    if (modifier) rules.push(ruleResult({ rule: "slice.modifier", version: 1, inputHash, scope: t.slice.modifierDigest,
+        category: "process risk", method: "Extrusion paths in the requested region", tolerance: {}, coverage: { ...coverage } }));
     if (!reason && (!tp.markers.layerMarkers || !tp.markers.dialect || !tp.layers.length)) reason = "Cut heights unavailable";
     if (!reason && !tp.markers.featureMarkers) reason = "Line types unavailable";
     if (!reason && (t.frame !== "model" || (!t.alignedZ && !t.printPlane))) reason = "Placement unavailable";
@@ -51,13 +56,16 @@ export function sliceAnalysis(t, modelHash, reason) {
     if (!reason && tp.config.slice_closing_radius !== undefined && !(Number.isFinite(Number(tp.config.slice_closing_radius)) && Number(tp.config.slice_closing_radius) >= 0)) reason = "Closing radius unavailable";
     if (!reason && !modelHash) reason = "Model not loaded";
     const { layers, pts, roles, kind, widths, lines, config } = tp;
-    const bytes = [pts, roles, kind, widths, lines].reduce((n, v) => n + v.buffer.byteLength, 0);
+    const extra = modifier ? { heights: tp.heights, tools: tp.tools, des: tp.des } : {};
+    const bytes = [pts, roles, kind, widths, lines, ...Object.values(extra)].reduce((n, v) => n + v.buffer.byteLength, 0);
     if (reason || bytes > COPY_BYTES) {
         for (const r of rules) unavailable(r, reason ? "skipped" : "interrupted", reason ?? "Toolpath memory limit reached");
         return { result, data: null };
     }
     for (const r of rules) r.status = "pending";
-    return { result, data: { inverse, transform, layers, pts, roles, kind, widths, lines, config } };
+    const { markers, header, totals, usedTools, toolConfig } = tp;
+    return { result, data: { inverse, transform, layers, pts, roles, kind, widths, lines, config,
+        ...(modifier && { ...extra, modifier, placement: t.modifierPlacement, markers, header, totals, usedTools, toolConfig }) } };
 }
 
 // Intersect a round-ended bead with one scan line. Clip the inclined strip to the
@@ -350,23 +358,30 @@ function inspectRow({ axis, y, loops, spans, beads, moves, adjacent, settings, c
             if (bead && bead.lo <= lo && bead.hi >= hi) note("wallWidened", span, width(bead), evidence, {}, { thin: true });
         }
         // Count passes from each exposed boundary inward, never across both sides of a loop.
-        const depth = outer + (count - 1) * inner;
-        if (count > 0 && parallel(left, right) && inset >= depth && width(span) >= 2 * depth &&
-            !(config.only_one_wall_top === "1" && evidence.some((b) => b.role === "top_surface"))) {
+        if (parallel(left, right) && !settings.singleTop &&
+            !((config.only_one_wall_top === "1" || config.top_one_wall_type === "all top") && evidence.some((b) => b.role === "top_surface"))) {
             for (const edge of [left, right]) {
                 if (!along(edge)) continue;
+                const sample = edge === left ? lo + outer / 2 : hi - outer / 2;
+                const expected = settings.localCount?.(xy(axis, sample, y)) ?? count;
+                const depth = outer + (expected - 1) * inner;
+                if (!(expected > 0 && inset >= depth && width(span) >= 2 * depth)) continue;
                 const run = depth * Math.hypot(1, edge.slope);
                 if (run * 2 > width(span) + resolution) continue;
+                // A perimeter turns along an internal region edge. Don't count that turn as a missing pass.
+                if (settings.localCount && [-depth, depth].some((dy) =>
+                    settings.localCount(xy(axis, sample + dy * edge.slope, y + dy)) !== expected)) continue;
                 const side = edge === left ? { lo, hi: lo + run } : { lo: hi - run, hi };
+                if (settings.localCount && settings.localCount(xy(axis, edge === left ? side.hi : side.lo, y)) !== expected) continue;
                 // An oblique wall still counts when it follows the edge it is measured from. A seam or
                 // turn can break a pass at the transect, so also measure the band the walls cover.
                 const banded = evidence.filter((b) => walls.has(b.role) && overlap(b, side));
                 const local = banded.filter((b) => b.through >= side.lo && b.through <= side.hi &&
                     (b.crossing !== undefined || Math.abs(Math.atan(b.slope) - Math.atan(edge.slope)) <= Math.PI / 6));
                 const actual = union(banded).reduce((n, s) => n + Math.min(s.hi, side.hi) - Math.max(s.lo, side.lo), 0);
-                if (local.length < count && actual + tolerance < run &&
+                if (local.length < expected && actual + tolerance < run &&
                     fits(loops, xy(axis, edge === left ? side.hi : side.lo, y), depth, shape)) {
-                    note(local.length ? "perimeters" : "wallMissing", side, actual, local, { expectedPerimeters: count, plannedPerimeters: local.length });
+                    note(local.length ? "perimeters" : "wallMissing", side, actual, local, { expectedPerimeters: expected, plannedPerimeters: local.length });
                 }
             }
         }
@@ -471,10 +486,34 @@ function record(group, rule, data, lastChecked) {
         severity: ["perimeters", "wallWidened"].includes(key) ? "medium" : "high" });
 }
 
+function checkModifier(rule, data) {
+    const { modifier, layers } = data;
+    const observed = observeModifier(data, data.placement, modifier);
+    rule.observed = observed;
+    rule.coverage = observed.coverage;
+    rule.tolerance = observed.tolerance ?? {};
+    rule.status = "completed";
+    if (observed.status === "observed") return;
+    if (observed.status === "unavailable") unavailable(rule, "skipped", observed.reason);
+    const heightRangeMm = modifier.heightRangeMm;
+    const first = layers.findIndex((l) => l.z > heightRangeMm[0]);
+    if (first < 0) return;
+    const layerRange = observed.layers ?? [first, Math.max(first, layers.findLastIndex((l) => l.z - l.height < heightRangeMm[1]))];
+    const mismatch = observed.schedule?.firstMismatch;
+    const layer = mismatch?.layer ?? observed.contact?.roof?.layer ?? observed.wallSample?.layer ?? layerRange[0];
+    const cutHeightMm = layers[layer].z - layers[layer].height / 2;
+    const at = observed.at ?? modifier.target.centerMm ?? apply(data.placement.bedToModel, [...(data.placement.center ?? [0, 0]), cutHeightMm]);
+    finding(rule, { text: `${modifier.label ?? modifier.id}: ${observed.reason}`, severity: "medium",
+        location: { at, layer, layerRange, heightRangeMm, cutHeightMm, moves: mismatch ? [mismatch] : Object.values(observed.witnesses ?? {}) },
+        observed: { status: observed.status, modifierId: modifier.id, checkedLayers: observed.coverage.checked, totalLayers: observed.coverage.total },
+        region: modifier.target });
+}
+
 export function checkSurvival(positions, { result, data, retry = false, workLimit = WORK * (retry ? 2 : 1) }) {
     if (!data) return result;
     const { layers, inverse, config } = data;
     const rules = Object.fromEntries(result.rules.map((r) => [r.rule.slice(6), r]));
+    if (rules.modifier) checkModifier(rules.modifier, data);
     const index = new MeshIndex(positions, { spatial: false });
     const groups = [], cuts = new Map(), planes = new Map(), plans = new Map();
     const closing = closingDistance(config);
@@ -609,6 +648,12 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         if (!loops) { gap ??= layer.height > 0 ? "Open model section" : "Cut height unavailable"; continue; }
         if (!loops.length) { coverage.excluded++; continue; }
         const settings = layerSettings(config, moves, i === 0);
+        settings.singleTop = i === layers.length - 1 && config.top_one_wall_type === "all top" && moves.some((m) => m.role === "top_surface");
+        if (data.modifier?.requested.wall_loops && !(i === 0 && config.only_one_wall_first_layer === "1")) {
+            const z = layer.z - layer.height / 2;
+            settings.localCount = (p) => containsPoint(data.modifier.target, apply(data.transform, [...p, z]), z)
+                ? Number(data.modifier.requested.wall_loops) : settings.count;
+        }
         const { pitch } = settings;
         if (!(pitch > 0 && Number.isFinite(pitch))) { gap ??= "Line width unavailable"; continue; }
         if (i && layers[i - 1].z >= layer.z) { gap ??= "Non-increasing cut heights"; continue; }
@@ -689,6 +734,7 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         record(g, rules[g.key], data, lastChecked);
     }
     for (const rule of result.rules) {
+        if (rule === rules.modifier) continue;
         const reasons = EXCLUDED[rule.rule.slice(6)];
         rule.coverage = reasons ? { ...coverage, excludedRegions: Object.fromEntries(reasons.map((reason) =>
             [reason, excludedRegions[rule.rule.slice(6)]?.[reason] ?? 0])) } : { ...coverage };

@@ -286,6 +286,96 @@ function writeLayeredSlice(dir, name, { n, h, first = h, modelToBed, modelSha, o
         placement: { modelToBed, bedToModel }, gcode: { file: "plate_1.gcode", sha256: createHash("sha256").update(gcode).digest("hex") } }));
 }
 
+test("modifier evidence shares the worker, numbered Review, rail and restored selection", async (t) => {
+    const { recordModifier } = await import("../com.github.copilot/extensions/print-review/lib/modifiers.mjs");
+    const dir = tempDir(t);
+    const file = path.join(dir, "cube.stl");
+    const bytes = binaryStl(boxTriangles());
+    writeFileSync(file, bytes);
+    const spec = { n: 50, h: 0.2, modelSha: createHash("sha256").update(bytes).digest("hex"),
+        modelToBed: [1, 0, 0, 100, 0, 1, 0, 100, 0, 0, 1, 0, 0, 0, 0, 1], config: ["; wall_loops = 1"] };
+    writeLayeredSlice(dir, "band", spec);
+    writeLayeredSlice(dir, "control", spec);
+    const jobPath = path.join(dir, "files", "print-review", "slices", "band", "job.json");
+    const job = JSON.parse(readFileSync(jobPath));
+    job.engine.id = "orca";
+    job.placement.center = [105, 105];
+    const overrides = { layer_height: "0.1" };
+    recordModifier(job, { version: 1, id: "finer", kind: "settings", frame: "print", target: { shape: "height", fromMm: 4, toMm: 8 },
+        heightRangeMm: [4, 8], requested: overrides, overrides, meshSha256: null }, "fixture");
+    writeFileSync(jobPath, JSON.stringify(job));
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "modifier", { files: [file] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const { sliceKey } = await act("load_gcode", { slice: "band", layer: 8, below: 5 });
+    const { featureSurvival } = await act("analyze", { sliceKey });
+    const rule = featureSurvival.rules.find((r) => r.rule === "slice.modifier");
+    assert.equal(rule.observed.status, "contradicted");
+    const [pin] = (await act("list_findings", { rule: rule.rule })).annotations;
+    assert.deepEqual(pin.analysis.location.layerRange, [20, 39]);
+    assert.equal(pin.analysis.location.at[2], 4.1);
+    assert.equal(pin.analysis.location.moves[0].layer, 20);
+    assert.equal(pin.no, rule.findings[0].no);
+    const state = async () => (await fetch(`${url}state`)).json();
+    const navigation = ({ toolpath, layerLink, section, view }) => [toolpath.view, layerLink, section, view.translucent];
+    await act("goto_layer", { syncSection: true });
+    await act("set_view", { translucent: true });
+    const original = navigation(await state());
+    await act("select_review_item", { itemId: pin.itemId });
+    const focused = await state();
+    assert.equal(focused.toolpath.view.layer, 20);
+    assert.equal(focused.layerLink.linked, true);
+    assert.equal(focused.view.translucent, true);
+    assert.equal(focused.slices.find((s) => s.id === sliceKey).modifiers[0].selected, true);
+    await act("review_back", {});
+    assert.deepEqual(navigation(await state()), original);
+    assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    await act("select_review_item", { itemId: pin.itemId });
+    assert.ok((await post(url, { kind: "modifier", id: null, sliceKey })).ok);
+    const hidden = await state();
+    assert.equal(hidden.navigation.selected, pin.id);
+    assert.deepEqual(navigation(hidden), navigation(focused));
+    assert.equal(hidden.slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    await act("review_back", {});
+    assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].hidden, true);
+    assert.ok((await post(url, { kind: "modifier", id: "finer", sliceKey })).ok);
+    assert.deepEqual(navigation(await state()), original);
+    assert.equal((await state()).navigation.canGoBack, false);
+    const selected = await act("status");
+    assert.equal(selected.slices[0].modifiers[0].selected, true);
+    assert.equal(selected.slices[0].modifiers[0].observed.schedule.mismatches, 20);
+    assert.equal((await act("goto_layer", { modifier: null })).view.below, 5);
+    await act("select_review_item", { itemId: pin.itemId });
+    assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    assert.deepEqual(navigation(await state()), navigation(focused));
+    await act("review_back", {});
+    assert.deepEqual(navigation(await state()), original);
+    await act("goto_layer", { modifier: "finer" });
+    await act("goto_layer", { layer: 28, below: 1 });
+    const reselected = await act("goto_layer", { modifier: "finer" });
+    assert.deepEqual([reselected.layer, reselected.view.below], [28, 1]);
+    assert.equal((await act("goto_layer", { modifier: null })).layer, 28);
+    await assert.rejects(act("goto_layer", { modifier: "stale" }), { code: "not_found" });
+    await assert.rejects(act("goto_layer", { modifier: "finer", sliceKey: "slice:control" }), { code: "not_found" });
+    await act("goto_layer", { modifier: "finer" });
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    assert.equal((await reopened.act(ctx, "status")).slices[0].modifiers[0].selected, true);
+    const cleared = await reopened.act(ctx, "goto_layer", { modifier: null });
+    assert.deepEqual([cleared.layer, cleared.view.below], [28, 1]);
+    const restored = await provider(t);
+    await restored.open(ctx);
+    await restored.act(ctx, "analyze", { sliceKey });
+    await restored.act(ctx, "select_review_item", { itemId: pin.itemId });
+    const target = (await restored.act(ctx, "status")).slices.find((s) => s.id === sliceKey).modifiers[0];
+    assert.equal(target.hidden, true);
+    assert.equal(target.selected, false);
+    await act("compare", { op: "add", kind: "toolpath", a: "control", b: sliceKey, show: true });
+    assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    await assert.rejects(act("goto_layer", { modifier: "finer", sliceKey }), { code: "input_invalid" });
+});
+
 test("Feature survival follows a slice through Review, the linked rail, comparisons and removal", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "rib.stl");
@@ -936,7 +1026,7 @@ test("a slice is named by its overrides, else Default, and by its pose; ids with
     assert.equal(sliceLabel({ sliceId: "20261214-071905Z-0a1b2e", profiles, overrides: {}, placement: { rotateZDeg: 0, center: [90, 90] } }), "Default");
 });
 
-test("listed slices carry print time and weight from their G-code footer without parsing the toolpath", async (t) => {
+test("listed slices carry print and filament estimates from the G-code footer without parsing the toolpath", async (t) => {
     const { findSlices } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
     const workspace = tempDir(t);
     const id = "20261214-071902Z-536632";
@@ -951,5 +1041,9 @@ test("listed slices carry print time and weight from their G-code footer without
     const [slice] = await findSlices(workspace, new Set([sha]));
     assert.equal(slice.label, "Layer height 0.12");
     assert.equal(slice.preset, "0.20mm Standard");
-    assert.deepEqual(slice.estimates, { printTimeS: 1384, filamentWeightG: 3.25 });
+    assert.deepEqual(slice.estimates, {
+        printTimeS: { value: 1384, source: "G-code header estimate" },
+        filamentLengthMm: { value: 1087.21, source: "G-code header" },
+        filamentWeightG: { value: 3.25, source: "G-code header" },
+    });
 });

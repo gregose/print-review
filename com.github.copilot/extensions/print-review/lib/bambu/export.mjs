@@ -42,6 +42,8 @@ import { maskMesh, recordedModifier, resolveModifier } from "../modifiers.mjs";
 import { observeModifier } from "../modifier-paths.mjs";
 import { parseGcode } from "../gcode.mjs";
 import { gcodeFrom3mf } from "../toolpath.mjs";
+import { BUILD } from "../build.mjs";
+import { bodyLines, describeStage, explainStage } from "./differences.mjs";
 
 export const EXPORT_SCHEMA = "print-review/bambu-project@1";
 const PROJECT_FILE = "project.3mf";
@@ -91,23 +93,11 @@ const sha256 = (buf) => createHash("sha256").update(buf).digest("hex");
 
 // ---------- Comparison ----------
 
-const BLOCK = /^; (HEADER|CONFIG|EXECUTABLE)_BLOCK_(START|END)\b/;
-
 const OBJECT_LABEL = /^; OBJECT_ID: (\d+)$/;
 
 /** The G-code outside its header and config blocks: the toolpath and machine G-code as printed. */
 export function gcodeBody(buffer) {
-    const out = [];
-    let skip = false;
-    for (const line of buffer.toString("utf8").split(/\r?\n/)) {
-        const m = BLOCK.exec(line);
-        if (m && m[1] !== "EXECUTABLE") {
-            skip = m[2] === "START";
-            continue;
-        }
-        if (!skip) out.push(line);
-    }
-    return out;
+    return Array.from(bodyLines(buffer), ({ raw }) => raw);
 }
 
 /**
@@ -299,6 +289,7 @@ export function checkAppLoad(s, presets, overrides) {
                 : missing.length || extra.length ? [missing.length ? `not listed: ${missing.join(", ")}` : "", extra.length ? `listed but not requested: ${extra.join(", ")}` : ""].filter(Boolean).join("; ")
                     : listed.map((keys, i) => `${names[i]}: ${keys.join(";") || "none"}`).join(" | ") },
         { check: "app load keeps settings", ok: resets.length === 0,
+            ...(resets.length && { resets }),
             detail: resets.length === 0 ? `replaying the app's reset of unlisted keys to their system values changes nothing${dropped.length ? ` (${dropped.length} preset key(s) this Bambu Studio doesn't carry: ${dropped.map((d) => d.key).join(", ")})` : ""}`
                 : [lost.length ? `would reset overrides ${lost.map((r) => r.key).join(", ")}` : "", other.length ? `${other.length} other setting(s) differ from their preset but aren't listed: ${other.slice(0, 10).map((r) => `${r.key} (${r.type})`).join(", ")}` : ""].filter(Boolean).join("; ") },
     ];
@@ -406,6 +397,30 @@ function failure(run, result, timeoutMs, missing) {
     return `exit code ${run.code ?? run.signal}`;
 }
 
+function explainFailure(job, report, project, exportGcode, exportResult, replay, result) {
+    const { slice, modifier } = job;
+    const stage = (buffer, data) => {
+        const { diffs, explainedNew } = buffer ? configDifferences(slice.gcode, buffer) : { diffs: [], explainedNew: [] };
+        return explainStage(slice.gcode, buffer, [...diffs, ...explainedNew], slice.result, data);
+    };
+    const stages = { standalone: stage(replay, result), export: stage(exportGcode, exportResult) };
+    if (modifier || report.project.hasPlate) {
+        try {
+            stages.embedded = stage(gcodeFrom3mf(project, 1).buffer);
+        } catch (error) {
+            stages.embedded = { status: "unavailable", reason: error.message };
+        }
+    }
+    report.differences = stages;
+    const required = modifier ? ["editable parts", "normal_part geometry"] : ["mesh", "placement"];
+    if (modifier && modifier.target.shape !== "height") required.push(`${modifier.kind === "settings" ? "modifier_part" : modifier.kind} geometry`);
+    report.aligned = !stages.standalone.unplaced && ["plates", ...required].every((name) => report.checks.some((c) => c.check === name && c.ok));
+    const names = { standalone: "Standalone re-slice", export: "Export slice", embedded: "Embedded plate" };
+    const details = Object.entries(stages).map(([key, value]) => `${names[key]}: ${describeStage(value)}`);
+    if (!report.aligned) details.push("Comparison unavailable: model or placement not verified");
+    return details;
+}
+
 async function execute(job) {
     const { engine, presets, overrides, placement, bed, model } = job;
     const marked = overrideSlots(presets, overrides).slots;
@@ -416,6 +431,7 @@ async function execute(job) {
     const replacements = [[root, "<job>"], [engine.path, "<app>"]];
     const report = {
         schema: EXPORT_SCHEMA,
+        build: job.build ?? BUILD,
         createdAt: new Date().toISOString(),
         slice: { sliceId: job.slice.job.sliceId, jobSha256: job.slice.jobSha256 ?? null, gcodeSha256: job.slice.job.gcode?.sha256 ?? null },
         engine: { id: "bambu", name: engine.name, version: engine.version, teamId: engine.teamId },
@@ -426,12 +442,20 @@ async function execute(job) {
         roundTrip: null,
         verified: false,
     };
-    const fail = async (code, message) => {
+    const fail = async (code, message, details = []) => {
         report.error = message;
         await mkdir(job.outDir, { recursive: true });
         if (log.length) await writeFile(path.join(job.outDir, "bambu.log"), log.join("\n") + "\n");
         await writeFile(path.join(job.outDir, "export.json"), JSON.stringify(report, null, 2) + "\n");
-        return new CanvasError(code, `${message}. Details: ${path.join(job.outDir, "export.json")}`);
+        if (report.differences && job.onUnverified && report.aligned && report.differences.standalone.parsed) {
+            try {
+                const comparison = await job.onUnverified(report);
+                if (comparison) details.push(`Comparisons: ${comparison.label} (${comparison.id})`);
+            } catch (error) {
+                details.push(`Comparison unavailable: ${error.message}`);
+            }
+        }
+        return new CanvasError(code, [`${message}.`, ...details, `Details: ${path.join(job.outDir, "export.json")}`].join("\n"));
     };
     try {
         // 1. Export.
@@ -483,13 +507,15 @@ async function execute(job) {
         await mkdir(job.outDir, { recursive: true });
         const fileName = `${job.name}.3mf`;
         await writeFile(path.join(job.outDir, fileName), project);
-        report.project = { file: fileName, sha256: sha256(project), bytes: project.length, entries: parsed.entries.length };
+        report.project = { file: fileName, sha256: sha256(project), bytes: project.length, entries: parsed.entries.length,
+            hasPlate: parsed.entries.includes("Metadata/plate_1.gcode") };
+        const details = () => explainFailure(job, report, project, exportGcode, exportResult?.data, rtGcode, rtResult?.data);
         if (!rtGcode) {
             const why = failure(sliced, rtResult, timeoutMs, "plate_1.gcode");
             const detail = summarizeLog(`${sliced.stdout ?? ""}\n${sliced.stderr ?? ""}`, replacements);
             log.push(`Round-trip slice failed: ${why}`, detail.tail);
             report.roundTrip = { ok: false, error: why };
-            throw await fail("export_unverified", `The exported project did not slice on its own (${why}); it is kept but not verified`);
+            throw await fail("export_unverified", `The exported project did not slice on its own (${why}); it is kept but not verified`, details());
         }
         await writeFile(path.join(job.outDir, "roundtrip.gcode"), rtGcode);
         if (rtResult) await writeFile(path.join(job.outDir, "roundtrip-result.json"), rtResult.buffer);
@@ -510,7 +536,7 @@ async function execute(job) {
         report.verified = report.checks.every((c) => c.ok) && comparison.checks.every((c) => c.ok);
         if (!report.verified) {
             const failed = [...report.checks, ...comparison.checks].filter((c) => !c.ok).map((c) => `${c.check} (${c.detail})`);
-            throw await fail("export_unverified", `The exported project is kept but not verified: ${failed.join("; ")}`);
+            throw await fail("export_unverified", `The exported project is kept but not verified: ${failed.join("; ")}`, details());
         }
         await writeFile(path.join(job.outDir, "export.json"), JSON.stringify(report, null, 2) + "\n");
         return { report, outDir: job.outDir };

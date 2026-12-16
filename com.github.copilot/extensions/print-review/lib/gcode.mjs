@@ -179,10 +179,12 @@ function word(line, letter, from) {
 }
 
 const ARC_SEGMENT_MM = 0.5;
+const sum = (a, b) => a + b;
 
 export class GcodeParser {
-    constructor(onCommand) {
+    constructor(onCommand, motion = null) {
         this.onCommand = onCommand;
+        this.motion = motion;
         this.decoder = new StringDecoder("utf8");
         this.rest = "";
         this.lineNo = 0;
@@ -417,13 +419,14 @@ export class GcodeParser {
         const E = word(raw, "E", from), F = word(raw, "F", from);
         if (Number.isFinite(F)) this.f = F;
         const rel = this.relXYZ;
-        const nx = Number.isFinite(X) ? (rel ? this.x + X : X) : this.x;
-        const ny = Number.isFinite(Y) ? (rel ? this.y + Y : Y) : this.y;
-        const nz = Number.isFinite(Z) ? (rel ? this.z + Z : Z) : this.z;
+        const add = this.motion?.add ?? sum;
+        const nx = Number.isFinite(X) ? (rel ? add(this.x, X, "X") : X) : this.x;
+        const ny = Number.isFinite(Y) ? (rel ? add(this.y, Y, "Y") : Y) : this.y;
+        const nz = Number.isFinite(Z) ? (rel ? add(this.z, Z, "Z") : Z) : this.z;
         let de = 0;
         if (Number.isFinite(E)) {
-            de = this.relE ? E : E - this.e;
-            this.e = this.relE ? this.e + E : E;
+            de = this.relE ? E : add(E, -this.e);
+            this.e = this.relE ? add(this.e, E, "E") : E;
         }
         const xy = nx !== this.x || ny !== this.y;
         const kind = !xy && !arc ? NO_XY : de > 0 ? EXTRUDE : de < 0 ? WIPE : TRAVEL;
@@ -431,7 +434,11 @@ export class GcodeParser {
         if (kind === EXTRUDE && !this.markers.layerMarkers && (!this.layer || Math.abs(this.layer.z - nz) > 1e-4)) {
             this.startLayer(nz, this.lineNo);
         }
-        if (arc) {
+        // Export evidence needs the original arc and resolved decimals, before tessellation and Float32 storage.
+        if (this.motion) {
+            this.motion.move({ kind, tool: this.tool, from: [this.x, this.y, this.z], to: [nx, ny, nz], de, feed: F,
+                ...(arc && { arc: [clockwise, word(raw, "I", from) || 0, word(raw, "J", from) || 0] }) });
+        } else if (arc) {
             const I = word(raw, "I", from), J = word(raw, "J", from);
             const cx = this.x + (Number.isFinite(I) ? I : 0), cy = this.y + (Number.isFinite(J) ? J : 0);
             const r = Math.hypot(this.x - cx, this.y - cy);

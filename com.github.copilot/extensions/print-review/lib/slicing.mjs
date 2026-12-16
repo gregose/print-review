@@ -220,7 +220,7 @@ export function projectName(label) {
  * its own. `input`: { sliceId | sliceDir, file?, bambustudio?, checkout? }; the model defaults to the slice's own
  * input path. Writes files/print-review/projects/<exportId>/ in the session workspace.
  */
-export async function exportProject(input, { workspace, checkout, detect, spawn, timeoutMs, verify } = {}) {
+export async function exportProject(input, { workspace, checkout, detect, spawn, timeoutMs, verify, build, onUnverified } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Project export writes into the session workspace, which is not available");
     const { dir } = await resolveSliceDir(input.sliceDir !== undefined ? { sliceDir: input.sliceDir } : { sliceId: input.sliceId }, { workspace, checkout });
     const art = await readSliceFolder(dir);
@@ -247,7 +247,8 @@ export async function exportProject(input, { workspace, checkout, detect, spawn,
         engine, catalog,
         slice: { job: art.job, jobSha256: art.jobSha256, gcode: art.buffer, result: art.raw.bambuResult },
         model: { positions: mesh.positions, bounds: mesh.bounds, sha256: origin.sha256, triangles: mesh.positions.length / 9 },
-        name: projectName(model?.label ?? label), outDir, spawn, timeoutMs, verify,
+        name: projectName(model?.label ?? label), outDir, spawn, timeoutMs, verify, build,
+        onUnverified: onUnverified && ((report) => onUnverified({ report, dir, outDir, sliceId: input.sliceId, transform: art.transform })),
     });
     const rel = (f) => path.relative(workspace, path.join(outDir, f)).split(path.sep).join("/");
     return {

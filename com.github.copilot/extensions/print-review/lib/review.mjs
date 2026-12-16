@@ -312,6 +312,7 @@ export class ReviewDocument {
                     added = true;
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
+                if (result.comparisonId) entry.comparisonId = result.comparisonId;
                 if (entry.analysis?.featureKey !== featureKey) added = true;
                 entry.analysis = { ...rule, ...source, label, location, observed, ...(featureKey && { featureKey }) };
                 if (!entry.view && viewFor) {

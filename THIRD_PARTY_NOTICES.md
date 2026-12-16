@@ -36,6 +36,7 @@ The following README screenshots and gallery preview are also licensed under **C
 | [Measurement and section](docs/images/model-measurement.png) | Original model sectioned at layer 58 with OrcaSlicer paths. The outlined measurement spans the earpieces. |
 | [Geometry comparison](docs/images/geometry-comparison.png) | A copy stretches the positive-X earpiece: vertices beyond X = 16.5 mm move outward in proportion to their distance from that plane, by up to 2 mm. The versions' Auto colors show the baseline in teal and the added region in violet. |
 | [Toolpath comparison](docs/images/toolpath-comparison.png) | Original sliced upright and at −45° about X, with tree supports. Both views show layers 1–61. |
+| [Export comparison](docs/images/export-differences.png) | Original sliced upright in Bambu Studio with five walls from 4 to 8 mm. Layers 1–39 of the standalone re-slice show an extra inner-wall pass marked on layer 39. |
 | [Extensions gallery preview](assets/preview.png) | Original model sliced upright in OrcaSlicer, sectioned at layer 58 and framed for a square crop. |
 
 See the [capture guide](docs/screenshots.md) for the exact edits and settings. The mascot

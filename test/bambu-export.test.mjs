@@ -18,6 +18,10 @@ const exporter = await import(`${lib}/bambu/export.mjs`);
 const projectLib = await import(`${lib}/bambu/project.mjs`);
 const { readBambuProject } = projectLib;
 const { readZip } = await import(`${lib}/zip.mjs`);
+const { zipStore } = await import(`${lib}/orca/project.mjs`);
+const { explainStage } = await import(`${lib}/bambu/differences.mjs`);
+const { Review, readCanvasRecord } = await import(`${lib}/scene.mjs`);
+const { sameView } = await import(`${lib}/views.mjs`);
 
 const A1 = { engine: "bambu", machine: "Acme A1 0.4 nozzle", process: "0.20mm Acme @BBL A1", filaments: ["Acme PETG @BBL A1 0.4 nozzle"] };
 
@@ -34,7 +38,7 @@ const gcodeText = ({ objectId = 8, settings = {}, move = "G1 X1 Y1 E1" } = {}) =
  * A fake Bambu Studio for slice, project export (`--slice 1 --export-3mf`) and the round-trip slice. The export
  * writes the input project back as the "exported" one. `roundTrip` options shape the round-trip G-code.
  */
-function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
+function fakeEngine({ exportMode = "ok", roundTrip = {}, body } = {}) {
     const calls = [];
     const spawn = (file, args, options) => {
         const child = new EventEmitter();
@@ -53,7 +57,23 @@ function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
                 child.emit("close", 250, null);
                 return;
             }
-            if (kind === "export") writeFileSync(path.join(out, "project.3mf"), readFileSync(argv.at(-1)));
+            if (kind === "export") {
+                let project = readFileSync(argv.at(-1));
+                if (exportMode === "misplaced" || exportMode === "missingReplay") {
+                    const files = new Map([...readZip(project)].map(([name, read]) => [name, read()]));
+                    files.set("Metadata/plate_1.gcode", Buffer.from(gcodeText({ move: "G1 X3 Y1 E1" })));
+                    if (exportMode === "misplaced") {
+                        const root = "3D/3dmodel.model";
+                        files.set(root, Buffer.from(files.get(root).toString().replace(/transform="[^"]+"/, 'transform="1 0 0 0 1 0 0 0 1 0 0 0"')));
+                    }
+                    project = zipStore([...files]);
+                }
+                writeFileSync(path.join(out, "project.3mf"), project);
+            }
+            if (kind === "roundtrip" && exportMode === "missingReplay") {
+                child.emit("close", 250, null);
+                return;
+            }
             // A project load turns the prime tower off for a single filament, as Bambu Studio does, and lists that
             // change with the edits the project already lists (in the G-code's unquoted form).
             const listed = kind === "slice" ? [] : readBambuProject(readFileSync(argv.at(-1))).settings.different_settings_to_system ?? [];
@@ -61,7 +81,7 @@ function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
             const project = { enable_prime_tower: "0", different_settings_to_system: (marked.length ? marked : ["enable_prime_tower", "", ""]).join(";") };
             const text = kind === "roundtrip" ? gcodeText({ objectId: 1, ...roundTrip, settings: { ...project, ...roundTrip.settings } })
                 : gcodeText({ settings: kind === "export" ? project : {} });
-            writeFileSync(path.join(out, "plate_1.gcode"), text);
+            writeFileSync(path.join(out, "plate_1.gcode"), body ? body(kind, text) : text);
             writeFileSync(path.join(out, "result.json"), JSON.stringify(BAMBU_RESULT));
             child.emit("close", 0, null);
         });
@@ -70,7 +90,7 @@ function fakeEngine({ exportMode = "ok", roundTrip = {} } = {}) {
     return { spawn, calls };
 }
 
-async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_map_mode: "Manual" }, orientation = {}) {
+async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_map_mode: "Manual" }, orientation = {}, body) {
     const root = tempDir(t);
     const { engine } = fakeBambuApp(root);
     const workspace = path.join(root, "workspace");
@@ -78,7 +98,7 @@ async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_
     writeFileSync(model, binaryStl(boxTriangles([0, 0, 0], [20, 20, 20])));
     const verified = [];
     const ctx = { workspace, checkout: root, detect: async () => engine, verify: async (e) => { verified.push(e.path); return { ok: true }; } };
-    const { spawn } = fakeEngine();
+    const { spawn } = fakeEngine({ body });
     const result = await slice({ ...A1, files: [model], overrides, placement: { ...orientation, rotateZDeg: 30, center: [100, 90] } }, { ...ctx, spawn });
     verified.length = 0;
     return { root, engine, workspace, model, ctx, verified, sliceId: result.sliceId ?? path.basename(result.artifact.folder) };
@@ -169,6 +189,225 @@ test("a project whose round trip changes a setting or the toolpath is kept but n
         assert.equal(report.verified, false);
         assert.ok(report.project.file.endsWith(".3mf"));
     }
+});
+
+const layer = (z) => `; CHANGE_LAYER\n; Z_HEIGHT: ${z}\n; LAYER_HEIGHT: 0.2\nG0 Z${z}`;
+const sample = (body, settings) => Buffer.from(gcodeText({ move: `M83\n${layer(0.2)}\n${body}`, settings }));
+const explain = (a, b, result = BAMBU_RESULT) => explainStage(a, b, exporter.configDifferences(a, b).diffs, BAMBU_RESULT, result);
+
+test("Front, Rear and A1 failures separate reported differences from deposited moves", () => {
+    const move = "G1 X10 E.04";
+    const a = sample(`; LINE_WIDTH: 0.575476\n${move}`);
+    const b = sample(`; LINE_WIDTH: 0.575477\n${move}`, { different_settings_to_system: "wall_loops;;" });
+    const front = explain(a, b);
+    assert.equal(front.status, "unchanged");
+    assert.equal(front.annotations[0].rounding, true);
+    assert.equal(front.settings[0].key, "different_settings_to_system");
+    assert.equal(front.estimates.estimatedPrintS.delta, 0);
+    const estimates = structuredClone(BAMBU_RESULT);
+    estimates.sliced_plates[0].total_predication += 55;
+    estimates.sliced_plates[0].filaments[0].total_used_g += 0.005;
+    const rear = explain(...[1431, 1430].map((r) => Buffer.from(gcodeText({ move: `M83\nM73 P0 R${r}\n${layer(0.2)}\n${move}` }))), estimates);
+    assert.equal(rear.progress[0].b.bodyLine, 4);
+    assert.equal(rear.estimates.estimatedPrintS.delta, 55);
+    assert.equal(rear.estimates.filamentWeightG.delta, 0.005);
+    assert.equal(rear.status, "unchanged");
+    const a1 = explain(...["1.001", "1.002"].map((v) => sample(move, { default_wipe_tower_pos: v })));
+    assert.equal(a1.settings[0].key, "default_wipe_tower_pos");
+    assert.deepEqual(a1.annotations, []);
+    assert.equal(a1.status, "unchanged");
+});
+
+test("the replay compares resolved paths, tools and decimals independently of travel, feed and unsupported effects", () => {
+    const a = sample("G0 X8\nG0 X1\nG1 X10 E.1 F300");
+    const b = sample("G0 X9\nG0 X1\nM82\nG92 E.2\nG0 X10.0 E.3 F400\nM83");
+    assert.equal(explain(a, b).status, "unchanged");
+    assert.ok(explain(a, b).travel.length);
+    for (const [first, second, change] of [
+        ["G1 X10 E0.04", "G1 X10 E0.044", "amount"],
+        ["G1 X10 E1", "G1 X10.4 E1", "path"],
+        ["G1 X10 E1", "G1 X10.0000001 E1", "path"],
+        ["G0 X1\nG1 X10 E1", "G0 X2\nG1 X10 E1", "path"],
+        ["G92 E0\nM82\nG1 X10 E1", "G92 E.3\nM82\nG1 X10 E1", "amount"],
+        ["T0\nG1 X10 E1", "T1\nG1 X10 E1", "tool"],
+        ["G2 X10 I5 J2 E1", "G2 X10 I5 J3 E1", "path"],
+    ]) assert.equal(explain(sample(first), sample(second)).extrusion[0].change, change);
+    const uncertain = explain(sample("G1 X10 E1"), sample("M221 S80\nG1 X10 E.9"));
+    assert.equal(uncertain.status, "not_established");
+    assert.match(uncertain.reasons[0], /M221 S80/);
+    assert.equal(explain(sample("M221 S100\nG1 X10 E1"), sample("M221 S100.00\nG1 X10 E1.0")).status, "unchanged");
+    const later = explain(sample("G1 X10 E1"), sample("; metadata\nM221 S80\nG1 X12 E1"));
+    assert.equal(later.status, "differs");
+    assert.equal(later.extrusion[0].change, "path");
+    assert.match(later.reasons[0], /M221/);
+    assert.equal(explain(sample(`${layer(0.4)}\nG1 X1 E.1`), sample(`${layer(0.44)}\nG1 X1 E.1`)).status, "not_established");
+    assert.equal(explain(sample("G1 X1 E1"), sample("G1 X1 E1.0000000000000001")).status, "not_established");
+    for (const unsupported of ["G1X1E1", "G1 X1 Eoops", "G2 X1 R1 E1"]) {
+        const tail = (e) => `\nG0 X3 Y3\nG1 X4 E${e}`;
+        const plain = sample(`G1 X1 E1${tail(1)}`);
+        assert.equal(explain(plain, sample(unsupported + tail(1))).status, "not_established");
+        const later = explain(plain, sample(unsupported + tail(2)));
+        assert.deepEqual(later.extrusion.map((m) => m.change), ["amount"]);
+    }
+    assert.equal(explain(sample("G1 X1 E1"), Buffer.alloc(0)).status, "unavailable");
+    const unreadable = explain(Buffer.from(gcodeText()), Buffer.from("No G-code"));
+    assert.equal(unreadable.parsed, false);
+    assert.equal(unreadable.status, "not_established");
+    const precision = explain(sample("G1 X1 E1\nG1 X2 E.4"), sample("G1 X1 E1.0000000000000001\nG1 X2 E.44"));
+    assert.equal(precision.extrusion[0].b.de, 0.44);
+    assert.match(precision.reasons[0], /precision/);
+    const diameter = explain(...["1.75", "1.76"].map((v) => sample("G1 X1 E.1", { filament_diameter: v })));
+    assert.equal(diameter.extrusion[0].change, "amount");
+    const badDiameter = sample("G1 X1 E.1", { filament_diameter: "unknown" });
+    assert.equal(explain(badDiameter, badDiameter).status, "not_established");
+    const before = "G0 X1 Y2\nG1 X3 E.1";
+    const offset = sample("G0 X0 Y2\nG1 X2 E.1", { extruder_offset: "0x0,1x0", filament_map: "2" });
+    assert.equal(explain(sample(before), Buffer.from(offset.toString().replace("G1 X2 Y2 E2", "G1 X1 Y2 E2"))).status, "unchanged");
+});
+
+test("a one-sided pass preserves an amount change immediately before the other side's flow command", () => {
+    for (const boundary of ["", `${layer(0.4)}\n`]) {
+        const extra = sample(`G1 X1 E.1\nG0 X0\n${boundary}G1 X10 E.04\nG1 X11 E.2`);
+        const flow = sample(`${boundary}G1 X10 E.044\nM221 S80\nG1 X11 E.3`);
+        for (const [a, b, change] of [[extra, flow, "missing"], [flow, extra, "added"]]) {
+            const stage = explain(a, b);
+            assert.deepEqual(stage.extrusion.map((row) => row.change), [change, "amount"]);
+            assert.equal(stage.extrusion[1].a.to[0], 10);
+            assert.equal(stage.extrusion[1].b.to[0], 10);
+        }
+    }
+});
+
+test("an extra pass before a layer break cannot make subsequent unmodelled flow comparable", () => {
+    const plain = sample(`G1 X1 E.1\n${layer(0.4)}\nG0 X0\nG1 X3 E.1\nG1 X4 E.1\nG0 X5\nG1 X6 E.1`);
+    const extra = sample(`G1 X1 E.1\nG1 X2 E.1\n${layer(0.4)}\nG0 X0\nM221 S50\nG1 X3 E.2\nG1 X4.5 E.1\nG0 X5\nT1\nG1 X6 E.1\nT0`);
+    for (const [a, b, change] of [[plain, extra, "added"], [extra, plain, "missing"]]) {
+        const stage = explain(a, b);
+        assert.match(stage.reasons[0], /M221 S50/);
+        assert.deepEqual(stage.extrusion.map((row) => [row.change, (row.a ?? row.b).layer]),
+            [[change, 0], ["path", 1], ["tool", 1]]);
+    }
+});
+
+test("a missing replay keeps independent export evidence without a listing", async (t) => {
+    const { ctx, workspace, sliceId } = await sliced(t);
+    const { spawn } = fakeEngine({ exportMode: "missingReplay", body: (_, text) => text.replace("X1 Y1 E1", "X1 Y1 E1.5") });
+    let listed = false;
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn, onUnverified: () => { listed = true; } }),
+        (e) => e.code === "export_unverified" && /Standalone re-slice: Unavailable/.test(e.message) && /Export slice: Extrusion differs/.test(e.message));
+    assert.equal(listed, false);
+    const dir = path.join(workspace, "files", "print-review", "projects");
+    const report = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0], "export.json")));
+    assert.equal(report.differences.standalone.status, "unavailable");
+    assert.equal(report.differences.export.extrusion[0].a.layer, null);
+    assert.equal(report.differences.export.extrusion[0].change, "amount");
+    assert.equal(report.differences.embedded.extrusion[0].change, "path");
+    assert.ok(report.project && !report.verified);
+});
+
+test("unverified placement keeps stage evidence but does not offer a comparison", async (t) => {
+    const { ctx, sliceId, workspace } = await sliced(t);
+    const { spawn } = fakeEngine({ exportMode: "misplaced", roundTrip: { move: "G1 X1 Y1 E1.5" } });
+    let listed = false;
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn, onUnverified: () => { listed = true; } }),
+        (e) => e.code === "export_unverified" && /placement \(/.test(e.message) && /Comparison unavailable/.test(e.message));
+    const dir = path.join(workspace, "files", "print-review", "projects");
+    const report = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0], "export.json")));
+    assert.equal(report.aligned, false);
+    assert.equal(report.differences.standalone.status, "differs");
+    assert.equal(listed, false);
+});
+
+test("unverified export stages a reusable comparison and side-specific findings without moving the review", async (t) => {
+    const body = (kind, text) => {
+        const replay = kind === "roundtrip";
+        const pass = (n) => `G1 X${n} Y90 E.04`;
+        const start = "G0 X98 Y90";
+        return text.replace("G1 X1 Y1 E1", [
+            "M83", `; LINE_WIDTH: 0.57547${replay ? 7 : 6}`, layer(0.2), start, pass(102),
+            layer(0.4), start, pass(102).replace(".04", replay ? ".044" : ".04"),
+            layer(0.6), start, pass(102), ...(replay ? [pass(104)] : []), start,
+            layer(0.8), start, pass(102), ...(replay ? [] : [pass(104)]), start,
+        ].join("\n"));
+    };
+    const { root, model, workspace, ctx, sliceId } = await sliced(t, undefined, {}, body);
+    const open = async () => {
+        const scene = await new Review({ workspacePath: workspace, workingDirectory: root, instanceId: "reinforced" }).start();
+        t.after(() => scene.close());
+        return scene;
+    };
+    const scene = await open();
+    await scene.load({ files: [model] }, root);
+    await scene.loadGcode({ slice: sliceId, layer: 2 }, root);
+    const before = scene.status().view;
+    let evidence;
+    const run = async (engine) => exportProject({ sliceId }, { ...ctx, spawn: engine.spawn, onUnverified: (data) => {
+        evidence = data;
+        return scene.run((r) => r.registerReplay(data));
+    } });
+    assert.ok((await run(fakeEngine({ body: (_, text) => body("slice", text) }))).verified);
+    assert.equal(scene.status().comparisons.length, 0);
+    for (let i = 0; i < 2; i++) {
+        await assert.rejects(run(fakeEngine({ body })), (e) => {
+            assert.equal(e.code, "export_unverified");
+            assert.match(e.message, /Comparisons: .*Re-slice/);
+            return true;
+        });
+    }
+    const status = scene.status();
+    assert.deepEqual(status.view, before);
+    assert.equal(status.comparisons.length, 1);
+    assert.equal(status.comparisons[0].open, false);
+    assert.equal(status.comparisons[0].detail.differences.counts.extrusion, 3);
+    const request = { kind: "replay_rows", inputHash: status.comparisons[0].detail.inputHash, field: "extrusion" };
+    const moves = await scene.handleUi(request);
+    assert.deepEqual(moves.map(({ change }) => change), ["amount", "added", "missing"]);
+    assert.equal(moves[0].b.de, 0.044);
+    const { annotations } = scene.doc.findings({ rule: "export.extrusion" });
+    assert.equal(annotations.length, 3);
+    for (const [index, item] of annotations.entries()) {
+        const { a, b } = item.analysis.location.sides;
+        assert.deepEqual([!!a, !!b], [[true, true], [false, true], [true, false]][index]);
+        await scene.navigate(item.itemId);
+        assert.equal(scene.status().compare.showing, b ? "b" : "a");
+        assert.equal(scene.status().view.toolpath.layer, index + 1);
+        await scene.navigate(null);
+        assert.ok(sameView(scene.status().view, before));
+    }
+    const closed = scene.sceneRecord();
+    await scene.navigate(annotations[1].itemId);
+    const restored = await open();
+    await restored.restoreScene(await readCanvasRecord(scene.sceneFile), root);
+    assert.equal(restored.status().review.selected, annotations[1].itemId);
+    assert.equal(restored.status().view.toolpath.layer, 2);
+    assert.ok(restored.status().comparisons[0].detail.changes.some((d) => d.key === "different_settings_to_system"));
+    await restored.navigate(null);
+    assert.ok(sameView(restored.status().view, before));
+    assert.deepEqual(await restored.handleUi(request), moves);
+    await restored.annotate({ id: annotations[0].id, status: "resolved" }, "user");
+    await restored.annotate({ remove: annotations[2].id }, "user");
+    await restored.registerReplay(evidence);
+    const after = restored.doc.findings({ rule: "export.extrusion" }).annotations;
+    assert.deepEqual(after.map((a) => [a.no, a.status]), [[annotations[0].no, "resolved"], [annotations[1].no, "open"]]);
+    await restored.remove({ id: status.comparisons[0].id }, "user");
+    await restored.registerReplay(evidence);
+    assert.equal(restored.status().comparisons.length, 0);
+    const file = path.join(evidence.outDir, "export.json");
+    const altered = JSON.parse(readFileSync(file));
+    altered.differences.standalone.extrusion = [];
+    writeFileSync(file, JSON.stringify(altered));
+    await assert.rejects(scene.handleUi(request), { code: "slice_mismatch" });
+    evidence.report.aligned = false;
+    assert.equal(await restored.registerReplay(evidence), undefined);
+
+    // Keep the exact G-code, but change the reviewed job's source after the scene was saved.
+    const jobFile = path.join(evidence.dir, "job.json");
+    const job = JSON.parse(readFileSync(jobFile));
+    job.inputs[0].sourceKey = "b".repeat(64);
+    writeFileSync(jobFile, JSON.stringify(job));
+    const stale = await open();
+    await stale.restoreScene(closed, root);
+    await assert.rejects(stale.compare({ op: "show", id: status.comparisons[0].id }), { code: "slice_mismatch" });
 });
 
 test("export_project refuses a changed model, app version or non-Bambu slice before launching", async (t) => {

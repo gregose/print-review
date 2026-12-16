@@ -112,6 +112,20 @@ export function captureView(scene, camera) {
     };
 }
 
+export function replayView(scene, c, a, b, { location }) {
+    const view = captureView(scene);
+    const showing = location.sides.b ? "b" : "a";
+    view.compare = comparison(scene, c, { mode: "flip", showing, shownBefore: scene.compareView?.shownBefore });
+    for (const m of view.models) m.visible = false;
+    view.section.enabled = false;
+    view.camera = fit(scene.sceneBounds(), "top", location.at);
+    view.camera.distance *= 0.6;
+    const path = (t) => paths(t, { layer: location.layer, below: 0, hidden: [], visible: true, travel: false });
+    view.toolpath = path(showing === "a" ? a : b);
+    view.partner = path(showing === "a" ? b : a);
+    return view;
+}
+
 export function analysisView(scene, layer, { location }, t) {
     const { boundsMm, at } = location;
     const bounds = boundsMm ?? layer.bounds;

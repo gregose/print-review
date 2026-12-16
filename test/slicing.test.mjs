@@ -436,11 +436,15 @@ test("slice takes the matching source's placement snapshot unless explicitly ove
     assert.equal((await run(model, {})).placement.rotateXDeg, undefined);
     const copy = path.join(root, "unrelated.stl");
     writeFileSync(copy, readFileSync(model));
-    assert.equal((await run(copy)).placement.rotateXDeg, undefined);
+    const copied = await run(copy);
+    assert.equal(copied.placement.rotateXDeg, undefined);
     writeFileSync(model, binaryStl(boxTriangles([0, 0, 0], [2, 3, 4])));
     assert.equal((await run(model)).placement.rotateXDeg, undefined);
     await r.refreshCatalogue();
-    assert.equal(r.sliceStatus().length, 2);
+    assert.equal(r.sliceStatus().length, 3);
+    const other = r.sliceStatus().find((s) => s.sliceId === copied.sliceId);
+    assert.equal(other.matchedSource, "unrelated.stl");
+    assert.equal(other.placementId, null);
     assert.equal(r.sliceStatus().find((s) => s.sliceId === tilt.sliceId).placementId,
         r.placementStatus().placements.find((p) => p.options.rotateXDeg === 30).id);
 });

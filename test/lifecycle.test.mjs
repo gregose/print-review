@@ -265,6 +265,22 @@ test("after a partial restore, view changes keep the last complete record until 
     assert.equal(after.section.position, section.positionMm);
 });
 
+test("build provenance belongs to this plugin installation, not the model checkout", async (t) => {
+    const ws = workspace(t);
+    const revision = "deadbeef".repeat(5);
+    const rootPath = path.join(import.meta.dirname, "..");
+    for (const [root, commit, expected] of [[rootPath, revision, revision], [ws.dir, revision, null], [rootPath, "deadbee", null]]) {
+        const api = await provider(t);
+        const ctx = ctxFor(ws.dir, "build", {});
+        ctx.session.rpc = { plugins: { list: async () => ({ plugins: [{ name: "print-review", rootPath: root, verifiedSource: { revision: commit } }] }) } };
+        await api.open(ctx);
+        const { build } = (await api.act(ctx, "status")).provider;
+        assert.equal(build.commit, expected);
+        assert.ok(build.label.includes(expected ? "commit deadbee" : "commit Unknown"));
+        assert.ok(build.label.includes(build.contentSha256));
+    }
+});
+
 test("status separates provider, scene and renderer readiness and explains a missing view", async (t) => {
     const ws = workspace(t);
     const api = await provider(t);
@@ -275,6 +291,10 @@ test("status separates provider, scene and renderer readiness and explains a mis
     assert.equal(status.provider.build.version, JSON.parse(readFileSync(new URL("../plugin.json", import.meta.url), "utf8")).version);
     assert.equal(status.scene.ready, true);
     assert.equal(status.renderer.state, "never_loaded");
+    assert.ok(status.renderer.since);
+    assert.deepEqual(status.renderer.recovery.agent, { action: "open_canvas", canvasId: "print-review", instanceId: "view" });
+    assert.equal((await api.open({ ...ctx, input: { files: ["not-loaded.stl"] } })).url, url);
+    assert.equal((await api.act(ctx, "status")).versions[0].sha256, status.versions[0].sha256);
     await assert.rejects(api.act(ctx, "screenshot", { camera: "top" }), (error) => error.code === "view_not_attached" && /never_loaded/.test(error.message));
 
     await (await fetch(url)).text();
@@ -283,6 +303,7 @@ test("status separates provider, scene and renderer readiness and explains a mis
     await fetch(`${url}client`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind: "error", message: "WebGL context creation failed" }) });
     status = await api.act(ctx, "status");
     assert.equal(status.renderer.state, "failed");
+    assert.equal(status.renderer.failedAt, status.renderer.page.errors.at(-1).at);
     assert.match(status.renderer.diagnosis, /WebGL context creation failed/);
 
     const controller = new AbortController();
@@ -290,6 +311,8 @@ test("status separates provider, scene and renderer readiness and explains a mis
     await stream.body.getReader().read();
     status = await api.act(ctx, "status");
     assert.equal(status.renderer.state, "attached");
+    assert.equal(status.renderer.attachedAt, status.renderer.page.lastStreamOpenedAt);
+    assert.equal(status.renderer.recovery, undefined);
     assert.equal(status.renderer.ready, true);
     assert.equal(status.renderer.diagnosis, "A view is connected and can render.");
     // A connected view that later reports an error (for example no 2D context for an overlay canvas) is

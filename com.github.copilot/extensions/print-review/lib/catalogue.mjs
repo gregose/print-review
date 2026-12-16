@@ -180,6 +180,7 @@ export async function findSlices(workspace, hashes) {
             preset: slicePreset(job),
             estimates: await sliceEstimates(path.join(dir, name), job),
             parentSha: parent.sha256,
+            sourcePath: parent.path,
             sourceKey: parent.sourceKey,
             placement: job.placement,
             createdAt: typeof job.createdAt === "string" ? job.createdAt : null,

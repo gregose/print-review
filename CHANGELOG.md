@@ -8,6 +8,10 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- Unverified Studio exports distinguish changed extrusion from progress, travel, comments,
+  settings and estimates. Inspect an aligned re-slice in Comparisons or select a numbered
+  pass in Review without losing the previous view.
+- Provider status identifies the installed build and gives recovery steps for an unattached panel.
 - Feature survival compares model sections with extrusion widths in each placed slice, using the
   slicer's fill rule and closing distance. Openings the slicer closes and slope slivers printed on
   an adjacent layer are counted in coverage. Select a numbered Review finding to see the affected
@@ -17,6 +21,7 @@ Earlier versions were not tagged.
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Fixed
+- Recognize a unique copy of the sliced model without applying another source's placement.
 - Report a tiny split corner once under Mesh integrity, with the intersection count on the open border.
 - Withhold volume, centroid, solid mass and dependent deltas when the mesh has no verified solid interpretation.
 - Count all faces at shared edges so reordering triangles preserves shell counts.

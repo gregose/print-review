@@ -883,13 +883,24 @@ export class Review {
         const matches = this.layers.filter((l) => l.modelColor && (l.id === object || l.label === object));
         if (matches.length !== 1) throw new CanvasError("input_invalid", "Choose a model by ID or unique label.");
         const layer = matches[0];
-        layer.modelColor = modelColor(color, layer.modelColor.automatic);
-        this.doc.modelColors.set(layer.sourceKey, layer.modelColor);
-        this.doc.colorEdits.add(layer.sourceKey);
-        await this.saveSession();
+        const key = layer.sourceKey;
+        const next = modelColor(color, layer.modelColor.automatic);
+        const previous = this.doc.modelColors.get(key);
+        const edited = this.doc.colorEdits.has(key);
+        this.doc.modelColors.set(key, next);
+        this.doc.colorEdits.add(key);
+        const { saved } = await this.saveSession();
+        if (this.saveError) {
+            if (previous) this.doc.modelColors.set(key, previous);
+            else this.doc.modelColors.delete(key);
+            if (!edited) this.doc.colorEdits.delete(key);
+            throw new CanvasError("save_failed", `Could not save the color for ${layer.label}.`);
+        }
+        layer.modelColor = next;
         this.changed();
         await this.persistScene();
-        return { id: layer.id, label: layer.label, modelColor: layer.modelColor };
+        if (this.sceneSaveError) throw new CanvasError("save_failed", "Color saved to the review. Could not save the scene.");
+        return { id: layer.id, label: layer.label, modelColor: layer.modelColor, saved };
     }
 
     async setRendering(translucent) {

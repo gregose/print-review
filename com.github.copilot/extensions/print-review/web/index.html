@@ -147,22 +147,17 @@
     </section>
   </aside>
 </main>
-<div id="model-color" role="dialog" aria-labelledby="color-title" hidden>
-  <div class="color-head">
-    <strong id="color-title"></strong>
-    <button type="button" id="auto-color">Auto</button>
-  </div>
+<div id="model-color" role="dialog" hidden>
   <div id="color-grid" role="radiogroup" aria-label="Model color"></div>
-  <div class="custom-color">
-    <span id="custom-choice">Custom</span>
-    <input type="color" id="color-well" aria-label="Custom color">
-    <input type="text" id="color-hex" aria-label="Hex color" aria-describedby="color-error" spellcheck="false" autocomplete="off" placeholder="#RRGGBB">
+  <div class="color-options">
+    <button type="button" id="auto-color">Auto</button>
+    <div class="custom-color" role="group" aria-labelledby="custom-choice">
+      <label id="custom-choice" for="color-well">Custom</label>
+      <input type="color" id="color-well" aria-label="Custom color">
+      <input type="text" id="color-hex" aria-label="Hex color" aria-describedby="color-error" spellcheck="false" autocomplete="off" placeholder="#RRGGBB">
+    </div>
   </div>
   <p id="color-error" role="alert" hidden></p>
-  <div class="color-foot">
-    <button type="button" id="color-cancel">Cancel</button>
-    <button type="button" id="color-apply" class="primary">Apply</button>
-  </div>
 </div>
 <span id="probe" aria-hidden="true"></span>
 </body>

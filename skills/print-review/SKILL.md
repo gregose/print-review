@@ -462,7 +462,8 @@ Limits to state when they matter:
 Prepare evidence without moving the user: stage versions with `load` and `version: true`,
 add comparisons with `show: false`, then pass `show: false` and `view` to `measure` or
 `annotate`. Omit `view` to save the current view. Each new entry gets its own `itemId`,
-number and view. Editing an entry keeps its view. Model colors persist independently.
+number and view. Editing an entry keeps its view. Choosing a color in **Model** or with
+`set_model_color` saves it immediately for that version, independently of the view.
 
 For example, `view: {"camera":{"target":[0,1,5],"direction":[1,-0.06,0.05],"distance":19,"zoom":1},"section":{"axis":"x","position":0},"translucent":true}`
 frames an X cut. Target is in model mm, direction points toward the eye in displayed axes

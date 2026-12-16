@@ -148,6 +148,32 @@ test("a prepared view measures the requested version; navigation and Back surviv
     assert.equal(next.status().versions[1].modelColor.choice, "Auto");
 });
 
+test("a failed color save keeps the previous choice through later edits and allows retry", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const [layer] = r.versions();
+    const pick = (color) => r.handleUi({ kind: "set_model_color", object: layer.id, color });
+    assert.equal((await pick("Violet")).saved, true);
+    r.doc.workspacePath = r.doc.sessionFile; // A file instead of a directory makes the write fail.
+    await assert.rejects(pick("Gold"), { code: "save_failed" });
+    assert.equal(r.status().versions[0].modelColor.choice, "Violet");
+    r.doc.workspacePath = workspace;
+    await r.annotate({ text: "Wall", at: [0, 0, 1] });
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Violet");
+    assert.equal((await pick("Gold")).saved, true);
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Gold");
+});
+
+test("a scene write failure reports that the review still saved the new color", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    r.sceneFile = workspace;
+    await assert.rejects(r.setModelColor({ object: r.versions()[0].id, color: "Leaf" }),
+        { code: "save_failed", message: /saved to the review/ });
+    assert.equal(r.versions()[0].modelColor.choice, "Leaf");
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Leaf");
+});
+
 test("item creation uses the accepting renderer's camera; bad references and stale captures are atomic", async (t) => {
     const r = await open(t, tempDir(t));
     const camera = { target: [0, 0, 0], direction: [0, -1, 0], distance: 18 };
@@ -271,11 +297,14 @@ test("a review reopened before the session workspace is known merges the saved c
 test("entries made before the workspace is known are written when it has no usable saved copy", async (t) => {
     const empty = tempDir(t);
     const review = await open(t, undefined);
+    const pick = await review.handleUi({ kind: "set_model_color", object: review.versions()[0].id, color: "Coral" });
+    assert.equal(pick.saved, false);
     await review.annotate({ text: "made before the workspace was known", at: [0, 0, 2] });
     await review.attachWorkspace(empty);
     const dir = path.join(empty, "files", "print-review");
     const saved = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
     assert.deepEqual(saved.annotations.map((a) => a.text), ["made before the workspace was known"]);
+    assert.equal((await open(t, empty)).versions()[0].modelColor.choice, "Coral");
 
     const corrupt = tempDir(t);
     const first = await open(t, corrupt);

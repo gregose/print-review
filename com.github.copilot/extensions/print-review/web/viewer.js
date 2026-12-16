@@ -1703,11 +1703,11 @@ function swatchOf(color, faded = false) {
     return swatch;
 }
 
-// Preview the draft in the renderer only. Apply commits through the same
-// version-specific operation the agent uses.
 const WHITE = new THREE.Color(0xffffff);
 let editingColor = null;
-const modelRgb = (layer) => editingColor?.id === layer.id ? rgb(editingColor.hex) : layer.color;
+// Keep the most recent pick visible while earlier saves reach the scene, even after dismissal.
+const pendingColors = new Map();
+const modelRgb = (layer) => pendingColors.get(layer.id)?.rgb ?? layer.color;
 const colorButton = (id) => [...$("tree").querySelectorAll(".color-trigger")].find((b) => b.dataset.layer === id);
 
 function colorTrigger(layer, slot) {
@@ -1716,17 +1716,20 @@ function colorTrigger(layer, slot) {
     const button = el("button", { type: "button", class: "color-trigger", "data-layer": layer.id, title: `${layer.label} color · ${hex}`,
         "aria-label": `${layer.label} color: ${choice === "Auto" ? "Auto · " : ""}${name} ${hex}`,
         "aria-haspopup": "dialog", "aria-expanded": String(active), "aria-controls": "model-color" }, slot);
-    if (active) slot.querySelector(".swatch").style.background = editingColor.hex;
+    const pending = pendingColors.get(layer.id);
+    if (pending) slot.querySelector(".swatch").style.background = pending.hex;
+    else if (active && choice !== editingColor.choice) showColor(choice);
     button.addEventListener("click", () => {
         if (editingColor?.id === layer.id) return dismissColor();
         dismissColor(false);
-        editingColor = { id: layer.id, ...layer.modelColor };
+        editingColor = { id: layer.id, automatic: layer.modelColor.automatic };
         button.setAttribute("aria-expanded", "true");
+        $("model-color").setAttribute("aria-label", `${layer.label} color`);
         $("model-color").hidden = false;
-        $("color-title").textContent = layer.label;
         $("auto-color").setAttribute("aria-label", `Auto · ${editingColor.automatic}`);
-        previewColor(choice);
-        const target = choice === "Auto" ? $("auto-color") : choice.startsWith("#") ? $("color-hex") : $("color-grid").querySelector('[aria-checked="true"]');
+        const selected = pendingColors.get(layer.id)?.choice ?? choice;
+        showColor(selected);
+        const target = selected === "Auto" ? $("auto-color") : selected.startsWith("#") ? $("color-hex") : $("color-grid").querySelector('[aria-checked="true"]');
         target.focus({ preventScroll: true });
     });
     return button;
@@ -1740,10 +1743,8 @@ function dismissColor(restore = true) {
     const anchor = colorButton(id);
     if (anchor) {
         anchor.setAttribute("aria-expanded", "false");
-        anchor.querySelector(".swatch").style.background = state.layers.find((l) => l.id === id).modelColor.hex;
         if (restore) anchor.focus({ preventScroll: true });
     }
-    applySection();
 }
 
 function placeColor() {
@@ -1763,16 +1764,13 @@ function placeColor() {
 function colorError(message) {
     $("color-error").hidden = !message;
     $("color-error").textContent = message;
-    $("color-apply").disabled = $("color-hex").getAttribute("aria-invalid") === "true";
     placeColor();
 }
 
-function previewColor(choice, typing = false) {
+function showColor(choice, typing = false) {
     const color = choice === "Auto" ? editingColor.automatic : choice;
     const hex = MODEL_COLORS[color] ?? color;
     editingColor.choice = choice;
-    editingColor.hex = hex;
-    colorButton(editingColor.id).querySelector(".swatch").style.background = hex;
     const custom = choice.startsWith("#");
     $("auto-color").setAttribute("aria-pressed", String(choice === "Auto"));
     $("custom-choice").classList.toggle("chosen", custom);
@@ -1784,44 +1782,61 @@ function previewColor(choice, typing = false) {
     if (!typing) $("color-hex").value = hex;
     $("color-hex").setAttribute("aria-invalid", "false");
     colorError("");
+    return hex;
+}
+
+function chooseColor(choice, typing = false) {
+    const { id } = editingColor;
+    const hex = showColor(choice, typing);
+    const pick = { choice, hex, rgb: rgb(hex) };
+    pendingColors.set(id, pick);
+    colorButton(id).querySelector(".swatch").style.background = hex;
     applySection();
+    // Native color wells can send many inputs during a drag. Skip superseded writes in the view queue.
+    pendingView = pendingView.then(async () => {
+        if (pendingColors.get(id) !== pick) return;
+        try {
+            const { saved } = await postAction({ kind: "set_model_color", object: id, color: choice });
+            if (!saved) showToast("Color not saved. No session workspace.", true);
+        } finally {
+            if (pendingColors.get(id) === pick) pendingColors.delete(id);
+        }
+    }).catch((error) => {
+        const layer = state.layers.find((l) => l.id === id);
+        if (pendingColors.has(id) || !layer) return showToast(error.message, true);
+        const anchor = colorButton(id);
+        if (anchor) anchor.querySelector(".swatch").style.background = layer.modelColor.hex;
+        applySection();
+        if (editingColor?.id !== id) return showToast(error.message, true);
+        showColor(layer.modelColor.choice);
+        colorError(error.message);
+    });
 }
 
 for (const [name, hex] of Object.entries(MODEL_COLORS)) {
     const chip = el("span", { class: "chip" }, icon("check"));
     chip.style.background = hex;
     const button = el("button", { type: "button", role: "radio", "aria-label": name, "data-name": name, title: hex }, chip);
-    button.addEventListener("click", () => previewColor(name));
+    button.addEventListener("click", () => chooseColor(name));
     $("color-grid").append(button);
 }
 for (const id of ["auto-color", "custom-choice"]) $(id).prepend(icon("check"));
-$("auto-color").addEventListener("click", () => previewColor("Auto"));
-$("color-well").addEventListener("input", (event) => previewColor(event.target.value.toUpperCase()));
+$("auto-color").addEventListener("click", () => chooseColor("Auto"));
+$("color-well").addEventListener("input", (event) => chooseColor(event.target.value.toUpperCase()));
 $("color-hex").addEventListener("input", ({ target }) => {
     const text = target.value.toUpperCase();
-    if (/^#[\dA-F]{6}$/.test(text)) return previewColor(text, true);
+    if (/^#[\dA-F]{6}$/.test(text)) return chooseColor(text, true);
     target.setAttribute("aria-invalid", "true");
     colorError("Use #RRGGBB.");
-});
-$("color-cancel").addEventListener("click", () => dismissColor());
-$("color-apply").addEventListener("click", async () => {
-    const current = editingColor;
-    $("color-apply").disabled = true;
-    try {
-        await postAction({ kind: "set_model_color", object: current.id, color: current.choice });
-        if (editingColor === current) dismissColor();
-    } catch (error) {
-        if (editingColor === current) colorError(error.message);
-        else showToast(error.message, true);
-    }
 });
 $("model-color").addEventListener("keydown", (event) => {
     event.stopPropagation();
     const cells = [...$("color-grid").children], i = cells.indexOf(event.target);
     const step = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -5, ArrowDown: 5 }[event.key];
     if (event.key === "Escape") dismissColor();
-    else if (event.key === "Enter" && event.target === $("color-hex")) $("color-apply").click();
-    else if (i >= 0 && (step || event.key === "Home" || event.key === "End")) {
+    else if (event.key === "Enter" && event.target === $("color-hex")) {
+        if (event.target.getAttribute("aria-invalid") !== "true") dismissColor();
+    } else if (i >= 0 && (step || event.key === "Home" || event.key === "End")) {
         const j = step ? (i + step + cells.length) % cells.length : event.key === "Home" ? 0 : cells.length - 1;
         cells[j].focus();
         cells[j].click();

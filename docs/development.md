@@ -192,8 +192,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 - **Top bar:** the title, Back after a Review jump, Fit, a View menu with camera presets,
   Solid / Translucent for models, the pick tools (Distance, Angle, Circle, Thickness) and Note. While
   Thickness is active, its strip offers Thinnest wall for the model on screen.
-- **Model colors:** the version and Other model swatches open a ten-color picker, Auto and
-  Custom. Auto assigns slots in catalogue order. Model colors are stored by exact source
+- **Model colors:** version and Other model swatches open a ten-color picker with Auto beside
+  the Custom color well and hex field. Each selection or complete `#RRGGBB` entry saves immediately. The picker stays
+  open to try more colors. Esc or a click outside closes it and keeps the last choice.
+  Auto assigns slots in catalogue order. Model colors are stored by exact source
   independently of Review navigation. In Translucent, separate targets retain the nearest
   entry, exit and far wall. The composite uses depth and normal changes for rims, including
   softer hidden lines and darker pigment contours on light backgrounds. Picks still intersect

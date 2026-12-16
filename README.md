@@ -49,7 +49,7 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
-Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Pick a color from a version's swatch in **Model**, enter a custom hex value, or choose **Auto**. The color follows that version across placements.
+Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
 

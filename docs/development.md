@@ -223,17 +223,22 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
   number to type a layer or height in mm. During a toolpath comparison the slider is the print-height rail: it steps the
   taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
-  it has finished, and typing takes a height. The **Line types** palette at the bottom left hides or shows
-  each line type and travel; hidden types are dimmed. Both hide with the toolpath. In Side by side
+  it has finished, and typing takes a height. **Line inspector** at the bottom left hides or shows
+  each line type and travel; hiding a type dims its swatch and name, not its figures. In Side by side
   the palette lists the line types of both halves, so a type only the other slice has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the palette in favour of its Only A / Only B / Both key.
-- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line types and
-  Section are separate palettes on the bottom row. The Line types button folds the list
+  When line times are available the palette shows whole-print estimates, with separate A and B
+  figures in Side by side. Travel keeps its time even when hidden. Unmatched or ambiguous times
+  keep their engine names and have no switch. Filament length counts extrusion rather than path
+  distance; mass uses each tool's recorded diameter and density. Missing values stay unavailable.
+  **Total** and **Slices** use the slicer's print estimates. Never sum the rows: for the Studio
+  right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s.
+- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line inspector and
+  Section are separate palettes on the bottom row. The Line inspector button folds the list
   above it without changing filters. Only the list scrolls. The Section button turns orange
   when the cut is on, with the controls attached to its right. Press it again to turn the cut
-  off. In a narrow viewport, the buttons stack at the left, Line types above Section.
-  Neither button moves when a palette opens or closes.
+  off. In a narrow viewport, the buttons stack at the left, Line inspector above Section.
   Select Z/X/Y and the side to keep. In model view the position field and corner handle move
   the plane continuously. With a matching placed slice visible, an enabled Z cut follows the layer
   rail by default and a read-only midpoint replaces the field and handle. A chain button beside the Z
@@ -283,7 +288,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Neither operation changes the source or slice files.
   The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
   triangles, integrity) and source; a slice's read-only overview (engine, presets used against requested, key
-  settings, overrides, estimates, support material by line type and time by line type; unavailable
+  settings, overrides, modifiers and support material by line type; unavailable
   values say so); or a comparison
   with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
@@ -299,7 +304,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Side by side, Flip's A/B switch or Overlay's key, and Exit.
   Both means shared solid material (ice blue) for geometry and matching paths (grey) for
   toolpaths. Toolpath tags and the path change map use teal for A and violet for B.
-  The Line types palette hides for geometry comparisons and toolpath overlays.
+  Line inspector hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each slice is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -366,7 +371,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   attaches the new item by `measurementId` and stores its own view. Cancel keeps the selection.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
-  toolbar shows icons only, Line types starts folded and the view overlays stay. With a toolpath
+  toolbar shows icons only, Line inspector starts folded and the view overlays stay. With a toolpath
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
   under it; the section grip and labels stay clear of the rail and the view's own
   controls.
@@ -389,8 +394,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
 
 When G-code loads, `sliceOverview` in `lib/evidence.mjs` reads the G-code's own config block
 and the slice folder's `job.json` and statistics once. The overview's `estimates` contains
-the values and their sources; the former `measured` text is omitted. The slice list
-comes from `lib/catalogue.mjs`, which scans the session workspace's slice folders. A toolpath
+the values and their sources. The slice list comes from `lib/catalogue.mjs`, which reads a bounded
+G-code header and footer and available summary without parsing each toolpath. The parsed overview
+replaces those estimates and supplies `featureTimes` and `lineMaterial` to Line inspector. A toolpath
 comparison of two slice folders runs the same computation as `compare_slices` and keeps its
 report path. A plain G-code file has no slice folder; the comparison is visual only and
 `detail.unavailable` explains why.
@@ -1113,6 +1119,14 @@ height, or one `normal_part` and one `modifier_part`, `support_blocker` or `supp
 the same build transform as the printable model. Only the model sets fit and centring. Reject rafts,
 continuous or adaptive layers, conflicting support modes, unknown keys, multiple masks and stale
 sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
+
+The slice inspector separates global overrides from **Modifiers**. Its row and `goto_layer.modifier`
+show the target without seeking or reframing. The eye and `modifier: null` hide it without
+closing the details. Volumes use the same STL-space mesh as the job; height ranges span the
+placed model's XY bounds between two print-Z planes. The whole target remains visible outside
+the range. Only the dashed intersection follows the layer midpoint. The rail bracket belongs
+to the selected Review finding, not the modifier. Comparisons keep regional measurements
+but show only resulting paths, with no target controls.
 
 The reference cylinder has radius 8 mm. Its 64-sided inscribed ring (252 triangles including
 the caps) measured **0.009636 mm** maximum inward deviation at the chord midpoints, below the

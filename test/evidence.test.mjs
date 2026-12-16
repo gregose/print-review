@@ -329,7 +329,7 @@ test("a Bambu Studio result.json is normalized without inventing length, flush o
         return_code: 0, error_string: "", plate_index: 1,
         sliced_plates: [{
             total_predication: 95.5, main_predication: 90,
-            feature_type_times: { "Outer wall": 40.25, "Sparse infill": 30, Flush: 0, Travel: 5 },
+            feature_type_times: { "Outer wall": 40.25, "Sparse infill": 30, Flush: 4, Travel: 5, "Internal solid infill": 10, "Skirt/brim": 8 },
             filaments: [{ id: 1, filament_id: "GG002", main_used_g: 0.8, total_used_g: 0.9 }],
             filament_change_times: 0,
         }],
@@ -341,7 +341,13 @@ test("a Bambu Studio result.json is normalized without inventing length, flush o
     job.artifacts = [{ kind: "bambu-result", file: "result.json", sha256: sha(result), bytes: result.length }];
     writeFileSync(path.join(dir, "job.json"), JSON.stringify(job));
 
-    const m = metricsOf(await readSliceArtifact(dir));
+    const art = await readSliceArtifact(dir);
+    const overview = sliceOverview(art);
+    assert.deepEqual(Object.fromEntries(overview.featureTimes.map((f) => [f.name, f.role])), {
+        "Outer wall": "outer_wall", "Sparse infill": "sparse_infill", Flush: null, Travel: "travel", "Internal solid infill": "solid_infill", "Skirt/brim": null,
+    });
+    assert.equal(overview.estimates.printTimeS.value, 95.5);
+    const m = metricsOf(art);
     assert.deepEqual(m.totals.estimatedPrintS, { value: 95.5, source: "result.json total_predication" });
     assert.deepEqual(m.totals.filamentLengthMm, { value: 54.05, source: "G-code header" });
     assert.deepEqual(m.totals.filamentChanges, { value: 0, source: "result.json filament_change_times" });
@@ -590,6 +596,20 @@ test("the panel's support rows list the line types either side extrudes, in gram
     const u = (await detail(off, bare)).support;
     assert.equal(u.rows[0].b, null);
     assert.match(u.rows[0].reason, /density/);
+});
+
+test("line material uses extrusion, not path distance, and each tool's own diameter and density", async (t) => {
+    const { copy } = setup(t);
+    const text = supportGcode({ tools: 2 }).replace("1.75,1.75", "1.75,2.85");
+    const { lineMaterial } = sliceOverview(await readSliceArtifact(synthetic(copy, "ov-tools", { text })));
+    assert.equal(lineMaterial.outer_wall.filamentMm.value, 4);
+    assert.equal(lineMaterial.outer_wall.weightG.value, grams(4, 1.24));
+    assert.equal(lineMaterial.support_interface.filamentMm.value, 3);
+    assert.equal(lineMaterial.support_interface.weightG.value, +(3 * Math.PI * (2.85 / 2) ** 2 * 1.27 / 1000).toFixed(5));
+    const bare = sliceOverview(await readSliceArtifact(synthetic(copy, "ov-unknown", { density: false })));
+    assert.equal(bare.lineMaterial.outer_wall.filamentMm.value, 4);
+    assert.equal(bare.lineMaterial.outer_wall.weightG.value, null);
+    assert.match(bare.lineMaterial.outer_wall.weightG.reason, /density/);
 });
 
 test("the slice overview lists support grams per line type, and nothing when supports are off with no support lines", async (t) => {

@@ -233,8 +233,10 @@ Examples (alternatives):
   and path observations from global settings. `compare_slices.modifiers` measures both jobs in each
   window. Report inside and outside changes, boundary passes and whole-job cost. Sparse length is
   not a density measurement. A clear blocker needs a supported control at the same roof.
-- Use `load_gcode`, then `goto_layer` with `modifier` set to its ID and optional `sliceKey` for a
-  comparison side. `null` clears it. Use `analyze` and `list_findings` with rule `slice.modifier`
+- Use `load_gcode` to show the individual slice with its model loaded, then `goto_layer` with
+  `modifier` set to its ID to show the volume or `null` to hide it. Optional `sliceKey` checks
+  the shown slice. This preserves the layer window; request a layer or height separately.
+  Comparisons show paths, not volumes. Use `analyze` and `list_findings` with rule `slice.modifier`
   for exceptions. Hand off only a Bambu project that passes `export_project`, including retained
   parts, settings and independent local replay. Never present a failed export as editable evidence.
 
@@ -250,7 +252,7 @@ the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
 filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
-Line types palette show Support, Support interface and Support transition separately. Many slicer
+Line inspector show Support, Support interface and Support transition separately. Many slicer
 presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
 or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
 than one filament for now. For example, compare `{"enable_support":false}` with
@@ -401,13 +403,13 @@ fails and says so.
   extruding tool, `byTool` in the inspection identifies them. For example, read
   `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
   on comparison (candidate minus baseline). Comparison observations have `baseline` and
-  `candidate` fields. **Line types** filters paths; the inspector shows material.
+  `candidate` fields. **Line inspector** filters paths; the slice inspector shows support material.
 - **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
   and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
   before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
   quote it separately. Both slicers may group raft with support and draft shield with skirt in their
   estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
-  keys in `goto_layer.hidden` or toggle the corresponding Line types in the panel.
+  keys in `goto_layer.hidden` or toggle the corresponding paths in **Line inspector**.
 - **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
   `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
@@ -457,7 +459,10 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
 - **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
   Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
   reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
-- **Controls:** **Line types** filters both halves in Side by side; Flip lists the shown side.
+- **Controls:** **Line inspector** filters both halves in Side by side; Flip lists the shown side.
+  Times are slicer estimates for the whole print. Per-line filament length comes from extrusion
+  moves and weight uses each tool's diameter and density. Use the reported **Total** or the
+  **Slices** row for the print estimate, not the sum of line times, which can overlap.
   Overlay shows the change key instead. The **Section** palette and its chain button are hidden
   in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
   measuring tools are disabled, but Note and the agent's `measure` remain available.

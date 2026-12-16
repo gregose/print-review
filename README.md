@@ -71,7 +71,9 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
+Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length and weight. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Slices** list use the slicer's estimates for the whole print.
+
+**Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
 With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
@@ -130,7 +132,9 @@ Ask for one height range, box or cylinder per slice. A range can change layer he
 
 After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
 
-In **Model**, select a slice and choose its target under **Modifiers**. The dashed outline shows the requested boundary. The bracket marks its height on the layer rail. Select it again to return to the previous layer window. **Comparisons** shows the measured paths inside and outside the same region on both sides. **Review** lists mismatches and incomplete checks.
+In **Model**, select a slice to see its **Modifiers** and compare local settings with the global values. Select the row to show the translucent box, cylinder or height range. A dashed line marks where the current layer intersects it. The eye hides or shows the volume without moving the camera or either layer handle.
+
+**Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 
 ### Export
 
@@ -138,7 +142,7 @@ In **Model**, select a slice and choose its target under **Modifiers**. The dash
 
 Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the settings, placement, toolpaths and estimates against the reviewed slice. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides. If verification fails, the project stays in the session with an `export.json` report showing which checks failed.
 
-For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Eligible for editable export** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
+For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Editable 3MF → Settings supported** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
 
 ## Working with your agent
 

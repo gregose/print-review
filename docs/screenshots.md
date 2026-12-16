@@ -146,7 +146,7 @@ Capture [assets/preview.png](../assets/preview.png) before adding measurements o
 The gallery reads this file from the pinned revision. Keep `assets/logo.png` as the plugin logo.
 
 1. Set the panel to **1580 × 762**. Load the original and show the upright slice at index 57
-   with `below: 0` and `syncSection: true`. Leave **Line types** and **Section** open.
+   with `below: 0` and `syncSection: true`. Leave **Line inspector** and **Section** open.
 2. From **Front**, orbit from (645, 365) by (−44, 69), wheel −270, then pan 8 pixels left.
    Check layer 58 at 11.6 mm and the linked 11.5 mm section.
 3. Capture the **1280 × 720** viewport at (0, 42), excluding the toolbar and inspector.
@@ -183,7 +183,7 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
    less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
-   **Line types** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
+   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
    Wait for Feature survival on both slices. Check that neither green support base is
    obscured and the inspector shows both support weights and their difference.
 

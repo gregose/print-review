@@ -1511,8 +1511,8 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
-                            "modifier": { "type": ["string", "null"], "description": "Select a modifier id at its witness height, or null to clear and restore the window." },
-                            "sliceKey": { "type": "string", "description": "With modifier, select either side of the open comparison." },
+                            "modifier": { "type": ["string", "null"], "description": "Show a modifier by id on the individual slice, or null to hide its volume. Keeps the layer window." },
+                            "sliceKey": { "type": "string", "description": "With modifier, require this slice to be on screen." },
                             "layer": {
                                 "type": "integer",
                                 "minimum": 0

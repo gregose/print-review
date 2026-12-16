@@ -6,7 +6,7 @@
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { boundedData } from "./toolpath.mjs";
-import { KEY_SETTINGS } from "./evidence.mjs";
+import { KEY_SETTINGS, printEstimates } from "./evidence.mjs";
 import { specOf } from "./settings.mjs";
 import { headerTotals } from "./gcode.mjs";
 
@@ -70,12 +70,10 @@ const TAIL_BYTES = 256 * 1024;
 // Folder and G-code hash to estimates, so listing slices again doesn't re-read them.
 const estimateCache = new Map();
 const MAX_CACHED = 500;
-const finite = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /**
- * Print time and filament weight for a listed slice without parsing its toolpath: statistics.json's
- * summary when the folder has one, else the G-code's own header and footer comments. Null when neither
- * says; a parsed slice's overview replaces these.
+ * Print time, filament length and weight without parsing a listed slice's toolpath. A parsed
+ * slice's overview replaces these estimates.
  */
 export async function sliceEstimates(dir, job) {
     const key = typeof job?.gcode?.sha256 === "string" ? `${dir}\n${job.gcode.sha256}` : null;
@@ -118,10 +116,7 @@ async function readEstimates(dir, job) {
             await handle?.close().catch(() => undefined);
         }
     }
-    return {
-        printTimeS: finite(stats?.time) ?? finite(h?.totalTimeSeconds),
-        filamentWeightG: finite(h?.filamentG) ?? finite(stats?.weight),
-    };
+    return printEstimates(h, stats);
 }
 
 /** A readable name for a slicer setting key: the overview's label, else the key in words. */

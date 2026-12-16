@@ -182,6 +182,20 @@ function labelledVolume(h, config) {
     return unavailable(`${where} (${raw}) matches neither cm^3 nor mm^3 for ${round(length)} mm of ${diameters[0]} mm filament (${round(expected)} mm^3)`);
 }
 
+// The catalogue has the header and, for Orca, the summary before a toolpath is parsed.
+export function printEstimates(header, summary, plate, bambuTotalG) {
+    const filaments = summary?.filaments;
+    const length = Array.isArray(filaments) && filaments.length && filaments.every((f) => num(f?.length) !== null)
+        ? filaments.reduce((total, f) => total + f.length, 0) : null;
+    return {
+        printTimeS: firstOf([summary?.time, "statistics.json summary.time"], [plate?.total_predication, "result.json total_predication"],
+            [header?.totalTimeSeconds, "G-code header estimate"]),
+        filamentLengthMm: firstOf([header?.filamentMm, "G-code header"], [length, "statistics.json summary.filaments"]),
+        filamentWeightG: firstOf([header?.filamentG, "G-code header"], [summary?.weight, "statistics.json summary.weight"],
+            [bambuTotalG, "result.json filaments total_used_g"]),
+    };
+}
+
 /**
  * Normalized output metrics. `estimate` values are the slicer's predictions; `counted` values are summed
  * from the G-code moves.
@@ -202,16 +216,14 @@ export function metricsOf(art) {
     const statFeatures = isObject(s?.features) ? s.features : null;
     const lastZ = tp.layers.length ? tp.layers[tp.layers.length - 1].z : null;
 
+    const estimates = printEstimates(h, s, plate, bambuTotalG);
     const totals = {
-        estimatedPrintS: firstOf([s?.time, `${statsSrc} summary.time`], [plate?.total_predication, `${resultSrc} total_predication`],
-            [h.totalTimeSeconds, "G-code header estimate"]),
-        filamentLengthMm: firstOf([h.filamentMm, "G-code header"],
-            [Array.isArray(s?.filaments) && s.filaments.length && s.filaments.every((f) => num(f?.length) !== null)
-                ? s.filaments.reduce((n, f) => n + f.length, 0) : null, `${statsSrc} summary.filaments`]),
+        estimatedPrintS: estimates.printTimeS,
+        filamentLengthMm: estimates.filamentLengthMm,
         filamentVolumeMm3: num(h.filamentCm3) !== null || num(h.filamentVolumeLabelledCm3) === null
             ? firstOf([num(h.filamentCm3) === null ? null : h.filamentCm3 * 1000, "G-code header"], [s?.volume, `${statsSrc} summary.volume`])
             : labelledVolume(h, art.config),
-        filamentWeightG: firstOf([h.filamentG, "G-code header"], [s?.weight, `${statsSrc} summary.weight`], [bambuTotalG, `${resultSrc} filaments total_used_g`]),
+        filamentWeightG: estimates.filamentWeightG,
         extrudedFilamentMm: metric(tp.totals.filamentMm, "counted from G-code extrusion moves"),
         travelMm: metric(tp.totals.travelMm, "counted from G-code travel moves"),
         layers: metric(tp.layers.length, "counted from G-code layer changes"),
@@ -966,9 +978,19 @@ export function sliceOverview(art) {
     const metrics = metricsOf(art);
     const featureTimes = Object.entries(metrics.features)
         .filter(([, f]) => num(f?.timeS) !== null && f.timeS > 0)
-        .map(([name, f]) => ({ name, seconds: f.timeS }))
+        .map(([name, f]) => {
+            const key = name.trim().toLowerCase();
+            const role = key === "travel" ? "travel" : roleOf(name);
+            // Unrecognized and combined engine times don't belong to a single path switch.
+            return { name, seconds: f.timeS, role: role === "other" || key === "skirt/brim" ? null : role };
+        })
         .sort((a, b) => b.seconds - a.seconds)
         .slice(0, 20);
+    const lineMaterial = Object.fromEntries(Object.entries(metrics.roles).map(([role, r]) => {
+        const rows = roleRows(art.tp, role);
+        const weightG = rows.length ? derivedMass(art.tp, rows).weightG : unavailable("No extrusion tool for this line type");
+        return [role, { filamentMm: { value: r.filamentMm, source: COUNTED }, weightG }];
+    }));
     const support = materialOverview(metrics.support);
     const auxiliary = materialOverview(metrics.auxiliary);
     return boundedData({
@@ -989,6 +1011,7 @@ export function sliceOverview(art) {
             filamentVolumeMm3: metrics.totals.filamentVolumeMm3,
         },
         featureTimes,
+        lineMaterial,
         featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
         ...(support ? { support } : {}),
         ...(auxiliary ? { auxiliary } : {}),

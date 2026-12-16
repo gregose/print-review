@@ -333,7 +333,7 @@ function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanva
 }
 
 function modelSurfaces() {
-    if (!state || state.compare || toolpathOnScreen()) return [];
+    if (!state || state.compare) return [];
     return [...layers.values()].filter(({ layer }) => layerShown(layer) && layer.modelColor && !layer.wireframe);
 }
 
@@ -778,7 +778,7 @@ function applySection() {
         const shown = layerShown(layer);
         const color = layerRgb(layer);
         const tint = srgb(color);
-        const pigment = layer.modelColor && !state.compare && !toolpathOnScreen();
+        const pigment = layer.modelColor && !state.compare;
         // Retain lit surfaces and a distinct cut even for custom black.
         if (pigment) tint.lerp(WHITE, 0.05 * (1 - Math.max(...color)) ** 4);
         entry.material.color.copy(tint);
@@ -1209,6 +1209,10 @@ async function applyState(next) {
         expandedVersions.add(next.placement.version);
     }
     const switched = next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id;
+    if (switched || navigate || !next.toolpath?.view.visible) {
+        modifierHover = false;
+        glCanvas.style.cursor = "";
+    }
     if (switched || navigate || !next.section?.enabled || next.section.axis !== previous?.section?.axis ||
         next.section.keep !== previous?.section?.keep || next.layerLink?.linked) {
         stopPlaneDrag();
@@ -1320,6 +1324,7 @@ const ICONS = {
     section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
     plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
+    heightRange: "M1.5 4L8 1.5 14.5 4 8 6.5ZM1.5 12L8 9.5 14.5 12 8 14.5Z",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
     finding: "M8 1.5l7 12H1zM8 5.8v3.1M8 11v.1",
@@ -1443,12 +1448,38 @@ function formatSeconds(s) {
     return h ? `${h} h ${m} min` : m ? `${m} min ${sec} s` : `${sec} s`;
 }
 
-// An estimate entry is { value, source } or { value: null, reason }: unavailable values say so.
-function estimate(entry, format) {
-    if (!entry || entry.value === null || entry.value === undefined) {
-        return { text: "Unavailable", cls: "na", title: entry?.reason ?? "Not reported by this slice" };
+function shortDuration(seconds) {
+    if (seconds > 0 && seconds < 1) return "<1s";
+    const s = Math.round(seconds);
+    const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60;
+    if (h) return `${h}h ${m}m`;
+    return m ? `${m}m ${s % 60}s` : `${s}s`;
+}
+
+const gramsText = (g) => g > 0 && g < 0.01 ? "<0.01 g" : `${fmt(g)} g`;
+const filamentText = (mm) => mm > 0 && mm < 10 ? (mm < 0.1 ? "<0.1 mm" : `${fmt(mm, 1)} mm`) : `${(mm / 1000).toFixed(2)} m`;
+
+function printFigures(estimates) {
+    return [
+        ["duration", "Estimated print time", estimates?.printTimeS, shortDuration, "s"],
+        ["filament", "Estimated filament length", estimates?.filamentLengthMm, filamentText, "mm"],
+        ["mass", "Estimated filament weight", estimates?.filamentWeightG, gramsText, "g"],
+    ];
+}
+
+function figure([cls, label, entry, format, unit]) {
+    const present = Number.isFinite(entry?.value);
+    const source = present ? `${entry.value} ${unit} · ${entry.source}` : entry?.reason ?? "Unavailable";
+    return { class: cls, title: `${label}: ${source}`, text: present ? format(entry.value) : "" };
+}
+
+function sliceNames(slices) {
+    const names = new Map();
+    for (const [label, group] of Map.groupBy(slices, (s) => s.settingsLabel ?? s.label)) {
+        const field = ["engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
+        group.forEach((s, i) => names.set(s, group.length === 1 ? label : `${label} · ${field ? s[field] : `#${i + 1}`}`));
     }
-    return { text: format(entry.value), title: entry.source ? `From ${entry.source}` : "" };
+    return names;
 }
 
 function facts(rows) {
@@ -1695,7 +1726,7 @@ function rowItem({ id, off = false, inert = false, lead = el("span", { class: "i
     }
     const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name });
     const slot = el("span", { class: "slot" }, swatch ?? "");
-    const layer = !inert && !toolpathOnScreen() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
+    const layer = !inert && !comparingToolpaths() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
     if (!layer) select.append(slot);
     select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
     // Clicking the selected row again clears the selection, back to the model.
@@ -1995,21 +2026,28 @@ function renderObjects() {
     if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
     else if (current) rows.push(sliceScope(current, state.placement));
     if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No slices" }));
-    for (const sl of [...listed, ...unassigned]) {
+    const catalogue = [...listed, ...unassigned];
+    const names = sliceNames(catalogue);
+    for (const sl of catalogue) {
         if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
-        const meta = [!comparing && sl.engine?.replace(/ [\d.]+$/, ""), sl.preset && sl.preset !== sl.label ? sl.preset : "",
-            Number.isFinite(sl.printTimeS) ? formatSeconds(sl.printTimeS).replace(/ \d+ s$/, "") : "",
-            Number.isFinite(sl.filamentWeightG) ? `${fmt(sl.filamentWeightG, 1)} g` : ""].filter(Boolean).join(" · ");
+        const figures = printFigures(sl.estimates).map(figure);
+        const values = figures.map((f) => f.text).filter(Boolean);
+        const title = [sl.placementError, sliceSource(sl), sl.engine, sl.preset, sl.sliceId, ...figures.map((f) => f.title)].filter(Boolean).join("\n");
+        const meta = comparing ? [sl.engine?.replace(/ [\d.]+$/, ""), sl.preset].filter(Boolean).join(" · ")
+            : values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
-        rows.push(rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
+        const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
             lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: comparing && !sl.modifiers ? sliceSource(sl) : sl.settingsLabel ?? sl.label, meta, title: sl.placementError ?? sliceSource(sl),
+            swatch: sliceSwatch(), name: comparing ? sliceSource(sl) : names.get(sl), meta, title,
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
                 return false;
             },
-            remove: { title: `Remove slice ${sliceSource(sl)}`, fn: () => removeItem(sl.id, sl.label) } }));
+            remove: { title: `Remove slice ${sliceSource(sl)}`, fn: () => removeItem(sl.id, sl.label) } });
+        row.classList.add("slice-entry");
+        row.querySelector(".select").setAttribute("aria-description", title);
+        rows.push(row);
     }
 
     // Comparisons come last: they're made from two versions or two slices.
@@ -2064,6 +2102,7 @@ function renderInspector() {
     const layer = id === "model" ? versionsOf().find((v) => v.visible) ?? baseModel() : state.layers.find((l) => l.id === id);
     const slice = sliceById(id);
     const comparison = comparisonById(id);
+    host.classList.toggle("slice-facts", Boolean(slice));
     if (comparison) host.replaceChildren(...comparisonInspector(comparison));
     else if (slice) host.replaceChildren(...sliceInspector(slice));
     else if (layer) host.replaceChildren(...modelInspector(layer));
@@ -2148,42 +2187,75 @@ function survivalFact(slice) {
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
-function modifierButton(slice) {
-    const m = slice.modifiers[0];
-    const button = el("button", { type: "button", class: "modifier-target", "aria-pressed": String(m.selected),
-        "data-modifier": slice.id, text: m.title });
-    button.addEventListener("click", () => {
-        selectedFinding = pendingFocus = null;
-        postAction({ kind: "modifier", sliceKey: slice.id, id: m.selected ? null : m.id }).catch((e) => showToast(e.message, true));
-    });
-    return button;
+const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
+const regionExtent = (m) => `Z ${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
+
+function chooseRegion(m, toggle = false) {
+    const visible = !toggle || !m.selected;
+    highlightModifier(false);
+    if (visible !== m.selected || (!toggle && visible)) {
+        postAction({ kind: "modifier", sliceKey: state.toolpath.key, id: visible ? m.id : null }).catch((e) => showToast(e.message, true));
+    }
+    if (narrow.matches && !toggle) setDrawer(false);
 }
 
-function modifierFacts(slice) {
+function modifierFacts(slice, settings) {
     const m = slice?.modifiers?.[0];
     if (!m) return [];
-    const o = m.observed;
-    const details = el("div", { class: "modifier-details" }, modifierButton(slice));
-    const lines = [];
-    const [lo, hi] = m.heightRangeMm;
-    lines.push(`${titleCase(m.target.shape)} · ${fmt(lo)}–${fmt(hi)} mm`);
-    if (o.layers) lines.push(`Layers ${o.layers[0] + 1}–${o.layers[1] + 1}`);
-    if (o.wallSample) lines.push(`${o.wallPasses} passes at Z ${fmt(o.wallSample.zMm)} mm`);
-    if (o.boundary) lines.push(`${o.boundary.passes} passes at boundary`);
-    if (m.requested.sparse_infill_density && Number.isFinite(o.inside?.sparseMm)) lines.push(`${pathLength(o.inside.sparseMm)} sparse path`);
-    if (o.schedule && m.requested.layer_height) lines.push(`${o.schedule.objectLayers} object layers · ${o.schedule.mismatches} mismatches`);
-    if (o.contact) {
-        lines.push(`${pathLength(o.inside.supportMm)} support · ${pathLength(o.inside.interfaceMm)} interface`);
-        if (o.contact.crossing) lines.push(`Contact at Z ${fmt(o.contact.crossing.zMm)} mm · ${fmt(o.contact.gapMm)} mm gap`);
+    const { target, observed, requested } = m;
+    const name = regionName(m);
+    const changes = [], summary = [];
+    for (const [key, label, unit] of [["wall_loops", "Walls", ""], ["sparse_infill_density", "Infill", "%"], ["layer_height", "Layer height", " mm"]]) {
+        const value = requested[key];
+        if (value == null) continue;
+        const base = settings?.find((s) => s.key === key)?.value;
+        const display = (v) => String(v).endsWith(unit) ? String(v) : `${v}${unit}`;
+        changes.push([label, base == null ? "–" : display(base), display(value)]);
+        summary.push(`${display(value)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
     }
-    if (o.reason) lines.push(o.reason);
-    lines.push(m.exportEligible ? "Eligible for editable export" : "Slice only");
-    details.append(...lines.map((text) => el("span", { text })));
-    const match = (a) => a.analysis?.inputHash === slice.featureSurvival?.inputHash && a.analysis?.rule === "slice.modifier";
+    const eye = eyeButton(name, m.selected, () => chooseRegion(m, true));
+    const row = rowItem({
+        id: m.id, lead: eye, swatch: icon(target.shape === "height" ? "heightRange" : target.shape === "box" ? "view" : "circle"),
+        name: `${name} · ${regionExtent(m)}`, meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
+        onOpen: () => { chooseRegion(m); return false; },
+    });
+    // A single target always owns the detail area. Its eye controls only the 3D overlay.
+    const button = row.querySelector(".select");
+    row.classList.add("selected");
+    row.classList.toggle("lit", modifierHover);
+    button.setAttribute("aria-current", "true");
+    button.dataset.modifier = m.id;
+    eye.dataset.modifier = `eye-${m.id}`;
+    if (!slice.parent || !state.toolpath.toBed) {
+        eye.disabled = button.disabled = true;
+        eye.title = button.title = !slice.parent ? "Load the sliced model to show its modifier" : "Slice placement unavailable";
+    }
+    button.addEventListener("pointerenter", (event) => {
+        if (event.pointerType !== "touch" && !button.disabled && !m.hidden) highlightModifier(true);
+    });
+    button.addEventListener("pointerleave", () => highlightModifier(button.matches(":focus-visible") && !m.hidden));
+    button.addEventListener("focusin", () => { if (!m.hidden && button.matches(":focus-visible")) highlightModifier(true); });
+    button.addEventListener("focusout", () => highlightModifier(false));
+
+    const extent = target.shape === "box" ? `${target.sizeMm.join(" × ")} mm` :
+        target.shape === "cylinder" ? `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm` : regionExtent(m);
+    const details = el("div", { class: "region-detail", role: "group", "aria-label": name }, facts([
+        [target.shape === "height" ? "Print height" : titleCase(target.shape), extent],
+        target.centerMm && ["Centre (STL)", `${target.centerMm.join(", ")} mm`],
+        observed?.layers && ["Layers", `${observed.layers[0] + 1}–${observed.layers[1] + 1}`],
+    ]));
+    if (changes.length) details.append(deltaTable(["Setting", "Global", "Local"], changes));
+    if (observed?.status !== "observed") {
+        const statuses = { pending: "Checking toolpaths…", interrupted: "Toolpath check interrupted",
+            contradicted: "Toolpath mismatch", skipped: "Toolpaths unavailable", unavailable: "Toolpaths unavailable" };
+        const status = statuses[observed?.status] ?? "Toolpaths unverified";
+        details.append(el("p", { role: "status", text: observed?.reason ? `${status}: ${observed.reason}` : status }));
+    }
+    const match = (a) => a.analysis?.sliceKey === slice.id && a.analysis.inputHash === slice.featureSurvival?.inputHash && a.analysis.rule === "slice.modifier";
     const finding = state.annotations.find(match);
     if (finding) details.append(reviewLink(`Review #${pinNo(finding.id)}`, match));
-    return [facts([["Modifiers", el("span", { text: `1 · ${o.status === "pending" ? "Checking…" : o.status ?? "Not checked"}` })]]),
-        m.selected ? details : modifierButton(slice)];
+    return [el("section", { class: "modifier-section" }, heading(`Modifiers (${slice.modifiers.length})`),
+        el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
 }
 
 function sliceInspector(slice) {
@@ -2309,9 +2381,9 @@ function comparisonInspector(c) {
             for (const r of d.modifiers) {
                 const key = r.change === "removed" ? c.a : c.b;
                 const slice = sliceById(key);
-                if (r.change === "changed" && c.open && sliceById(c.a)?.modifiers) out.push(modifierButton(sliceById(c.a)));
-                if (slice?.modifiers && c.open) out.push(modifierButton(slice));
-                else out.push(el("span", { text: slice?.settingsLabel ?? r.id }));
+                const before = r.change === "changed" && sliceById(c.a)?.modifiers?.[0];
+                if (before) out.push(el("span", { text: before.title }));
+                out.push(el("span", { text: slice?.modifiers?.[0]?.title ?? slice?.settingsLabel ?? r.id }));
                 const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
                 out.push(el("p", { class: "sub", text: `${side} · ${titleCase(r.change)} · ${r.reason ?? r.status}` }));
                 if (!r.inside) continue;
@@ -2406,6 +2478,8 @@ function comparisonScope(d) {
 
 function toolpathInspector(tp) {
     const ov = tp.overview ?? {};
+    const slice = sliceById(tp.key);
+    const exportEligible = slice?.modifiers?.[0]?.exportEligible;
     const out = [
         el("h2", { text: tp.label }),
         el("p", { class: "sub", text: [tp.frame !== "model" ? "Bed coordinates; no placement" : tp.matchesModel === false ? "Sliced model not loaded" : "Placed on the model",
@@ -2421,9 +2495,10 @@ function toolpathInspector(tp) {
         ...(ov.presets ?? []).map((p) => [p.what, presetText(p), p.status === "mismatch" ? { cls: "bad", title: "The slice used a different preset than requested" } : {}]),
         ov.sliceId ? ["Slice", ov.sliceId, { cls: "mono" }] : null,
         ["Layers", String(tp.layers.length)],
-        survivalFact(sliceById(tp.key)),
+        survivalFact(slice),
+        typeof exportEligible === "boolean" ? ["Editable 3MF", exportEligible ? "Settings supported" : "Slice only",
+            exportEligible ? { title: "Bambu Studio retained these settings on a test model." } : {}] : null,
     ]));
-    if (toolpathOnScreen()) out.push(...modifierFacts(sliceById(tp.key)));
     if (ov.settings?.length) {
         out.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
     } else if (ov.settingsUnavailable) {
@@ -2438,12 +2513,7 @@ function toolpathInspector(tp) {
         })));
     }
 
-    out.push(heading("Estimates", "estimate"));
-    const est = ov.estimates ?? {};
-    const time = estimate(est.printTimeS, formatSeconds);
-    const weight = estimate(est.filamentWeightG, (v) => `${fmt(v)} g`);
-    const length = estimate(est.filamentLengthMm, (v) => `${fmt(v / 1000)} m`);
-    out.push(facts([["Print time", time.text, time], ["Filament", weight.text, weight], ["Length", length.text, length]]));
+    if (toolpathOnScreen() && !state.compare) out.push(...modifierFacts(slice, ov.settings));
     for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
         if (!block) continue;
         out.push(heading(label, "gcode"));
@@ -2454,10 +2524,6 @@ function toolpathInspector(tp) {
             out.push(facts([...block.rows.map((r) => [roleName(r.role), r.weightG === null ? "Unavailable" : grams(r.weightG), r.weightG === null ? { cls: "na", title: r.reason ?? "" } : {}]),
                 block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? ["Total", grams(block.totalWeightG)] : null]));
         }
-    }
-    if (ov.featureTimes?.length) {
-        out.push(heading("Time by line type", "estimate"));
-        out.push(facts(ov.featureTimes.slice(0, 8).map((f) => [f.name, formatSeconds(f.seconds)])));
     }
     return out;
 }
@@ -2977,18 +3043,6 @@ function renderRail() {
         const [start, end] = selected.analysis.location.layerRange.map((i) => source === tp ? i : nearestLayer(tp.layers, source.layers[i][0]));
         bracket.style.top = `${at(end)}%`;
         bracket.style.bottom = `${100 - at(start)}%`;
-    } else {
-        const active = activeModifier();
-        if (active) {
-            const [lo, hi] = active.m.heightRangeMm;
-            const start = tp.layers.findIndex(([z, h]) => z - h / 2 >= lo);
-            const end = tp.layers.findLastIndex(([z, h]) => z - h / 2 < hi);
-            if (start >= 0 && end >= start) {
-                bracket.hidden = false;
-                bracket.style.top = `${at(end)}%`;
-                bracket.style.bottom = `${100 - at(start)}%`;
-            }
-        }
     }
     const z = (i) => fmt(tp.layers[i][0], 2);
     const sides = railSides();
@@ -3060,7 +3114,7 @@ function railMove(handle, index, { commit = true } = {}) {
     renderRail();
     enqueue(async () => {
         await applyToolpath();
-        if (state.annotations.some((a) => a.analysis?.sliceKey && (a.visible || a.id === selectedFinding))) renderOverlays();
+        if (modifierVolume || state.annotations.some((a) => a.analysis?.sliceKey && (a.visible || a.id === selectedFinding))) renderOverlays();
     });
     if (commit) commitRail();
 }
@@ -3456,6 +3510,35 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
     return swatch;
 }
 
+function legendTimes(tp, side) {
+    const times = tp.overview?.featureTimes ?? [];
+    const byRole = new Map(), extra = new Map();
+    for (const f of times) {
+        const present = f.role === "travel" || tp.roles.some((r) => r.role === f.role);
+        // Keep distinct engine categories when they share a single visibility switch.
+        if (present && times.filter((other) => other.role === f.role).length === 1) byRole.set(f.role, f);
+        else extra.set(f.name, f);
+    }
+    return { tp, side, byRole, extra };
+}
+
+function lineFigures({ tp, side, byRole, extra }, key, kind, paired) {
+    const total = kind === "total";
+    const feature = (kind === "extra" ? extra : byRole).get(key);
+    const time = feature && { value: feature.seconds, source: tp.overview.featureTimesSource };
+    const metrics = total ? printFigures(tp.overview?.estimates) : [["duration", "Estimated print time", time, shortDuration, "s"]];
+    if (kind === "role" && key !== "travel" && tp.roles.some((r) => r.role === key)) {
+        const material = tp.overview?.lineMaterial?.[key];
+        metrics.push(["filament", "Filament length", material?.filamentMm, filamentText, "mm"],
+            ["mass", "Filament weight", material?.weightG, gramsText, "g"]);
+    }
+    const cells = metrics.map(figure);
+    const name = total ? "Total" : feature?.name ?? (kind === "extra" ? key : roleName(key));
+    const description = [side, tp.label, name, "Whole print", ...cells.map((c) => c.title)].filter(Boolean).join(" · ");
+    return el("span", { class: "line-figures", "data-side": paired ? side : "", title: description },
+        ...cells.map((cell) => el("span", { ...cell, text: cell.text || "—" })));
+}
+
 function renderLegend() {
     $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
     $("legend-body").hidden = !legendOpen;
@@ -3463,14 +3546,22 @@ function renderLegend() {
     if (!tp) return;
     // Side by side draws both slices, so a line type that only the other half has is listed too and
     // hides on both halves; Flip and Overlay list what the main slice has.
-    const partner = comparePlan()?.mode === "side" ? state.partner : null;
+    const plan = comparePlan();
+    const partner = plan?.mode === "side" ? state.partner : null;
+    const sides = partner ? [legendTimes(tp, "A"), legendTimes(partner, "B")] :
+        [legendTimes(tp, plan?.mode === "flip" ? plan.showing.toUpperCase() : "")];
+    const timed = sides.some((s) => s.byRole.size || s.extra.size);
+    const list = $("legend-list");
+    const active = list.contains(document.activeElement) ? document.activeElement.dataset.role : null;
+    const scroll = $("legend-body").scrollTop;
+    $("legend").classList.toggle("timed", timed);
+    $("legend").classList.toggle("paired", timed && Boolean(partner));
+    const figures = (key, kind = "role") => timed ? sides.map((s) => lineFigures(s, key, kind, Boolean(partner))) : [];
     const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
     const rows = shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
-        const swatch = el("span", { class: "swatch" });
-        swatch.style.background = colorCss(r.color);
-        const button = el("button", { type: "button", "aria-pressed": String(on), title: `${on ? "Hide" : "Show"} ${roleName(r.role)}` },
-            swatch, el("span", { text: roleName(r.role) }));
+        const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), title: `${on ? "Hide" : "Show"} ${roleName(r.role)}` },
+            legendSwatch(colorCss(r.color)), el("span", { text: roleName(r.role) }), ...figures(r.role));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
             if (on) hidden.add(r.role);
@@ -3479,13 +3570,24 @@ function renderLegend() {
         });
         return el("li", {}, button);
     });
-    const travelSwatch = el("span", { class: "swatch" });
-    travelSwatch.style.background = `#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`;
-    travelSwatch.style.height = "3px";
-    const travel = el("button", { type: "button", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, el("span", { text: "Travel" }));
+    const travelSwatch = legendSwatch(`#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`, { line: true });
+    const travel = el("button", { type: "button", "data-role": "travel", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
+        travelSwatch, el("span", { text: "Travel" }), ...figures("travel"));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
-    $("legend-list").replaceChildren(...rows, el("li", {}, travel));
+    rows.push(el("li", {}, travel));
+    if (timed) {
+        const names = new Set(sides.flatMap((s) => [...s.extra.keys()]));
+        for (const name of names) rows.push(el("li", { class: "time-only" }, el("span", { text: name }), ...figures(name, "extra")));
+        rows.push(el("li", { class: "print-total" }, el("span", { text: "Total" }), ...figures("total", "total")));
+        for (const row of rows) {
+            const button = row.querySelector("button");
+            if (button) button.setAttribute("aria-label", roleName(button.dataset.role));
+            (button ?? row).setAttribute("aria-description", [...row.querySelectorAll(".line-figures")].map((f) => f.title).join("; "));
+        }
+    }
+    list.replaceChildren(...rows);
+    if (active) [...list.querySelectorAll("button")].find((b) => b.dataset.role === active)?.focus({ preventScroll: true });
+    $("legend-body").scrollTop = scroll;
     const notes = [];
     const n = slots.main.linesOnlyLayers;
     if (n) notes.push(`Lowest ${n} layer${n === 1 ? "" : "s"} drawn as lines to bound memory.`);
@@ -3664,40 +3766,79 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
 // measured at or below (or above) the cut.
 const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
 
-function activeModifier() {
-    if (!toolpathOnScreen()) return null;
-    for (const tp of [state.toolpath, state.partner]) {
-        if (!tp) continue;
-        const slice = sliceById(tp.key);
-        const m = slice?.modifiers?.[0];
-        if (m?.selected && tp.toBed) return { m, tp, slice };
+let modifierHover = false;
+let modifierVolume = null;
+
+function highlightModifier(on, viewport = false) {
+    if (on && (tool || snapCheck || composing || state.compare || !toolpathOnScreen())) return;
+    glCanvas.style.cursor = on && viewport ? "pointer" : "";
+    if (modifierHover === on) return;
+    modifierHover = on;
+    $("inspector").querySelector(".region-list .row-item")?.classList.toggle("lit", on);
+    renderOverlays();
+}
+
+function hitModifier(event) {
+    if (!modifierVolume || tool || snapCheck || composing || state.compare || !overlayGroup.visible) return false;
+    const rect = glCanvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(
+        2 * (event.clientX - rect.left) / rect.width - 1,
+        1 - 2 * (event.clientY - rect.top) / rect.height), camera);
+    modifierVolume.updateWorldMatrix(true, false);
+    return raycaster.intersectObject(modifierVolume, false).length > 0;
+}
+
+function regionMesh(tp, entry, m) {
+    if (m.target.shape !== "height") {
+        return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(state.modifierOutline, 3));
     }
-    return null;
+    // Bound the slab in bed coordinates, then bring it into the same STL frame as the volume masks.
+    const placement = placementOf(tp);
+    const box = placedBox(entry, placement);
+    const [lo, hi] = m.heightRangeMm;
+    const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+    return new THREE.BoxGeometry(size.x, size.y, hi - lo).translate(center.x, center.y, (lo + hi) / 2).applyMatrix4(placement.invert());
 }
 
 function drawModifier(items) {
-    const active = activeModifier();
-    if (!active) return;
-    const { m, tp, slice } = active;
-    if (comparePlan()?.mode === "flip" && tp !== state.toolpath) return;
-    const { layer, finished } = windowOf(tp);
-    const [top, height] = tp.layers[layer], z = top - height / 2;
-    if (finished || z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
-    const positions = state.modifierOutline ?? layers.get(slice.parent)?.positions;
-    if (!positions) return;
-    const cut = cutSegments(positions, new THREE.Vector3(...tp.up), z - tp.toBed[11]);
+    const tp = state?.toolpath;
+    const m = toolpathOnScreen() && !state.compare && tp.toBed ? sliceById(tp.key)?.modifiers?.[0] : null;
+    const parent = m && layers.get(tp.parent);
+    modifierVolume = null;
+    if (!parent || !(m.selected || (modifierHover && !m.hidden))) return;
+    const solid = regionMesh(tp, parent, m);
+    solid.computeVertexNormals();
+    const light = document.documentElement.dataset.reviewColorMode === "light";
+    const color = light ? 0x0959b5 : 0x58a6ff;
+    modifierVolume = new THREE.Mesh(solid, new THREE.MeshLambertMaterial({
+        color: SELECTED_COLOR, emissive: 0x002b68,
+        transparent: true, opacity: modifierHover ? 0.16 : 0.085, side: THREE.FrontSide, depthWrite: false, depthTest: false,
+    }));
+    modifierVolume.renderOrder = 901;
+    const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid, 15),
+        new THREE.LineBasicMaterial({ color, transparent: true, opacity: modifierHover ? 1 : 0.86, depthWrite: false }));
+    edges.renderOrder = 902;
+    const occluded = new THREE.LineSegments(edges.geometry.clone(),
+        new THREE.LineDashedMaterial({ color, transparent: true, opacity: modifierHover ? 0.88 : 0.65, dashSize: 1.1, gapSize: 0.42,
+            depthWrite: false, depthFunc: THREE.GreaterDepth }));
+    occluded.computeLineDistances();
+    occluded.renderOrder = 903;
+    overlayGroup.add(modifierVolume, edges, occluded);
+    const band = m.target.shape === "height";
+    const text = band ? `${regionName(m)} · ${regionExtent(m)}` : regionName(m);
+    items.push({ text, cls: "label region", regionVertices: edges.geometry.attributes.position });
+
+    const [top, height] = tp.layers[windowOf(tp).layer], z = top - height / 2;
+    if (z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
+    const cut = cutSegments(band ? parent.positions : solid.attributes.position.array, new THREE.Vector3(...tp.up), z - tp.toBed[11]);
     if (!cut.length) return;
-    const half = splitView() ? Number(tp.key === comparePlan().b) : undefined;
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(cut, 3));
     const lines = new THREE.LineSegments(geometry, new THREE.LineDashedMaterial({
-        color: SELECTED_COLOR, dashSize: height * 2, gapSize: height, depthTest: false, transparent: true,
+        color: light ? 0x006978 : 0x65e5ff, dashSize: height * 2, gapSize: height, transparent: true, depthTest: false, depthWrite: false,
     }));
     lines.computeLineDistances();
-    lines.userData.half = half;
-    lines.renderOrder = 1000;
+    lines.renderOrder = 905;
     overlayGroup.add(lines);
-    const subject = m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
-    items.push({ half, position: new THREE.Vector3().fromArray(cut), text: `${subject} · Z ${fmt(top, 2)} mm`, cls: "label" });
 }
 
 function renderOverlays() {
@@ -3803,6 +3944,15 @@ function unstack(box, placed, down, height = Infinity) {
 }
 
 function labelPoint(item, cam, width, height) {
+    if (item.regionVertices) {
+        let highest = null;
+        const point = new THREE.Vector3();
+        for (let i = 0; i < item.regionVertices.count; i++) {
+            const xy = project(point.fromBufferAttribute(item.regionVertices, i).applyMatrix4(frameMatrix), cam, width, height);
+            if (xy && (!highest || xy[1] < highest[1])) highest = xy;
+        }
+        return highest;
+    }
     const p = toWorld(item.position, item.half === 1 ? modelMatrix(1) : frameMatrix);
     const xy = project(p, cam, width, height);
     if (splitView() && xy && (xy[0] < 0 || xy[0] > width)) return null;
@@ -3982,6 +4132,7 @@ $("measure-snap").addEventListener("change", () => {
 
 function setTool(next, { keepComposer = false } = {}) {
     if (next && toolBlocked(next)) return;
+    highlightModifier(false);
     tool = tool === next ? null : next;
     picks = [];
     clearHover();
@@ -4317,11 +4468,13 @@ function previewCircle(pick) {
 }
 
 glCanvas.addEventListener("pointermove", (event) => {
+    if (!tool && !event.buttons && event.pointerType !== "touch" && modifierVolume) highlightModifier(hitModifier(event), true);
     if (!tool || snapCheck || event.buttons) return;
     hoverEvent = event;
     if (!hoverFrame) hoverFrame = requestAnimationFrame(showHover);
 });
 glCanvas.addEventListener("pointerleave", () => {
+    highlightModifier(false);
     hoverEvent = null;
     if (tool) {
         clearHover();
@@ -4472,7 +4625,16 @@ glCanvas.addEventListener("pointerdown", (event) => {
 });
 glCanvas.addEventListener("pointerup", (event) => {
     // A click, not an orbit drag.
-    if (!tool || busy || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
+    if (busy || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
+    if (!tool) {
+        if (hitModifier(event)) {
+            showTab("scene");
+            selectObject(state.toolpath.key);
+            if (narrow.matches) setDrawer(true);
+            $("inspector").querySelector(".modifier-section")?.scrollIntoView({ block: "nearest" });
+        }
+        return;
+    }
     const pick = pickSurface(event);
     if (!pick) return;
     const rect = glCanvas.getBoundingClientRect();

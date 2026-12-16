@@ -588,13 +588,34 @@ test("a matching hash with another source key does not associate a slice with th
     await api.open(ctx);
     const before = await api.act(ctx, "status");
     assert.ok(before.slices.some((s) => s.sliceId === "upright"));
-    assert.ok(!before.slices.some((s) => s.sliceId === "tipped"));
+    const tipped = before.slices.find((s) => s.sliceId === "tipped");
+    assert.equal(tipped.parent, before.versions[0].id);
+    assert.equal(tipped.placementId, null);
     const loaded = await api.act(ctx, "load_gcode", { slice: "tipped", syncSection: true });
-    assert.equal(loaded.slice.inputs[0].loadedAs, null);
+    assert.equal(loaded.slice.inputs[0].loadedAs, before.versions[0].label);
+    assert.equal(loaded.slice.inputs[0].matchedBy, "content");
     assert.equal(loaded.section.applied, false);
     const after = await api.act(ctx, "status");
     assert.deepEqual(after.placement, before.placement);
     assert.equal(after.slices.find((s) => s.sliceId === "tipped").placementId, null);
+    assert.match(after.section.layerLink.reason, /different source/);
+
+    const other = path.join(ws.dir, "copy.stl");
+    copyFileSync(ws.cube, other);
+    await api.act(ctx, "load", { files: [other], version: true });
+    for (const slice of ["tipped", "upright"]) {
+        const { slice: result, warnings } = await api.act(ctx, "load_gcode", { slice });
+        assert.equal(result.inputs[0].loadedAs, null);
+        assert.equal(result.inputs[0].ambiguous.length, 2);
+        assert.equal(warnings.length, 1);
+    }
+    job.inputs[0].path = (await api.act(ctx, "status")).versions[1].source.path;
+    writeFileSync(file, JSON.stringify(job));
+    writeFileSync(other, binaryStl(boxTriangles([0, 0, 0], [4, 5, 6])));
+    await api.act(ctx, "load", { files: [other] });
+    const changed = await api.act(ctx, "load_gcode", { slice: "tipped" });
+    assert.equal(changed.slice.inputs[0].loadedAs, null);
+    assert.match(changed.slice.inputs[0].reason, /different bytes/);
 });
 
 test("switching disjoint pairs protects both incoming slices, keeps height and rolls back on a failed read", async (t) => {

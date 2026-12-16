@@ -45,7 +45,7 @@ com.github.copilot/extensions/print-review/
   lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
   lib/placements.mjs                        # version-scoped choices, previews and historical poses
   lib/catalogue.mjs                         # saved slices, estimates, labels and comparison summaries
-  lib/build.mjs                             # plugin version and extension content hash
+  lib/build.mjs                             # plugin version, installed revision and extension content hash
   lib/toolpath.mjs                          # slice artifacts, placement, .gcode.3mf, toolpath layers
   lib/zip.mjs                               # minimal ZIP reader for .gcode.3mf
   lib/scene.mjs                             # per-panel scene state and action logic
@@ -67,6 +67,8 @@ com.github.copilot/extensions/print-review/
   lib/bambu/profiles.mjs                    # Bambu Studio's JSON profiles: inherits, include, blacklist
   lib/bambu/runner.mjs                      # sandboxed Bambu Studio slice-only run and its artifact
   lib/bambu/export.mjs                      # export_project: sandboxed project export and its round trip
+  lib/bambu/differences.mjs                 # independent, per-stage extrusion and command evidence
+  lib/bambu/replay.mjs                      # re-slice comparison identity, report rows and move witnesses
   lib/bambu/project.mjs                     # the Bambu Studio project handed to the exporter, and its reader
   lib/bambu/thumbnail.mjs                   # plate thumbnails (software rendered PNGs) for the exporter
   web/                                      # panel page, styled with the app theme tokens
@@ -266,6 +268,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     even with just Upright. Selecting a placement shows that model without paths.
   - **Slices:** a version and placement label above a flat, full-width list for that selection,
     including when empty. Unassociated G-code appears under **No matching placement**.
+    A unique content match from another source names that source here. It has a `parent`
+    but no `placementId`; the inspector explains why the placement isn't applied.
     A toolpath comparison replaces this scope with **Comparison sides** and shows its two
     sides with A/B tags. Every row has the same shape: the name
     says what differs from the preset, its overrides ("Walls 4, Infill 30%") or "Default" when the
@@ -972,7 +976,9 @@ unavailable panels need an error in chat. Loopback renderer URLs are ephemeral.
 `status` reports three things separately:
 
 - `provider.build`: the plugin version, a hash of the extension's files, the process ID and start
-  time, so you can tell which code a session's provider is running.
+  time. `commit` is a full 40-digit revision from `verifiedSource.revision` for a unique
+  matching plugin installation, never from a working tree. `label` shows seven digits or
+  `Unknown` for a null revision, plus the version and content fingerprint.
 - `scene`: whether models are loaded, and how the last restore went.
 - `renderer`: whether a view is attached now. Only an open event stream counts; `lastClientReport`
   is history. `renderer.state` is one of `attached`, `never_loaded` (the host has not requested the
@@ -980,7 +986,11 @@ unavailable panels need an error in chat. Loopback renderer URLs are ephemeral.
   quoted in `diagnosis`) or `detached`. An `attached` view that has reported an error since it
   started says so in `diagnosis`. Non-fatal reports (`fatal: false`, for example the axis triad
   getting no 2D canvas context, which hides the triad while the 3D view keeps rendering) never turn
-  the state into `failed`.
+  the state into `failed`. `since`, `attachedAt` and `failedAt` use server and page events.
+  When not ready, `recovery` gives the user a focus hint and the agent the same instance
+  to open without input. A live instance ignores replacement input. On startup, no files
+  or identical open input restores a saved scene; different input with files starts anew.
+  The open-time `statusText()` precedes the page request. Read `status()` for readiness.
 
 `web/boot.js` is a small classic script that loads before the viewer module. It reports that the
 page started, whether WebGL2 is available, script load failures and uncaught errors (at most 20
@@ -1198,7 +1208,9 @@ the export slice, embedded plate and standalone replay to the reviewed commands 
 and the replay's regional observations and estimates. All seven H2D PETG cases verified with
 the default prime tower, including the off-centre box rotated 17°. An unmarked
 `default_wipe_tower_pos` on A1 still returns `export_unverified` with a retained project and
-report. Orca results have no editable export.
+report. In the five-wall height example the project value `0,1` would reset to `0.0x1.0`
+on open. This is a project reset, not a difference in the two G-code settings blocks.
+All three stages showed unchanged extrusion. Orca results have no editable export.
 
 **Bambu Studio** (`engine: "bambu"` on `list_profiles` and `slice`; omitted means OrcaSlicer). The
 same requirement, "install Bambu Studio", and the same discovery (`lib/slicer/discovery.mjs`, shared
@@ -1293,7 +1305,33 @@ list per filament, a mesh slice its first value; `filament_dev_options` in `Prin
 `extruder_nozzle_stats_new` equal to `extruder_nozzle_stats`. The output folder
 `files/print-review/projects/<exportId>/` holds `<model>.3mf`, `export.json` (schema
 `print-review/bambu-project@1`: slice and engine identity, every check, the explained differences and
-the file hashes), `roundtrip.gcode` and `roundtrip-result.json`; a failure adds `bambu.log`.
+the file hashes and provider `build`), `roundtrip.gcode` and `roundtrip-result.json` when produced.
+Failures with slicer logs also keep `bambu.log`.
+
+**Unverified projects.** Only the strict checks above determine `verified`. On `export_unverified`,
+`differences` compares the reviewed slice independently with `standalone`, `export` and, when
+present or required, `embedded`. Each stage reports resolved extrusion, travel and other commands,
+progress, annotations, settings and available Studio estimates. Retain the first raw difference
+even when the resolved result is `unchanged`. `unavailable` means the stage has no usable input.
+
+The parser observes moves before arc tessellation and Float32 storage. Compare the tool, start,
+end, arc, deposited filament and tool diameter with modal coordinates, E resets and XY offsets
+applied. Decimal sums use the finer scale, never the coarser spelling. Only numeric annotations
+can be labelled rounding, and only with unchanged extrusion. A changed unmodelled flow or
+retraction command prevents an amount conclusion after it. Keep checking independent paths,
+tools and one-sided moves. Uncertain precision or unequal layer schedules give reasons for
+`not_established`; proven changes still yield `differs`. Matching print Z is navigation only.
+
+Only a retained standalone re-slice with verified alignment can join **Comparisons**. Check
+the plate and mesh/placement, or editable parts and each required transformed part geometry
+for modifiers. A uses the loaded source's reviewed job. B uses its own G-code digest and
+estimates, drawn through the verified transform without inheriting A's model or preset identity.
+The comparison key binds the source job, placement, engine, replay and evidence, not the export
+directory. Registration doesn't open the pair. The inspector reads full move lists from the
+matching `export.json` on disclosure. `export.extrusion` groups by layer and change kind;
+each saved view requires an actual extrusion on every indicated side. Startup, end and
+unpaired layers don't get inferred pins. Only the selected finding marks the rail. Back
+restores the prior selection and view.
 
 On macOS (Apple silicon) with Bambu Studio 02.09.02.62, repeat exports of a 20 mm cube for the H2D
 (baseline and an override candidate) differed only in the random part UUID and creation date.
@@ -1329,7 +1367,10 @@ Studio copies the supplied thumbnails' entries unchanged.
   (`{format: "orca-opc" | "bambu-json", vendor, version}`) and `placement` `rotateZDeg`, `center`
   and, for tilted jobs, `rotateXDeg` and `rotateYDeg` or `faceNormal`. `placement.autoCenter: true`
   distinguishes printer centring from explicit XY. `inputs[].sourceKey` hashes the resolved path,
-  source kind, commit and content digest. Older jobs match by content hash and retain their
+  source kind, commit and content digest. An exact source owns its pose. A unique other-source
+  byte match sets `loadedAs` and `matchedBy: "content"` without switching pose or linking
+  Section. Ambiguous copies and changed bytes at the recorded path don't match. Older jobs
+  without a source key match by unique content hash and retain their
   resolved XY; matrix-only jobs recover rotations from the inverse of `bedToModel`.
   For Bambu Studio, a preset's `name` and `inherits` are both its system name. The record holds only
   these keys plus `schema`; anything else needs a contract change agreed with its readers first.

@@ -25,7 +25,7 @@ export function parseExtruderOffsets(text) {
 }
 
 /** The extruder a tool prints with: the profile's filament_map (1-based extruder per filament), else the tool itself. */
-function extruderOf(tool, count, filamentMap) {
+export function extruderOf(tool, count, filamentMap) {
     if (count === 1) return 0;
     const mapped = filamentMap?.[tool];
     if (Number.isInteger(mapped) && mapped >= 1 && mapped <= count) return mapped - 1;

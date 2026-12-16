@@ -7,6 +7,7 @@
 import manifest from "./extension.json" with { type: "json" };
 import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/extension";
 import { Review, canvasRecordPath, readCanvasRecord } from "./lib/scene.mjs";
+import { installedBuild } from "./lib/build.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { exportProject, listProfiles, slice } from "./lib/slicing.mjs";
 import { compareSlices, inspectSettings } from "./lib/evidence.mjs";
@@ -18,6 +19,7 @@ const reviews = new Map();
 // Module-level session, only a fallback: callbacks get the live session as ctx.session, including
 // while retained canvases rehydrate before joinSession resolves.
 let session = null;
+let providerBuild;
 
 const workspaceOf = (ctx) => ctx.session?.workspacePath ?? session?.workspacePath;
 
@@ -48,6 +50,7 @@ async function startReview(ctx) {
     }
     const restore = record && (!input.files?.length || isDeepStrictEqual(record.openInput ?? {}, input));
     const entry = await new Review({
+        build: await (providerBuild ??= installedBuild(ctx.session ?? session)),
         title: input.title ?? (restore ? record.title : undefined),
         checkout: input.checkout ?? (restore ? record.checkout : undefined),
         workingDirectory: workingDirectory(ctx),
@@ -139,7 +142,8 @@ const actionHandlers = {
     export_project: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        return exportProject(ctx.input, { workspace: workspaceOf(ctx), checkout });
+        return exportProject(ctx.input, { workspace: workspaceOf(ctx), checkout, build: entry.build,
+            onUnverified: (evidence) => entry.run((r) => r.registerReplay(evidence)) });
     },
     // Read-only over slice artifacts; reports go to the session workspace. Not queued behind the scene.
     inspect_settings: async (ctx) => {

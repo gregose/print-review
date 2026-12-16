@@ -80,6 +80,7 @@ export class InstanceServer {
     }
 
     async start() {
+        this.startedAt = new Date().toISOString();
         try {
             await new Promise((resolve, reject) => {
                 this.server.once("error", reject);
@@ -168,6 +169,10 @@ export class InstanceServer {
         }
         return {
             state,
+            since: { never_loaded: this.startedAt, loaded_not_connected: p.lastRequestAt, failed: fatal?.at,
+                attached: p.lastStreamOpenedAt, detached: p.lastStreamClosedAt }[state],
+            attachedAt: p.lastStreamOpenedAt,
+            failedAt: fatal?.at ?? null,
             ready: state === "attached",
             attachedViews: this.clients.size,
             diagnosis,

@@ -12,6 +12,7 @@ import { Placements } from "./placements.mjs";
 import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
+import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bambu/replay.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
@@ -22,7 +23,7 @@ import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 import { PRESETS, SIDE_RGB, rgb } from "../web/review.js";
-import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, sameView } from "./views.mjs";
+import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
@@ -93,7 +94,8 @@ function gcodeKey(sha, digest) {
 }
 
 export class Review {
-    constructor({ title, checkout, workingDirectory, workspacePath, instanceId, openInput }) {
+    constructor({ title, checkout, workingDirectory, workspacePath, instanceId, openInput, build = BUILD }) {
+        this.build = build;
         this.title = title || "Print review";
         this.defaultCheckout = checkout;
         this.workingDirectory = workingDirectory;
@@ -150,6 +152,9 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "replay_rows") {
+            return replayRows(this.workspacePath, this.comparisons.find((c) => c.detail?.inputHash === message.inputHash), message.field);
+        }
         if (message.kind === "checkpoint") {
             return this.run(async () => {
                 if (message.version !== this.view.version) return;
@@ -704,7 +709,7 @@ export class Review {
 
     matchesModel(t) {
         const entry = this.slices.get(t.key);
-        return !entry?.parentSha || Boolean(this.sliceParent(entry));
+        return !entry?.spec?.replay && (!entry?.parentSha || Boolean(this.sliceParent(entry)));
     }
 
     // Whether the cut follows the toolpath layer, and if it can't, why.
@@ -714,7 +719,7 @@ export class Review {
         if (!this.toolpath?.view.visible || this.openComparison()?.kind === "geometry") return { available: false, linked: false, reason: "the toolpath is hidden" };
         if (t.frame !== "model") return { available: false, linked: false, reason: "the toolpath has no placement and is in bed coordinates" };
         if (!this.layers.length) return { available: false, linked: false, reason: "no model loaded" };
-        if (!this.matchesModel(t)) return { available: false, linked: false, reason: "the sliced model is not loaded" };
+        if (!this.matchesModel(t)) return { available: false, linked: false, reason: this.slices.get(t.key)?.placementError ?? "the sliced model is not loaded" };
         if (!t.alignedZ && !t.printPlane) return { available: false, linked: false, reason: "the transform does not preserve print height in mm" };
         if (axis !== "z") return { available: false, linked: false, reason: "only a Z section can follow the layer" };
         const on = this.section.enabled && this.section.axis === "z";
@@ -883,14 +888,34 @@ export class Review {
         return this.placementStatus().placement;
     }
 
+    // Identical geometry can be recognised without granting ownership of the recorded pose.
+    sliceMatch(entry) {
+        if (!entry?.parentSha) return {};
+        const versions = this.versions();
+        const candidates = versions.filter((v) => v.info.source.sha256 === entry.parentSha);
+        const exact = entry.sourceKey && candidates.find((v) => v.poses.source === entry.sourceKey);
+        if (exact) return { layer: exact, owns: true };
+        const sourcePath = typeof entry.sourcePath === "string" && entry.sourcePath;
+        if (sourcePath && versions.some((v) => v.info.source.path === sourcePath && v.info.source.sha256 !== entry.parentSha)) {
+            return { reason: "The recorded path now holds different bytes" };
+        }
+        if (candidates.length > 1) return { ambiguous: candidates.map((v) => v.label), reason: "Multiple versions match the sliced model" };
+        if (!candidates.length) return {};
+        if (!entry.sourceKey) return { layer: candidates[0], owns: true };
+        const from = sourcePath ? (path.isAbsolute(sourcePath) ? path.basename(sourcePath) : sourcePath) : undefined;
+        return { layer: candidates[0], from, reason: `Same model, different source. The placement${from ? ` from ${from}` : ""} is not applied.` };
+    }
+
     sliceParent(entry) {
-        if (!entry?.parentSha) return null;
-        return this.versions().find((v) => v.info.source.sha256 === entry.parentSha && (!entry.sourceKey || v.poses.source === entry.sourceKey));
+        const match = this.sliceMatch(entry);
+        return match.owns ? match.layer : null;
     }
 
     associatePlacement(entry) {
-        const layer = this.sliceParent(entry);
-        if (!layer || !entry.placement) return;
+        const { layer, owns, reason } = this.sliceMatch(entry);
+        entry.placementId = undefined;
+        entry.placementError = reason;
+        if (!owns || !entry.placement) return;
         try {
             entry.placementId = layer.poses.fromJob(entry.placement)?.id;
         } catch (error) {
@@ -962,8 +987,9 @@ export class Review {
             if (entry.found && !keys.has(key) && !this.toolpaths.has(key)) this.slices.delete(key);
         }
         for (const f of found) {
-            if (this.dismissedSlices.has(f.key) || !this.sliceParent(f)) continue;
+            if (this.dismissedSlices.has(f.key)) continue;
             const known = this.slices.get(f.key);
+            if (!this.sliceMatch(f).layer && !known) continue;
             // A label given to load_gcode stays; otherwise the catalogue's readable name wins over a bare id.
             const entry = known ? { ...f, ...known, label: known.spec?.label ?? f.label, found: true } : { ...f, found: true };
             this.associatePlacement(entry);
@@ -978,16 +1004,20 @@ export class Review {
             const est = t?.overview?.estimates ?? e.estimates;
             const modifier = t?.slice?.modifiers?.[0];
             const rule = e.analysis?.rules.find((r) => r.rule === "slice.modifier");
+            const match = this.sliceMatch(e);
             return {
                 id: e.key,
                 label: e.label,
+                origin: e.spec?.replay ? "re-slice" : undefined,
                 settingsLabel: e.settingsLabel,
                 sliceId: e.sliceId ?? null,
                 engine: e.engine ?? null,
                 createdAt: e.createdAt ?? null,
-                parent: this.sliceParent(e)?.id ?? null,
-                placementId: e.placementId ?? null,
-                placementError: e.placementError,
+                parent: match.layer?.id ?? null,
+                matchedSource: match.from,
+                ambiguous: match.ambiguous,
+                placementId: match.owns ? e.placementId ?? null : null,
+                placementError: match.reason ?? e.placementError,
                 loaded: Boolean(t),
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
@@ -1030,14 +1060,16 @@ export class Review {
     async ensureSlice(key, incoming = [key]) {
         const entry = this.slices.get(key);
         if (!entry) throw new CanvasError("not_found", `No slice ${key}`);
-        if (this.toolpaths.has(key)) {
-            const t = this.toolpaths.get(key);
-            if (!entry.analysis || entry.analysis.modelHash !== this.sliceParent(entry)?.info.source.sha256) this.startSurvival(t);
-            return t;
-        }
-        await this.loadGcode(entry.spec, this.workingDirectory, { activate: false, incoming, expectedKey: key });
+        const cached = this.toolpaths.has(key);
+        if (!cached) await this.loadGcode(entry.spec, this.workingDirectory, { activate: false, incoming, expectedKey: key });
         const t = this.toolpaths.get(key);
         if (!t) throw new CanvasError("slice_mismatch", `Slice ${key} changed since it was listed`);
+        const pair = incoming.length === 2 && this.comparisons.find((c) => c.a === key && incoming.includes(c.b) && c.detail?.origin === "re-slice");
+        const parent = this.sliceParent(this.slices.get(key));
+        if (pair && (!parent || pair.detail.reviewedJob !== t.jobSha256)) {
+            throw new CanvasError("slice_mismatch", "The reviewed job or model no longer matches this re-slice");
+        }
+        if (cached && (!entry.analysis || entry.analysis.modelHash !== parent?.info.source.sha256)) this.startSurvival(t);
         return t;
     }
 
@@ -1468,6 +1500,57 @@ export class Review {
         }
     }
 
+    // Register evidence without changing the visible pair, rail, camera or selection.
+    async registerReplay({ report, dir, outDir, sliceId, transform }) {
+        if (this.closed || !report.aligned || !report.differences?.standalone.parsed || !report.roundTrip?.gcode) return;
+        if (!transform) throw new CanvasError("view_unavailable", "No verified bed-to-model transform");
+        const reviewed = await readSliceFolder(dir);
+        if (reviewed.jobSha256 !== report.slice.jobSha256 || reviewed.sha256 !== report.slice.gcodeSha256) {
+            throw new CanvasError("slice_mismatch", "The reviewed slice changed during export");
+        }
+        const input = reviewed.job.inputs.find((i) => i.role === "model");
+        if (!this.sliceParent({ parentSha: input.sha256, sourceKey: input.sourceKey, sourcePath: input.path })) {
+            throw new CanvasError("view_unavailable", "The reviewed model and placement are not loaded");
+        }
+        const known = [...this.slices.values()].find((e) => e.dir === dir);
+        const a = known?.key ?? (sliceId ? `slice:${sliceId}` : `reviewed:${reviewed.jobSha256}`);
+        const inputHash = replayIdentity(report, a, transform);
+        const b = `replay:${inputHash}`;
+        if (this.dismissedSlices.has(a) || this.dismissedSlices.has(b)) return;
+        // Removing the pair leaves B in Slices. Don't recreate a comparison the user dismissed.
+        if (this.slices.has(b) && !this.comparisons.some((c) => c.a === a && c.b === b)) return;
+        const label = "Re-slice";
+        const incoming = [a, b];
+        try {
+            if (!this.slices.has(a)) {
+                await this.loadGcode(sliceId ? { slice: sliceId } : { sliceDir: dir, reviewedJob: reviewed.jobSha256 },
+                    this.workingDirectory, { activate: false, incoming, expectedKey: a });
+            }
+            const left = await this.ensureSlice(a, incoming);
+            if (left.jobSha256 !== reviewed.jobSha256 || left.source.sha256 !== reviewed.sha256) {
+                throw new CanvasError("slice_mismatch", "The loaded slice is not the reviewed job");
+            }
+            const detail = replayDetail(report, inputHash, transform);
+            const spec = { file: path.join(outDir, report.roundTrip.gcode.file), label, transform,
+                replay: { inputHash, sha256: report.roundTrip.gcode.sha256, totals: detail.totals } };
+            if (!this.toolpaths.has(b)) await this.loadGcode(spec, this.workingDirectory, { activate: false, incoming, expectedKey: b });
+            else this.slices.get(b).spec = spec;
+            const right = await this.ensureSlice(b, incoming);
+            const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", detail,
+                report: path.relative(this.workspacePath, path.join(outDir, "export.json")),
+                summary: `Standalone re-slice · Extrusion ${detail.differences.status.replace("_", " ")}` });
+            const result = replayFindings(c, left, right, report.differences.standalone.extrusion);
+            this.doc.recordAnalysis(result, this.slices.get(a).label, (item) => replayView(this, c, left, right, item));
+            await this.saveSession();
+            this.changed();
+            await this.persistScene();
+            if (this.saveError || this.sceneSaveError) throw new CanvasError("save_failed", this.saveError ?? this.sceneSaveError);
+            return { id: c.id, label: `${left.label} vs ${label}` };
+        } finally {
+            this.evictToolpaths();
+        }
+    }
+
     // compare_slices registers its result as a toolpath comparison (de-duplicated by A and B).
     async registerSliceCompare(input, result, workingDirectory, { show = false, summary } = {}) {
         const key = async (ref, side) => {
@@ -1647,7 +1730,7 @@ export class Review {
                 this.toolpaths.delete(sliceKey);
             }
             this.slices.delete(sliceKey);
-            if (entry.found || entry.spec?.slice) this.dismissedSlices.add(sliceKey);
+            if (entry.found || entry.spec?.slice || entry.spec?.replay) this.dismissedSlices.add(sliceKey);
             removed.push(sliceKey);
             if (this.shownSlice === sliceKey) this.shownSlice = null;
             dropComparisons((c) => c.kind === "toolpath" && (c.a === sliceKey || c.b === sliceKey));
@@ -1756,7 +1839,7 @@ export class Review {
     sectionReport(detail = false) {
         const bounds = this.sceneBounds();
         const { enabled, axis, position, keep, plane } = this.section;
-        if (!bounds || position === null) return { enabled: false };
+        if (!bounds || position === null) return { enabled: false, layerLink: this.layerLink() };
         const k = AXES[axis];
         const [lo, hi] = plane?.range ?? [bounds.min[k], bounds.max[k]];
         const models = detail ? this.measureModels() : null;
@@ -1806,8 +1889,8 @@ export class Review {
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             placements: this.placementRecords(),
             placedSource: this.currentVersion()?.poses.source,
-            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement }) =>
-                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement })),
+            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement }) =>
+                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement })),
             shownSlice: this.shownSlice,
             modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => ({ key: e.key, ...e.modifierChoice })),
             dismissedSlices: [...this.dismissedSlices],
@@ -1951,7 +2034,7 @@ export class Review {
             this.comparisons = record.comparisons.filter((c) => c && typeof c.id === "string" && COMPARE_KINDS.includes(c.kind))
                 .map((c) => {
                     // Scenes saved before settings were tidied still list bookkeeping keys and no labels.
-                    const detail = c.detail && typeof c.detail === "object" && Array.isArray(c.detail.changes)
+                    const detail = c.detail && !c.detail.differences && typeof c.detail === "object" && Array.isArray(c.detail.changes)
                         ? (({ changes }) => ({ ...c.detail, changes, settingCount: changes.length }))({ changes: tidyChanges(c.detail.changes) })
                         : c.detail;
                     return { ...c, by: attribution(c.by), detail };
@@ -2122,6 +2205,7 @@ export class Review {
 
     startSurvival(t, retry = false) {
         const entry = this.slices.get(t.key);
+        if (entry.spec?.replay) return;
         const parent = this.sliceParent(entry);
         const reason = t.slice?.inputs?.length > 1 ? "Multiple model inputs" : entry.placementError;
         const options = sliceAnalysis(t, parent?.info.source.sha256, reason);
@@ -2584,10 +2668,14 @@ export class Review {
     // loaded scene while no view is attached, and a past client report is not a live attachment.
     status() {
         const renderer = this.server.renderer();
+        if (!renderer.ready) renderer.recovery = {
+            user: "Open or focus the Print review panel.",
+            agent: { action: "open_canvas", canvasId: "print-review", instanceId: this.instanceId },
+        };
         return {
             ...this.summary(),
             error: this.error,
-            provider: { build: BUILD, instanceId: this.instanceId },
+            provider: { build: this.build, instanceId: this.instanceId },
             scene: {
                 ready: (this.layers.length > 0 || Boolean(this.toolpath)) && !this.error,
                 layers: this.layers.length,
@@ -2691,6 +2779,7 @@ export class Review {
         let slice = null;
         let fileName;
         let sliceDir = null;
+        let jobSha256;
         let job = {};
         if (input.file !== undefined) {
             const read = await readSource(input.file, root, "gcode");
@@ -2713,6 +2802,7 @@ export class Review {
                 shown = input.sliceDir;
             }
             const read = await readSliceFolder(dir);
+            jobSha256 = read.jobSha256;
             ({ buffer, transform } = read);
             sliceDir = dir;
             job = read.job && typeof read.job === "object" && !Array.isArray(read.job) ? read.job : {};
@@ -2726,8 +2816,11 @@ export class Review {
                 createdAt: read.job.createdAt,
                 engine: read.job.engine ? { name: read.job.engine.name, version: read.job.engine.version } : undefined,
                 placement: read.placementCheck,
-                inputs: inputs.map((entry) => ({ label: entry?.label, role: entry?.role, sha256: entry?.sha256,
-                    loadedAs: this.sliceParent({ parentSha: entry?.sha256, sourceKey: entry?.sourceKey })?.label ?? null })),
+                inputs: inputs.map((entry) => {
+                    const match = this.sliceMatch({ parentSha: entry?.sha256, sourceKey: entry?.sourceKey, sourcePath: entry?.path });
+                    return { label: entry?.label, role: entry?.role, sha256: entry?.sha256, loadedAs: match.layer?.label ?? null,
+                        ...(match.layer && !match.owns && { matchedBy: "content" }), ambiguous: match.ambiguous, reason: match.reason };
+                }),
             });
             slice.statistics = read.statistics;
             if (job.modifiers) {
@@ -2744,8 +2837,11 @@ export class Review {
             throw new CanvasError("input_invalid", "plate only applies to a .gcode.3mf");
         }
         if (input.transform !== undefined) transform = parseMatrix(input.transform, "transform");
+        const replay = input.replay;
+        if (replay && source.sha256 !== replay.sha256) throw new CanvasError("slice_mismatch", "The saved re-slice has changed");
         const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
+        layer.jobSha256 = jobSha256;
         if (job.modifiers) layer.modifierPlacement = job.placement;
         layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below,
             ...(typeof input.syncSection === "boolean" ? { syncSection: input.syncSection } : {}) });
@@ -2754,12 +2850,19 @@ export class Review {
         } catch (error) {
             layer.overview = { error: boundedData(String(error?.message ?? error)) };
         }
-        layer.compares = await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest);
+        layer.compares = replay ? [] : await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest);
+        if (replay) {
+            layer.overview.estimates = {
+                printTimeS: { value: replay.totals.estimatedPrintS.b, source: "Re-slice result.json" },
+                filamentWeightG: { value: replay.totals.filamentWeightG.b, source: "Re-slice result.json" },
+            };
+        }
         const spec = {};
-        for (const key of ["file", "slice", "sliceDir", "plate", "transform", "label"]) if (input[key] !== undefined) spec[key] = input[key];
+        for (const key of ["file", "slice", "sliceDir", "plate", "transform", "label", "replay", "reviewedJob"]) if (input[key] !== undefined) spec[key] = input[key];
         if (root) spec.checkout = root;
         // Each G-code is a slice in the list; loading the same one again replaces its entry.
-        const key = input.slice !== undefined ? `slice:${input.slice}` : gcodeKey(source.sha256, slice?.modifierDigest);
+        const key = replay ? `replay:${replay.inputHash}` : input.reviewedJob ? `reviewed:${jobSha256}`
+            : input.slice !== undefined ? `slice:${input.slice}` : gcodeKey(source.sha256, slice?.modifierDigest);
         if (expectedKey && expectedKey !== key) throw new CanvasError("slice_mismatch", "The selected slice has changed since it was listed");
         const previous = this.toolpaths.get(key);
         if (previous) this.server.unregisterToolpath(previous.id);
@@ -2775,7 +2878,7 @@ export class Review {
             preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
             createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec,
-            parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, placement: boundedData(job.placement), placementId: undefined, placementError: undefined });
+            parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, sourcePath: parent?.path, placement: boundedData(job.placement), placementId: undefined, placementError: undefined });
         this.associatePlacement(this.slices.get(key));
         this.startSurvival(layer);
         this.dismissedSlices.delete(key);
@@ -2797,7 +2900,8 @@ export class Review {
         const section = activate ? sync : { applied: false, reason: "the slice was loaded without being shown" };
         await this.persistScene();
         if (activate && !this.restoring && this.toolpathParent()) await this.saveSession();
-        return { ...layer.summary(), sliceKey: key, section, ...(job.modifiers && { modifiers: job.modifiers }), notice: TOOLPATH_NOTICE };
+        const warnings = slice?.inputs.filter((i) => i.ambiguous).map((i) => `${i.reason}: ${i.ambiguous.join(", ")}`);
+        return { ...layer.summary(), sliceKey: key, section, ...(warnings?.length && { warnings }), ...(job.modifiers && { modifiers: job.modifiers }), notice: TOOLPATH_NOTICE };
     }
 
     // Keeps at most MAX_TOOLPATHS parsed; the shown slice and an open comparison's two stay.

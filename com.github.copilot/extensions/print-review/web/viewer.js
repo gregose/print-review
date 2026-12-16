@@ -1558,6 +1558,7 @@ function sideOption(c, side) {
 }
 
 function sideName(c, side) {
+    if (c.detail?.origin === "re-slice") return c.labels[side];
     if (c.kind === "geometry") {
         const option = sideOption(c, side);
         return option ? `${option.role}: ${option.name}` : geometryVersion(c, side);
@@ -1570,6 +1571,7 @@ const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
 const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
 // A row title that says what differs: a toolpath comparison's first settings, else the two sides.
 function comparisonTitle(c) {
+    if (c.detail?.origin === "re-slice") return comparisonName(c);
     if (c.detail?.pose) {
         const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
         if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
@@ -1599,10 +1601,25 @@ function analysisLayer(a) {
 }
 
 function findingPath(a) {
+    if (a?.analysis?.rule === "export.extrusion") return replayPaths(a)[0]?.tp;
     const key = a?.analysis?.sliceKey;
     if (!key || !toolpathOnScreen() || sliceById(key)?.featureSurvival?.inputHash !== a.analysis.inputHash) return null;
     if (state.toolpath.key === key) return state.toolpath;
     return comparePlan()?.mode !== "flip" && state.partner?.key === key ? state.partner : null;
+}
+
+function replayPaths(a) {
+    const plan = comparePlan();
+    if (!toolpathOnScreen() || a.comparisonId !== plan?.id || plan?.c.detail?.inputHash !== a.analysis.inputHash) return [];
+    const paths = [];
+    for (const tp of [state.toolpath, plan.mode !== "flip" && state.partner]) {
+        if (!tp) continue;
+        const side = tp.key === plan.a ? "a" : "b";
+        const witness = a.analysis.location.sides[side];
+        if (!witness || (plan.mode === "overlay" && paths.some((p) => p.witness.at.every((v, i) => v === witness.at[i])))) continue;
+        paths.push({ tp, witness, half: splitView() ? Number(side === "b") : undefined });
+    }
+    return paths;
 }
 
 function selectedPair() {
@@ -1611,6 +1628,7 @@ function selectedPair() {
 
 function pinShown(a) {
     if (!a.position || (!revealed(a) && (a.status !== "open" || a.visible === false))) return false;
+    if (a.analysis?.rule === "export.extrusion") return Boolean(findingPath(a));
     if (a.analysis?.sliceKey) {
         const tp = findingPath(a);
         if (!tp) return false;
@@ -2043,7 +2061,7 @@ function renderObjects() {
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
             lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: names.get(sl), meta, title,
+            swatch: sliceSwatch(), name: sl.matchedSource ? `${names.get(sl)} · from ${sl.matchedSource}` : names.get(sl), meta, title,
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
@@ -2232,7 +2250,7 @@ function modifierFacts(slice, settings) {
     button.setAttribute("aria-current", "true");
     button.dataset.modifier = id;
     eye.dataset.modifier = `eye-${id}`;
-    if (!slice.parent || !state.toolpath.toBed) {
+    if (!slice.parent || !slice.placementId || !state.toolpath.toBed) {
         eye.disabled = button.disabled = true;
         eye.title = button.title = !slice.parent ? "Load the sliced model to show its modifier" : "Slice placement unavailable";
     }
@@ -2266,9 +2284,11 @@ function modifierFacts(slice, settings) {
 
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
-    if (tp) return toolpathInspector(tp);
+    const note = slice.placementError ? el("p", { class: "muted", text: slice.placementError }) : "";
+    if (tp) return [...toolpathInspector(tp), note];
     return [
         el("h2", { text: slice.label }),
+        note,
         el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Slice" }),
         facts([
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
@@ -2298,9 +2318,12 @@ function findingsFor(id) {
     const list = el("ol", { class: "findings" });
     for (const a of items) {
         const no = pinNo(a.id);
+        const replay = a.analysis?.rule === "export.extrusion";
+        const action = replay ? el("button", { type: "button", class: "review-link", text: a.text }) : el("span", { class: "what", text: a.text });
+        if (replay) action.addEventListener("click", () => selectFinding(a.id));
         list.append(el("li", {}, no ? el("span", { class: "pin-no", text: String(no) }) : el("span", { class: "pin-space" }),
             a.kind === "finding" ? el("span", { class: "sev-line" }, el("span", { class: `sev-dot ${a.severity}`, "aria-hidden": "true" }), el("span", { text: titleCase(a.severity) })) : "",
-            el("span", { class: "what", text: a.text })));
+            action));
     }
     return [heading(changes ? "Findings" : `Findings (${items.length})`), ...out, ...(items.length ? [list] : [])];
 }
@@ -2322,6 +2345,47 @@ function comparisonFigures({ a, b, delta, reason }, format, unit) {
     const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
     return [value(a), value(b), el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "",
         text: text || "Unavailable", title: text ? `${delta} ${unit}` : reason ?? "" })];
+}
+
+function replayDifferences(c) {
+    const diff = c.detail.differences;
+    if (!diff.reasons.length && !Object.values(diff.counts).some(Boolean)) return [];
+    const out = [heading("Differences", "gcode")];
+    for (const reason of diff.reasons) out.push(el("p", { class: "muted", text: reason }));
+    const describe = (move) => {
+        if (!move) return "–";
+        const layer = move.layer == null ? "" : `Layer ${move.layer + 1} · `;
+        const path = move.arc ? ` · ${move.arc[0] ? "G2" : "G3"} I${move.arc[1]} J${move.arc[2]}` : "";
+        const text = move.text ?? `T${move.tool} · ${move.from.join(", ")} → ${move.to.join(", ")}${path} · E${move.de}${move.diameter ? ` · Ø${move.diameter}` : ""}`;
+        return `${layer}line ${move.line} · ${text}`;
+    };
+    for (const [key, label] of [["extrusion", "Extrusion"], ["travel", "Travel and other commands"], ["progress", "Progress"], ["annotations", "Annotations"]]) {
+        if (!diff.counts[key]) continue;
+        const details = el("details", { class: "replay-details" }, el("summary", { text: `${label} · ${diff.counts[key]}` }));
+        const render = async () => {
+            if (!details.open || details.childElementCount > 1) return;
+            const pending = el("p", { role: "status", text: "Loading…" });
+            details.append(pending);
+            try {
+                const rows = await postAction({ kind: "replay_rows", inputHash: c.detail.inputHash, field: key });
+                if (!details.isConnected) return;
+                pending.replaceWith(deltaTable([toolpathMark("a"), toolpathMark("b")], rows.map(({ a, b, rounding, change }) =>
+                    [describe(a), `${describe(b)}${rounding ? " · rounding" : change ? ` · ${change}` : ""}`])));
+            } catch (error) {
+                pending.textContent = `Details unavailable: ${error.message}`;
+            }
+        };
+        const id = `${c.id}:${key}`;
+        details.open = expanded.has(id);
+        render();
+        details.addEventListener("toggle", () => {
+            if (details.open) expanded.add(id);
+            else expanded.delete(id);
+            render();
+        });
+        out.push(details);
+    }
+    return out;
 }
 
 function geometryText(name) {
@@ -2380,6 +2444,7 @@ function comparisonInspector(c) {
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         const sideColumns = () => [toolpathMark("a"), toolpathMark("b")];
+        if (d.origin === "re-slice") out.push(el("p", { class: "status", text: "Bambu Studio re-sliced the exported project at the reviewed placement." }));
         if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
         if (d.comparability) {
             out.push(el("p", { class: "status",
@@ -2428,8 +2493,11 @@ function comparisonInspector(c) {
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
-        if (d.changes?.length) {
-            out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
+        if (d.changes?.length || d.resets?.length) {
+            out.push(heading("Settings that differ", d.resets?.length ? "report" : "gcode"));
+            if (d.changes.length) out.push(deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
+            if (d.resets?.length) out.push(deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
+                [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
         if (c.layers && state.toolpath && state.partner) {
             const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
@@ -2442,6 +2510,7 @@ function comparisonInspector(c) {
                 [toolpathMark("a"), z("a", ta, c.layers.a)], [toolpathMark("b"), z("b", tb, c.layers.b)],
             ]));
         }
+        if (d.differences) out.push(...replayDifferences(c));
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
     }
@@ -3125,7 +3194,7 @@ function railMove(handle, index, { commit = true } = {}) {
     renderRail();
     enqueue(async () => {
         await applyToolpath();
-        if (modifierVolume || state.annotations.some((a) => a.analysis?.sliceKey && (a.visible || a.id === selectedFinding))) renderOverlays();
+        if (modifierVolume || state.annotations.some((a) => a.analysis?.location.layerRange && (a.visible || a.id === selectedFinding))) renderOverlays();
     });
     if (commit) commitRail();
 }
@@ -3923,6 +3992,19 @@ function renderOverlays() {
     }
     for (const a of state?.annotations ?? []) {
         if (!pinShown(a)) continue;
+        if (a.analysis?.rule === "export.extrusion") {
+            for (const { tp, witness, half } of replayPaths(a)) {
+                const window = windowOf(tp);
+                if (window.finished || window.layer !== witness.layer) continue;
+                const lit = a.id === selectedFinding;
+                const point = pointsObject([witness.at], SEVERITY_COLORS[a.severity], lit ? 14 : 11);
+                point.userData.half = half;
+                overlayGroup.add(point);
+                items.push({ id: a.id, annotation: a, half, position: new THREE.Vector3(...witness.at), no: pinNo(a.id), text: a.text,
+                    cls: `label numbered pin ${a.severity}${lit ? " open" : ""}` });
+            }
+            continue;
+        }
         const tp = findingPath(a);
         const lit = a.id === selectedFinding || Boolean(tp && splitView() && state.compare);
         const layer = a.analysis && analysisLayer(a);
@@ -3993,7 +4075,7 @@ function unstack(box, placed, down, height = Infinity) {
     };
     let dy = shift(down ? 1 : -1);
     const y = box.y + dy;
-    if (y < 0 || y + box.h > height) dy = shift(down ? -1 : 1);
+    if (y < 0 || y + box.h > height || hits({ ...box, y })) dy = shift(down ? -1 : 1);
     placed.push({ ...box, y: box.y + dy });
     return dy;
 }
@@ -4739,6 +4821,12 @@ function analysisDetails(a, text, grouped) {
     const { label, inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
     const { sliceKey, location } = a.analysis;
+    if (a.analysis.rule === "export.extrusion") {
+        const lines = Object.entries(location.sides).filter(([, w]) => w).map(([side, w]) => `${side.toUpperCase()} line ${w.line}`);
+        if (observed.count > 1) lines.push(`${observed.count} moves`);
+        text.append(el("span", { class: "in-compare", text: lines.join(" · ") }));
+        return;
+    }
     let source = `${a.analysis.rule === "slice.modifier" ? "Modifiers" : sliceKey ? "Feature survival" : "Mesh integrity"} · ${label}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
@@ -4812,7 +4900,8 @@ function noteLine(a, grouped = false) {
             el("span", { text: a.decision && a.status === "open" ? "Needs decision"
                 : a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
         el("span", { text: a.text }),
-        c && !a.decision ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
+        c && !a.decision && !(grouped && a.analysis?.rule === "export.extrusion")
+            ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     for (const option of a.decision?.options ?? []) {
         text.append(el("span", { class: "option", title: `${option.version.label} · ${option.version.sha256}` },
             `${option.role}: `, el("strong", { text: option.name })));
@@ -4913,7 +5002,7 @@ function featureGroup(key, members, shown) {
     const [x, y] = location.at;
     const count = shown.filter((a) => matchesFinding(a, filters)).length;
     const head = el("button", { type: "button", class: "feature-head", "aria-expanded": String(open) },
-        icon(open ? "down" : "right"), el("strong", { text: `X ${fmt(x, 2)} · Y ${fmt(y, 2)}` }),
+        icon(open ? "down" : "right"), el("strong", { text: members[0].analysis.rule === "export.extrusion" ? "Re-slice" : `X ${fmt(x, 2)} · Y ${fmt(y, 2)}` }),
         el("span", { class: "muted source", text: label, title: `${label} · ${inputHash}` }),
         el("span", { class: "muted", text: count === members.length ? String(count) : `${count}/${members.length}` }));
     const children = el("ul", {}, ...shown.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));

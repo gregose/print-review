@@ -48,6 +48,25 @@ exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³
 
 ![Geometry while checking, after automatic completion and when interrupted with Retry.](images/mesh-integrity-automatic.png)
 
+## Export differences
+
+Use a dark 1280 × 754 panel. Generate a block with
+`binaryStl(boxTriangles([-20,-12,0], [20,12,12]))` from `test/support/fixtures.mjs`
+(SHA-256 `a1d2ed0143832a75b9d17707429b57ead990649974601d527863ae2e1c8f4eba`).
+Slice upright with Bambu Studio 02.09.02.62, Bambu Lab A1 0.4 nozzle, 0.20mm Standard,
+Bambu PETG HF and High Temp Plate. Name the 4–8 mm height modifier **Reinforcement**,
+with five wall loops. Export and keep the original evidence separate. The A1 project
+failed the wipe tower setting check, not an extrusion check.
+
+For the illustration only, use an isolated copy of the reviewed G-code as B. Change the
+first width comment on layer 12 to `0.450001` and increment the first M73 R value on
+layer 14. Use the first pass with `E1.` on each of these panel layers: omit its E on 27,
+add `G1 X128 Y128 E0.6` followed by a travel back to its endpoint on 33, and change E to
+`0.65` on 36. Compute the copy's own hash and differences with `explainStage`; don't
+assign estimates to the copy. Use `registerReplay` in the isolated scene, title it
+**Reinforcement · Illustrative re-slice** and select the first finding. Capture
+`export-differences.png` with Flip on A, Review open and only layer 27 marked at 5.4 mm.
+
 ## Prepare the model and the comparison
 
 Use the current build in a fresh session, with an empty review and the dark theme. Check

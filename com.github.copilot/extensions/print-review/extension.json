@@ -1832,7 +1832,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, slices (parent, placementId, shown state and featureSurvival), comparisons (findingChanges, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build, scene.restore and renderer.ready separately.",
+                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, slices (parent, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2268,7 +2268,7 @@
                 },
                 {
                     "name": "export_project",
-                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, inspect the failed checks in export.json beside the retained project.",
+                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, read checks and differences by stage in export.json. An aligned re-slice is listed without opening it. Use list_findings with rule export.extrusion.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

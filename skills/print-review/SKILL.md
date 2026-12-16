@@ -318,8 +318,27 @@ reason: the object label number, the overrides listed as preset edits, the prime
 the filament drying lists, and a renamed nozzle-stats key. Anything else fails with `export_unverified`
 and keeps the project. Report which checks failed and link to `export.json`.
 
+Use the chosen `sliceId` directly. For example, after the user approves five walls from 4 to
+8 mm, export that slice. The standalone check is automatic. On success share the verified
+project. On failure:
+
+- Lead with the strict failure. Read `differences.standalone`, `export` and `embedded` when
+  present, each against the reviewed slice. Report the standalone result first. Don't substitute
+  another stage for a missing re-slice. `unchanged` describes resolved extrusion only.
+  `not_established` needs its reason; report any proven changes alongside uncertain spans.
+- Separate paths, tools and amounts from travel, progress (`M73`), annotations and settings.
+  A preset edit marker isn't a changed wall count. Distinguish **Project → On open** resets
+  from A/B G-code settings. Quote estimate deltas as B minus A, retaining small values such
+  as 0.005 g. Never infer unchanged extrusion from the first raw difference or equal totals.
+- Check `status.comparisons` for `detail.origin: "re-slice"` and the returned ID. The pair
+  is already listed without changing focus; don't run `compare_slices` or open it again.
+  Use `list_findings` with `rule: "export.extrusion"` and `inputHash` from that `detail`.
+  Refer to the number, side and panel layer (`analysis.location.layer` plus one). If asked
+  to show it, use `select_review_item`, then `review_back` to return. A missing replay or
+  unverified placement leaves the report, not a comparison. Don't create substitute pins.
+
 - The project is under `files/print-review/projects/<exportId>/` with `export.json` (all checks) and
-  the round-trip G-code. The `.3mf` includes plate G-code because Bambu Studio's command line
+  the round-trip G-code when available. The `.3mf` includes plate G-code because Bambu Studio's command line
   records the nozzle layout while slicing.
 - The plate thumbnails are print-review's simple top-down silhouettes, not Bambu Studio renders.
 - It refuses (`model_changed`, `engine_changed`, `profile_changed`) when the model, the installed
@@ -344,7 +363,10 @@ Check whether the slicer kept a thin feature, bridged a gap or added support:
 
 1. Load the model first (`load` replaces the scene by default). Pass the returned `sliceId` as
    `load_gcode.slice`, not a `status.slices` key. In the load result, `slice.inputs[].loadedAs`
-   names a matching loaded mesh; `null` means no match. Check `checks` against the header
+   names a matching loaded mesh; `null` means no match. Check `ambiguous` and `reason`.
+   `matchedBy: "content"` recognizes one identical model at another source without adopting
+   its pose. Look under **No matching placement**. Don't link its section or assume a
+   placement from `parent` alone; check `placementId`. Check `checks` against the header
    and `frame` (`model` means a transform was applied). The canvas adds the G-code's
    `extruder_offset` to XY before placement. `load_gcode` reports a nonzero offset as
    `extruderOffsetMm`. If it reports `extruderOffsetNote`, flag that all moves use the
@@ -372,7 +394,7 @@ fails and says so.
 
 ## Settings and comparison
 
-`inspect_settings` and `compare_slices` read slice artifacts without re-slicing. Only
+`inspect_settings` and `compare_slices` read slice artifacts without re-slicing.
 `compare_slices` also registers a comparison and can open it with `show: true`.
 
 - **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
@@ -490,7 +512,7 @@ The complete loop for a print-settings review, with the canvas's own actions:
    otherwise report `status.renderer.diagnosis`.
 6. **Record:** `annotate` the findings and `save_review`.
 7. **Hand off (Bambu Studio only):** `export_project` on the chosen slice. Share the `.3mf`
-   path and the verification result.
+   on success. On failure share the retained report and explain the standalone evidence.
 
 ## Support and limits
 
@@ -583,9 +605,16 @@ same `instanceId` and no input rather than reconstructing the scene. If `status.
 set, the saved scene could not be restored and is being kept; report it, and only `load` the models
 again when that is what the user wants. Before a screenshot, check
 `status.renderer.ready`; if it is false, report `renderer.diagnosis` instead of retrying blindly.
+`never_loaded` means the host hasn't requested the page, not that the scene is empty.
+Check `scene.ready`, `renderer.since` and `recovery`. Focus the existing panel or call
+`open_canvas` with the same `instanceId` and **no input**, then check `attachedAt` or
+`failedAt` and the current diagnosis. A live instance ignores replacement input; different
+files on startup can start a new scene. `load` replaces by default.
 
 If a canvas call fails with `did not register its advertised contribution print-review with matching
 metadata; declaration withdrawn`, the plugin was updated while this session's copy was running. Tell
 the user that extensions need a reload in this session (or reload them yourself if you're
-allowed to), then check `status.provider.build`. The panel comes back from its scene record.
+allowed to), then quote `status.provider.build.label`. Compare its content fingerprint even
+when versions match. `commit` is the full installed revision or `null` (Unknown); never infer
+it from a checkout. The panel comes back from its scene record.
 Retrying without a reload reaches the old build.

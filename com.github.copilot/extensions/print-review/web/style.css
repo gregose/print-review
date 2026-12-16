@@ -707,6 +707,9 @@ table.delta th { text-align: left; color: var(--muted); font-weight: normal; fon
 table.delta td { padding: 2px 4px 2px 0; vertical-align: top; overflow-wrap: break-word; }
 table.delta .up { color: var(--danger); }
 table.delta .down { color: var(--true-color-green, #1a7f37); }
+.replay-details summary { cursor: pointer; padding: 4px 0; }
+.replay-details table { table-layout: fixed; }
+.replay-details table.delta td { overflow-wrap: anywhere; }
 ol.findings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
 ol.findings li { display: flex; gap: 6px; align-items: baseline; }
 ol.findings .sev-line { flex: none; }

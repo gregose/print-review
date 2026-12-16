@@ -140,17 +140,27 @@ The model keeps its own eye, color and **Solid** or **Translucent** setting. Lon
 
 ### Export
 
-> Export my chosen slice as an editable Bambu Studio project and tell me whether it passes re-slice verification.
+> Keep the five-wall reinforcement from 4 to 8 mm. Export that slice as an editable Bambu Studio project.
 
-Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the settings, placement, toolpaths and estimates against the reviewed slice. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides. If verification fails, the project stays in the session with an `export.json` report showing which checks failed.
+Bambu Studio writes an editable `.3mf` and re-slices the project on its own. The plugin automatically checks the settings, placement, toolpaths and estimates against the reviewed slice without moving your view. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides.
 
 For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Editable 3MF → Settings supported** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
+
+If verification fails, the project and `export.json` stay in the session. Your agent reports the failed checks and whether the re-slice changed where or how much material was deposited. A progress estimate or comment can change without changing extrusion. **Extrusion unchanged** doesn't make the project verified.
+
+When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed slice (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
+
+![Review selects a pass present only on A at layer 27, 5.4 mm, with its location marked on the inner wall.](docs/images/export-differences.png)
+
+*Illustration: the re-slice was edited to show a missing pass, an extra pass and a changed amount. The original Studio re-slice matched the reviewed extrusion.*
 
 ## Working with your agent
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or slices and can include a short summary.
 
 The session saves the scene, comparisons and slices. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
+
+If you open an identical copy of a model, **Slices** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
 
 ## Requirements and support
 

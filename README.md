@@ -53,6 +53,8 @@ Switch from **Solid** to **Translucent** beside **View** to see recesses and pas
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
 
+Each number shows its type. Select a measurement and use the pin on its label to attach a note without leaving the close-up.
+
 Use **Review → Filter** to combine status, minimum severity, kind, input, rule and category. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
 Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
@@ -67,7 +69,9 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line types** to hide or show paths. **Section** turns the cut on or off. With a matching placed slice visible, the chain button beside Z unlinks the cut so you can move it independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
+Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange arrow at a visible corner, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
+
+With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
 ### Orient
 

@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, STATUSES, matchesFinding } from "./review.js";
 import { translucentModel } from "./translucent.js";
+import { gripMotion, gripPosition, sectionGrip } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
@@ -762,13 +763,10 @@ planeGroup.add(planeMesh, planeEdge);
 planeGroup.renderOrder = 50;
 planeGroup.visible = false;
 modelSpace.add(planeGroup);
-let planeHandleAt = null; // model-space point of the handle, or null
-
 function updatePlane(section) {
     const bounds = state?.bounds;
     if (!section || !bounds) {
         planeGroup.visible = false;
-        planeHandleAt = null;
         return;
     }
     const k = AXIS_INDEX[section.axis];
@@ -787,8 +785,6 @@ function updatePlane(section) {
         };
         planeGroup.scale.set(span(AXIS_VECTORS[0]), span(AXIS_VECTORS[1]), 1);
         planeGroup.visible = true;
-        planeGroup.updateMatrix();
-        planeHandleAt = new THREE.Vector3(0.5, 0.5, 0).applyMatrix4(planeGroup.matrix);
         return;
     }
     center.setComponent(k, section.position);
@@ -803,11 +799,6 @@ function updatePlane(section) {
     const sy = k === 0 ? size.getComponent(1) : k === 1 ? size.getComponent(2) : size.getComponent(v);
     planeGroup.scale.set(sx + 2 * pad, sy + 2 * pad, 1);
     planeGroup.visible = true;
-    // The handle sits on the plane's far top corner, where it rarely covers the part.
-    const at = center.clone();
-    at.setComponent(u, max.getComponent(u) + pad);
-    at.setComponent(v, max.getComponent(v) + pad);
-    planeHandleAt = at;
 }
 
 function updateGrid() {
@@ -1146,11 +1137,13 @@ async function applyState(next) {
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
         expandedVersions.add(next.placement.version);
     }
-    localSection = null;
-    if (next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id) {
-        planeDrag = null;
-        if (!next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
-    }
+    const switched = next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id;
+    if (switched || navigate || !next.section?.enabled || next.section.axis !== previous?.section?.axis ||
+        next.section.keep !== previous?.section?.keep || next.layerLink?.linked) {
+        stopPlaneDrag();
+        localSection = null;
+    } else if (!planeDrag && !slider.matches(":active")) localSection = null;
+    if (switched && !next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
     const wanted = new Set(next.layers.map((layer) => layer.id));
     for (const [id, entry] of layers) {
         if (!wanted.has(id)) {
@@ -1248,6 +1241,7 @@ const ICONS = {
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
+    finding: "M8 1.5l7 12H1zM8 5.8v3.1M8 11v.1",
     decision: "M8 1l7 7-7 7-7-7zM6.4 6.4a1.6 1.6 0 1 1 2.3 1.4c-.5.25-.7.5-.7 1M8 11v.1",
     eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     eyeOff: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 2.5l11 11",
@@ -1256,7 +1250,6 @@ const ICONS = {
     right: "M6 4l4 4-4 4",
     trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
     check: "M3 8.5l3 3 7-7",
-    addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
     link: "M6.5 9.5l3-3M7 4.5l1.2-1.2a2.8 2.8 0 0 1 4 4L11 8.5M9 11.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L5 7.5",
     unlink: "M8 3.5l1.2-1.2a2.8 2.8 0 0 1 4 4L12 7.5M8 12.5l-1.2 1.2a2.8 2.8 0 0 1-4-4L4 8.5",
     keepBelow: "M2.5 3.5h11M8 6v7M5 10l3 3 3-3",
@@ -2574,6 +2567,7 @@ const narrow = window.matchMedia("(max-width: 720px)");
 $("drawer-toggle").append(icon("menu"));
 function setDrawer(open) {
     document.body.classList.toggle("drawer-open", open);
+    requestRender();
     const toggle = $("drawer-toggle");
     toggle.setAttribute("aria-expanded", String(open));
     toggle.setAttribute("aria-label", open ? "Hide panel" : "Show panel");
@@ -2863,6 +2857,44 @@ const modelOnScreen = () => versionsOf().some((v) => layerShown(v)) && comparePl
 $("section-toggle").prepend(icon("section"));
 $("section-toggle").addEventListener("click", () => postUi(sectionMessage({ enabled: !effectiveSection()?.enabled })));
 
+const slider = el("input", { id: "section-range", type: "range", step: "any" });
+const handle = $("plane-handle");
+const mmPerPixel = () => 2 * camera.position.distanceTo(controls.target) / (glCanvas.clientHeight * camera.projectionMatrix.elements[5]);
+slider.addEventListener("input", () => sectionMove(slider.valueAsNumber, { commit: false }));
+slider.addEventListener("change", () => sectionMove(slider.valueAsNumber));
+function stepSection(event) {
+    const s = effectiveSection();
+    if (!s?.enabled || sectionLinked()) return;
+    const [lo, hi] = sectionRange(s.axis, s.plane);
+    const moves = { ArrowLeft: -1, ArrowDown: -1, ArrowUp: 1, ArrowRight: 1, PageUp: 10, PageDown: -10 };
+    const end = event.key === "Home" ? lo : event.key === "End" ? hi : null;
+    if (end === null && !moves[event.key]) return;
+    event.preventDefault();
+    event.stopPropagation();
+    sectionMove(end ?? s.position + moves[event.key] * (event.shiftKey ? 1 : mmPerPixel()));
+}
+slider.addEventListener("keydown", stepSection);
+handle.addEventListener("keydown", stepSection);
+
+function showSectionPosition(section) {
+    const axis = section.axis.toUpperCase();
+    const value = fmt(shownPosition(section), 4);
+    if (sectionLinked()) {
+        $("section-body").querySelector(".linked-pos").textContent = `${value} mm`;
+        return;
+    }
+    const [lo, hi] = sectionRange(section.axis, section.plane);
+    const input = $("section-body").querySelector(".pos input");
+    if (document.activeElement !== input) input.value = value;
+    slider.min = lo;
+    slider.max = hi;
+    slider.value = section.position;
+    slider.dataset.axis = section.axis;
+    slider.setAttribute("aria-label", `Section ${axis}`);
+    slider.setAttribute("aria-valuetext", `${axis} ${value} mm`);
+    slider.style.setProperty("--fraction", `${100 * (section.position - lo) / (hi - lo || 1)}%`);
+}
+
 function renderSectionCard() {
     const card = $("section-card");
     if (!state) return;
@@ -2874,12 +2906,13 @@ function renderSectionCard() {
     $("section-body").hidden = !on;
     $("section-toggle").title = on ? "Turn the section off" : "Section the model";
     if (card.hidden || !on) return;
-    // Don't rebuild under a field being typed in.
-    if (!sectionLinked() && card.contains(document.activeElement) && document.activeElement.tagName === "INPUT"
-        && document.activeElement.dataset.axis === section?.axis) return;
     const axis = section?.axis ?? "z";
-    const A = section?.plane ? "Print Z" : axis.toUpperCase();
+    const A = axis.toUpperCase();
     const linked = sectionLinked();
+    // Keep the native range thumb, focus and any unfinished number entry across redraws.
+    const key = `${axis}:${linked}:${linkAvailable()}:${section.keep}`;
+    if (card.dataset.controls === key) return showSectionPosition(section);
+    card.dataset.controls = key;
     const axes = el("div", { class: "seg", role: "group", "aria-label": "Section axis" });
     for (const a of ["z", "x", "y"]) {
         const b = el("button", { type: "button", "aria-pressed": String(axis === a), text: a.toUpperCase() });
@@ -2890,18 +2923,27 @@ function renderSectionCard() {
     }
     let where;
     if (linked) {
-        where = el("span", { class: "linked-pos", title: "The plane the slicer cut this layer at" },
-            el("strong", { text: `${fmt(shownPosition(section))} mm` }), el("span", { class: "muted", text: " mid-layer" }));
+        where = el("strong", { class: "linked-pos" });
     } else {
-        const [lo] = sectionRange(axis);
-        const input = el("input", { type: "number", step: "0.1", value: fmt(shownPosition(section)), "data-axis": axis, "aria-label": `Section position, ${A} mm${axis === "z" ? " above the lowest point" : ""}`,
-            title: axis === "z" ? "Print height: mm above the model's lowest point" : `${A} in model coordinates` });
+        const input = el("input", { type: "number", step: "any", "aria-label": `Section position, ${A} mm`, title: `${A} (mm)` });
         input.addEventListener("change", () => {
-            const n = Number(input.value);
-            if (input.value.trim() !== "" && Number.isFinite(n)) sectionMove(axis === "z" && !section.plane ? lo + n : n);
+            const s = effectiveSection();
+            const [lo, hi] = sectionRange(axis, s.plane);
+            const offset = axis === "z" && !s.plane ? lo : 0;
+            const value = input.valueAsNumber + offset;
+            if (!Number.isFinite(value) || value < lo || value > hi) {
+                input.value = fmt(shownPosition(s), 4);
+                showToast(`Enter ${A} from ${fmt(lo - offset, 4)} to ${fmt(hi - offset, 4)} mm.`, true);
+                return;
+            }
+            sectionMove(value);
         });
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
+            else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) {
+                stepSection(event);
+                input.value = fmt(shownPosition(effectiveSection()), 4);
+            }
         });
         where = el("label", { class: "pos" }, input, el("span", { class: "muted", text: "mm" }));
     }
@@ -2916,97 +2958,112 @@ function renderSectionCard() {
     let follow = "";
     if (linkAvailable()) {
         follow = el("button", { type: "button", class: "link-toggle", "aria-pressed": String(linked), "aria-label": "Link to layer",
-            title: linked ? "Following the layer's mid-plane. Press to move the section on its own." : "Moves on its own. Press to follow the layer's mid-plane." },
+            title: linked ? "Unlink from layer" : "Link to layer" },
         icon(linked ? "link" : "unlink"));
         follow.addEventListener("click", () => postUi(sectionMessage({ layerLink: !linked })));
     }
     const refocus = document.activeElement?.classList?.contains("link-toggle") && follow;
-    $("section-body").replaceChildren(axes, el("span", { class: "z-pos" }, where, follow), keep);
+    $("section-body").replaceChildren(axes, ...(linked ? [] : [slider]), el("span", { class: "z-pos" }, where, follow), keep);
+    showSectionPosition(section);
     if (refocus) follow.focus();
 }
 
-// The plane handle: an HTML knob kept over the plane's corner. Dragging maps the pointer's movement
-// along the plane normal as drawn on screen to millimetres.
-function axisOnScreen(cam, at, section, width, height) {
-    const a = project(toWorld(at), cam, width, height);
-    const b = project(toWorld(at.clone().add(sectionNormal(section))), cam, width, height);
-    if (!a || !b) return null;
-    return { x: a[0], y: a[1], dx: b[0] - a[0], dy: b[1] - a[1] };
+const gripRay = new THREE.Raycaster();
+const corners = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
+let grip, preferredCorner, drawGrip, planeDrag;
+
+function visibleCorner() {
+    const section = effectiveSection();
+    if (!planeGroup.visible || !section?.enabled || sectionLinked()) return null;
+    const origin = glCanvas.getBoundingClientRect();
+    const width = halfWidth(origin.width), height = origin.height, cam = viewCamera();
+    const radius = parseFloat(getComputedStyle(handle).width) / 2;
+    const obstacles = [...document.querySelectorAll("#viewport .overlay, #section-body, #labels .label, #triad, #side-labels .ab, #view-menu, #model-color")]
+        .map((n) => n.getBoundingClientRect()).filter((r) => r.width && r.height);
+    const limit = railLeft();
+    cam.updateMatrixWorld();
+    planeGroup.updateMatrix();
+    const normal = sectionNormal(section).clone().transformDirection(frameMatrix);
+    const ids = splitView() ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2, 3];
+    // Try the last usable corner first, even when an earlier one comes back into view.
+    if (preferredCorner?.axis === section.axis && ids.includes(preferredCorner.id)) {
+        ids.unshift(...ids.splice(ids.indexOf(preferredCorner.id), 1));
+    }
+    for (const id of ids) {
+        if (planeDrag && planeDrag.id !== id) continue;
+        const half = Math.floor(id / 4);
+        const [u, v] = corners[id % 4];
+        const world = toWorld(new THREE.Vector3(u / 2, v / 2, 0).applyMatrix4(planeGroup.matrix));
+        const p = project(world, cam, width, height);
+        if (!p || p[0] < radius || p[0] > width - radius || p[1] < radius || p[1] > height - radius) continue;
+        const x = p[0] + half * width, y = p[1];
+        const cx = origin.left + x, cy = origin.top + y;
+        if (x + radius > limit || obstacles.some((r) => cx + radius >= r.left && cx - radius <= r.right &&
+            cy + radius >= r.top && cy - radius <= r.bottom)) continue;
+        const ray = world.clone().sub(cam.position);
+        gripRay.far = ray.length();
+        gripRay.set(cam.position, ray.normalize());
+        if ([...layers.values()].some((e) => layerShown(e.layer, half) && gripRay.intersectObject(e.mesh, false)
+            .some((hit) => e.layer.cut === false || e.layer.group === "other" || clipPlane.distanceToPoint(hit.point) >= 0))) continue;
+        const motion = gripMotion(cam, world, normal, height, preferredCorner?.axis === section.axis && grip?.id === id && grip.endOn, planeDrag);
+        return { id, x, y, half, width, height, ...motion };
+    }
+    return null;
 }
 
 function placePlaneHandle() {
-    const handle = $("plane-handle");
     const section = effectiveSection();
-    if (!planeHandleAt || !section?.enabled || !state || sectionLinked()) {
-        planeDrag = null;
-        handle.hidden = true;
+    if (planeDrag && (!section?.enabled || sectionLinked() || planeDrag.axis !== section.axis)) stopPlaneDrag();
+    grip = document.body.classList.contains("drawer-open") ? null : visibleCorner();
+    handle.hidden = !grip;
+    if (!grip) {
+        delete handle.dataset.corner;
         return;
     }
-    const width = glCanvas.clientWidth;
-    const height = glCanvas.clientHeight;
-    const half = halfWidth(width);
-    const p = axisOnScreen(viewCamera(), planeHandleAt, section, half, height);
-    if (!p || !(p.x >= 0 && p.x <= half && p.y >= 0 && p.y <= height)) {
-        handle.hidden = true;
-        return;
-    }
-    handle.hidden = false;
-    // Never under the layer rail: the knob stops at its edge (dragging still follows the plane normal).
-    const avail = splitView() ? half : railLeft(width);
-    p.x = Math.min(p.x, avail - 14);
-    handle.style.left = `${p.x}px`;
-    handle.style.top = `${p.y}px`;
-    const A = section.plane ? "Print Z" : section.axis.toUpperCase();
-    const text = `${A} ${fmt(shownPosition(section))} mm`;
-    $("plane-label").textContent = text;
-    // Keep the label clear of the layer rail: it goes left of the knob near the right edge.
-    const room = avail - p.x;
-    handle.classList.toggle("flip", room < $("plane-label").offsetWidth + 24);
-    handle.setAttribute("aria-valuetext", `${text}${section.axis === "z" ? " print height" : ""}`);
+    preferredCorner = { axis: section.axis, id: grip.id };
+    handle.dataset.corner = `${section.axis}-${grip.id}`;
+    handle.style.left = `${grip.x}px`;
+    handle.style.top = `${grip.y}px`;
+    drawGrip ??= sectionGrip(renderer);
+    drawGrip(grip, handle, Boolean(planeDrag));
+    const [lo, hi] = sectionRange(section.axis, section.plane);
+    handle.setAttribute("aria-valuemin", lo);
+    handle.setAttribute("aria-valuemax", hi);
+    handle.setAttribute("aria-valuenow", section.position);
+    handle.setAttribute("aria-valuetext", `${section.axis.toUpperCase()} ${fmt(shownPosition(section), 4)} mm`);
 }
 
-let planeDrag = null;
-$("plane-handle").addEventListener("pointerdown", (event) => {
+const gripLayout = new ResizeObserver(requestRender);
+for (const element of document.querySelectorAll("#viewport .overlay, #side, #view-menu, #model-color")) gripLayout.observe(element);
+for (const type of ["pointerenter", "pointerleave", "focus", "blur"]) handle.addEventListener(type, requestRender);
+handle.addEventListener("pointerdown", (event) => {
     const section = effectiveSection();
-    if (!section?.enabled || !planeHandleAt || sectionLinked()) return;
+    if (event.button !== 0 || !section?.enabled || !grip || planeDrag || sectionLinked()) return;
     event.preventDefault();
-    event.stopPropagation();
-    const width = glCanvas.clientWidth;
-    const half = halfWidth(width);
-    const s = axisOnScreen(viewCamera(), planeHandleAt, section, half, glCanvas.clientHeight);
-    if (!s) return;
-    const len2 = s.dx * s.dx + s.dy * s.dy;
-    if (len2 < 1e-6) return; // looking straight down the axis: type a position instead
-    planeDrag = { x: event.clientX, y: event.clientY, start: section.position, dx: s.dx, dy: s.dy, len2 };
-    $("plane-handle").setPointerCapture(event.pointerId);
+    planeDrag = { ...grip, pointer: event.pointerId, axis: section.axis, start: section.position, x: event.clientX, y: event.clientY };
+    handle.classList.add("dragging");
+    handle.focus({ preventScroll: true });
+    $("viewport").setPointerCapture(event.pointerId);
+    requestRender();
 });
-$("plane-handle").addEventListener("pointermove", (event) => {
-    if (!planeDrag) return;
+$("viewport").addEventListener("pointermove", (event) => {
+    if (event.pointerId !== planeDrag?.pointer) return;
     const d = planeDrag;
-    const mm = ((event.clientX - d.x) * d.dx + (event.clientY - d.y) * d.dy) / d.len2;
-    sectionMove(d.start + mm, { commit: false });
+    // Invert the projected motion along the original direction, even beyond the visible sheet.
+    sectionMove(gripPosition(d, event.clientX, event.clientY, sectionRange(d.axis, effectiveSection().plane)), { commit: false });
 });
-for (const type of ["pointerup", "pointercancel"]) {
-    $("plane-handle").addEventListener(type, () => {
-        if (!planeDrag) return;
-        planeDrag = null;
-        if (!sectionLinked()) postUi(sectionMessage({ position: effectiveSection().position }));
+function stopPlaneDrag() {
+    planeDrag = null;
+    handle.classList.remove("dragging");
+}
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    $("viewport").addEventListener(type, (event) => {
+        if (event.pointerId !== planeDrag?.pointer) return;
+        const position = type === "pointercancel" ? planeDrag.start : effectiveSection().position;
+        stopPlaneDrag();
+        sectionMove(position);
     });
 }
-$("plane-handle").addEventListener("keydown", (event) => {
-    const section = effectiveSection();
-    if (!section?.enabled) return;
-    const [lo, hi] = sectionRange(section.axis, section.plane);
-    const step = event.shiftKey ? 1 : Math.max((hi - lo) / 200, 0.01);
-    const moves = { ArrowUp: step, ArrowRight: step, ArrowDown: -step, ArrowLeft: -step, PageUp: step * 10, PageDown: -step * 10 };
-    let next;
-    if (event.key in moves) next = section.position + moves[event.key];
-    else if (event.key === "Home") next = lo;
-    else if (event.key === "End") next = hi;
-    else return;
-    event.preventDefault();
-    sectionMove(next);
-});
 
 // A rail value turns into a number field on click; Enter applies, Esc or leaving the field cancels.
 function editValue(button, input, { value, apply, raw = false }) {
@@ -3240,7 +3297,8 @@ function renderOverlays() {
         if (points.length <= 8) overlayGroup.add(pointsObject(points, color, lit ? 10 : 7));
         const no = pinNo(m.id);
         // Same words as the Review list. Part labels (ΔX, radii) show live only while selected.
-        if (anchor && !cutAway(anchor)) items.push({ id: m.id, position: new THREE.Vector3(...anchor), no, text: measureText(m), cls: `label numbered${lit ? " lit open" : ""}` });
+        if (anchor && !cutAway(anchor)) items.push({ id: m.id, measurement: m, position: new THREE.Vector3(...anchor), no,
+            text: measureText(m), cls: `label numbered${lit ? " lit open" : ""}` });
         for (const l of shownLabels) items.push({ position: new THREE.Vector3(...l.anchor), text: degrees(l.text), cls: "label", liveHidden: Boolean(anchor) && !cutAway(anchor) && !lit });
     }
     for (const a of state?.annotations ?? []) {
@@ -3272,18 +3330,26 @@ function renderOverlays() {
         const position = tp && layer ? sliceMarkup(a, layer, tp, add, color, lit) : a.position;
         if (clipped && !tp && cutAway(position)) continue;
         add(pointsObject([position], color, lit ? 14 : 11));
-        const tag = a.kind === "finding" ? `${a.severity}: ` : "";
-        items.push({ id: a.id, half, position: new THREE.Vector3(...position), no: pinNo(a.id), text: `${tag}${a.text}`, cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
+        const tag = !a.decision && a.kind === "finding" ? `${a.severity}: ` : "";
+        items.push({ id: a.id, annotation: a, half, position: new THREE.Vector3(...position), no: pinNo(a.id), text: `${tag}${a.text}`,
+            cls: `label numbered pin ${a.kind === "finding" ? a.severity : ""}${lit ? " open" : ""}` });
     }
     const host = $("labels");
-    // Pins and measurement labels are their number until hovered or selected; screenshots draw the full text.
+    // Pins and measurements keep their number and type when collapsed. Screenshots draw the full text.
     labelItems = items.map((item) => {
         const badge = item.cls.includes("numbered") && item.no;
-        const node = el("div", { class: badge ? item.cls : item.cls.replace(" numbered", "") }, item.no ? el("span", { class: "no", text: String(item.no) }) : "", el("span", { class: "full", text: item.text }));
-        if (item.id) {
-            node.title = item.text;
-            node.addEventListener("click", () => selectFinding(item.id));
-        }
+        const node = el("div", { class: badge ? item.cls : item.cls.replace(" numbered", "") });
+        if (badge) {
+            const mark = item.measurement ? measurementMark(item.measurement) : annotationMark(item.annotation);
+            const select = el("button", { type: "button", title: item.text, "aria-label": `${item.no} · ${mark.title} · ${item.text}` },
+                el("span", { class: "no", text: String(item.no) }), mark, el("span", { class: "full", text: item.text }));
+            select.addEventListener("click", () => selectFinding(item.id));
+            node.append(select);
+            if (item.measurement && item.id === selectedFinding) {
+                node.append(iconButton("note", "Add note", () => openComposer({ measurementId: item.id }), { class: "add-note" }));
+            }
+            for (const event of ["mouseenter", "mouseleave", "focusin", "focusout"]) node.addEventListener(event, requestRender);
+        } else node.textContent = item.text;
         return { ...item, text: item.no ? `${item.no}. ${item.text}` : item.text, node };
     });
     host.replaceChildren(...labelItems.map((item) => item.node));
@@ -3323,6 +3389,7 @@ function placeLabels() {
     const { clientWidth: fullW, clientHeight: h } = glCanvas;
     const w = halfWidth(fullW);
     const cam = viewCamera();
+    const available = splitView() ? w : railLeft(fullW);
     // Labels move off the view's own controls rather than under them.
     const origin = glCanvas.getBoundingClientRect();
     const placed = ["legend-toggle", "legend-body", "section-toggle", "section-body", "layer-rail", "compare-bar", "tool-strip"].map((id) => $(id)).filter((n) => !n.hidden && n.offsetParent)
@@ -3332,12 +3399,14 @@ function placeLabels() {
         });
     for (const item of labelItems) {
         const xy = overlayGroup.visible ? labelPoint(item, cam, w, h) : null;
-        item.node.hidden = !xy || Boolean(item.liveHidden);
+        item.node.hidden = !xy || Boolean(item.liveHidden) || xy[0] < 0 || xy[0] > w || xy[1] < 0 || xy[1] > h;
         if (!item.node.hidden) {
             const { offsetWidth: bw, offsetHeight: bh } = item.node;
-            if (splitView()) xy[0] = (item.half === 1 ? w : 0) + Math.max(bw / 2, Math.min(w - bw / 2, xy[0]));
+            xy[0] = (item.half === 1 ? w : 0) + Math.max(bw / 2, Math.min(available - bw / 2, xy[0]));
             const pin = item.cls.includes("pin");
-            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + (pin ? 0.4 : -1.3) * bh, w: bw, h: bh }, placed, pin, h);
+            const offset = (pin ? 0.4 : -1.3) * bh;
+            xy[1] = Math.max(-offset, Math.min(h - bh - offset, xy[1]));
+            const dy = unstack({ x: xy[0] - bw / 2, y: xy[1] + offset, w: bw, h: bh }, placed, pin, h);
             item.node.style.left = `${xy[0]}px`;
             item.node.style.top = `${xy[1] + dy}px`;
         }
@@ -3779,8 +3848,14 @@ function placeComposer() {
     if (!composing) return;
     const box = $("composer");
     const view = $("viewport").getBoundingClientRect();
-    const [x, y] = composing.screen;
+    let [x, y] = composing.screen;
     const right = $("layer-rail").hidden ? 10 : $("layer-rail").offsetWidth + 20;
+    const badge = composing.measurementId && $("labels").querySelector(".add-note")?.parentElement.getBoundingClientRect();
+    if (badge?.width) {
+        if (badge.right - view.left + 14 + box.offsetWidth <= view.width - right) x = badge.right - view.left;
+        else if (badge.left - view.left >= box.offsetWidth + 22) x = badge.left - view.left - box.offsetWidth - 22;
+        else y = badge.top - view.top - 8 - box.offsetHeight / 2;
+    }
     box.style.left = `${Math.max(8, Math.min(view.width - box.offsetWidth - right, x + 14))}px`;
     box.style.top = `${Math.max(8, Math.min(view.height - box.offsetHeight - 8, y - box.offsetHeight / 2))}px`;
 }
@@ -3818,8 +3893,9 @@ function openComposer(target) {
 function closeComposer() {
     if ($("composer").hidden) return;
     $("composer").hidden = true;
+    if (composing?.measurementId) $("labels").querySelector(".add-note")?.focus({ preventScroll: true });
+    else clearGroup(pendingGroup);
     composing = null;
-    clearGroup(pendingGroup);
     requestRender();
 }
 
@@ -3905,6 +3981,8 @@ const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", cle
 
 const MEASURE_ICONS = { distance: "distance", point_plane: "distance", clearance: "distance", angle: "angle", circle: "circle", extents: "fit", thickness: "thickness", min_wall: "thickness" };
 const kindMark = (name, label) => el("span", { class: "kind-mark", role: "img", "aria-label": label, title: label }, icon(name));
+const measurementMark = (m) => kindMark(MEASURE_ICONS[m.kind] ?? "distance", MEASURE_NAMES[m.kind] ?? m.kind);
+const annotationMark = (a) => a.decision ? kindMark("decision", "Decision") : kindMark(a.kind, titleCase(a.kind));
 
 function measureText(m) {
     return degrees([m.label, m.headline ?? m.summary].filter(Boolean).join(": "));
@@ -3993,7 +4071,7 @@ function noteLine(a, grouped = false) {
     text.addEventListener("click", () => selectFinding(a.id));
     const line = el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
-        a.decision ? kindMark("decision", "Decision") : kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
+        annotationMark(a), text, actions);
     if (!a.decision) return line;
     const links = el("div", { class: "evidence" });
     for (const id of a.decision.evidence) {
@@ -4128,21 +4206,17 @@ function renderReview() {
             el("span", { class: "kind", text: [m.label, kindName].filter(Boolean).join(" · ") }));
         what.addEventListener("click", () => selectFinding(m.id));
         const actions = el("span", { class: "row-actions" },
+            iconButton(m.visible ? "eye" : "eyeOff", m.visible ? "Hide in the view" : "Show in the view", () => submit({ kind: "measurement", id: m.id, visible: !m.visible })),
             iconButton(open ? "up" : "down", open ? "Hide details" : "Show details", () => {
                 if (open) expanded.delete(m.id);
                 else expanded.add(m.id);
                 renderReview();
             }, { "aria-expanded": String(open) }),
-            iconButton(m.visible ? "eye" : "eyeOff", m.visible ? "Hide in the view" : "Show in the view", () => submit({ kind: "measurement", id: m.id, visible: !m.visible })),
-            iconButton("addNote", "Add note", () => {
-                if (narrow.matches) setDrawer(false);
-                openComposer({ measurementId: m.id });
-            }),
             iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
         const notes = byMeasurement.get(m.id) ?? [];
         return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
             filtering && !notes.length ? el("span", { class: "review-context", text: "Outside filter" }) : "",
-            el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", kindMark(MEASURE_ICONS[m.kind] ?? "distance", kindName), what, actions),
+            el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
             notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
             open ? el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }) : "");
     });

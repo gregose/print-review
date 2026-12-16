@@ -327,17 +327,16 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
   versions Exit shows again (kept by content hash, since version ids are made at load), survive a
   restart.
-- **Review tab:** measurements (details on expand) with show/hide, Add note
+- **Review tab:** measurements (details on expand) with show/hide
   and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
   same column (third from the right; notes keep the slot of an absent action). Filter and
   `list_findings` share one predicate: exact status, kind, input hash, rule and category,
   and inclusive minimum severity. The filtered count excludes measurement context and
   selection outside the filter. Collapsing a feature leaves its markup in place. Number badges
-  use their own line height rather than inheriting the larger body line box; annotation badges are
-  centered in their rows too. Each row has its number, a kind
+  use their own line height and align with the kind icon. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
-  screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
-  shows on hover or when selected (a new measurement is selected), and a measurement's part labels (ΔX, radii) show only while it's
+  screen. Each viewport badge shows the same number and kind icon. Its text
+  shows on hover, focus or selection (a new measurement is selected), and a measurement's part labels (ΔX, radii) show only while it's
   selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
   A new measurement's success announcement stays in the status live region without a second visible
   toast; measuring progress, errors, duplicate-measurement feedback and unrelated actions retain
@@ -348,17 +347,23 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   asks for a second click first. Save and Clear occupy separate full-width rows in both states, so
   the confirmation's explicit measurement count never displaces the action target.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
-  Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
+  The pin on the selected measurement's viewport label opens the same composer. Add note
+  attaches the new item by `measurementId` and stores its own view. Cancel keeps the selection.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
   toolbar shows icons only, Line types starts folded and the view overlays stay. With a toolpath
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
-  under it; the section handle stops at the rail's edge, and labels move off the view's own
+  under it; the section grip and labels stay clear of the rail and the view's own
   controls.
-- **Section layout:** the controls stay on one row, including the mm unit. Compact spacing is based
-  on the viewport width, not the window width (a visible sidebar reduces the viewport). The layer
-  rail stops above the row; the noninteractive axis indicator has lower priority than the Section
-  controls. Extremely small viewports scroll the row horizontally rather than wrapping or hiding controls.
+- **Section:** unlinked cuts have a range slider and an exact mm field. Arrow keys step by
+  the length of a screen pixel at the orbit target; Page keys step ten times as far. Shift
+  sets the unit to 1 mm. Home and End reach the two limits. At compact widths the controls
+  wrap beside the legend. Linked Z uses only the layer rail.
+  A lit double arrow sits at one visible plane corner. The corner stays selected until the
+  hit target would leave the view, meet a control or label, or pass behind the model. Drag
+  locks that corner and inverts perspective along the plane normal. When the projected
+  heads would overlap, the arrow and drag both turn vertical. With no corner visible the
+  slider and numeric field stay in place.
 - **Theme:** native semantic tokens on the root or body remain authoritative. Without them, the
   viewer supplies complete light/dark palettes, using the host's explicit colour mode when present,
   otherwise the browser's preferred colour scheme. Theme changes refresh the grid, screenshot
@@ -637,8 +642,8 @@ give a reason instead of a clean result. `coverage` counts checked, total and ex
 transects and work, records `closingDistanceMm`, and counts `excludedRegions` by reason for rules
 that exclude any. `location` carries an STL witness and bounds, inclusive zero-based `layerRange`,
 physical `heightRangeMm`, `cutHeightMm`, and move and line references. Contiguous observations
-share a number. Selecting one temporarily links Section and isolates the layer. Deselecting
-restores unchanged controls. Line-type visibility affects drawing only.
+share a number. Selecting one links Section and isolates the layer. Back restores
+the previous view. Line-type visibility affects drawing only.
 
 Toolpath comparisons and `compare_slices` use `findingChanges` on the original Review ids.
 Both jobs retain checked physical slabs. One-to-one overlapping regions of the same rule

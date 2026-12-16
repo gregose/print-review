@@ -159,7 +159,8 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]` to
    `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Open **Review**.
    Orbit from (450, 340) by (−36, 56), wheel −520, pan by (44, −10). Check the 18.22 mm span,
-   layer 58 at 11.6 mm, linked 11.5 mm cut and alignment of the colored walls with the mesh.
+   layer 58 at 11.6 mm, linked 11.5 mm cut, matching type icons on the labels and Review
+   rows, and alignment of the colored walls with the mesh. Linked Z shows no Section slider.
 2. **`docs/images/geometry-comparison.png`** — 1280 × 754, title **Copilot · Earpiece clearance**.
    Run `diff` with `copilot.stl` as baseline, `copilot-earpiece.stl` as candidate and `diff`
    as `diffDir`. Check both `inputHashCheck` values are `match`. Use `annotate` with the

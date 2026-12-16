@@ -461,6 +461,10 @@ with Z up. `visible` lists model IDs, `placement` names a placement ID, `toolpat
 the layer and use `section: {"axis":"z","layerLink":true}`. Use `set_view` with these
 same fields only when moving the shared view is the goal.
 
+The user can select a measurement and use the pin on its viewport label to attach a
+note in the current view. For a close-up cut, use the Section slider or enter mm.
+The orange arrow drags a visible corner. Linked Z moves with the layer rail alone.
+
 For decisions, read `status` and `list_findings` first. Create related close-ups first.
 Use `annotate` with the short question as `text`, a `view`, `show: false`, and e.g.
 `decision: {"options":[{"role":"Current","name":"Trimmed taper","version":"<version ID>"},{"role":"Alternative","name":"Curved arch","version":"<other version ID>"}],"evidence":["<related itemId>"]}`.

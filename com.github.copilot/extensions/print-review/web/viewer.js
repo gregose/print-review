@@ -1448,14 +1448,6 @@ function colorCss(color) {
     return `#${srgb(color).getHexString(THREE.SRGBColorSpace)}`;
 }
 
-function formatSeconds(s) {
-    if (!Number.isFinite(s)) return String(s);
-    const h = Math.floor(s / 3600);
-    const m = Math.floor((s % 3600) / 60);
-    const sec = Math.round(s % 60);
-    return h ? `${h} h ${m} min` : m ? `${m} min ${sec} s` : `${sec} s`;
-}
-
 function shortDuration(seconds) {
     if (seconds > 0 && seconds < 1) return "<1s";
     const s = Math.round(seconds);
@@ -1508,7 +1500,7 @@ function facts(rows) {
         const dd = value instanceof Node ? el("dd", {}, value) : el("dd", { text: value });
         if (extra.cls) dd.className = extra.cls;
         if (extra.title) dd.title = extra.title;
-        dl.append(el("dt", { text: term }), dd);
+        dl.append(el("dt", {}, term), dd);
     }
     return dl;
 }
@@ -2314,7 +2306,7 @@ function findingsFor(id) {
 }
 
 function deltaTable(columns, rows) {
-    const table = el("table", { class: "delta" }, el("tr", {}, ...columns.map((c) => el("th", { text: c }))));
+    const table = el("table", { class: "delta" }, el("tr", {}, ...columns.map((c) => el("th", { scope: "col" }, c))));
     for (const row of rows) table.append(el("tr", {}, ...row.map((cell) => (cell instanceof Node ? el("td", {}, cell) : el("td", { text: cell })))));
     return table;
 }
@@ -2387,6 +2379,7 @@ function comparisonInspector(c) {
     ];
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
+        const sideColumns = () => [toolpathMark("a"), toolpathMark("b")];
         if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
         if (d.comparability) {
             out.push(el("p", { class: "status",
@@ -2418,13 +2411,13 @@ function comparisonInspector(c) {
                         if (d?.baseline || d?.candidate) add(name + suffix, d.baseline, d.candidate, pathLength);
                     }
                 }
-                if (rows.length) out.push(deltaTable(["", "A", "B"], rows));
+                if (rows.length) out.push(deltaTable(["", ...sideColumns()], rows));
             }
         }
         const totals = Object.entries(d.totals ?? {});
         if (totals.length) {
-            const formats = { estimatedPrintS: ["Print time", formatSeconds, "s"], filamentWeightG: ["Filament", gramsText, "g"], filamentLengthMm: ["Length", filamentText, "mm"] };
-            out.push(heading("Estimates", "estimate"), deltaTable(["", "A", "B", "Δ"], totals.map(([key, t]) => {
+            const formats = { estimatedPrintS: ["Print time", shortDuration, "s"], filamentWeightG: ["Filament", gramsText, "g"], filamentLengthMm: ["Length", filamentText, "mm"] };
+            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], totals.map(([key, t]) => {
                 const [label, format, unit] = formats[key];
                 return [label, ...comparisonFigures(t, format, unit)];
             })));
@@ -2433,10 +2426,10 @@ function comparisonInspector(c) {
             if (!block) continue;
             const row = (s) => [s.role === "total" ? "Total" : roleName(s.role), ...comparisonFigures(s, gramsText, "g")];
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
-            out.push(heading(label, "gcode"), deltaTable(["", "A", "B", "Δ"], rows.map(row)));
+            out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
         if (d.changes?.length) {
-            out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", "A", "B"], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
+            out.push(heading("Settings that differ", "gcode"), deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
         }
         if (c.layers && state.toolpath && state.partner) {
             const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
@@ -2445,7 +2438,9 @@ function comparisonInspector(c) {
                 if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
                 return `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm`;
             };
-            out.push(heading("Current layer", "gcode"), facts([["A", z("a", ta, c.layers.a)], ["B", z("b", tb, c.layers.b)]]));
+            out.push(heading("Current layer", "gcode"), facts([
+                [toolpathMark("a"), z("a", ta, c.layers.a)], [toolpathMark("b"), z("b", tb, c.layers.b)],
+            ]));
         }
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;

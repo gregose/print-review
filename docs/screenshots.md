@@ -181,14 +181,16 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    Then use `compare_slices` with upright as
    baseline, tilted as candidate, `show: true` and a one-line summary of the result from
    `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
-   less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
+   less support, 24s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
    **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −65, pan by (0, −238).
-   Scroll **Model** to align the filename with the top and **Line inspector** to the bottom. Check that
+   Scroll **Model** until the filename is just out of view (18 px past its top) and **Line
+   inspector** to the bottom. Check that
    **Overhang wall** through **Travel** show both A and B above **Total**, with no clipped rows.
    Wait for Feature survival on both slices. Check **A - Upright** and **B - X −45°**, the
-   outlined **× Exit**, both slice estimates and both green support bases. **Support material**
-   should show 0.32 g, 0.44 g and +0.12 g.
+   outlined **× Exit**, both slice estimates and both green support bases. Match the A/B marks
+   in **Estimates**, **Support material** and **Current layer** to the panes. Print time should
+   show 13m 16s, 13m 40s and +24s; support should show 0.32 g, 0.44 g and +0.12 g.
 
 ## Before publishing
 

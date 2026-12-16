@@ -231,7 +231,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the palette in favour of its Only A / Only B / Both key.
   When line times are available the palette shows whole-print estimates, with separate A and B
-  figures in Side by side. The same A/B marks identify the panes and their figures. Slice rows
+  figures in Side by side. Pane captions, the Line inspector and comparison tables share the same
+  A/B marks. Print times and differences use the same compact format (`13m 16s`, `+24s`). Slice rows
   retain the whole-print estimates. Captions omit shared version, placement and engine details;
   the full source remains in the title. Lengths in metres and weights in grams use two decimal
   places, with `<0.01` for smaller positive amounts and exact values in the title.

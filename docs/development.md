@@ -31,6 +31,9 @@ com.github.copilot/extensions/print-review/
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
   lib/review.mjs                            # measure dispatcher and the review file
+  lib/views.mjs                             # capture, prepare and restore Review views
+  web/review.js                             # shared view presets and model colors
+  web/translucent.js                        # entry, exit and rear-wall rendering
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
   lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
@@ -183,9 +186,15 @@ project-scoped extension shadows the installed one.
 
 The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
 
-- **Top bar:** the title, then Fit, a View menu with the camera presets (each with a small cube
-  whose viewed face is filled), the pick tools (Distance, Angle, Circle, Thickness) and Note. While
+- **Top bar:** the title, Back after a Review jump, Fit, a View menu with camera presets,
+  Solid / Translucent for models, the pick tools (Distance, Angle, Circle, Thickness) and Note. While
   Thickness is active, its strip offers Thinnest wall for the model on screen.
+- **Model colors:** the version and Other model swatches open a ten-color picker, Auto and
+  Custom. Auto assigns slots in catalogue order. Model colors are stored by exact source
+  independently of Review navigation. In Translucent, separate targets retain the nearest
+  entry, exit and far wall. The composite uses depth and normal changes for rims, including
+  softer hidden lines and darker pigment contours on light backgrounds. Picks still intersect
+  the original surfaces and section caps. Screenshots use the same renderer.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
   use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
@@ -318,7 +327,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
   versions Exit shows again (kept by content hash, since version ids are made at load), survive a
   restart.
-- **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
+- **Review tab:** measurements (details on expand) with show/hide, Add note
   and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
   same column (third from the right; notes keep the slot of an absent action). Hide all / Show all is
   a full-width neutral button above the list, with its eye and label centered together. Number badges
@@ -326,8 +335,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   centered in their rows too. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
-  shows on hover or when selected (a new measurement is selected, so its value stays open until it's
-  clicked or something else is selected), and a measurement's part labels (ΔX, radii) show only while it's
+  shows on hover or when selected (a new measurement is selected), and a measurement's part labels (ΔX, radii) show only while it's
   selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
   A new measurement's success announcement stays in the status live region without a second visible
   toast; measuring progress, errors, duplicate-measurement feedback and unrelated actions retain
@@ -776,7 +784,7 @@ reloads it after the models and returns to the same layer.
 Scene state is in memory, per panel, and each panel also keeps a scene record
 (`print-review/canvas@1`) at `files/print-review/canvases/<panel>.json` in the session workspace. It
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
-the section, camera preset, layer visibility, selected version and its placement choices. The review
+the section, camera, rendering mode, Review selection and Back history, layer visibility, selected version and its placement choices. The review
 file keyed by the models holds findings and reusable placements. Additional choices from another
 panel are merged without changing this panel's selection. Removed placement ids are recorded
 so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
@@ -809,6 +817,18 @@ A canvas reopened while the extension is still joining its session has no worksp
 edits report `saved: false`, and when the workspace becomes known the saved review is read and merged
 in (entries made in the meantime win) before anything is written, so earlier work is never replaced.
 
+Each numbered entry also has an opaque `itemId` and a `view`. The saved target is in model
+coordinates, direction is from target to eye in the displayed frame. The snapshot includes
+distance, perspective zoom, rendering mode, model source and content hashes, placement and
+centre, cut, layer-link preference, ordered comparison, and both path windows and transforms.
+Analysis derives the view from its own region and slice. Older entries gain IDs on read and
+an initial framed view on selection. Edits and repeated checks retain the original view.
+`measure.view` and `annotate.view` resolve the same overrides as `set_view` before an item
+is numbered, without activating them. Selection validates the saved inputs before it changes
+the scene, then publishes the restored view and highlight together. A linked cut derives from
+the restored rail. Back keeps the previous selection and the view at departure in the panel's
+scene record; it never restores an old copy of the review document.
+
 ### Readiness
 
 `status` reports three things separately:
@@ -834,8 +854,9 @@ connected one. Other views never see the request; if the chosen view disconnects
 with `view_detached`. A `camera` preset on `screenshot` frames a camera private to that capture: the
 shared view, other views and the saved scene record keep their camera. Deliberate moves still update
 and persist the shared view: a toolbar preset moves every attached view (the view it was clicked in
-has already moved), and so does `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. Orbit, pan and zoom stay local to a view
-and are not saved. A move made at the same moment as an agent's capture request can still miss it.
+has already moved), and so does `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. Orbit,
+pan and zoom checkpoint the settled pose without moving other renderers. The renderer sends
+its exact pose and scene revision with each new item and Review jump.
 
 ### Slicing
 

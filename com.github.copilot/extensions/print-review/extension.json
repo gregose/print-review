@@ -466,6 +466,7 @@
                             "kind"
                         ],
                         "properties": {
+                            "view": { "type": "object", "description": "View to save with the measurement without moving the user. Same fields as set_view. Defaults to the current view." },
                             "kind": {
                                 "type": "string",
                                 "enum": [
@@ -1133,6 +1134,7 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
                             "text": {
                                 "type": "string",
                                 "minLength": 1,
@@ -1261,6 +1263,70 @@
                             }
                         }
                     }
+                },
+                {
+                    "name": "set_view",
+                    "description": "Move the shared view. To prepare evidence without moving the user, give these fields in measure.view or annotate.view instead. Unspecified fields retain their current values.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "camera": {
+                                "type": "object", "required": ["target", "direction", "distance"], "additionalProperties": false,
+                                "description": "Target in model mm. Direction from target to eye in displayed axes, Z up. Distance in mm, perspective zoom defaults to 1.",
+                                "properties": {
+                                    "target": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                                    "direction": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                                    "up": { "const": [0, 0, 1] },
+                                    "distance": { "type": "number", "exclusiveMinimum": 0 },
+                                    "zoom": { "type": "number", "exclusiveMinimum": 0 }
+                                }
+                            },
+                            "translucent": { "type": "boolean", "description": "Translucent for models, false for Solid. Comparisons and toolpaths keep their rendering." },
+                            "visible": { "type": "array", "items": { "type": "string" }, "description": "Visible model IDs or unique labels." },
+                            "placement": { "type": "string", "description": "Placement ID from status." },
+                            "section": {
+                                "type": "object", "additionalProperties": false,
+                                "properties": {
+                                    "enabled": { "type": "boolean" }, "axis": { "enum": ["x", "y", "z"] }, "position": { "type": "number" },
+                                    "keep": { "enum": ["below", "above"] }, "layerLink": { "type": "boolean" },
+                                    "objects": { "type": "array", "items": { "type": "string" } }
+                                }
+                            },
+                            "compare": {
+                                "type": ["object", "null"], "required": ["id"], "additionalProperties": false, "description": "Comparison to show, or null to exit.",
+                                "properties": { "id": { "type": "string" }, "mode": { "enum": ["flip", "side", "overlay"] }, "showing": { "enum": ["a", "b"] } }
+                            },
+                            "toolpath": {
+                                "type": ["object", "null"], "additionalProperties": false, "description": "Listed slice and layer window, or null for no slice. In a comparison, use the shared rail.",
+                                "properties": {
+                                    "key": { "type": "string" }, "layer": { "type": "integer", "minimum": 0 },
+                                    "below": { "type": "integer", "minimum": 0 }, "visible": { "type": "boolean" },
+                                    "hidden": { "type": "array", "items": { "type": "string" } }, "travel": { "type": "boolean" }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "set_model_color",
+                    "description": "Set a version or Other model's display color across placements. Returns its choice, assigned Auto color and resolved name and hex.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false, "required": ["object", "color"],
+                        "properties": {
+                            "object": { "type": "string", "description": "Model ID or unique label from status." },
+                            "color": { "type": "string", "description": "Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or #RRGGBB." }
+                        }
+                    }
+                },
+                {
+                    "name": "select_review_item",
+                    "description": "Select a Review item in this canvas and restore its saved view. Use itemId from list_findings.",
+                    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["itemId"], "properties": { "itemId": { "type": "string" } } }
+                },
+                {
+                    "name": "review_back",
+                    "description": "Restore the preceding view and selection without undoing edits.",
+                    "inputSchema": { "type": "object", "additionalProperties": false }
                 },
                 {
                     "name": "save_review",

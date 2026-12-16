@@ -20,6 +20,8 @@ import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
+import { PRESETS, rgb } from "../web/review.js";
+import { analysisView, applyView, assignColor, cameraPose, captureView, modelColor, prepareView, sameView } from "./views.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -27,7 +29,7 @@ const ADDED = [0.1, 0.8, 0.2];
 const REMOVED = [0.95, 0.15, 0.1];
 const CANDIDATE = [0.33, 0.55, 0.95];
 const PALETTE = [[0.72, 0.75, 0.8], [0.33, 0.55, 0.95], [0.95, 0.6, 0.2], [0.65, 0.4, 0.9], [0.2, 0.75, 0.75]];
-const CAMERAS = ["iso", "top", "bottom", "front", "back", "left", "right"];
+const CAMERAS = Object.keys(PRESETS);
 const VISUAL_NOTICE = "Overlay fades A behind B. Supply a diff report and region meshes to highlight added or removed material.";
 const ANNOTATION_KINDS = ["note", "finding"];
 const TOOLPATH_NOTICE = "Toolpaths and statistics come from the G-code.";
@@ -107,7 +109,9 @@ export class Review {
         this.section = { enabled: false, axis: "z", position: null, keep: "below" };
         // The Z cut follows the layer rail unless it was explicitly unlinked. One scene setting, never per slice.
         this.layerUnlinked = false;
-        this.view = { preset: "iso", version: 0 };
+        this.view = { preset: "iso", version: 0, translucent: false };
+        this.history = [];
+        this.navigation = { version: 0, selected: null };
         this.error = null;
         this.instanceId = instanceId ?? null;
         this.workspacePath = workspacePath ?? null;
@@ -146,29 +150,44 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        if (message.kind === "checkpoint") {
+            return this.run(async () => {
+                if (message.version !== this.view.version) return;
+                this.view.camera = cameraPose(message.camera);
+                await this.persistScene();
+            });
+        }
+        if (message.kind === "rendering") {
+            return this.run(() => this.setRendering(message.translucent));
+        }
+        if (message.kind === "set_model_color") {
+            return this.run(() => this.setModelColor(message));
+        }
+        if (message.kind === "select_review_item" || message.kind === "review_back") {
+            return this.run(() => this.navigate(message.kind === "review_back" ? null : message.itemId, message));
+        }
         if (message.kind === "analyze") {
             return this.analyze({ version: message.version, sliceKey: message.sliceKey }, true)
                 .then((r) => analysisSummary(message.sliceKey ? r.featureSurvival : r.meshIntegrity));
         }
-        if (message.kind === "focus_finding") {
-            return this.run(() => this.focusFinding(message.id));
-        }
+        if (message.kind === "focus_finding") return this.run(() => this.focusFinding(message.id));
         if (message.kind === "measure" && message.preview === true) {
             return Promise.resolve().then(() => this.previewMeasure(message.input ?? {}));
         }
         if (message.kind === "measure") {
-            return this.run((r) => r.measure(message.input ?? {}, "user", { reuse: true }))
+            return this.run((r) => r.measure(message.input ?? {}, "user", { reuse: true, capture: message.capture }))
                 .then((result) => ({ id: result.id, no: result.no, summary: result.summary, headline: headlineFor(result.kind, result) ?? result.summary,
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user")).then((result) => ({ id: result.id ?? result.removed, no: result.no }));
+            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture)).then((result) => ({ id: result.id ?? result.removed, no: result.no }));
         }
         if (message.kind === "annotation") {
             return this.run(async () => {
                 const entry = this.doc.annotations.find((a) => a.id === message.id);
                 if (!entry || typeof message.visible !== "boolean") throw new Error("bad annotation update");
                 entry.visible = message.visible;
+                this.dismissHighlight(entry.id);
                 this.changed();
                 return this.saveSession();
             });
@@ -178,6 +197,7 @@ export class Review {
             return this.run(async () => {
                 if (typeof message.visible !== "boolean") throw new Error("bad findings update");
                 this.doc.setAllVisible(message.visible);
+                this.dismissHighlight();
                 this.changed();
                 return this.saveSession();
             });
@@ -188,6 +208,7 @@ export class Review {
                 const entry = this.doc.measurements.find((m) => m.id === message.id);
                 if (!entry || typeof message.visible !== "boolean") throw new Error("bad measurement update");
                 entry.visible = message.visible;
+                this.dismissHighlight(entry.id);
                 this.changed();
                 return this.saveSession();
             });
@@ -306,7 +327,8 @@ export class Review {
             if (!CAMERAS.includes(message.preset)) throw new Error("bad camera update");
             // A deliberate move is shared: every attached view applies it, except the view it came from,
             // which already moved. It is saved with the scene.
-            this.view = { preset: message.preset, version: this.view.version + 1,
+            this.view = { preset: message.preset, version: this.view.version + 1, translucent: this.view.translucent,
+                ...(message.camera && { camera: cameraPose(message.camera) }),
                 origin: typeof message.view === "string" ? message.view : null };
         } else {
             throw new Error("unknown update");
@@ -346,7 +368,8 @@ export class Review {
     changed({ fit = false, camera } = {}) {
         const sync = this.syncSectionToLayer();
         this.version++;
-        if (fit || camera) this.view = { preset: camera ?? this.view.preset, version: this.view.version + 1 };
+        if (fit || camera) this.view = { preset: camera ?? this.view.preset, version: this.view.version + 1, translucent: this.view.translucent };
+        if (this.navigation.selected && !this.reviewItem(this.navigation.selected)) this.navigation.selected = null;
         this.server.broadcast({ type: "state", state: this.publicState() });
         return sync;
     }
@@ -391,7 +414,8 @@ export class Review {
             this.toolpaths.clear();
             for (const e of this.slices.values()) e.check?.worker?.terminate();
             this.slices.clear();
-            this.focused = null;
+            this.history = [];
+            this.navigation = { version: this.navigation.version + 1, selected: null };
             this.shownSlice = null;
             this.placedVersion = null;
             this.compareView = null;
@@ -402,8 +426,10 @@ export class Review {
         for (const layer of layers) {
             const { mesh, ...rest } = layer;
             rest.meshId = this.server.registerMesh(mesh);
+            rest.sourceKey = placementSource(rest.info.source, rest.root);
+            assignColor(rest, this.layers.filter((l) => l.modelColor).length);
             if (rest.group === "version") {
-                rest.poses = new Placements(placementSource(rest.info.source, rest.root), rest.bounds, mesh);
+                rest.poses = new Placements(rest.sourceKey, rest.bounds, mesh);
                 this.placedVersion ??= rest.id;
             }
             this.positions.set(rest.id, mesh);
@@ -470,6 +496,7 @@ export class Review {
             layers.push(layer);
         }
         this.replaceLayers(layers, true);
+        this.restoreColors();
         this.restorePlacements(this.doc.placements, layers.map((l) => l.id));
         await this.checkLayers(this.layers.slice(-layers.length));
         this.sceneSpec = { ...this.sceneSpec, loads: [...this.sceneSpec.loads, { files, checkout: root ?? undefined, version: true }] };
@@ -580,6 +607,10 @@ export class Review {
         if (placed && !t.alignedZ && !t.printPlane) return null;
         const m = placed ? t.inverse : version.poses.transform.modelToBed;
         const layer = (placed && this.sliceParent(this.slices.get(t.key))) || version;
+        return this.planeFor(layer, m);
+    }
+
+    planeFor(layer, m) {
         const cached = this.cachedPlane;
         if (cached?.matrix === m && cached.layer === layer.id) return cached.plane;
         const plane = { normal: m.slice(8, 11), offset: m[11] };
@@ -842,7 +873,36 @@ export class Review {
 
     versionStatus() {
         return this.versions().map((l, i) => ({ id: l.id, label: l.label, source: publicSource(l.info.source), sha256: l.info.source.sha256,
-            shown: l.visible, base: i === 0, volumeMm3: l.volume, meshIntegrity: l.meshIntegrity }));
+            shown: l.visible, base: i === 0, volumeMm3: l.volume, meshIntegrity: l.meshIntegrity, modelColor: l.modelColor }));
+    }
+
+    restoreColors() {
+        for (const layer of this.layers) {
+            const saved = this.doc.modelColors.get(layer.sourceKey);
+            if (saved) assignColor(layer, 0, saved);
+            else if (layer.modelColor) this.doc.modelColors.set(layer.sourceKey, layer.modelColor);
+        }
+    }
+
+    async setModelColor({ object, color }) {
+        const matches = this.layers.filter((l) => l.modelColor && (l.id === object || l.label === object));
+        if (matches.length !== 1) throw new CanvasError("input_invalid", "Choose a model by ID or unique label.");
+        const layer = matches[0];
+        layer.modelColor = modelColor(color, layer.modelColor.automatic);
+        this.doc.modelColors.set(layer.sourceKey, layer.modelColor);
+        this.doc.colorEdits.add(layer.sourceKey);
+        await this.saveSession();
+        this.changed();
+        await this.persistScene();
+        return { id: layer.id, label: layer.label, modelColor: layer.modelColor };
+    }
+
+    async setRendering(translucent) {
+        if (typeof translucent !== "boolean") throw new CanvasError("input_invalid", "translucent must be true or false");
+        this.view = { ...this.view, translucent };
+        this.changed();
+        await this.persistScene();
+        return { translucent };
     }
 
     // Re-reads the session's slice folders made from a loaded version. Folders that are gone drop out of the list.
@@ -937,53 +997,86 @@ export class Review {
         await this.saveSession();
     }
 
-    async focusFinding(id) {
-        const previous = this.focused;
-        this.focused = null;
-        const driver = this.comparePair()?.rail ?? this.toolpath;
-        if (previous && driver === previous.driver && previous.comparison === this.compareView?.id) {
-            if (driver.view.layer === previous.layer && driver.view.below === 0) {
-                driver.setView(previous.window);
-                this.syncPartner(driver);
-            }
-            if (!previous.comparison && this.layerLink().linked) {
-                this.section = previous.section;
-                this.layerUnlinked = previous.unlinked;
-            }
+    reviewItem(id) {
+        return this.doc.measurements.find((m) => m.id === id) ?? this.doc.annotations.find((a) => a.id === id);
+    }
+
+    dismissHighlight(id) {
+        for (const step of [this.navigation, ...this.history]) {
+            if (!id || step.selected === id || this.reviewItem(step.selected)?.measurementId === id) step.reveal = false;
         }
-        if (id !== null) {
-            const a = this.doc.annotations.find((item) => item.id === id);
-            const key = a?.analysis?.sliceKey;
-            if (!key || !this.slices.has(key)) throw new CanvasError("not_found", "Slice unavailable");
-            const t = await this.ensureSlice(key);
-            const e = this.slices.get(key);
-            if (!this.sliceParent(e) || e.analysis?.inputHash !== a.analysis.inputHash) {
-                throw new CanvasError("slice_mismatch", "Slice unavailable");
-            }
-            const c = this.openComparison();
-            if (c?.kind === "toolpath" && [c.a, c.b].includes(key)) {
-                if (this.compareView.mode === "flip" && this.shownSlice !== key) {
-                    await this.openCompare(c, { showing: c.a === key ? "a" : "b" });
-                }
-            } else {
-                await this.showSlice(key);
-                this.showVersion(this.sliceParent(e));
-                if (a.status === "open") a.visible = true;
-            }
-            const rail = this.comparePair()?.rail ?? t;
-            const { layer, below } = rail.view;
-            const [lo, hi] = a.analysis.location.layerRange;
-            const target = Math.max(lo, Math.min(hi, t.view.layer));
-            const chosen = rail === t ? target : rail.layerAt({ height: t.layerZ(target).bedZ });
-            this.focused = { driver: rail, layer: chosen, window: { layer, below }, section: { ...this.section },
-                unlinked: this.layerUnlinked, comparison: this.compareView?.id };
-            rail.setView({ layer: chosen, below: 0 });
-            if (!this.compareView) this.requestSection(true);
-            this.syncPartner(rail);
+    }
+
+    captureCamera(capture) {
+        if (!capture) return;
+        if (capture.revision !== this.version) throw new CanvasError("view_changed", "The view changed. Try again.");
+        return cameraPose(capture.camera);
+    }
+
+    async setView(input) {
+        if (Object.keys(input).length === 1 && input.translucent !== undefined) {
+            await this.setRendering(input.translucent);
+            return captureView(this);
         }
+        const prepared = await prepareView(this, { input });
+        applyView(this, prepared);
         this.changed();
         await this.persistScene();
-        await this.saveSession();
+        return captureView(this);
+    }
+
+    async navigate(itemId, { capture, panel, contextual = false } = {}) {
+        const back = itemId === null;
+        const last = this.history.at(-1);
+        if (back && !last) throw new CanvasError("not_found", "No previous view.");
+        const entry = back ? this.reviewItem(last.selected) : [...this.doc.measurements, ...this.doc.annotations].find((e) => e.itemId === itemId);
+        if (!back && (!itemId || !entry)) throw new CanvasError("not_found", "This Review item is unavailable.");
+        const before = captureView(this, this.captureCamera(capture));
+        const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
+        let saved = back ? last.view : entry.view;
+        const legacy = !saved;
+        if (!back && entry.analysis?.sliceKey) {
+            const e = this.slices.get(entry.analysis.sliceKey);
+            if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Slice unavailable");
+            const t = await this.ensureSlice(e.key);
+            if (e.analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Slice changed");
+            const pair = this.comparePair();
+            if (saved && pair && [pair.c.a, pair.c.b].includes(e.key) && contextual) {
+                const { mode } = this.compareView;
+                const layer = pair.rail.layerAt({ height: t.layerZ(saved.toolpath.layer).bedZ });
+                const compare = { id: pair.c.id, mode, showing: e.key === pair.c.a ? "a" : "b" };
+                saved = (await prepareView(this, { input: { camera: saved.camera, compare, toolpath: { layer, below: 0 } } })).view;
+            } else if (saved && contextual && this.shownSlice === t.key) {
+                const [lo, hi] = entry.analysis.location.layerRange;
+                saved = { ...saved, toolpath: { ...saved.toolpath, layer: Math.max(lo, Math.min(hi, t.view.layer)) } };
+            }
+        }
+        if (!back && !saved) {
+            const target = entry.position ?? entry.overlay?.anchor;
+            const compare = entry.comparisonId ? { id: entry.comparisonId } : null;
+            const camera = target ? { ...before.camera, target, distance: before.camera.distance * 0.25 } : before.camera;
+            saved = (await prepareView(this, { input: { compare, camera } })).view;
+        }
+        const prepared = await prepareView(this, { saved });
+        if (!back && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
+        applyView(this, prepared);
+        if (back) this.history.pop();
+        else this.history.push(previous);
+        this.navigation = { version: this.navigation.version + 1, selected: entry?.id ?? null,
+            reveal: back ? last.reveal : true, panel: back ? last.panel : undefined, back };
+        if (legacy) entry.view = prepared.view;
+        this.changed();
+        await this.persistScene();
+        if (legacy) await this.saveSession();
+        return { itemId: entry?.itemId ?? null, no: entry?.no };
+    }
+
+    // Older renderers send a second focus_finding with null on deselection. Keep a
+    // manually adjusted rail intact; explicit Back always restores the complete view.
+    async focusFinding(id) {
+        if (id !== null) return this.navigate(this.reviewItem(id)?.itemId, { contextual: true });
+        const rail = this.comparePair()?.rail ?? this.toolpath;
+        if (rail?.view.below === 0 && this.history.length) return this.navigate(null);
     }
 
     // Moves `to` to the layer printed at the height `from` is at (and the same depth below), so a switch
@@ -995,8 +1088,7 @@ export class Review {
 
     // An open toolpath comparison's two toolpaths: the one the print-height rail runs through (the taller
     // print, whatever the A/B order) and the other.
-    comparePair() {
-        const c = this.openComparison();
+    comparePair(c = this.openComparison()) {
         if (c?.kind !== "toolpath") return null;
         const a = this.toolpaths.get(c.a);
         const b = this.toolpaths.get(c.b);
@@ -1513,7 +1605,12 @@ export class Review {
             scene: this.recordScene(),
             section: { ...this.section, layerUnlinked: this.layerUnlinked },
             camera: this.view.preset,
-            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible, cut: layer.cut, sha256: layer.info.source.sha256 })),
+            pose: this.view.camera,
+            translucent: this.view.translucent,
+            navigation: this.navigation,
+            history: this.history,
+            layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible,
+                cut: layer.cut, sha256: layer.info.source.sha256, sourceKey: layer.sourceKey, modelColor: layer.modelColor })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             placements: this.placementRecords(),
             placedSource: this.currentVersion()?.poses.source,
@@ -1628,10 +1725,11 @@ export class Review {
         const saved = new Map((record.layers ?? []).map((layer) => [`${layer.role}:${layer.label}`, layer]));
         const changedModels = [];
         for (const layer of this.layers) {
-            const before = saved.get(`${layer.role}:${layer.label}`);
+            const before = record.layers?.find((l) => l.sourceKey === layer.sourceKey) ?? saved.get(`${layer.role}:${layer.label}`);
             if (!before) continue;
             if (typeof before.visible === "boolean") layer.visible = before.visible;
             if (typeof before.cut === "boolean") layer.cut = before.cut;
+            if (before.sourceKey === layer.sourceKey && before.modelColor && !this.doc.modelColors.has(layer.sourceKey)) assignColor(layer, 0, before.modelColor);
             if (before.sha256 && before.sha256 !== layer.info.source.sha256) changedModels.push(layer.label);
         }
         this.placedVersion = (this.versions().find((v) => v.poses.source === record.placedSource) ?? this.versions().find((v) => v.visible))?.id;
@@ -1644,7 +1742,7 @@ export class Review {
             // Older unplaced Z cuts were stored in native coordinates.
             if (!record.placements && !section.plane && section.axis === "z" && section.position !== null) this.section.position -= bounds.min[2];
         }
-        if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1 };
+        if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1, translucent: record.translucent === true };
         if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
             const { layer, below, hidden, travel, visible } = record.toolpath;
             try {
@@ -1689,6 +1787,11 @@ export class Review {
                 }
             }
         }
+        if (!changedModels.length && record.reviewKey === this.doc.key) {
+            if (record.pose) this.view.camera = cameraPose(record.pose);
+            if (record.navigation) this.navigation = record.navigation;
+            if (Array.isArray(record.history)) this.history = record.history;
+        }
         this.changed();
         await this.persistScene();
         this.restore.status = changedModels.length ? "restored; some models changed since" : "restored";
@@ -1721,6 +1824,7 @@ export class Review {
             return { label: layer.label, role: layer.role, sha256: source.sha256, source: { kind: source.kind, path: shown, commit: source.commit } };
         });
         const restored = await this.doc.open(models);
+        this.restoreColors();
         this.restorePlacements(this.doc.placements);
         await this.checkLayers(this.layers);
         return {
@@ -1743,7 +1847,7 @@ export class Review {
         layer.meshIntegrity = analysisSummary(analysis);
         const volume = analysis.solid.volumeMm3;
         layer.volume = volume === null ? null : round(volume, 3);
-        const added = this.doc.recordAnalysis(analysis, layer.label);
+        const added = this.doc.recordAnalysis(analysis, layer.label, (evidence) => analysisView(this, layer, evidence));
         return this.doc.refreshExtents(layer) || added;
     }
 
@@ -1858,7 +1962,7 @@ export class Review {
             e.analysis = result;
             e.check = null;
             if (retry) this.doc.deepChecks.add(inputHash);
-            const added = this.doc.recordAnalysis(result, e.label);
+            const added = this.doc.recordAnalysis(result, e.label, (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added || retry) await this.saveSession();
         }));
@@ -1926,6 +2030,7 @@ export class Review {
             }
             try {
                 if (await this.doc.attachWorkspace(workspacePath)) {
+                    this.restoreColors();
                     this.restorePlacements(this.doc.placements);
                     await this.checkLayers(this.layers);
                     if (this.toolpath?.view.visible && !this.compareView) this.recallPlacement();
@@ -1958,11 +2063,20 @@ export class Review {
         };
     }
 
-    runMeasure(input) {
+    runMeasure(input, prepared) {
         try {
             const frame = this.frame();
-            if (input.section?.printPlane && this.section.plane) frame.plane = this.section.plane;
-            return runMeasurement(this.measureModels(), input, frame);
+            if (input.section?.printPlane) frame.plane = prepared ? prepared.plane : this.section.plane;
+            const models = this.measureModels();
+            if (prepared) {
+                for (const m of models) {
+                    const layer = this.layers[m.position];
+                    m.visible = prepared.view.models.some((l) => l.visible && l.source === layer.sourceKey);
+                    const c = prepared.view.compare;
+                    if (c?.kind === "geometry" && c.mode === "flip") m.visible = layer.info.source.sha256 === c[c.showing];
+                }
+            }
+            return runMeasurement(models, input, frame);
         } catch (error) {
             if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
             throw error;
@@ -1976,7 +2090,7 @@ export class Review {
     }
 
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
-    async measure(input, createdBy = "agent", { reuse = false } = {}) {
+    async measure({ view, ...input }, createdBy = "agent", { reuse = false, capture } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before measuring");
         if (input.kind === "clear") {
             const removed = this.doc.removeMeasurements(input.ids ?? "all");
@@ -1984,14 +2098,23 @@ export class Review {
             await this.saveSession();
             return { removed };
         }
+        const camera = this.captureCamera(capture);
         const same = reuse ? this.sameMeasurement(input) : null;
-        if (same) return { id: same.id, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
-        const result = this.runMeasure(input);
-        const entry = this.doc.addMeasurement(input, result, createdBy);
+        if (same) return { id: same.id, itemId: same.itemId, no: same.no, existing: same.id, summary: same.summary, shown: same.visible, ...same.result };
+        const prepared = view === undefined ? null : await prepareView(this, { input: view, camera });
+        const result = this.runMeasure(input, prepared);
+        const entry = this.doc.addMeasurement(input, result, createdBy, prepared?.view ?? captureView(this, camera));
+        if (createdBy === "user") {
+            if (camera) this.view.camera = camera;
+            this.navigation = { version: this.navigation.version + 1, selected: entry.id, reveal: false, created: true };
+            await this.persistScene();
+        }
         this.changed();
         await this.saveSession();
         return {
             id: entry.id,
+            itemId: entry.itemId,
+            view: entry.view,
             no: entry.no,
             summary: entry.summary,
             units: "mm",
@@ -2002,19 +2125,29 @@ export class Review {
         };
     }
 
-    async annotate(input, createdBy = "agent") {
+    async annotate({ view, ...input }, createdBy = "agent", capture) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
         if (input.severity && !SEVERITIES.includes(input.severity)) throw new CanvasError("input_invalid", "bad severity");
         if (input.status && !STATUSES.includes(input.status)) throw new CanvasError("input_invalid", "bad status");
         if (input.kind && !ANNOTATION_KINDS.includes(input.kind)) throw new CanvasError("input_invalid", "bad kind");
         if (input.comparisonId && !this.comparisons.some((c) => c.id === input.comparisonId)) throw new CanvasError("not_found", `No comparison ${input.comparisonId}`);
+        let saved;
+        if (view !== undefined && (input.id || input.remove)) throw new CanvasError("input_invalid", "An existing item keeps its view.");
+        if (!input.id && !input.remove) {
+            const camera = this.captureCamera(capture);
+            if (input.comparisonId && view?.compare && input.comparisonId !== view.compare.id) throw new CanvasError("input_invalid", "The comparison does not match the view.");
+            if (input.comparisonId && this.compareView?.id !== input.comparisonId && !view?.compare) view = { ...view, compare: { id: input.comparisonId } };
+            saved = view === undefined ? captureView(this, camera) : (await prepareView(this, { input: view, camera })).view;
+            if (saved.compare) input.comparisonId = saved.compare.id;
+        }
         let result;
         try {
-            result = this.doc.annotate(input, createdBy);
+            result = this.doc.annotate(input, createdBy, saved);
         } catch (error) {
             if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
             throw error;
         }
+        if (input.show !== undefined && input.id) this.dismissHighlight(input.id);
         this.changed();
         await this.saveSession();
         return result;
@@ -2139,17 +2272,20 @@ export class Review {
             diff: this.diff,
             section: this.sectionReport(),
             camera: this.view.preset,
+            view: this.layers.length ? captureView(this) : null,
             toolpath: this.toolpath ? this.toolpathStatus() : null,
             objects: this.sceneObjects(),
             versions: this.versionStatus(),
             ...this.placementStatus(),
-            otherModels: this.layers.filter((l) => l.group === "other").map((l) => ({ id: l.id, label: l.label, shown: l.visible, sha256: l.info.source.sha256 })),
+            otherModels: this.layers.filter((l) => l.group === "other").map((l) => ({ id: l.id, label: l.label, shown: l.visible, sha256: l.info.source.sha256, modelColor: l.modelColor })),
             slices: this.sliceStatus(),
             comparisons: this.comparisons.map((c) => this.publicComparison(c)),
             compare: this.compareView,
             warnings: this.warnings.length ? this.warnings : undefined,
             review: {
                 key: this.doc.key,
+                selected: this.reviewItem(this.navigation.selected)?.itemId ?? null,
+                canGoBack: this.history.length > 0,
                 measurements: this.doc.measurements.length,
                 annotations: this.doc.annotations.length,
                 openFindings: this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length,
@@ -2204,7 +2340,9 @@ export class Review {
                 group: layer.group,
                 volume: layer.volume,
                 meshIntegrity: layer.meshIntegrity,
-                color: layer.color,
+                color: layer.modelColor ? rgb(layer.modelColor.hex) : layer.color,
+                modelColor: layer.modelColor,
+                sourceKey: layer.sourceKey,
                 opacity: layer.opacity,
                 visible: layer.visible,
                 cut: layer.cut,
@@ -2217,9 +2355,10 @@ export class Review {
             diff: this.diff,
             section: this.section,
             view: this.view,
+            navigation: { ...this.navigation, canGoBack: this.history.length > 0 },
             error: this.error,
-            measurements: this.doc.measurements.map(({ id, no, label, kind, summary, overlay, visible, createdBy, result }) => ({
-                id, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy })),
+            measurements: this.doc.measurements.map(({ id, itemId, no, label, kind, summary, overlay, visible, createdBy, result, view }) => ({
+                id, itemId, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy, view })),
             annotations: this.doc.annotations,
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.

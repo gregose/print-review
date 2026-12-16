@@ -65,6 +65,84 @@ test("measure errors surface as canvas errors", async (t) => {
     await assert.rejects(new Review({}).measure({ kind: "extents" }), { code: "scene_empty" });
 });
 
+test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
+    const workspacePath = tempDir(t);
+    const panel = () => {
+        const r = new Review({ workspacePath, instanceId: "inspections" });
+        t.after(() => r.close());
+        return r;
+    };
+    const r = panel();
+    await r.load({ files: [path.join(fixtures, "wall-ladder.stl")] });
+    await r.load({ files: [path.join(fixtures, "pin.stl")], version: true });
+    for (const v of r.versions()) await r.analyze({ version: v.id });
+    const [a, b] = r.versions();
+    const initial = r.status().view;
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    const view = { visible: [b.id], camera, translucent: true, section: { axis: "x", position: 3 } };
+    const m = await r.measure({ kind: "extents", view, show: false });
+    assert.deepEqual(m.layers.map((l) => l.inputHash), [b.info.source.sha256]);
+    const c = await r.compare({ op: "add", kind: "geometry", a: a.id, b: b.id, show: false });
+    const note = await r.annotate({ text: "Inspect the pin", measurementId: m.id, view: { ...view, compare: { id: c.id, mode: "flip", showing: "b" } } });
+    assert.deepEqual(r.status().view, initial);
+    assert.equal(r.status().review.selected, null);
+    await r.navigate(m.itemId);
+    assert.equal(b.visible, true);
+    assert.equal(a.visible, false);
+    assert.equal(r.doc.measurements[0].visible, false);
+    assert.equal(r.view.camera.zoom, 3);
+    assert.equal(r.view.translucent, true);
+    assert.equal(r.section.position, 3);
+    await r.navigate(m.itemId);
+    assert.equal(r.history.length, 1);
+    const manual = { ...camera, target: [2, 1, 1] };
+    await r.handleUi({ kind: "select_review_item", itemId: note.itemId, capture: { revision: r.version, camera: manual } });
+    assert.equal(r.compareView.showing, "b");
+    await r.annotate({ id: note.id, text: "Edited", status: "resolved" });
+    await r.handleUi({ kind: "set_model_color", object: b.id, color: "#8eacF6" });
+    await r.setRendering(false);
+    const next = panel();
+    await next.restoreScene(JSON.parse(readFileSync(r.sceneFile, "utf8")));
+    assert.equal(next.status().review.selected, note.itemId);
+    await next.navigate(null);
+    assert.equal(next.status().review.selected, m.itemId);
+    assert.deepEqual(next.view.camera.target, manual.target);
+    assert.equal(next.view.translucent, true);
+    assert.equal(next.compareView, null);
+    assert.equal(next.doc.annotations.find((a) => a.id === note.id).status, "resolved");
+    assert.equal(next.status().versions[1].modelColor.hex, "#8EACF6");
+    await next.navigate(null);
+    assert.deepEqual(next.status().view.models, initial.models);
+    assert.equal(next.status().review.canGoBack, false);
+    assert.equal(next.view.translucent, false);
+    const color = await next.setModelColor({ object: b.label, color: "Auto" });
+    assert.equal(color.modelColor.name, "Violet");
+    await assert.rejects(next.setModelColor({ object: b.label, color: "#abc" }), { code: "input_invalid" });
+    assert.equal(next.status().versions[1].modelColor.choice, "Auto");
+});
+
+test("item creation uses the accepting renderer's camera; bad references and stale captures are atomic", async (t) => {
+    const r = await open(t, tempDir(t));
+    const camera = { target: [0, 0, 0], direction: [0, -1, 0], distance: 18 };
+    const capture = { revision: r.version, camera };
+    const input = { kind: "distance", from: [0, 0, 0], to: [0, 0, 1] };
+    const m = await r.handleUi({ kind: "measure", input, capture });
+    await assert.rejects(r.handleUi({ kind: "annotate", input: { text: "Stale" }, capture }), { code: "view_changed" });
+    const note = await r.handleUi({ kind: "annotate", input: { text: "Here", measurementId: m.id },
+        capture: { revision: r.version, camera: { ...camera, distance: 14 } } });
+    assert.equal(r.reviewItem(m.id).view.camera.distance, 18);
+    assert.equal(r.reviewItem(note.id).view.camera.distance, 14);
+    await r.load({ files: [path.join(fixtures, "pin.stl")], version: true });
+    const b = r.versions()[1];
+    const item = await r.annotate({ text: "Other", view: { visible: [b.id] } });
+    await r.remove({ id: b.id });
+    const before = r.status();
+    await assert.rejects(r.navigate(item.itemId), { code: "view_unavailable" });
+    await assert.rejects(r.measure({ ...input, view: { camera: { ...camera, distance: 0 } } }), { code: "input_invalid" });
+    assert.deepEqual(r.status().view, before.view);
+    assert.deepEqual(r.status().review, before.review);
+});
+
 test("save_review writes into the checkout only inside it", async (t) => {
     const checkout = tempDir(t);
     execFileSync("git", ["init", "-q", checkout]);

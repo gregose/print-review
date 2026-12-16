@@ -132,6 +132,9 @@ Use the actual new figures if profiles, layer schedules or estimates change.
 
 Use a fresh panel for each shot in the same session. Set the viewport before opening the
 view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
+For regular model shots use **Solid** and **Auto** on the version swatch. To show an inner
+feature, switch to **Translucent** without moving the camera. Frame the part before recording
+an item so selecting its Review number restores the shot.
 The framing below uses CSS pixels from the panel's top left. Drag with the left button to
 orbit, scroll to zoom, then drag with the right button to pan. Wheel values are pixel
 `deltaY` (negative zooms in). Adjust framing if the controls move in a later release.

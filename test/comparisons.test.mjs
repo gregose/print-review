@@ -313,6 +313,14 @@ test("Feature survival follows a slice through Review, the linked rail, comparis
     assert.equal((await state()).toolpath, null);
     await act("load_gcode", { slice: "missing", layer: 2, below: 2 });
     await act("section", { axis: "x", position: 0.1, measure: false });
+    await act("select_review_item", { itemId: row.itemId });
+    assert.equal((await state()).layerLink.linked, true);
+    assert.equal((await state()).toolpath.view.layer, row.analysis.location.layer);
+    assert.equal((await state()).section.position, row.analysis.location.cutHeightMm);
+    assert.equal((await act("list_findings", query)).annotations[0].visible, false);
+    await act("review_back", {});
+    assert.equal((await state()).section.axis, "x");
+    assert.equal((await state()).toolpath.view.below, 2);
     const focus = (id) => post(url, { kind: "focus_finding", id });
     assert.ok((await focus(row.id)).ok);
     const selected = await state();

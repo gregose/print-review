@@ -23,7 +23,8 @@ optional input:
 | `files` | The model to review, in the same forms as `load`. The first file is the model; more files of the same path become versions, and unrelated files go under "Other models" with a warning. Open an unrelated model in its own canvas (a new `instanceId`). |
 | `title` | Panel title. Defaults to "Print review". |
 
-Re-opening the same `instanceId` focuses the panel and keeps its scene.
+Reuse the model's existing canvas. Reopen a closed one with the same `instanceId` and no
+replacement input. Use a fresh canvas for a different part.
 
 ## File forms
 
@@ -50,6 +51,10 @@ and check `status` before relying on the current view.
 | `remove` | Remove an added version, custom placement, other model, slice (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached slice, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or slice also removes its comparisons; findings on those move to the model. The panel offers Undo. Source and slice files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed slice is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
+| `set_view` | Move the shared camera, choose `translucent` (false for Solid), or set the display together. `status.view` reports the saved inputs. |
+| `set_model_color` | Give `object` (version or Other model ID or unique label) and `color`: Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or `#RRGGBB`. `modelColor` returns the choice, assigned Auto color, displayed name and hex. This changes display across placements, not filament. |
+| `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. |
+| `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Use `deep: false` to read current results immediately. |
 | `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`, `inputHash`, `rule` or `category`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
@@ -79,7 +84,7 @@ describes the rejected file; the previous model stays loaded.
 Use `list_findings` with e.g. `{"rule":"mesh.border","includeMeasurements":false}`. Refer to
 the existing number and quote the perimeter and span. Use `analysis.location` for STL coordinates
 in mm, zero-based face indices and edge endpoints. Pins start hidden; `annotate` with the existing
-`id` and `show: true` reveals one. The user can select the row to frame its region.
+`id` and `show: true` reveals one. The user can select its number to open the affected region.
 
 In the `analyze` result, compare `meshIntegrity.exact` with `meshIntegrity.grid` when a small gap
 disappears in measurements. If `meshIntegrity.solid.volumeMm3` is null, report `solid.reason`
@@ -440,6 +445,19 @@ Limits to state when they matter:
   the clearance with the printer's measured tolerances.
 
 ## Review workflow
+
+Prepare evidence without moving the user: stage versions with `load` and `version: true`,
+add comparisons with `show: false`, then pass `show: false` and `view` to `measure` or
+`annotate`. Omit `view` to save the current view. Each new entry gets its own `itemId`,
+number and view. Editing an entry keeps its view. Model colors persist independently.
+
+For example, `view: {"camera":{"target":[0,1,5],"direction":[1,-0.06,0.05],"distance":19,"zoom":1},"section":{"axis":"x","position":0},"translucent":true}`
+frames an X cut. Target is in model mm, direction points toward the eye in displayed axes
+with Z up. `visible` lists model IDs, `placement` names a placement ID, `toolpath` takes
+`key`, zero-based `layer`, `below`, `hidden` and `travel`, and `compare` takes `id`,
+`mode` and `showing`. Use `null` to clear `toolpath` or `compare`. For linked Z select
+the layer and use `section: {"axis":"z","layerLink":true}`. Use `set_view` with these
+same fields only when moving the shared view is the goal.
 
 1. Open the canvas with the model, and run `status` to read its size and mesh integrity results.
 2. Take a screenshot from `iso`, then from `top` or `front` for whatever needs a closer look.

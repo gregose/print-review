@@ -4,20 +4,12 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
+import { MODEL_COLORS, PRESETS, rgb } from "./review.js";
+import { translucentModel } from "./translucent.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
-// Direction from the target toward the camera. Z is up, as in a slicer.
-const PRESETS = {
-    iso: [1, -1, 0.85],
-    top: [0, -1e-4, 1],
-    bottom: [0, -1e-4, -1],
-    front: [0, -1, 0],
-    back: [0, 1, 0],
-    left: [-1, 0, 0],
-    right: [1, 0, 0],
-};
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...children) => {
@@ -53,6 +45,7 @@ controls.enableDamping = false;
 controls.addEventListener("change", () => requestRender());
 let lastUsedReport = 0;
 controls.addEventListener("end", () => {
+    checkpoint();
     const now = Date.now();
     if (now - lastUsedReport < 300) return;
     lastUsedReport = now;
@@ -184,6 +177,27 @@ function setFrame(m) {
 const toWorld = (p, matrix = frameMatrix) => (p.isVector3 ? p.clone() : new THREE.Vector3(...p)).applyMatrix4(matrix);
 const toModel = (v) => v.clone().applyMatrix4(frameInverse);
 
+function captureCamera() {
+    const offset = camera.position.clone().sub(controls.target);
+    return { target: toModel(controls.target).toArray(), distance: offset.length(), direction: offset.normalize().toArray(),
+        up: camera.up.toArray(), zoom: camera.zoom };
+}
+
+function checkpoint() {
+    if (!state || !(state.layers.length || state.toolpath)) return;
+    postUi({ kind: "checkpoint", version: state.view.version, camera: captureCamera() });
+}
+
+function restoreCamera(pose) {
+    controls.target.copy(toWorld(pose.target));
+    camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...pose.direction), pose.distance);
+    camera.up.fromArray(pose.up);
+    camera.zoom = pose.zoom;
+    camera.updateProjectionMatrix();
+    controls.update();
+    requestRender();
+}
+
 // Whether a model layer is drawn; half is 0 (left, A) or 1 (right, B) in side by side.
 function layerShown(layer, half = null) {
     const plan = comparePlan();
@@ -262,6 +276,36 @@ function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanva
     return half;
 }
 
+function modelSurfaces() {
+    if (!state || state.compare || toolpathOnScreen()) return [];
+    return [...layers.values()].filter(({ layer }) => layerShown(layer) && layer.modelColor && !layer.wireframe);
+}
+
+function drawModels(cam, width, height) {
+    const shown = state?.view.translucent ? modelSurfaces() : [];
+    if (!shown.length) return renderer.render(scene, cam);
+    const saved = renderer.getRenderTarget();
+    const light = document.documentElement.dataset.reviewColorMode === "light";
+    cam.updateMatrixWorld();
+    try {
+        for (const entry of shown) {
+            entry.shell ??= translucentModel(renderer, scene, entry, sectionEquation);
+            entry.shell.draw(cam, frameMatrix, modelPlane, modelRgb(entry.layer), light);
+            entry.group.visible = false;
+            entry.shell.quad.visible = true;
+        }
+        renderer.setRenderTarget(saved);
+        renderer.setViewport(0, 0, width, height);
+        renderer.render(scene, cam);
+    } finally {
+        for (const entry of shown) {
+            if (entry.shell) entry.shell.quad.visible = false;
+            entry.group.visible = true;
+        }
+        renderer.setRenderTarget(saved);
+    }
+}
+
 // Side by side is two viewports of one scene with one camera, so orbiting moves both.
 function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
@@ -269,7 +313,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
         setFrame(modelMatrix());
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
-        renderer.render(scene, cam);
+        drawModels(cam, width, height);
         return;
     }
     const half = viewCamera(cam, width, height, inset);
@@ -422,6 +466,7 @@ function modelBounds() {
 // Place cam so the box fits, looking along -direction at the box center.
 function frame(cam, direction, box, aspect) {
     if (box.isEmpty()) return;
+    cam.zoom = 1;
     const center = box.getCenter(new THREE.Vector3());
     const d = direction.clone().normalize();
     cam.position.copy(center).addScaledVector(d, 1);
@@ -583,6 +628,7 @@ async function buildLayer(layer, order) {
 }
 
 function disposeLayer(entry) {
+    entry.shell?.dispose();
     content.remove(entry.group);
     entry.mesh.geometry.dispose();
     entry.material.dispose();
@@ -655,9 +701,14 @@ function applySection() {
         const shown = layerShown(layer);
         const ghost = ghosted(layer);
         const side = tintSide(layer);
-        const tint = srgb(side === "both" ? CHANGE_COLORS[CHANGE_BOTH] : side ? SIDE_RGB[side] : layer.color);
+        const color = side === "both" ? CHANGE_COLORS[CHANGE_BOTH] : side ? SIDE_RGB[side] : modelRgb(layer);
+        const tint = srgb(color);
+        const pigment = layer.modelColor && !state.compare && !toolpathOnScreen();
+        // Retain lit surfaces and a distinct cut even for custom black.
+        if (pigment) tint.lerp(WHITE, 0.05 * (1 - Math.max(...color)) ** 4);
         entry.material.color.copy(tint);
         entry.outline.material.color.copy(tint);
+        if (pigment) entry.outline.material.color.lerp(WHITE, 0.4);
         entry.cap.material.color.copy(tint).multiplyScalar(0.3);
         entry.group.visible = shown;
         const cutting = enabled && layer.cut !== false && layer.group !== "other";
@@ -1074,8 +1125,22 @@ let gridKey = "";
 
 async function applyState(next) {
     const previous = state;
+    const navigate = next.navigation.version !== previous?.navigation.version;
+    const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
-    if (next.compare?.id !== previous?.compare?.id && !pendingFocus && previous?.annotations.some((a) => a.id === selectedFinding && a.analysis)) selectedFinding = null;
+    selectedFinding = next.navigation.selected;
+    const panel = navigate && next.navigation.panel;
+    if (panel) {
+        expanded.clear();
+        for (const id of panel.expanded) expanded.add(id);
+        showTab(panel.tab);
+        if (narrow.matches) setDrawer(panel.drawer);
+    } else if (navigate && selectedFinding && !next.navigation.created && !next.navigation.back) {
+        const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
+        if (parent) expanded.add(parent);
+        showTab("review");
+        if (narrow.matches) setDrawer(false);
+    }
     if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
         expandedVersions.add(next.placement.version);
@@ -1113,7 +1178,7 @@ async function applyState(next) {
     await applyToolpath();
     // Refit when the model moves, never on Flip or a rail change within the same comparison.
     const kind = next.compare?.id ?? modelMatrix().elements.map((v) => v.toFixed(7)).join();
-    const reframe = frameKind !== null && kind !== frameKind;
+    const reframe = frameKind !== null && (kind !== frameKind || (next.compare?.mode === "side") !== (previous?.compare?.mode === "side"));
     frameKind = kind;
     setFrame(modelMatrix());
     const box = visibleBounds({ all: true });
@@ -1122,20 +1187,31 @@ async function applyState(next) {
     gridKey = key;
     applySection();
     renderOverlays();
+    renderPanels();
+    placeColor();
+    if (focusedColor && document.activeElement === document.body) colorButton(focusedColor)?.focus({ preventScroll: true });
+    if (panel) $(`panel-${panel.tab}`).scrollTop = panel.scroll;
+    else if (navigate && selectedFinding && !next.navigation.created) {
+        document.getElementById(`finding-${selectedFinding}`)?.scrollIntoView({ block: "nearest" });
+    }
+    let fitted = false;
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
+        currentPreset = next.view.preset;
         // A move made in this view was applied when it was clicked.
-        if (next.view.origin !== viewId || appliedVersion < 0) setView(next.view.preset);
-        else currentPreset = next.view.preset;
+        if (next.view.origin !== viewId || appliedVersion < 0) {
+            if (next.view.camera) restoreCamera(next.view.camera);
+            else {
+                setView(next.view.preset);
+                fitted = true;
+            }
+        }
     } else if (reframe) {
         setView(currentPreset, { refitOnly: true });
+        fitted = true;
     }
     appliedVersion = next.version;
-    if (pendingFocus && selectedFinding === pendingFocus) {
-        const item = next.annotations.find((a) => a.id === pendingFocus);
-        if (item && (pinShown(item) || item.analysis?.sliceKey && findingPath(item))) focusRegion(item);
-    }
-    renderPanels();
+    if (fitted) checkpoint();
     showMessage(next.error, Boolean(next.error));
 }
 
@@ -1157,6 +1233,7 @@ function fmt(value, digits = 2) {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
+    back: "M7 3 2 8l5 5M2 8h12",
     menu: "M2.5 4h11M2.5 8h11M2.5 12h11",
     close: "M4 4l8 8M12 4l-8 8",
     fit: "M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4",
@@ -1174,7 +1251,6 @@ const ICONS = {
     eyeOff: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 2.5l11 11",
     up: "M4 10l4-4 4 4",
     down: "M4 6l4 4 4-4",
-    focus: "M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3M8 5.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5z",
     trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
@@ -1402,19 +1478,21 @@ function selectedPair() {
 }
 
 function pinShown(a) {
-    if (!a.position || a.status !== "open") return false;
+    if (!a.position || (!revealed(a) && (a.status !== "open" || a.visible === false))) return false;
     if (a.analysis?.sliceKey) {
         const tp = findingPath(a);
         if (!tp) return false;
         const { layer, finished } = windowOf(tp);
         const [lo, hi] = a.analysis.location.layerRange;
         if (finished || layer < lo || layer > hi) return false;
-        if (!state.compare) return a.visible !== false;
+        if (!state.compare) return true;
         const pair = selectedPair();
         return a.id === selectedFinding || (splitView() && (pair?.a === a.id || pair?.b === a.id));
     }
-    if (a.visible === false && !(a.analysis && state.compare && selectedFinding === a.id)) return false;
-    if (!a.analysis) return (a.comparisonId ?? null) === (state?.compare?.id ?? null);
+    if (!a.analysis) {
+        if ((a.comparisonId ?? null) !== (state.compare?.id ?? null)) return false;
+        return !a.measurementId || !state.compare || onFlipSide(a.view);
+    }
     const layer = analysisLayer(a);
     const plan = comparePlan();
     if (!plan) return layer?.visible;
@@ -1423,24 +1501,23 @@ function pinShown(a) {
 }
 // The finding picked in the Review list or on screen: its pin shows its text and its features stay lit.
 let selectedFinding = null;
-let pendingFocus = null;
+const revealed = (item) => state.navigation.reveal && item.id === selectedFinding;
+function onFlipSide(view) {
+    const plan = comparePlan();
+    if (plan?.mode !== "flip" || plan.kind !== "geometry" || !view) return false;
+    const side = state.layers.find((l) => l.id === plan[plan.showing]);
+    if (!side) return false;
+    return view.compare ? view.compare[view.compare.showing] === side.info.source.sha256
+        : view.models.some((l) => l.visible && l.source === side.sourceKey);
+}
+
 function selectFinding(id) {
-    pendingFocus = null;
-    const previous = state.annotations.find((item) => item.id === selectedFinding);
-    selectedFinding = selectedFinding === id ? null : id;
-    const a = state.annotations.find((item) => item.id === selectedFinding);
-    if (a?.analysis?.sliceKey || previous?.analysis?.sliceKey) {
-        const target = a?.analysis?.sliceKey ? a.id : null;
-        pendingFocus = target;
-        postAction({ kind: "focus_finding", id: target }).catch((error) => {
-            pendingFocus = null;
-            showToast(error.message, true);
-        });
-    }
-    if (a?.analysis && !a.analysis.sliceKey && a.position) focusRegion(a);
-    if (toolpathOnScreen()) renderRail();
-    renderOverlays();
-    renderReview();
+    const entry = state.annotations.find((a) => a.id === id) ?? state.measurements.find((m) => m.id === id);
+    if (!entry) return showToast("This Review item is unavailable.", true);
+    const tab = $("panel-review").hidden ? "scene" : "review";
+    const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
+        scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded] };
+    postAction({ kind: "select_review_item", itemId: entry.itemId, panel }).catch((error) => showToast(error.message, true));
 }
 
 function selectObject(id) {
@@ -1482,6 +1559,13 @@ const toolBlocked = (name) => MEASURE_TOOLS.has(name) && Boolean(comparePlan());
 
 function renderToolbar() {
     const hasMesh = Boolean(state?.layers.length);
+    $("review-back").hidden = !state.navigation.canGoBack;
+    $("render-style").hidden = !modelSurfaces().length;
+    for (const [i, button] of [...$("render-style").children].entries()) {
+        const checked = i === Number(state.view.translucent);
+        button.setAttribute("aria-checked", String(checked));
+        button.tabIndex = checked ? 0 : -1;
+    }
     for (const button of document.querySelectorAll(".toolbar [data-tool]")) {
         const name = TOOL_INFO[button.dataset.tool]?.name ?? button.dataset.tool;
         const blocked = toolBlocked(button.dataset.tool);
@@ -1507,9 +1591,11 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, dis
         row.inert = true;
         title = `${title ?? name} (not part of the open comparison)`;
     }
-    const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name },
-        el("span", { class: "slot" }, swatch ?? ""),
-        el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
+    const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name });
+    const slot = el("span", { class: "slot" }, swatch ?? "");
+    const layer = !state.compare && !toolpathOnScreen() && state.layers.find((l) => l.id === id && l.modelColor);
+    if (!layer) select.append(slot);
+    select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
     // Clicking the selected row again clears the selection, back to the model.
     select.addEventListener("click", () => {
         if (selected && !onOpen) return selectObject("model");
@@ -1517,7 +1603,9 @@ function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, dis
         selectObject(id);
     });
     if (disclosure) row.append(disclosure);
-    row.append(lead ?? el("span", { class: "icon-space" }), select, removeControl(remove));
+    row.append(lead ?? el("span", { class: "icon-space" }));
+    if (layer) row.append(colorTrigger(layer, slot));
+    row.append(select, removeControl(remove));
     return row;
 }
 
@@ -1550,6 +1638,141 @@ function swatchOf(color, faded = false) {
     if (faded) swatch.style.opacity = "0.5";
     return swatch;
 }
+
+// Preview the draft in the renderer only. Apply commits through the same
+// version-specific operation the agent uses.
+const WHITE = new THREE.Color(0xffffff);
+let editingColor = null;
+const modelRgb = (layer) => editingColor?.id === layer.id ? rgb(editingColor.hex) : layer.color;
+const colorButton = (id) => [...$("tree").querySelectorAll(".color-trigger")].find((b) => b.dataset.layer === id);
+
+function colorTrigger(layer, slot) {
+    const { choice, name, hex } = layer.modelColor;
+    const active = editingColor?.id === layer.id;
+    const button = el("button", { type: "button", class: "color-trigger", "data-layer": layer.id, title: `${layer.label} color · ${hex}`,
+        "aria-label": `${layer.label} color: ${choice === "Auto" ? "Auto · " : ""}${name} ${hex}`,
+        "aria-haspopup": "dialog", "aria-expanded": String(active), "aria-controls": "model-color" }, slot);
+    if (active) slot.querySelector(".swatch").style.background = editingColor.hex;
+    button.addEventListener("click", () => {
+        if (editingColor?.id === layer.id) return dismissColor();
+        dismissColor(false);
+        editingColor = { id: layer.id, ...layer.modelColor };
+        button.setAttribute("aria-expanded", "true");
+        $("model-color").hidden = false;
+        $("color-title").textContent = layer.label;
+        $("auto-color").setAttribute("aria-label", `Auto · ${editingColor.automatic}`);
+        previewColor(choice);
+        const target = choice === "Auto" ? $("auto-color") : choice.startsWith("#") ? $("color-hex") : $("color-grid").querySelector('[aria-checked="true"]');
+        target.focus({ preventScroll: true });
+    });
+    return button;
+}
+
+function dismissColor(restore = true) {
+    if (!editingColor) return;
+    const { id } = editingColor;
+    editingColor = null;
+    $("model-color").hidden = true;
+    const anchor = colorButton(id);
+    if (anchor) {
+        anchor.setAttribute("aria-expanded", "false");
+        anchor.querySelector(".swatch").style.background = state.layers.find((l) => l.id === id).modelColor.hex;
+        if (restore) anchor.focus({ preventScroll: true });
+    }
+    applySection();
+}
+
+function placeColor() {
+    if (!editingColor) return;
+    const anchor = colorButton(editingColor.id);
+    if (!anchor?.getClientRects().length || getComputedStyle(anchor).visibility === "hidden") return dismissColor(false);
+    const box = $("model-color");
+    const r = anchor.getBoundingClientRect(), side = $("side").getBoundingClientRect();
+    if (r.bottom < side.top || r.top > side.bottom) return dismissColor(false);
+    const x = Math.min(innerWidth - box.offsetWidth - 6, Math.max(6, side.left + (side.width - box.offsetWidth) / 2));
+    const below = r.bottom + 5, above = r.top - box.offsetHeight - 5;
+    const y = below + box.offsetHeight < innerHeight - 6 ? below : above > 6 ? above : innerHeight - box.offsetHeight - 6;
+    box.style.left = `${x}px`;
+    box.style.top = `${Math.max(6, y)}px`;
+}
+
+function colorError(message) {
+    $("color-error").hidden = !message;
+    $("color-error").textContent = message;
+    $("color-apply").disabled = $("color-hex").getAttribute("aria-invalid") === "true";
+    placeColor();
+}
+
+function previewColor(choice, typing = false) {
+    const color = choice === "Auto" ? editingColor.automatic : choice;
+    const hex = MODEL_COLORS[color] ?? color;
+    editingColor.choice = choice;
+    editingColor.hex = hex;
+    colorButton(editingColor.id).querySelector(".swatch").style.background = hex;
+    const custom = choice.startsWith("#");
+    $("auto-color").setAttribute("aria-pressed", String(choice === "Auto"));
+    $("custom-choice").classList.toggle("chosen", custom);
+    for (const button of $("color-grid").children) {
+        button.setAttribute("aria-checked", String(choice === button.dataset.name));
+        button.tabIndex = button.dataset.name === (custom ? editingColor.automatic : color) ? 0 : -1;
+    }
+    $("color-well").value = hex;
+    if (!typing) $("color-hex").value = hex;
+    $("color-hex").setAttribute("aria-invalid", "false");
+    colorError("");
+    applySection();
+}
+
+for (const [name, hex] of Object.entries(MODEL_COLORS)) {
+    const chip = el("span", { class: "chip" }, icon("check"));
+    chip.style.background = hex;
+    const button = el("button", { type: "button", role: "radio", "aria-label": name, "data-name": name, title: hex }, chip);
+    button.addEventListener("click", () => previewColor(name));
+    $("color-grid").append(button);
+}
+for (const id of ["auto-color", "custom-choice"]) $(id).prepend(icon("check"));
+$("auto-color").addEventListener("click", () => previewColor("Auto"));
+$("color-well").addEventListener("input", (event) => previewColor(event.target.value.toUpperCase()));
+$("color-hex").addEventListener("input", ({ target }) => {
+    const text = target.value.toUpperCase();
+    if (/^#[\dA-F]{6}$/.test(text)) return previewColor(text, true);
+    target.setAttribute("aria-invalid", "true");
+    colorError("Use #RRGGBB.");
+});
+$("color-cancel").addEventListener("click", () => dismissColor());
+$("color-apply").addEventListener("click", async () => {
+    const current = editingColor;
+    $("color-apply").disabled = true;
+    try {
+        await postAction({ kind: "set_model_color", object: current.id, color: current.choice });
+        if (editingColor === current) dismissColor();
+    } catch (error) {
+        if (editingColor === current) colorError(error.message);
+        else showToast(error.message, true);
+    }
+});
+$("model-color").addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    const cells = [...$("color-grid").children], i = cells.indexOf(event.target);
+    const step = { ArrowRight: 1, ArrowLeft: -1, ArrowUp: -5, ArrowDown: 5 }[event.key];
+    if (event.key === "Escape") dismissColor();
+    else if (event.key === "Enter" && event.target === $("color-hex")) $("color-apply").click();
+    else if (i >= 0 && (step || event.key === "Home" || event.key === "End")) {
+        const j = step ? (i + step + cells.length) % cells.length : event.key === "Home" ? 0 : cells.length - 1;
+        cells[j].focus();
+        cells[j].click();
+    } else if (event.key === "Tab") {
+        const targets = [...$("model-color").querySelectorAll("button:not(:disabled),input")].filter((n) => !n.tabIndex);
+        const j = targets.indexOf(event.target) + (event.shiftKey ? -1 : 1);
+        targets[(j + targets.length) % targets.length].focus();
+    } else return;
+    event.preventDefault();
+});
+document.addEventListener("pointerdown", (event) => {
+    if (editingColor && !event.target.closest("#model-color,.color-trigger")) dismissColor(false);
+}, true);
+window.addEventListener("resize", placeColor);
+$("panel-scene").addEventListener("scroll", placeColor, true);
 
 // Slices carry the toolpath glyph, the same one toolpath comparisons use.
 function sliceSwatch() {
@@ -2017,10 +2240,7 @@ function renderCompareBar() {
     const plan = comparePlan();
     $("viewport").classList.toggle("comparing", Boolean(plan));
     const split = plan?.mode === "side";
-    const wasSplit = $("viewport").classList.contains("split");
     $("viewport").classList.toggle("split", split);
-    // Entering or leaving side by side halves or doubles the width, so keep the direction and refit.
-    if (split !== wasSplit && layers.size) setView(currentPreset, { refitOnly: true });
     bar.hidden = !plan;
     // Names are in the view only where a side is on screen alone: one label in Flip, one per half.
     const sides = $("side-labels");
@@ -2270,13 +2490,36 @@ function postJson(route, body) {
     return fetch(route, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
+let pendingView = Promise.resolve();
 function postUi(message) {
-    postJson("ui", { ...message, view: viewId }).catch(() => showMessage("Lost connection to the extension", true));
+    const send = () => postAction(message).catch((error) => showToast(error.message, true));
+    if (message.kind === "checkpoint") return send();
+    pendingView = pendingView.then(send);
+    return pendingView;
 }
 
 // ---------- Toolbar ----------
 
-$("fit").addEventListener("click", () => setView(currentPreset, { refitOnly: true }));
+function fitView() {
+    setView(currentPreset, { refitOnly: true });
+    checkpoint();
+}
+$("fit").addEventListener("click", fitView);
+decorate($("review-back"), "back");
+$("review-back").addEventListener("click", () => postUi({ kind: "review_back" }));
+for (const [i, button] of [...$("render-style").children].entries()) {
+    button.addEventListener("click", () => {
+        if (state.view.translucent !== Boolean(i)) postUi({ kind: "rendering", translucent: Boolean(i) });
+    });
+}
+$("render-style").addEventListener("keydown", (event) => {
+    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const on = event.key === "End" || (event.key !== "Home" && !state.view.translucent);
+    const button = $("render-style").children[Number(on)];
+    button.focus();
+    button.click();
+});
 
 function closeViewMenu(focusButton = false) {
     $("view-menu").hidden = true;
@@ -2310,7 +2553,7 @@ for (const button of document.querySelectorAll("#view-menu [data-camera]")) {
     button.addEventListener("click", () => {
         const preset = button.dataset.camera;
         setView(preset);
-        postUi({ kind: "camera", preset });
+        postUi({ kind: "camera", preset, camera: captureCamera() });
         closeViewMenu(true);
         renderToolbar();
     });
@@ -2492,14 +2735,18 @@ function railMove(handle, index, { commit = true } = {}) {
 }
 
 let railTimer;
+let pendingRail;
+function flushRail() {
+    clearTimeout(railTimer);
+    const message = pendingRail;
+    pendingRail = null;
+    if (message && railTp()?.key === message.slice && toolpathOnScreen()) postUi(message);
+}
 function commitRail() {
     clearTimeout(railTimer);
     const tp = railTp();
-    const layer = shownLayer(), below = shownBelow();
-    railTimer = setTimeout(() => {
-        if (!tp || railTp()?.id !== tp.id || !toolpathOnScreen()) return;
-        postUi({ kind: "toolpath", layer, below, slice: tp.key });
-    }, 120);
+    pendingRail = { kind: "toolpath", layer: shownLayer(), below: shownBelow(), slice: tp.key };
+    railTimer = setTimeout(flushRail, 120);
 }
 
 function railKey(handle) {
@@ -2969,12 +3216,15 @@ const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new T
 function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
-    for (const m of state?.compare ? [] : state?.measurements ?? []) {
-        if (!m.visible || !m.overlay) continue;
+    const linked = state?.annotations.find((a) => a.id === selectedFinding)?.measurementId;
+    for (const m of state?.measurements ?? []) {
+        const related = linked === m.id && state.navigation.reveal;
+        if ((!m.visible && !revealed(m) && !related) || !m.overlay) continue;
+        if (state.compare && (!(related || selectedFinding === m.id) || !onFlipSide(m.view))) continue;
         const { points, segments, anchor, labels = [] } = m.overlay;
         const shownLabels = labels.filter((l) => !cutAway(l.anchor));
         if (anchor ? cutAway(anchor) && !shownLabels.length : labels.length && !shownLabels.length) continue;
-        const lit = m.id === selectedFinding;
+        const lit = m.id === selectedFinding || related;
         const color = lit ? SELECTED_COLOR : MEASURE_COLOR;
         if (segments?.length) overlayGroup.add(segmentsObject(points, segments, color));
         // Endpoints only for short polylines; long loops would be a cloud of dots.
@@ -3122,7 +3372,15 @@ function pointSpec(pick, snap = $("measure-snap").value) {
 }
 
 async function postAction(message) {
-    const response = await postJson("ui", message);
+    const create = message.kind === "measure" && !message.preview ||
+        message.kind === "annotate" && !message.input.id && !message.input.remove;
+    if (create || message.kind === "select_review_item") {
+        flushRail();
+        await pendingView;
+        await chain;
+        message = { ...message, capture: { revision: appliedVersion, camera: captureCamera() } };
+    }
+    const response = await postJson("ui", { ...message, view: viewId });
     const body = response.status === 204 ? null : await response.json().catch(() => null);
     if (!response.ok) throw new Error(body?.error ?? `Request failed (${response.status})`);
     return body;
@@ -3577,7 +3835,7 @@ window.addEventListener("keydown", (event) => {
         return;
     }
     if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (event.key === "f" || event.key === "F") setView(currentPreset, { refitOnly: true });
+    if (event.key === "f" || event.key === "F") fitView();
     else if (event.key === " " && !event.target.closest?.("button") && flipSides()) event.preventDefault();
     else if (toolpathOnScreen() && (event.key === "PageUp" || event.key === "PageDown") && !event.target.closest?.("[role=slider]")) {
         event.preventDefault();
@@ -3590,48 +3848,11 @@ for (const button of document.querySelectorAll("[data-tool]")) button.addEventLi
 
 const MEASURE_NAMES = { distance: "Distance", point_plane: "Point to plane", clearance: "Clearance", angle: "Angle", circle: "Circle", extents: "Size and volume", thickness: "Thickness", min_wall: "Thinnest wall" };
 
-// Frames the camera on a measurement's overlay or a pin, keeping the current viewing direction.
-function focusOn(points, padding = 0.6, matrix = frameMatrix) {
-    if (!points?.length) return;
-    const box = new THREE.Box3();
-    for (const p of points) box.expandByPoint(toWorld(p, matrix));
-    const size = box.getSize(new THREE.Vector3()).length();
-    const scene = visibleBounds().getSize(new THREE.Vector3()).length() || 50;
-    box.expandByScalar(Math.max(size * padding, scene * 0.08, 1));
-    frameView(camera.position.clone().sub(controls.target), box);
-}
-
 const MEASURE_ICONS = { distance: "distance", point_plane: "distance", clearance: "distance", angle: "angle", circle: "circle", extents: "fit", thickness: "thickness", min_wall: "thickness" };
 const kindMark = (name, label) => el("span", { class: "kind-mark", role: "img", "aria-label": label, title: label }, icon(name));
 
 function measureText(m) {
     return degrees([m.label, m.headline ?? m.summary].filter(Boolean).join(": "));
-}
-
-function focusRegion(a) {
-    const layer = analysisLayer(a);
-    if (!layer) return;
-    const plan = comparePlan();
-    if (a.analysis.sliceKey) {
-        pendingFocus = null;
-    } else if (plan && (plan.kind !== "geometry" || ![plan.a, plan.b].includes(layer.id))) return;
-    else if (!plan && !layer.visible) {
-        pendingFocus = a.id;
-        postUi(layer.group === "version" ? { kind: "show_version", id: layer.id, visible: true }
-            : { kind: "visibility", object: layer.id, visible: true });
-    } else if (plan?.mode === "flip" && plan[plan.showing] !== layer.id && plan.kind === "geometry") {
-        postUi({ kind: "compare", op: "show", id: plan.id, showing: plan.a === layer.id ? "a" : "b" });
-    }
-    if (!plan && !a.visible && a.status === "open") postUi({ kind: "annotation", id: a.id, visible: true });
-    if (pendingFocus) {
-        if (!layer.visible && !plan) return;
-        pendingFocus = null;
-    }
-    const box = a.analysis.location.boundsMm;
-    const points = box ? Array.from({ length: 8 }, (_, i) => box.min.map((x, k) => i & (1 << k) ? box.max[k] : x)) : [a.position];
-    const sideB = plan?.mode === "side" && plan.b === a.analysis.sliceKey;
-    focusOn(points, 0.1, sideB ? modelMatrix(1) : frameMatrix);
-    if (narrow.matches) setDrawer(false);
 }
 
 function analysisDetails(a, text) {
@@ -3685,10 +3906,9 @@ function noteLine(a) {
     // Every row's eye sits in the same column (third from the right), so slots without a button are kept.
     const actions = el("span", { class: "row-actions" });
     if (a.position) {
-        const reference = a.analysis && state.compare;
-        const shown = reference ? pinShown(a) : a.visible !== false;
+        const shown = a.visible !== false;
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
-            reference ? selectFinding(a.id) : submit({ kind: "annotation", id: a.id, visible: !shown })));
+            submit({ kind: "annotation", id: a.id, visible: !shown })));
     } else actions.append(el("span", { class: "icon-space" }));
     if (a.kind === "finding" && a.status === "open") {
         actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
@@ -3704,15 +3924,7 @@ function noteLine(a) {
         c ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     text.id = `finding-${a.id}`;
     if (a.analysis) analysisDetails(a, text);
-    text.addEventListener("click", () => {
-        if (a.analysis) return selectFinding(a.id);
-        // A comparison's finding opens that comparison, where its pin is.
-        if (c && state.compare?.id !== c.id) postUi({ kind: "compare", op: "show", id: c.id });
-        if (a.position) {
-            focusOn([a.position]);
-            if (selectedFinding !== a.id) selectFinding(a.id);
-        }
-    });
+    text.addEventListener("click", () => selectFinding(a.id));
     return el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
         kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
@@ -3742,17 +3954,16 @@ function renderReview() {
         const open = expanded.has(m.id);
         const no = pinNo(m.id);
         const kindName = MEASURE_NAMES[m.kind] ?? m.kind;
-        const what = el("button", { type: "button", class: "what", "aria-expanded": String(open), title: open ? "Hide details" : "Show details" },
+        const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
             el("span", { class: "value", text: degrees(m.headline ?? m.summary) }),
             el("span", { class: "kind", text: [m.label, kindName].filter(Boolean).join(" · ") }));
-        what.addEventListener("click", () => {
-            if (expanded.has(m.id)) expanded.delete(m.id);
-            else expanded.add(m.id);
-            if ((selectedFinding === m.id) !== expanded.has(m.id)) selectFinding(m.id);
-            else renderReview();
-        });
+        what.addEventListener("click", () => selectFinding(m.id));
         const actions = el("span", { class: "row-actions" },
-            iconButton("focus", "Focus the view on this", () => focusOn(m.overlay?.points?.length ? m.overlay.points : m.overlay?.anchor ? [m.overlay.anchor] : null), m.overlay ? {} : { disabled: "" }),
+            iconButton(open ? "up" : "down", open ? "Hide details" : "Show details", () => {
+                if (open) expanded.delete(m.id);
+                else expanded.add(m.id);
+                renderReview();
+            }, { "aria-expanded": String(open) }),
             iconButton(m.visible ? "eye" : "eyeOff", m.visible ? "Hide in the view" : "Show in the view", () => submit({ kind: "measurement", id: m.id, visible: !m.visible })),
             iconButton("addNote", "Add note", () => {
                 if (narrow.matches) setDrawer(false);

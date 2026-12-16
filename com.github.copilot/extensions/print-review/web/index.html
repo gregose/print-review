@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Print review</title>
 <link rel="stylesheet" href="./style.css">
+<link rel="stylesheet" href="./review.css">
 <script src="./boot.js"></script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.min.js"}}</script>
 <script type="module" src="./viewer.js"></script>
@@ -15,6 +16,7 @@
   <strong id="title">Print review</strong>
   <span class="spacer"></span>
   <div class="toolbar" role="toolbar" aria-label="View and tools">
+    <button type="button" id="review-back" title="Back" hidden>Back</button>
     <button type="button" id="fit" title="Fit (F)">Fit</button>
     <div class="menu">
       <button type="button" id="view-button" aria-haspopup="menu" aria-expanded="false" aria-controls="view-menu">View</button>
@@ -26,6 +28,16 @@
         <button type="button" role="menuitem" data-camera="left" title="Looking along +X">Left</button>
         <button type="button" role="menuitem" data-camera="right" title="Looking along −X">Right</button>
       </div>
+    </div>
+    <div class="seg" id="render-style" role="radiogroup" aria-label="Rendering" hidden>
+      <button type="button" role="radio" aria-label="Solid" title="Solid" aria-checked="true">
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.6" fill="currentColor" stroke="none"/><path d="M4.4 7a4 4 0 0 1 3-3" stroke="var(--bg)"/></svg>
+        <span class="btn-label">Solid</span>
+      </button>
+      <button type="button" role="radio" aria-label="Translucent" title="Translucent" aria-checked="false" tabindex="-1">
+        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="3.1" ry="6.4"/><path d="M2 9Q8 13 14 9"/><path d="M2 9Q8 5 14 9" stroke-dasharray="1 2"/></svg>
+        <span class="btn-label">Translucent</span>
+      </button>
     </div>
     <span class="sep" aria-hidden="true"></span>
     <div class="group" role="group" aria-label="Measure">
@@ -41,7 +53,7 @@
 <main>
   <div id="viewport">
     <canvas id="gl"></canvas>
-    <div id="labels" aria-hidden="true"></div>
+    <div id="labels"></div>
     <div id="tool-strip" class="overlay" hidden>
       <strong id="tool-name"></strong>
       <span id="tool-hint"></span>
@@ -118,6 +130,23 @@
     </section>
   </aside>
 </main>
+<div id="model-color" role="dialog" aria-labelledby="color-title" hidden>
+  <div class="color-head">
+    <strong id="color-title"></strong>
+    <button type="button" id="auto-color">Auto</button>
+  </div>
+  <div id="color-grid" role="radiogroup" aria-label="Model color"></div>
+  <div class="custom-color">
+    <span id="custom-choice">Custom</span>
+    <input type="color" id="color-well" aria-label="Custom color">
+    <input type="text" id="color-hex" aria-label="Hex color" aria-describedby="color-error" spellcheck="false" autocomplete="off" placeholder="#RRGGBB">
+  </div>
+  <p id="color-error" role="alert" hidden></p>
+  <div class="color-foot">
+    <button type="button" id="color-cancel">Cancel</button>
+    <button type="button" id="color-apply" class="primary">Apply</button>
+  </div>
+</div>
 <span id="probe" aria-hidden="true"></span>
 </body>
 </html>

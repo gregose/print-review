@@ -49,6 +49,10 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
+Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Pick a color from a version's swatch in **Model**, enter a custom hex value, or choose **Auto**. The color follows that version across placements.
+
+Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
+
 **Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
 > Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.

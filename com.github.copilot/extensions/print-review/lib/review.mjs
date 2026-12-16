@@ -242,6 +242,8 @@ export class ReviewDocument {
         this.placements = [];
         this.removedPlacements = new Set();
         this.placementEdits = new Set();
+        this.modelColors = new Map();
+        this.colorEdits = new Set();
     }
 
     get sessionFile() {
@@ -262,6 +264,7 @@ export class ReviewDocument {
         this.createdAt = saved.createdAt ?? this.createdAt;
         this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
+        if (saved.migrated) await this.persist();
         return true;
     }
 
@@ -293,7 +296,7 @@ export class ReviewDocument {
         this.annotations = this.annotations.filter((a) => !this.dismissedFindings.has(a.id));
     }
 
-    recordAnalysis(result, label) {
+    recordAnalysis(result, label, viewFor) {
         const existing = new Map(this.annotations.map((a) => [a.id, a]));
         let added = false;
         for (const { findings, observed: totals, ...rule } of result.rules) {
@@ -309,6 +312,10 @@ export class ReviewDocument {
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
                 entry.analysis = { ...rule, ...source, label, location, observed };
+                if (!entry.view && viewFor) {
+                    entry.view = viewFor(entry.analysis);
+                    added = true;
+                }
             }
         }
         return added;
@@ -341,7 +348,7 @@ export class ReviewDocument {
         if (this.workspacePath || !workspacePath) return false;
         this.workspacePath = workspacePath;
         const saved = await this.readSaved();
-        const unsaved = this.measurements.length + this.annotations.length + this.placements.length;
+        const unsaved = this.measurements.length + this.annotations.length + this.placements.length + this.colorEdits.size;
         if (!saved) {
             // Nothing to merge. Write the entries made so far when there was no saved copy or it was moved
             // aside; on other read errors leave the file alone rather than risk replacing it.
@@ -364,7 +371,7 @@ export class ReviewDocument {
         this.createdAt = saved.createdAt ?? this.createdAt;
         this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
-        if (unsaved) await this.persist();
+        if (unsaved || saved.migrated) await this.persist();
         return true;
     }
 
@@ -377,6 +384,9 @@ export class ReviewDocument {
     }
 
     mergePlacementRecords(saved) {
+        for (const [key, color] of Object.entries(saved.modelColors)) {
+            if (!this.colorEdits.has(key)) this.modelColors.set(key, color);
+        }
         const removed = new Set(saved.removedPlacements);
         for (const id of this.placementEdits) {
             if (this.removedPlacements.has(id)) removed.add(id);
@@ -415,9 +425,20 @@ export class ReviewDocument {
             return null;
         }
         this.savedStatus = "loaded";
+        let migrated = false;
+        const entries = (items) => !Array.isArray(items) ? [] : items.map((item) => {
+            const entry = withUser(item);
+            if (!entry.itemId) {
+                entry.itemId = randomUUID();
+                migrated = true;
+            }
+            return entry;
+        });
         return {
-            measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
-            annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            measurements: entries(saved.measurements),
+            annotations: entries(saved.annotations),
+            migrated,
+            modelColors: saved.modelColors ?? {},
             dismissedFindings: Array.isArray(saved.dismissedFindings) ? saved.dismissedFindings : [],
             deepChecks: Array.isArray(saved.deepChecks) ? saved.deepChecks : [],
             placements: Array.isArray(saved.placements) ? saved.placements : [],
@@ -443,6 +464,7 @@ export class ReviewDocument {
             nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.modelColors.size ? { modelColors: Object.fromEntries(this.modelColors) } : {}),
             ...(this.dismissedFindings.size ? { dismissedFindings: [...this.dismissedFindings] } : {}),
             ...(this.deepChecks.size ? { deepChecks: [...this.deepChecks] } : {}),
             ...(this.placements.length ? { placements: this.placements } : {}),
@@ -479,6 +501,8 @@ export class ReviewDocument {
                     }
                     // A saved entry's number is the one every panel uses, so this panel adopts it.
                     if (isNo(entry.no)) own.no = entry.no;
+                    if (!saved.migrated && entry.itemId) own.itemId = entry.itemId;
+                    if (entry.view) own.view = entry.view;
                     if (unnumbered(own) !== unnumbered(entry)) clashes++;
                 }
                 return [...extra, ...local];
@@ -497,13 +521,16 @@ export class ReviewDocument {
         this.revision = randomUUID();
         await writeJson(file, this.toJSON());
         this.placementEdits.clear();
+        this.colorEdits.clear();
         this.syncedAt = this.revision;
         return file;
     }
 
-    addMeasurement(input, result, createdBy) {
+    addMeasurement(input, result, createdBy, view) {
         const entry = {
             id: shortId("m"),
+            itemId: randomUUID(),
+            view,
             no: this.takeNo(),
             label: input.label ?? null,
             kind: result.kind,
@@ -539,7 +566,7 @@ export class ReviewDocument {
         return before - this.measurements.length;
     }
 
-    annotate(input, createdBy) {
+    annotate(input, createdBy, view) {
         if (input.remove) {
             if (this.annotations.some((a) => a.id === input.remove && a.analysis)) this.dismissedFindings.add(input.remove);
             const before = this.annotations.length + this.measurements.length;
@@ -568,6 +595,8 @@ export class ReviewDocument {
         const kind = input.kind ?? (input.severity ? "finding" : "note");
         const entry = {
             id: shortId(kind === "finding" ? "f" : "n"),
+            itemId: randomUUID(),
+            view,
             no: this.takeNo(),
             kind,
             text: input.text,
@@ -597,7 +626,8 @@ export class ReviewDocument {
             models: this.models,
             counts,
             annotations,
-            measurements: includeMeasurements ? this.measurements.map(({ id, no, label, kind: k, summary, createdBy, visible }) => ({ id, no, label, kind: k, summary, createdBy, visible })) : undefined,
+            measurements: includeMeasurements ? this.measurements.map(({ id, itemId, no, label, kind, summary, createdBy, visible, view }) =>
+                ({ id, itemId, no, label, kind, summary, createdBy, visible, view })) : undefined,
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
             restoreWarning: this.restoreWarning ?? undefined,
         };

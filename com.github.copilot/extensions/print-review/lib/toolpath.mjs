@@ -380,6 +380,10 @@ export class ToolpathLayer {
     }
 
     setView(input) {
+        this.view = this.viewFor(input);
+    }
+
+    viewFor(input) {
         const n = this.tp.layers.length;
         const view = { ...this.view };
         if (input.layer !== undefined) {
@@ -412,7 +416,7 @@ export class ToolpathLayer {
             if (typeof input.visible !== "boolean") throw new CanvasError("input_invalid", "visible must be true or false");
             view.visible = input.visible;
         }
-        this.view = view;
+        return view;
     }
 
     // The layer containing a print height (bed Z) or a model-coordinate z: the first layer whose top

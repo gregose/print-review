@@ -79,12 +79,24 @@ const actionHandlers = {
     load: async (ctx) => (await review(ctx)).run((r) => r.load(ctx.input, workingDirectory(ctx))),
     analyze: async (ctx) => (await review(ctx)).analyze(ctx.input),
     place: async (ctx) => (await review(ctx)).run((r) => r.place(ctx.input)),
-    diff: async (ctx) => (await review(ctx)).run((r) => r.diffScene(ctx.input, workingDirectory(ctx))),
+    diff: async (ctx) => {
+        const entry = await review(ctx);
+        const result = await entry.run((r) => r.diffScene(ctx.input, workingDirectory(ctx)));
+        return { ...result, material: await entry.waitForOverlay(result.comparisonId) };
+    },
     section: async (ctx) => (await review(ctx)).run((r) => r.setSection(ctx.input ?? {})),
-    screenshot: async (ctx) => (await review(ctx)).run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx))),
+    screenshot: async (ctx) => {
+        const entry = await review(ctx);
+        await entry.waitForOverlay();
+        return entry.run((r) => r.screenshot(ctx.input ?? {}, workingDirectory(ctx)));
+    },
     measure: async (ctx) => (await review(ctx)).run((r) => r.measure(ctx.input, "agent")),
     annotate: async (ctx) => (await review(ctx)).run((r) => r.annotate(ctx.input, "agent")),
     list_findings: async (ctx) => (await review(ctx)).run((r) => r.listFindings(ctx.input)),
+    select_review_item: async (ctx) => (await review(ctx)).run((r) => r.navigate(ctx.input.itemId)),
+    review_back: async (ctx) => (await review(ctx)).run((r) => r.navigate(null)),
+    set_view: async (ctx) => (await review(ctx)).run((r) => r.setView(ctx.input)),
+    set_model_color: async (ctx) => (await review(ctx)).run((r) => r.setModelColor(ctx.input)),
     save_review: async (ctx) => (await review(ctx)).run((r) => r.saveReview(ctx.input, workingDirectory(ctx))),
     load_gcode: async (ctx) => (await review(ctx)).run((r) => r.loadGcode(ctx.input, workingDirectory(ctx))),
     goto_layer: async (ctx) => (await review(ctx)).run((r) => r.gotoLayer(ctx.input)),
@@ -94,6 +106,16 @@ const actionHandlers = {
     compare: async (ctx) => {
         const entry = await review(ctx);
         const comparison = await entry.run((r) => r.compare(ctx.input, "agent", workingDirectory(ctx)));
+        if (comparison.material?.status === "pending") {
+            await entry.waitForOverlay(comparison.id);
+            // Integrity can finish while the region worker is queued. Return
+            // its source volumes and findings from the same revision as material.
+            return entry.run((r) => {
+                const current = r.comparisons.find((c) => c.id === comparison.id);
+                if (!current) throw new CanvasError("not_found", "The comparison was removed.");
+                return { ...r.publicComparison(current), ...(comparison.existing && { existing: true }) };
+            });
+        }
         if (comparison.kind !== "toolpath") return comparison;
         return { ...comparison, findingChanges: await entry.sliceChanges(comparison.id) };
     },

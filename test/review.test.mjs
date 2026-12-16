@@ -65,6 +65,137 @@ test("measure errors surface as canvas errors", async (t) => {
     await assert.rejects(new Review({}).measure({ kind: "extents" }), { code: "scene_empty" });
 });
 
+test("combined Review filters retain measurement context and edits when analysis repeats", async (t) => {
+    const r = await open(t, tempDir(t));
+    const m = await r.measure({ kind: "extents" });
+    await r.annotate({ text: "Pin", measurementId: m.id, severity: "high" });
+    const layer = r.layers[0];
+    const evidence = { id: "analysis", text: "Missing roof", severity: "medium", featureKey: "roof",
+        location: { at: [3, 4, 5] }, observed: {} };
+    const query = { rule: "slice.roofMissing", category: "process risk", inputHash: layer.info.source.sha256 };
+    const result = { rules: [{ ...query, findings: [evidence] }] };
+    const record = () => r.doc.recordAnalysis(result, layer.label, () => r.status().view);
+    record();
+    const { itemId, view } = r.reviewItem(evidence.id);
+    await r.annotate({ id: evidence.id, status: "resolved" });
+    await r.setRendering(true);
+    record();
+    const filter = { ...query, status: "resolved", kind: "finding", severity: "medium" };
+    const { annotations, measurements } = r.listFindings(filter);
+    assert.deepEqual(annotations.map((a) => a.itemId), [itemId]);
+    assert.equal(annotations[0].analysis.featureKey, "roof");
+    assert.deepEqual(annotations[0].view, view);
+    assert.deepEqual(measurements.map((entry) => entry.id), [m.id]);
+    for (const field of [{ status: "open" }, { kind: "note" }, { severity: "high" }, { category: "defect" },
+        { rule: "slice.wallMissing" }, { inputHash: query.inputHash.slice(0, 7) }]) {
+        assert.deepEqual(r.listFindings({ ...filter, ...field }).annotations, []);
+    }
+});
+
+test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
+    const workspacePath = tempDir(t);
+    const panel = () => {
+        const r = new Review({ workspacePath, instanceId: "inspections" });
+        t.after(() => r.close());
+        return r;
+    };
+    const r = panel();
+    await r.load({ files: [path.join(fixtures, "wall-ladder.stl")] });
+    await r.load({ files: [path.join(fixtures, "pin.stl")], version: true });
+    for (const v of r.versions()) await r.analyze({ version: v.id });
+    const [a, b] = r.versions();
+    const initial = r.status().view;
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    const view = { visible: [b.id], camera, translucent: true, section: { axis: "x", position: 3 } };
+    const m = await r.measure({ kind: "extents", view, show: false });
+    assert.deepEqual(m.layers.map((l) => l.inputHash), [b.info.source.sha256]);
+    const c = await r.compare({ op: "add", kind: "geometry", a: a.id, b: b.id, show: false });
+    const note = await r.annotate({ text: "Inspect the pin", measurementId: m.id, view: { ...view, compare: { id: c.id, mode: "flip", showing: "b" } } });
+    assert.deepEqual(r.status().view, initial);
+    assert.equal(r.status().review.selected, null);
+    await r.navigate(m.itemId);
+    assert.equal(b.visible, true);
+    assert.equal(a.visible, false);
+    assert.equal(r.doc.measurements[0].visible, false);
+    assert.equal(r.view.camera.zoom, 3);
+    assert.equal(r.view.translucent, true);
+    assert.equal(r.section.position, 3);
+    await r.navigate(m.itemId);
+    assert.equal(r.history.length, 1);
+    const manual = { ...camera, target: [2, 1, 1] };
+    await r.handleUi({ kind: "select_review_item", itemId: note.itemId, capture: { revision: r.version, camera: manual } });
+    assert.equal(r.compareView.showing, "b");
+    await r.annotate({ id: note.id, text: "Edited", status: "resolved" });
+    await r.handleUi({ kind: "set_model_color", object: b.id, color: "#8eacF6" });
+    await r.setRendering(false);
+    const next = panel();
+    await next.restoreScene(JSON.parse(readFileSync(r.sceneFile, "utf8")));
+    assert.equal(next.status().review.selected, note.itemId);
+    await next.navigate(null);
+    assert.equal(next.status().review.selected, m.itemId);
+    assert.deepEqual(next.view.camera.target, manual.target);
+    assert.equal(next.view.translucent, true);
+    assert.equal(next.compareView, null);
+    assert.equal(next.doc.annotations.find((a) => a.id === note.id).status, "resolved");
+    assert.equal(next.status().versions[1].modelColor.hex, "#8EACF6");
+    await next.navigate(null);
+    assert.deepEqual(next.status().view.models, initial.models);
+    assert.equal(next.status().review.canGoBack, false);
+    assert.equal(next.view.translucent, false);
+    const color = await next.setModelColor({ object: b.label, color: "Auto" });
+    assert.equal(color.modelColor.name, "Violet");
+    await assert.rejects(next.setModelColor({ object: b.label, color: "#abc" }), { code: "input_invalid" });
+    assert.equal(next.status().versions[1].modelColor.choice, "Auto");
+});
+
+test("a failed color save keeps the previous choice through later edits and allows retry", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const [layer] = r.versions();
+    const pick = (color) => r.handleUi({ kind: "set_model_color", object: layer.id, color });
+    assert.equal((await pick("Violet")).saved, true);
+    r.doc.workspacePath = r.doc.sessionFile; // A file instead of a directory makes the write fail.
+    await assert.rejects(pick("Gold"), { code: "save_failed" });
+    assert.equal(r.status().versions[0].modelColor.choice, "Violet");
+    r.doc.workspacePath = workspace;
+    await r.annotate({ text: "Wall", at: [0, 0, 1] });
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Violet");
+    assert.equal((await pick("Gold")).saved, true);
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Gold");
+});
+
+test("a scene write failure reports that the review still saved the new color", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    r.sceneFile = workspace;
+    await assert.rejects(r.setModelColor({ object: r.versions()[0].id, color: "Leaf" }),
+        { code: "save_failed", message: /saved to the review/ });
+    assert.equal(r.versions()[0].modelColor.choice, "Leaf");
+    assert.equal((await open(t, workspace)).versions()[0].modelColor.choice, "Leaf");
+});
+
+test("item creation uses the accepting renderer's camera; bad references and stale captures are atomic", async (t) => {
+    const r = await open(t, tempDir(t));
+    const camera = { target: [0, 0, 0], direction: [0, -1, 0], distance: 18 };
+    const capture = { revision: r.version, camera };
+    const input = { kind: "distance", from: [0, 0, 0], to: [0, 0, 1] };
+    const m = await r.handleUi({ kind: "measure", input, capture });
+    await assert.rejects(r.handleUi({ kind: "annotate", input: { text: "Stale" }, capture }), { code: "view_changed" });
+    const note = await r.handleUi({ kind: "annotate", input: { text: "Here", measurementId: m.id },
+        capture: { revision: r.version, camera: { ...camera, distance: 14 } } });
+    assert.equal(r.reviewItem(m.id).view.camera.distance, 18);
+    assert.equal(r.reviewItem(note.id).view.camera.distance, 14);
+    await r.load({ files: [path.join(fixtures, "pin.stl")], version: true });
+    const b = r.versions()[1];
+    const item = await r.annotate({ text: "Other", view: { visible: [b.id] } });
+    await r.remove({ id: b.id });
+    const before = r.status();
+    await assert.rejects(r.navigate(item.itemId), { code: "view_unavailable" });
+    await assert.rejects(r.measure({ ...input, view: { camera: { ...camera, distance: 0 } } }), { code: "input_invalid" });
+    assert.deepEqual(r.status().view, before.view);
+    assert.deepEqual(r.status().review, before.review);
+});
+
 test("save_review writes into the checkout only inside it", async (t) => {
     const checkout = tempDir(t);
     execFileSync("git", ["init", "-q", checkout]);
@@ -166,11 +297,14 @@ test("a review reopened before the session workspace is known merges the saved c
 test("entries made before the workspace is known are written when it has no usable saved copy", async (t) => {
     const empty = tempDir(t);
     const review = await open(t, undefined);
+    const pick = await review.handleUi({ kind: "set_model_color", object: review.versions()[0].id, color: "Coral" });
+    assert.equal(pick.saved, false);
     await review.annotate({ text: "made before the workspace was known", at: [0, 0, 2] });
     await review.attachWorkspace(empty);
     const dir = path.join(empty, "files", "print-review");
     const saved = JSON.parse(readFileSync(path.join(dir, readdirSync(dir)[0]), "utf8"));
     assert.deepEqual(saved.annotations.map((a) => a.text), ["made before the workspace was known"]);
+    assert.equal((await open(t, empty)).versions()[0].modelColor.choice, "Coral");
 
     const corrupt = tempDir(t);
     const first = await open(t, corrupt);
@@ -223,6 +357,38 @@ test("a panel preview measures without recording, numbering or bumping the versi
     assert.equal(review.doc.measurements.length, 0);
     assert.equal(review.version, version);
     assert.equal(review.doc.toJSON().nextNo, 1);
+});
+
+test("Auto on one edge waits for confirmation and preserves the resolved span and picks on Keep", async (t) => {
+    const root = tempDir(t);
+    const review = await open(t, root);
+    const version = review.version;
+    const from = { at: [1, .01, 0], snap: "auto" };
+    const to = { at: [1.0042, 0, .2], snap: "auto" };
+    const input = { kind: "distance", from, to };
+    const preview = await review.handleUi({ kind: "measure", input });
+    assert.deepEqual(await review.measure(input), preview);
+    assert.equal(preview.preview, true);
+    assert.equal(preview.result.sameEdge, true);
+    assert.deepEqual([preview.result.from.snap, preview.result.to.snap], ["edge", "edge"]);
+    assert.deepEqual(preview.overlay.points, [[1, 0, 0], [1.0042, 0, 0]]);
+    assert.equal(preview.headline, "0.0042 mm");
+    assert.equal(preview.overlay.text, preview.headline);
+    assert.equal(review.version, version);
+    assert.equal(review.doc.measurements.length, 0);
+    const kept = await review.handleUi({ kind: "measure", input: { ...input, keepSameEdge: true } });
+    assert.equal(kept.no, 1);
+    assert.equal(kept.headline, preview.headline);
+    assert.match(kept.summary, /0\.0042 mm.*Same edge/);
+    const exact = await review.measure({ ...input, from: { ...from, snap: "edge" }, to: { ...to, snap: "edge" } });
+    assert.equal(exact.no, 2);
+    const again = await open(t, root);
+    assert.deepEqual(again.doc.measurements[0].input, input);
+    assert.deepEqual(again.doc.measurements[0].result, preview.result);
+    assert.equal(again.publicState().measurements[0].headline, "0.0042 mm");
+    const zero = await again.measure({ ...input, to: from });
+    assert.equal(zero.result.distanceMm, 0);
+    assert.equal(zero.headline, "0.00 mm");
 });
 
 test("a panel measure identical to a visible one selects it instead of adding a copy; the agent still adds", async (t) => {

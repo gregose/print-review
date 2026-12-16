@@ -49,6 +49,18 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
+Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
+
+Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
+
+Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, the measurement's chevron folds its details and linked notes together. The eye controls visibility on the model.
+
+If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
+
+Use **Review → Filter** to combine status, minimum severity, kind, input, rule and category. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+
+Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
+
 **Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
 > Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.
@@ -59,7 +71,9 @@ Open an STL from a file or a Git revision. Measure holes, walls, angles, distanc
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line types** to hide or show paths. **Section** turns the cut on or off. With a matching placed slice visible, the chain button beside Z unlinks the cut so you can move it independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
+Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
+
+With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
 ### Orient
 
@@ -94,11 +108,15 @@ On the [measured pair](docs/development.md#feature-survival), Classic omitted th
 
 > Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.
 
-![Geometry Overlay highlights the extended earpiece in amber with a numbered note at its outer edge.](docs/images/geometry-comparison.png)
+![Geometry Overlay shows the teal baseline, the violet earpiece extension and its numbered clearance note.](docs/images/geometry-comparison.png)
 
-**The earpiece extends 2 mm farther.** In the [example comparison](docs/screenshots.md#prepare-the-model-and-the-comparison), amber marks material added in B, blue marks material removed from A and grey marks shared material. Without a [diff report and region meshes](docs/development.md#diff-report-format), **Overlay** fades A under B and shows volume differences. Geometry comparisons use the original STL coordinates, regardless of print placement.
+**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline and the [report's added material](docs/development.md#diff-report-format) in the two versions' **Auto** colors.
 
-Compare two versions or slices in **Flip**, **Overlay** or **Side by side**. Different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Overlay compares paths in bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
+**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it any time in **Model → Versions**. In **Flip**, choose a version or press **Space** to switch.
+
+For two closed solids, **Overlay** calculates the material in each version from the original STL coordinates, regardless of print placement. In **Volumes**, compare each version's **Total** with the material **Only here**. **Both** is shared material, shown in ice blue. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends.
+
+For slices, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 
@@ -114,7 +132,7 @@ Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the s
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or slices and can include a short summary.
 
-The session saves the scene, comparisons and slices. **Save review to repo** writes findings and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
+The session saves the scene, comparisons and slices. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
 
 ## Requirements and support
 

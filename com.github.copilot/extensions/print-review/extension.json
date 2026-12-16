@@ -162,7 +162,7 @@
                 },
                 {
                     "name": "diff",
-                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) for a visual comparison, A faded under B. To highlight changed regions, supply diffDir with an external report.json and the removed (blue, Only A) or added (amber, Only B) STLs; candidate is then optional. Check diff.inputHashCheck before quoting the report. Returns comparisonId.",
+                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) to classify material unique to each version in its own color and shared material in ice blue. Or supply diffDir with report.json and optional added or removed STLs. Check diff.inputHashCheck before quoting a report. Returns comparisonId and material.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -466,6 +466,8 @@
                             "kind"
                         ],
                         "properties": {
+                            "view": { "type": "object", "description": "View to save with the measurement without moving the user. Same fields as set_view. Defaults to the current view." },
+                            "keepSameEdge": { "type": "boolean", "description": "Record an intentional distance along one edge. Otherwise an Auto snap to the same edge returns a preview with result.sameEdge, both resolved targets and no Review number." },
                             "kind": {
                                 "type": "string",
                                 "enum": [
@@ -1133,6 +1135,27 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
+                            "decision": {
+                                "description": "Mark the text as a decision. Name each option and its role, using an exact version ID or unique label. List related itemIds as evidence. Set to null to withdraw the ask.",
+                                "type": ["object", "null"],
+                                "additionalProperties": false,
+                                "required": ["options"],
+                                "properties": {
+                                    "options": {
+                                        "type": "array", "minItems": 1,
+                                        "items": {
+                                            "type": "object", "additionalProperties": false, "required": ["role", "name", "version"],
+                                            "properties": {
+                                                "role": { "type": "string", "minLength": 1 },
+                                                "name": { "type": "string", "minLength": 1 },
+                                                "version": { "type": "string", "minLength": 1 }
+                                            }
+                                        }
+                                    },
+                                    "evidence": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+                                }
+                            },
                             "text": {
                                 "type": "string",
                                 "minLength": 1,
@@ -1223,11 +1246,13 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read the review: annotations (highest severity first) with optional filters, and a summary of saved measurements.",
+                    "description": "Read annotations (highest severity first) and measurements. Use needsDecision for open asks and scope: session to find their saved canvas, number and itemId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "needsDecision": { "type": "boolean", "description": "Only explicitly marked open decisions." },
+                            "scope": { "type": "string", "enum": ["canvas", "session"], "default": "canvas" },
                             "status": {
                                 "type": "string",
                                 "enum": [
@@ -1263,8 +1288,72 @@
                     }
                 },
                 {
+                    "name": "set_view",
+                    "description": "Move the shared view. To prepare evidence without moving the user, give these fields in measure.view or annotate.view instead. Unspecified fields retain their current values.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false,
+                        "properties": {
+                            "camera": {
+                                "type": "object", "required": ["target", "direction", "distance"], "additionalProperties": false,
+                                "description": "Target in model mm. Direction from target to eye in displayed axes, Z up. Distance in mm, perspective zoom defaults to 1.",
+                                "properties": {
+                                    "target": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                                    "direction": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } },
+                                    "up": { "const": [0, 0, 1] },
+                                    "distance": { "type": "number", "exclusiveMinimum": 0 },
+                                    "zoom": { "type": "number", "exclusiveMinimum": 0 }
+                                }
+                            },
+                            "translucent": { "type": "boolean", "description": "Translucent for models, false for Solid. Comparisons and toolpaths keep their rendering." },
+                            "visible": { "type": "array", "items": { "type": "string" }, "description": "Visible model IDs or unique labels." },
+                            "placement": { "type": "string", "description": "Placement ID from status." },
+                            "section": {
+                                "type": "object", "additionalProperties": false,
+                                "properties": {
+                                    "enabled": { "type": "boolean" }, "axis": { "enum": ["x", "y", "z"] }, "position": { "type": "number" },
+                                    "keep": { "enum": ["below", "above"] }, "layerLink": { "type": "boolean" },
+                                    "objects": { "type": "array", "items": { "type": "string" } }
+                                }
+                            },
+                            "compare": {
+                                "type": ["object", "null"], "required": ["id"], "additionalProperties": false, "description": "Comparison to show, or null to exit.",
+                                "properties": { "id": { "type": "string" }, "mode": { "enum": ["flip", "side", "overlay"] }, "showing": { "enum": ["a", "b"] } }
+                            },
+                            "toolpath": {
+                                "type": ["object", "null"], "additionalProperties": false, "description": "Listed slice and layer window, or null for no slice. In a comparison, use the shared rail.",
+                                "properties": {
+                                    "key": { "type": "string" }, "layer": { "type": "integer", "minimum": 0 },
+                                    "below": { "type": "integer", "minimum": 0 }, "visible": { "type": "boolean" },
+                                    "hidden": { "type": "array", "items": { "type": "string" } }, "travel": { "type": "boolean" }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "set_model_color",
+                    "description": "Set a version or Other model's display color across placements. Geometry comparisons keep each version's color. Returns its choice, assigned Auto color and resolved name and hex.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false, "required": ["object", "color"],
+                        "properties": {
+                            "object": { "type": "string", "description": "Model ID or unique label from status." },
+                            "color": { "type": "string", "description": "Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or #RRGGBB." }
+                        }
+                    }
+                },
+                {
+                    "name": "select_review_item",
+                    "description": "Select a Review item in this canvas and restore its saved view. Use itemId from list_findings.",
+                    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["itemId"], "properties": { "itemId": { "type": "string" } } }
+                },
+                {
+                    "name": "review_back",
+                    "description": "Restore the preceding view and selection without undoing edits.",
+                    "inputSchema": { "type": "object", "additionalProperties": false }
+                },
+                {
                     "name": "save_review",
-                    "description": "Save the review JSON, including measurements, annotations and saved placements, not the models or slice artifacts. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
+                    "description": "Save the review JSON, including measurements and annotations with their views, model colors and placements. Models and slice artifacts stay separate. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1602,7 +1691,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry (visual and volume comparison; use diff for regions), or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Plain G-code is visual only. Returns id, reusing an existing ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Both keep toolpath line colours. A rail follows the taller print; the other follows by nearest print Z until finished. Toolpath Overlay matches paths in bed coordinates across the displayed window (blue only in A, amber only in B, grey in both); adjust below after opening. op exit closes it; op remove moves its findings to the model.",
+                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material in STL coordinates: a and b are exclusive to each version in its own color, both is shared material in ice blue. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1713,6 +1802,10 @@
                                     "b"
                                 ],
                                 "description": "op show, flip mode: the side on screen. Default b."
+                            },
+                            "retry": {
+                                "type": "boolean",
+                                "description": "op show: retry an interrupted geometry Overlay."
                             }
                         }
                     }

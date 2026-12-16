@@ -28,9 +28,15 @@ com.github.copilot/extensions/print-review/
   lib/integrity.mjs                         # mesh integrity checks and solid properties
   lib/integrity-worker.mjs                  # topology, then background intersections and nesting
   lib/solid.mjs                             # intersections and shell containment
+  lib/overlay.mjs, lib/overlay-worker.mjs   # exclusive and shared material boundaries
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
   lib/review.mjs                            # measure dispatcher and the review file
+  lib/views.mjs                             # capture, prepare and restore Review views
+  web/review.js                             # shared view presets, colors and Review filters
+  web/translucent.js                        # entry, exit and rear-wall rendering
+  web/overlay.js                            # depth and section passes for each material region
+  web/grip.js                               # Section chevron direction and projected drag motion
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
   lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
@@ -140,9 +146,9 @@ project-scoped extension shadows the installed one.
 
 - **Viewer:** binary and ASCII STLs, orbit, pan and zoom, fit, camera presets, and per-file info
   (format, triangles, bounds in mm, sha256).
-- **Geometry Overlay:** without a report, A (baseline) is faded under B (candidate).
-  With a report, removed regions are blue (Only A), added regions amber (Only B) and
-  common material grey (Both). The viewer reads difference meshes; it doesn't generate them.
+- **Geometry Overlay:** both versions stay visible through each other. [Material regions](#geometry-overlay)
+  come from the two solids in STL coordinates, before placement. A section and a screenshot use
+  the same boundaries as the viewport.
 - **Section:** a clipping plane with a filled cap and cut outline. X and Y use STL axes. For a
   placed model, Z is bed height: `normal` dotted with the model point plus `offset` equals
   `bedZMm`. With a matching slice visible and the link on (the default) this is the rail's print Z
@@ -183,15 +189,26 @@ project-scoped extension shadows the installed one.
 
 The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
 
-- **Top bar:** the title, then Fit, a View menu with the camera presets (each with a small cube
-  whose viewed face is filled), the pick tools (Distance, Angle, Circle, Thickness) and Note. While
+- **Top bar:** the title, Back after a Review jump, Fit, a View menu with camera presets,
+  Solid / Translucent for models, the pick tools (Distance, Angle, Circle, Thickness) and Note. While
   Thickness is active, its strip offers Thinnest wall for the model on screen.
+- **Model colors:** version and Other model swatches open a ten-color picker with Auto beside
+  the Custom color well and hex field. Each selection or complete `#RRGGBB` entry saves immediately. The picker stays
+  open to try more colors. Esc or a click outside closes it and keeps the last choice.
+  Auto assigns slots in catalogue order. Model colors are stored by exact source
+  independently of Review navigation. In Translucent, separate targets retain the nearest
+  entry, exit and far wall. The composite uses depth and normal changes for rims, including
+  softer hidden lines and darker pigment contours on light backgrounds. Picks still intersect
+  the original surfaces and section caps. Screenshots use the same renderer.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
   use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
   the pointer, matching the extension's snap rules), for Thickness the ray to the wall behind and
   its length, and for Circle the circle a click would record, asked of the extension with
-  `preview: true` (nothing is recorded). Circle measures the round edge clicked, and the section's
+  `preview: true` (nothing is recorded). Hover, pending picks and selected measurements use
+  outlined points and strokes sized in screen pixels. Circle highlights the measured rim;
+  labels move clear of the selected rim in the view and in screenshots.
+  Circle measures the round edge clicked, and the section's
   loop only when the click lands on the cut face; a loop that isn't round is refused with "Not a
   circle". Measuring a feature that already has an identical visible measurement selects that one.
 - **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
@@ -223,8 +240,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
   the inspector shows the model. Then, without counts:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
-    when it differs), the base version always first: show/hide one at a time, or A/B tags while a
-    geometry comparison is open. The current version expands by default. Disclosure doesn't
+    when it differs), the base version always first: show/hide one at a time. In a geometry
+    comparison the eyes are hidden and the color swatches remain editable.
+    The current version expands by default. Disclosure doesn't
     switch versions. A check marks the active placement; **+ Add placement** is the last child
     even with just Upright. Selecting a placement shows that model without paths.
   - **Slices:** a version and placement label above a flat, full-width list for that selection,
@@ -251,7 +269,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   `user`; reviews saved with `maintainer` or `you` read back as `user`.
   While a comparison is open, the other kind's rows are dimmed and inert (slices during a geometry
   comparison, versions during a toolpath one).
-  All three lists share one row layout (leading eye or A/B tag, a 16 px swatch or icon column, name
+  All three lists share one row layout (optional eye or slice tag, a 16 px swatch or icon column, name
   over details, a fixed trailing trash column; no trash on the base version or default Upright).
   `remove` accepts a placement id only if no slice is attached, even hidden or unparsed.
   Removing an active choice selects Upright on that version. Undo restores the placement.
@@ -264,18 +282,17 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
-- **Comparison sides:** A and B have one colour each wherever a comparison shows them: blue for A
-  and amber for B (a colour-blind-safe pair, the amber kept clear of the section's orange). That's
-  the row tags, a compared version's swatch, the Overlay key, the toolpath change map, the geometry
-  drawing in every mode and a diff report's regions (removed in A's colour, added in B's). Each fact
-  has one place: the sidebar tags mark which rows are A and B; names show in the view only where a
-  side is on screen alone (one label in Flip, one per half in Side by side, none in Overlay); the
-  inspector refers to the sides by their tags.
+- **Geometry comparisons:** A and B indicate order. Each version keeps its own color,
+  including for removed material (A) and added material (B). Reversing the pair swaps
+  the letters, not the colors. Only the letter ink adjusts for contrast. The letter and
+  version name appear on the Flip switch, in the Overlay key or above each half in
+  Side by side. Space switches sides in Flip. The outlined Exit button closes the view
+  and keeps the comparison in the list.
 - **Compare bar:** while a comparison is open, at the top left of the view (where the tool strip goes): its kind icon, Flip / Overlay /
-  Side by side, Flip's A/B switch (tags only, Space flips) or Overlay's key, and Exit; no names. The
-  key reads Only A / Only B / Both for both kinds; a geometry comparison without a report can't
-  classify, so its key is the two sides as drawn (A faded under B). The Line types palette hides for
-  geometry comparisons and toolpath overlays.
+  Side by side, Flip's A/B switch or Overlay's key, and Exit.
+  Both means shared solid material (ice blue) for geometry and matching paths (grey) for
+  toolpaths. Toolpath tags and the path change map use teal for A and violet for B.
+  The Line types palette hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each slice is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -308,26 +325,26 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   so omitted history isn't shown as a change. Rail layers above the shorter print's top compare with
   nothing (only the taller side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
-  colours. A geometry overlay draws A
-  faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
-  report it's a change map too: B in the neutral grey (Both) with the report's removed (Only A) and
-  added (Only B) material, and no ghost.
+  colours.
 - **Measuring in a comparison:** while a comparison is open, Distance, Angle, Circle and Thickness
   are disabled (their tooltip says to close it); Note stays, and a note made then is one of the
   comparison's findings. Measurements and notes that don't belong to the open comparison are hidden
   until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
   versions Exit shows again (kept by content hash, since version ids are made at load), survive a
   restart.
-- **Review tab:** measurements (2-decimal values, details on expand) with focus, show/hide, Add note
-  and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
-  same column (third from the right; notes keep the slot of an absent action). Hide all / Show all is
-  a full-width neutral button above the list, with its eye and label centered together. Number badges
-  use their own line height rather than inheriting the larger body line box; annotation badges are
-  centered in their rows too. Each row has its number, a kind
+- **Review tab:** a measurement's chevron folds its description, linked notes, decisions
+  and evidence together. Closed rows count linked items or filter matches. Selecting a
+  linked pin or adding a note opens its group. Back restores the previous groups.
+  Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to
+  change visibility. Every row's eye sits in the
+  same column (third from the right; notes keep the slot of an absent action). Filter and
+  `list_findings` share one predicate: exact status, kind, input hash, rule and category,
+  and inclusive minimum severity. The filtered count excludes measurement context and
+  selection outside the filter. Collapsing a feature leaves its markup in place. Number badges
+  use their own line height and align with the kind icon. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
-  screen. Measurements and notes are drawn as number badges; the text (the same words as the list)
-  shows on hover or when selected (a new measurement is selected, so its value stays open until it's
-  clicked or something else is selected), and a measurement's part labels (ΔX, radii) show only while it's
+  screen. Each viewport badge shows the same number and kind icon. Its text
+  shows on hover, focus or selection (a new measurement is selected), and a measurement's part labels (ΔX, radii) show only while it's
   selected. Screenshots draw every label in full. A selected measurement stays lit in the view.
   A new measurement's success announcement stays in the status live region without a second visible
   toast; measuring progress, errors, duplicate-measurement feedback and unrelated actions retain
@@ -338,17 +355,24 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   asks for a second click first. Save and Clear occupy separate full-width rows in both states, so
   the confirmation's explicit measurement count never displaces the action target.
 - **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
-  Add note on a measurement opens it at the measurement and attaches the note with `measurementId`.
+  The pin on the selected measurement's viewport label opens the same composer. Add note
+  attaches the new item by `measurementId` and stores its own view. Cancel keeps the selection.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
   toolbar shows icons only, Line types starts folded and the view overlays stay. With a toolpath
   shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
-  under it; the section handle stops at the rail's edge, and labels move off the view's own
+  under it; the section grip and labels stay clear of the rail and the view's own
   controls.
-- **Section layout:** the controls stay on one row, including the mm unit. Compact spacing is based
-  on the viewport width, not the window width (a visible sidebar reduces the viewport). The layer
-  rail stops above the row; the noninteractive axis indicator has lower priority than the Section
-  controls. Extremely small viewports scroll the row horizontally rather than wrapping or hiding controls.
+- **Section:** unlinked cuts have a range slider and an exact mm field. Arrow keys step by
+  the length of a screen pixel at the orbit target; Page keys step ten times as far. Shift
+  sets the unit to 1 mm. Home and End reach the two limits. At compact widths the controls
+  wrap beside the legend. Linked Z uses only the layer rail.
+  A 12 px ring sits at one visible plane corner. Two open chevrons follow the projected
+  drag direction. Hover, keyboard focus and drag increase only the stroke opacity.
+  The corner stays selected until its 60 px target would leave the view, meet a control
+  or label, or pass behind the model. Drag locks that corner and inverts perspective
+  along the plane normal. Near an end-on view, the chevrons and drag turn vertical.
+  With no corner visible the slider and numeric field stay in place.
 - **Theme:** native semantic tokens on the root or body remain authoritative. Without them, the
   viewer supplies complete light/dark palettes, using the host's explicit colour mode when present,
   otherwise the browser's preferred colour scheme. Theme changes refresh the grid, screenshot
@@ -421,9 +445,81 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 - `added.stl`, `removed.stl`, `added-outside.stl`, `removed-outside.stl`: optional difference meshes.
   The `-outside` meshes are drawn as wireframe.
 
-`baseline` is required. Supply `candidate` for a visual overlay, `diffDir` for the report,
-or both to show the candidate with the supplied differences. Check `diff.inputHashCheck`
-for missing or mismatched inputs before relying on a report.
+`baseline` is required. Supply `candidate` to compare two solids, `diffDir` for a report,
+or both. Check `diff.inputHashCheck`: the viewer uses supplied meshes only if the baseline
+and each loaded candidate match the report. The report belongs to that ordered comparison.
+When classification is unavailable, Overlay shows the matching added or removed regions
+with the named source for context, or the loaded surfaces if no regions match. A missing
+mesh gives no evidence of zero volume. The [README example](screenshots.md#prepare-the-model-and-the-comparison)
+has intersecting faces: the key names **A - Baseline** and **B - copilot-earpiece.stl · Added**.
+
+### Geometry Overlay
+
+`diff` and an open geometry `compare` in Overlay return `material`. The same result appears
+in `status.comparisons` for the open pair. `pending` includes the solid checks on both
+versions. A missing candidate or invalid solid gives `unavailable` with a reason. `completed`
+gives `a`, `b` and `both`, each with `triangles` and `volumeMm3`. These are exclusive A,
+exclusive B and their solid intersection. In **Volumes (mm³)** the inspector shows each
+version's source volume under **Total** and its exclusive volume under **Only here**.
+**Both** gives the intersection and **Difference (B − A)** compares the totals. The
+inspector shows available columns and keeps any supplied report separate. Only a
+computed empty region reads zero.
+
+The worker runs after [Mesh integrity](#mesh-integrity) confirms both solids. It traverses
+the other mesh's exact BVH for each source face. An intersecting triangle splits a convex
+piece only where its intersection segment reaches that piece. A ray from each piece's
+interior determines whether the other solid encloses it. An enclosed face bounds the
+intersection and, reversed, the cavity in the other solid's exclusive region. Matching
+outer skins contribute once. Opposite faces touching across a boundary add no shared volume.
+
+Binary STL coordinates can round differently on the same sloping wall. Two triangulations
+of a 48-sided bore with reliefs at 1.50 and 2.58 mm differed by up to 0.00000305 mm below
+both reliefs. For tilted binary surfaces, project the Float32 spacing of the three coordinates
+along the normal. Require aligned normals for a coincident skin. Allow both endpoints'
+rounding when a crossing segment ends on a face edge. Axis-aligned walls compare the
+stored coordinate directly; a single representable step can be a real gap. If a nonempty
+region has nonpositive signed volume or its integrated normal exceeds one Float32 epsilon
+times its area, repeat the binary construction using stored coordinates within the remaining
+budget. An inconsistent result gives `unavailable`, never a partial set of solids.
+
+The provider keeps one pair in memory. Swapping A and B reuses the boundaries and swaps
+the two exclusive render passes without refitting. Exit, replacement or removal releases
+the provider meshes. Only the viewer gets their temporary mesh references. It draws each
+region into its own depth and stencil buffer, so even a completely enclosed part remains
+visible. Stripes distinguish exclusive regions at separate depths. Sections cap each
+region independently; picks still use the first visible source surface or cut face.
+The review stores the input identities and view. Reopening rebuilds the regions.
+
+#### Overlay worker measurements and limits
+
+Apple M1 Max, macOS, Node 22 arm64. One cold process per row, sequentially. Start after
+preparing the arrays and stop on worker exit, including startup, input cloning and result
+transfer. Peak is `resourceUsage().maxRSS` in MiB for parent and worker, excluding the
+renderer. V8 old space is limited to 768 MiB; typed arrays use separate memory.
+For the scaling runs, copy the closed 2,860-face [added earpiece](screenshots.md#prepare-the-model-and-the-comparison)
+along Y at `8 * copyIndex` mm in Float32. Translate B by 0.15 mm along X for overlap
+or 8 mm for separation.
+
+| Pair | Input faces per side | ms | Peak MiB | Work | Output faces counted | Result |
+|---|---:|---:|---:|---:|---:|---|
+| Front panel | 2,508 / 2,508 | 210 | 77 | 355,366 | 6,594 | Completed |
+| Rear panel | 2,416 / 2,814 | 190 | 77 | 348,117 | 3,874 | Completed |
+| Enclosed insert | 624 / 956 | 53 | 69 | 3,396 | 2,204 | Completed |
+| 4 mm air gap | 624 / 956 | 52 | 67 | 0 | 1,580 | Completed |
+| 1 earpiece | 2,860 | 160 | 80 | 108,173 | 8,999 | Completed |
+| 60 overlapping | 171,600 | 3,593 | 254 | 6,545,016 | 539,127 | Completed |
+| 106 overlapping | 303,160 | 5,809 | 342 | 10,000,001 | 818,161 | Interrupted: face pairs |
+| 106 overlapping, Retry | 303,160 | 6,570 | 378 | 11,636,052 | 952,427 | Completed |
+| 186 separated | 531,960 | 3,617 | 514 | 0 | 1,048,577 | Interrupted: output faces |
+| 186 separated, Retry | 531,960 | 3,559 | 516 | 0 | 1,063,920 | Completed |
+
+Automatic classification allows **10 million** candidate face and fragment comparisons
+and **1,048,576** output faces across all regions. This covers the 60-copy overlap while
+bounding both the more expensive splits and the large, disjoint output. `interrupted`
+includes `reason` and the work and face counters in `coverage`, including the operation
+that crossed the limit. No partial meshes are shown. **Retry** (`compare` with `op: "show"`,
+`id` and `retry: true`) reruns interrupted source checks and doubles the two Overlay
+budgets once. The input face cap for Mesh integrity stays fixed.
 
 ### Mesh integrity
 
@@ -538,6 +634,14 @@ the sweep never fails on tall parts: past 600 planes it coarsens the step to fit
 how coarse it was. Each warning's `scope` repeats it, and its `sampling` text says so too. The
 `sections` method still refuses more than 600 planes. A reversed `heightRangeMm` is an error.
 `snap: "auto"` takes a vertex or sharp edge only within `toleranceMm` (default 0.5 mm), else the face.
+Distance compares the two resolved edges on the same mesh. The mesh index identifies each
+edge by its unordered vertex pair. If either pick used Auto and both landed on one edge,
+`measure` returns a preview before numbering. The Distance strip identifies both endpoints
+and offers Pick again or Keep. Keep repeats the request with `keepSameEdge: true` and
+saves the accepting view. Explicit Edge picks record directly. The same-edge check uses
+no distance threshold: a 0.0042 mm span along a recess edge and a 0.42 mm wall between
+faces stay distinct. A nonzero distance that rounds to zero uses the result's precision
+in Review, markup and screenshots.
 An angle whose arm, edge or face normal has zero length is a `degenerate_angle` error.
 Rays start at triangle centroids (and edge midpoints on triangles over 1 mm²), and section widths are
 cast from samples along the outline, so on faceted curves both read slightly above the exact value. Circle fits are least squares, so a
@@ -577,6 +681,13 @@ otherwise it returns only the version and Mesh integrity. A conflicting explicit
 and returns `null` for an unread slice. The composite `inputHash` covers slice identity, model
 and G-code hashes, plate, placement and extruder mapping. Review uses that hash, `modelHash`
 and `sliceKey` to recall the right input. The existing `list_findings` filters apply.
+
+On each checked cut, wall, roof and floor losses link through intersecting unprinted
+transects, with positive overlap on the same scan line or a crossing inside both runs.
+Only the current cut's runs are kept. Consecutive cuts of the same loss connect its skin
+checks across layers. A component containing multiple losses of one rule stays separate.
+The rule-independent `analysis.featureKey` hashes the full input and sorted witness traces;
+rule-specific IDs, numbers, eye state and status stay with the individual checks.
 
 The worker sections the mesh perpendicular to print-up at each marked layer's Z minus half
 its height. It joins coincident incident edges at exact vertices, then uses signed crossings
@@ -620,8 +731,8 @@ give a reason instead of a clean result. `coverage` counts checked, total and ex
 transects and work, records `closingDistanceMm`, and counts `excludedRegions` by reason for rules
 that exclude any. `location` carries an STL witness and bounds, inclusive zero-based `layerRange`,
 physical `heightRangeMm`, `cutHeightMm`, and move and line references. Contiguous observations
-share a number. Selecting one temporarily links Section and isolates the layer. Deselecting
-restores unchanged controls. Line-type visibility affects drawing only.
+share a number. Selecting one links Section and isolates the layer. Back restores
+the previous view. Line-type visibility affects drawing only.
 
 Toolpath comparisons and `compare_slices` use `findingChanges` on the original Review ids.
 Both jobs retain checked physical slabs. One-to-one overlapping regions of the same rule
@@ -776,8 +887,8 @@ reloads it after the models and returns to the same layer.
 Scene state is in memory, per panel, and each panel also keeps a scene record
 (`print-review/canvas@1`) at `files/print-review/canvases/<panel>.json` in the session workspace. It
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
-the section, camera preset, layer visibility, selected version and its placement choices. The review
-file keyed by the models holds findings and reusable placements. Additional choices from another
+the section, camera, rendering mode, Review selection and Back history, layer visibility, selected version and its placement choices. The review
+file keyed by the models holds numbered items with their views, model colors and reusable placements. Additional choices from another
 panel are merged without changing this panel's selection. Removed placement ids are recorded
 so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
 clears its removal. Dismissed slices are excluded before catalogue discovery during restore.
@@ -796,7 +907,7 @@ The workspace comes from the callback's `ctx.session`, which the runtime provide
 retained canvases rehydrate. Records are kept when a panel closes.
 
 `measure`, `list_findings` and saved reviews omit the old `notice` field. Older reviews with
-that field still load. Visual overlay notices explain how to highlight changes; diff reports
+that field still load. Geometry Overlay names its coordinate frame; diff reports
 and toolpaths name their data source. Slice notes identify the slicer and export notes describe
 the re-slice and thumbnails.
 
@@ -808,6 +919,33 @@ inside the checkout). Nothing is ever committed. Absolute source paths are store
 A canvas reopened while the extension is still joining its session has no workspace yet. Its panel
 edits report `saved: false`, and when the workspace becomes known the saved review is read and merged
 in (entries made in the meantime win) before anything is written, so earlier work is never replaced.
+
+Each numbered entry also has an opaque `itemId` and a `view`. The saved target is in model
+coordinates, direction is from target to eye in the displayed frame. The snapshot includes
+distance, perspective zoom, rendering mode, model source and content hashes, placement and
+centre, cut, layer-link preference, ordered comparison, and both path windows and transforms.
+Analysis derives the view from its own region and slice. Older entries gain IDs on read and
+an initial framed view on selection. Edits and repeated checks retain the original view.
+`measure.view` and `annotate.view` resolve the same overrides as `set_view` before an item
+is numbered, without activating them. Selection validates the saved inputs before it changes
+the scene, then publishes the restored view and highlight together. A linked cut derives from
+the restored rail. Back keeps the previous selection and the view at departure in the panel's
+scene record; it never restores an old copy of the review document.
+
+**Needs decision** selects only open annotations with `decision.options`. Each named
+option has a distinct role and a version bound to its exact source and content. Related
+items use `decision.evidence` (Review item IDs), separate from the annotation's own
+number and count. Resolving or withdrawing the ask leaves the evidence intact.
+`list_findings` with `scope: "session"` joins the session's saved reviews to matching
+canvas records by model set, versions and ordered comparison. It reports the canvas title,
+instance and number even when no renderer is attached; a missing association has a null
+instance. Selection by `itemId` and row selection use the same provider operation.
+
+Chat currently uses a title, number and question. Native links need the app to carry
+only the opaque item ID, retain the authorized owner and provider association, resume
+the session, find the matching panel, focus it without reloading or restore it without
+replacing the scene, wait for readiness and dispatch selection once. Missing inputs and
+unavailable panels need an error in chat. Loopback renderer URLs are ephemeral.
 
 ### Readiness
 
@@ -834,8 +972,9 @@ connected one. Other views never see the request; if the chosen view disconnects
 with `view_detached`. A `camera` preset on `screenshot` frames a camera private to that capture: the
 shared view, other views and the saved scene record keep their camera. Deliberate moves still update
 and persist the shared view: a toolbar preset moves every attached view (the view it was clicked in
-has already moved), and so does `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. Orbit, pan and zoom stay local to a view
-and are not saved. A move made at the same moment as an agent's capture request can still miss it.
+has already moved), and so does `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. Orbit,
+pan and zoom checkpoint the settled pose without moving other renderers. The renderer sends
+its exact pose and scene revision with each new item and Review jump.
 
 ### Slicing
 
@@ -1246,6 +1385,15 @@ For a quick check with bundled fixtures, slice `tube.stl` upright at 0.2 mm on t
 0.4 mm preset. Open layer index 29 with `syncSection: true` and check the 5.9 mm midpoint
 and 6 mm hole. Unlink, step, hide and restore the cut, then relink. Only relinking should snap
 it back to the layer. Orbit a cut coincident with a flat face and check it stays solid.
+
+Preview and measure the hole with **Circle**. The whole rim should stay outlined as
+you orbit and zoom. Attach two notes, collapse the measurement, then filter for notes.
+Check that both notes count as matches, the group stays closed and the pins stay visible.
+Select a pin and use Back to check the group opens and closes with the saved views.
+
+Compare two versions with different custom colors, then reverse their order. In Flip,
+Overlay and Side by side the letters should swap, while each model keeps its color.
+Give both models the same color and check the names, **Volumes** rows and **Exit**.
 
 ## Historical canvas results
 

@@ -68,14 +68,18 @@ export class Placements {
         return this.add(options);
     }
 
-    select(item, center) {
-        if (center !== undefined) validatePlacement({ center });
+    select(item, center, resolved = this.preview(item, center)) {
         this.active = item;
         // Auto-centre has no printer XY yet. Keep the last shown slice's centre when hiding its paths.
         if (!item.options.center && center) this.previewCenter = center;
-        const options = { ...item.options, center: item.options.center ?? this.previewCenter };
-        this.resolved = computePlacement(this.bounds, ORIGIN, options, this.positions);
-        return this.resolved;
+        this.resolved = resolved;
+        return resolved;
+    }
+
+    preview(item, center) {
+        if (center !== undefined) validatePlacement({ center });
+        const options = { ...item.options, center: item.options.center ?? center ?? this.previewCenter };
+        return computePlacement(this.bounds, ORIGIN, options, this.positions);
     }
 
     get transform() {

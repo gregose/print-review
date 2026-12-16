@@ -7,10 +7,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
+import { matchesFinding, SEVERITIES } from "../web/review.js";
+export { SEVERITIES, STATUSES } from "../web/review.js";
 
 export const REVIEW_SCHEMA = "print-review/review@1";
-export const SEVERITIES = ["info", "low", "medium", "high"];
-export const STATUSES = ["open", "resolved", "wontfix"];
 const MAX_MEASUREMENTS = 200;
 // What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
 export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
@@ -73,13 +73,14 @@ export function compactOverlay(overlay) {
         points.push(last);
     }
     const out = { points: points.map(r4), segments, anchor: overlay.anchor ? r4(overlay.anchor) : null, text: overlay.text };
+    if (points.length === 2 && out.points[0].every((value, i) => value === out.points[1][i])) out.points = points;
     if (overlay.labels?.length) out.labels = overlay.labels.map(({ anchor, text }) => ({ anchor: r4(anchor), text }));
     return out;
 }
 
 export function lineFor(result) {
     switch (result.kind) {
-        case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})`;
+        case "distance": return `distance ${result.distanceMm} mm (dx ${result.deltaMm.x}, dy ${result.deltaMm.y}, dz ${result.deltaMm.z})${result.sameEdge ? " · Same edge" : ""}`;
         case "point_plane": return `point to plane ${result.distanceMm} mm`;
         case "clearance": return `clearance ${result.clearanceMm} mm between ${result.between.join(" and ")}`;
         case "angle": return `angle ${result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg}° (${result.mode})`;
@@ -105,7 +106,7 @@ const f2 = (v) => (typeof v === "number" && Number.isFinite(v) ? v.toFixed(2) : 
 export function headlineFor(kind, result) {
     if (!result) return null;
     switch (kind) {
-        case "distance": return `${f2(result.distanceMm)} mm`;
+        case "distance": return `${M.distanceText(result.distanceMm)} mm`;
         case "point_plane": return `${f2(result.distanceMm)} mm to plane`;
         case "clearance": return `${f2(result.clearanceMm)} mm clearance`;
         case "angle": return `${f2(result.angleDeg ?? result.betweenPlanesDeg ?? result.betweenLinesDeg)}°`;
@@ -242,6 +243,8 @@ export class ReviewDocument {
         this.placements = [];
         this.removedPlacements = new Set();
         this.placementEdits = new Set();
+        this.modelColors = new Map();
+        this.colorEdits = new Set();
     }
 
     get sessionFile() {
@@ -262,6 +265,7 @@ export class ReviewDocument {
         this.createdAt = saved.createdAt ?? this.createdAt;
         this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
+        if (saved.migrated) await this.persist();
         return true;
     }
 
@@ -293,11 +297,11 @@ export class ReviewDocument {
         this.annotations = this.annotations.filter((a) => !this.dismissedFindings.has(a.id));
     }
 
-    recordAnalysis(result, label) {
+    recordAnalysis(result, label, viewFor) {
         const existing = new Map(this.annotations.map((a) => [a.id, a]));
         let added = false;
         for (const { findings, observed: totals, ...rule } of result.rules) {
-            for (const { id, text, severity, location, observed } of findings) {
+            for (const { id, text, severity, location, observed, featureKey } of findings) {
                 if (this.dismissedFindings.has(id)) continue;
                 let entry = existing.get(id);
                 if (!entry) {
@@ -308,7 +312,12 @@ export class ReviewDocument {
                     added = true;
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
-                entry.analysis = { ...rule, ...source, label, location, observed };
+                if (entry.analysis?.featureKey !== featureKey) added = true;
+                entry.analysis = { ...rule, ...source, label, location, observed, ...(featureKey && { featureKey }) };
+                if (!entry.view && viewFor) {
+                    entry.view = viewFor(entry.analysis);
+                    added = true;
+                }
             }
         }
         return added;
@@ -341,7 +350,7 @@ export class ReviewDocument {
         if (this.workspacePath || !workspacePath) return false;
         this.workspacePath = workspacePath;
         const saved = await this.readSaved();
-        const unsaved = this.measurements.length + this.annotations.length + this.placements.length;
+        const unsaved = this.measurements.length + this.annotations.length + this.placements.length + this.colorEdits.size;
         if (!saved) {
             // Nothing to merge. Write the entries made so far when there was no saved copy or it was moved
             // aside; on other read errors leave the file alone rather than risk replacing it.
@@ -364,7 +373,7 @@ export class ReviewDocument {
         this.createdAt = saved.createdAt ?? this.createdAt;
         this.syncedAt = saved.revision ?? null;
         this.restoredFrom = "session";
-        if (unsaved) await this.persist();
+        if (unsaved || saved.migrated) await this.persist();
         return true;
     }
 
@@ -377,6 +386,9 @@ export class ReviewDocument {
     }
 
     mergePlacementRecords(saved) {
+        for (const [key, color] of Object.entries(saved.modelColors)) {
+            if (!this.colorEdits.has(key)) this.modelColors.set(key, color);
+        }
         const removed = new Set(saved.removedPlacements);
         for (const id of this.placementEdits) {
             if (this.removedPlacements.has(id)) removed.add(id);
@@ -415,9 +427,20 @@ export class ReviewDocument {
             return null;
         }
         this.savedStatus = "loaded";
+        let migrated = false;
+        const entries = (items) => !Array.isArray(items) ? [] : items.map((item) => {
+            const entry = withUser(item);
+            if (!entry.itemId) {
+                entry.itemId = randomUUID();
+                migrated = true;
+            }
+            return entry;
+        });
         return {
-            measurements: Array.isArray(saved.measurements) ? saved.measurements.map(withUser) : [],
-            annotations: Array.isArray(saved.annotations) ? saved.annotations.map(withUser) : [],
+            measurements: entries(saved.measurements),
+            annotations: entries(saved.annotations),
+            migrated,
+            modelColors: saved.modelColors ?? {},
             dismissedFindings: Array.isArray(saved.dismissedFindings) ? saved.dismissedFindings : [],
             deepChecks: Array.isArray(saved.deepChecks) ? saved.deepChecks : [],
             placements: Array.isArray(saved.placements) ? saved.placements : [],
@@ -443,6 +466,7 @@ export class ReviewDocument {
             nextNo: this.nextNo,
             measurements: this.measurements,
             annotations: this.annotations,
+            ...(this.modelColors.size ? { modelColors: Object.fromEntries(this.modelColors) } : {}),
             ...(this.dismissedFindings.size ? { dismissedFindings: [...this.dismissedFindings] } : {}),
             ...(this.deepChecks.size ? { deepChecks: [...this.deepChecks] } : {}),
             ...(this.placements.length ? { placements: this.placements } : {}),
@@ -479,6 +503,8 @@ export class ReviewDocument {
                     }
                     // A saved entry's number is the one every panel uses, so this panel adopts it.
                     if (isNo(entry.no)) own.no = entry.no;
+                    if (!saved.migrated && entry.itemId) own.itemId = entry.itemId;
+                    if (entry.view) own.view = entry.view;
                     if (unnumbered(own) !== unnumbered(entry)) clashes++;
                 }
                 return [...extra, ...local];
@@ -497,13 +523,16 @@ export class ReviewDocument {
         this.revision = randomUUID();
         await writeJson(file, this.toJSON());
         this.placementEdits.clear();
+        this.colorEdits.clear();
         this.syncedAt = this.revision;
         return file;
     }
 
-    addMeasurement(input, result, createdBy) {
+    addMeasurement(input, result, createdBy, view) {
         const entry = {
             id: shortId("m"),
+            itemId: randomUUID(),
+            view,
             no: this.takeNo(),
             label: input.label ?? null,
             kind: result.kind,
@@ -539,7 +568,7 @@ export class ReviewDocument {
         return before - this.measurements.length;
     }
 
-    annotate(input, createdBy) {
+    annotate(input, createdBy, view) {
         if (input.remove) {
             if (this.annotations.some((a) => a.id === input.remove && a.analysis)) this.dismissedFindings.add(input.remove);
             const before = this.annotations.length + this.measurements.length;
@@ -556,6 +585,8 @@ export class ReviewDocument {
             const existing = this.annotations.find((a) => a.id === input.id);
             if (!existing) throw new M.MeasureError("id_unknown", `No annotation ${input.id}`);
             for (const key of ["text", "severity", "status", "kind", "measurementId", "comparisonId"]) if (input[key] !== undefined) existing[key] = input[key];
+            if (input.decision === null) delete existing.decision;
+            else if (input.decision) existing.decision = input.decision;
             if (input.at !== undefined) existing.position = input.at ? r4(input.at) : null;
             if (typeof input.show === "boolean") existing.visible = input.show;
             existing.updatedAt = now();
@@ -568,6 +599,8 @@ export class ReviewDocument {
         const kind = input.kind ?? (input.severity ? "finding" : "note");
         const entry = {
             id: shortId(kind === "finding" ? "f" : "n"),
+            itemId: randomUUID(),
+            view,
             no: this.takeNo(),
             kind,
             text: input.text,
@@ -575,6 +608,7 @@ export class ReviewDocument {
             severity: input.severity ?? (kind === "finding" ? "medium" : "info"),
             status: input.status ?? "open",
             measurementId: input.measurementId ?? null,
+            ...(input.decision && { decision: input.decision }),
             ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),
             visible: input.show !== false,
             createdBy,
@@ -584,24 +618,28 @@ export class ReviewDocument {
         return entry;
     }
 
-    findings({ status, severity, kind, rule, inputHash, category, includeMeasurements = true } = {}) {
-        const rank = (s) => SEVERITIES.indexOf(s);
-        const annotations = this.annotations
-            .filter((a) => (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash) && (!category || a.analysis?.category === category))
-            .filter((a) => (!kind || a.kind === kind) && (!status || a.status === status) && (!severity || rank(a.severity) >= rank(severity)))
-            .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt));
+    findings(filter = {}) {
         const counts = {};
         for (const a of this.annotations) counts[a.status] = (counts[a.status] ?? 0) + 1;
         return {
             key: this.key,
             models: this.models,
             counts,
-            annotations,
-            measurements: includeMeasurements ? this.measurements.map(({ id, no, label, kind: k, summary, createdBy, visible }) => ({ id, no, label, kind: k, summary, createdBy, visible })) : undefined,
+            ...findingList(this, filter),
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
             restoreWarning: this.restoreWarning ?? undefined,
         };
     }
+}
+
+export function findingList(items, { includeMeasurements = true, ...filter }) {
+    const rank = (s) => SEVERITIES.indexOf(s);
+    return {
+        annotations: items.annotations.filter((a) => matchesFinding(a, filter))
+            .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt)),
+        measurements: includeMeasurements ? items.measurements.map(({ id, itemId, no, label, kind, summary, createdBy, visible, view, canvas }) =>
+            ({ id, itemId, no, label, kind, summary, createdBy, visible, view, ...(canvas && { canvas }) })) : undefined,
+    };
 }
 
 // Atomic replace through a fresh temp file: the random name and exclusive create mean concurrent

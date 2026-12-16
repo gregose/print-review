@@ -59,6 +59,24 @@ test("distance snaps to vertices and faces and reports axis deltas", () => {
     assert.equal(auto.from.snap, "centroid");
 });
 
+test("same-edge distances require the same resolved mesh and edge, not just close points", () => {
+    const at = (x, y, z, layer = cube.id) => ({ at: [x, y, z], snap: "edge", layer });
+    const copy = { ...cube, id: "copy", position: 1 };
+    const first = at(1, 0, 20);
+    const along = M.distance([cube], first, at(19, 0, 20), frame);
+    assert.equal(along.sameEdge, true);
+    assert.equal(along.distanceMm, 18);
+    const corner = M.distance([cube], at(.002, 0, 20), at(0, .002, 20), frame);
+    assert.equal(corner.sameEdge, false);
+    assert.notEqual(corner.overlay.text, "0.00 mm");
+    const between = M.distance([cube, copy], first, at(1, 0, 20, copy.id), frame);
+    assert.equal(between.sameEdge, false);
+    assert.equal(between.overlay.text, "0.00 mm");
+    const tiny = M.distance([cube], first, at(1.00001, 0, 20), frame);
+    assert.equal(tiny.distanceMm, .00001);
+    assert.notDeepEqual(tiny.from.mm, tiny.to.mm);
+});
+
 test("point to plane, from an axis plane and from a picked face", () => {
     near(M.pointToPlane([cube], [5, 5, 20], { axis: "z", position: 0 }, frame).distanceMm, 20);
     const p = M.pointToPlane([cube], { at: [2.3, 9, 9], snap: "face" }, { face: { at: [18, 9, 9] } }, frame);

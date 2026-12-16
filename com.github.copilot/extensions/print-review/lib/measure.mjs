@@ -197,17 +197,38 @@ function pointReport(p, frame) {
 
 // ---------- Distance and planes ----------
 
+// A short nonzero span must stay distinguishable from coincident picks.
+function span(value) {
+    return round(value) || Number(value.toPrecision(4));
+}
+
+export function distanceText(mm) {
+    if (!Number.isFinite(mm)) return "?";
+    const short = mm.toFixed(2);
+    return mm && Number(short) === 0 ? String(mm) : short;
+}
+
 export function distance(models, from, to, frame, options) {
     const a = resolvePoint(models, from, options);
     const b = resolvePoint(models, to, options);
     const d = sub(b.point, a.point);
+    const distanceMm = span(length(d));
+    // MeshIndex keys an edge by its unordered vertex pair. Its index is local to one model.
+    const sameEdge = a.snap === "edge" && b.snap === "edge" && a.model === b.model && a.edge === b.edge;
+    const first = pointReport(a, frame);
+    const second = pointReport(b, frame);
+    if (distanceMm && first.mm.every((value, i) => value === second.mm[i])) {
+        first.mm = a.point;
+        second.mm = b.point;
+    }
     return {
         kind: "distance",
-        distanceMm: round(length(d)),
-        deltaMm: { x: round(d[0]), y: round(d[1]), z: round(d[2]) },
-        from: pointReport(a, frame),
-        to: pointReport(b, frame),
-        overlay: { points: [a.point, b.point], segments: [[0, 1]], anchor: scale(add(a.point, b.point), 0.5), text: `${round(length(d), 2)} mm` },
+        distanceMm,
+        sameEdge,
+        deltaMm: { x: span(d[0]), y: span(d[1]), z: span(d[2]) },
+        from: first,
+        to: second,
+        overlay: { points: [a.point, b.point], segments: [[0, 1]], anchor: scale(add(a.point, b.point), 0.5), text: `${distanceText(distanceMm)} mm` },
     };
 }
 

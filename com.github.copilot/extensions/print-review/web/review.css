@@ -115,8 +115,6 @@
 #snap-leaders path, #snap-leaders circle, #snap-leaders rect { fill: var(--bg); stroke: var(--cut); stroke-width: 2; }
 #snap-leaders text { fill: var(--fg); font-weight: var(--font-weight-semibold, 600); text-anchor: middle; }
 
-#plane-handle { width: 60px; height: 60px; transform: translate(-50%, -50%); }
-#viewport:has(#plane-handle.dragging), #plane-handle.dragging { cursor: grabbing; }
 #section-range {
     appearance: none;
     background: none;

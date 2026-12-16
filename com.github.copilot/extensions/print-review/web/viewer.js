@@ -7,7 +7,7 @@ import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding } from "./review.js";
 import { translucentModel } from "./translucent.js";
 import { materialOverlay } from "./overlay.js";
-import { gripMotion, gripPosition, sectionGrip } from "./grip.js";
+import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
@@ -3071,7 +3071,7 @@ function renderSectionCard() {
 
 const gripRay = new THREE.Raycaster();
 const corners = [[1, 1], [-1, 1], [-1, -1], [1, -1]];
-let grip, preferredCorner, drawGrip, planeDrag;
+let grip, preferredCorner, planeDrag;
 
 function visibleCorner() {
     const section = effectiveSection();
@@ -3107,7 +3107,7 @@ function visibleCorner() {
         if ([...layers.values()].some((e) => layerShown(e.layer, half) && gripRay.intersectObject(e.mesh, false)
             .some((hit) => e.layer.cut === false || e.layer.group === "other" || clipPlane.distanceToPoint(hit.point) >= 0))) continue;
         const motion = gripMotion(cam, world, normal, height, preferredCorner?.axis === section.axis && grip?.id === id && grip.endOn, planeDrag);
-        return { id, x, y, half, width, height, ...motion };
+        return { id, x, y, ...motion };
     }
     return null;
 }
@@ -3125,8 +3125,7 @@ function placePlaneHandle() {
     handle.dataset.corner = `${section.axis}-${grip.id}`;
     handle.style.left = `${grip.x}px`;
     handle.style.top = `${grip.y}px`;
-    drawGrip ??= sectionGrip(renderer);
-    drawGrip(grip, handle, Boolean(planeDrag));
+    $("plane-direction").setAttribute("transform", `rotate(${grip.angleDeg})`);
     const [lo, hi] = sectionRange(section.axis, section.plane);
     handle.setAttribute("aria-valuemin", lo);
     handle.setAttribute("aria-valuemax", hi);
@@ -3136,7 +3135,6 @@ function placePlaneHandle() {
 
 const gripLayout = new ResizeObserver(requestRender);
 for (const element of document.querySelectorAll("#viewport .overlay, #side, #view-menu, #model-color")) gripLayout.observe(element);
-for (const type of ["pointerenter", "pointerleave", "focus", "blur"]) handle.addEventListener(type, requestRender);
 handle.addEventListener("pointerdown", (event) => {
     const section = effectiveSection();
     if (event.button !== 0 || !section?.enabled || !grip || planeDrag || sectionLinked()) return;

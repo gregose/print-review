@@ -16,7 +16,12 @@ test("moving a projected section corner follows the cut through zoom, perspectiv
         const drag = { ...gripMotion(camera, corner, normal, 600), start: 10, x: 0, y: 0 };
         for (const mm of [-7, 5]) {
             const shift = corner.clone().addScaledVector(normal, mm).project(camera).sub(corner.clone().project(camera));
-            const moved = gripPosition(drag, shift.x * 500, -shift.y * 300, [0, 20]);
+            const x = shift.x * 500, y = -shift.y * 300;
+            const pixels = Math.sign(mm) * Math.hypot(x, y);
+            const angle = drag.angleDeg * Math.PI / 180;
+            assert.ok(Math.abs(x - pixels * Math.sin(angle)) < 1e-8);
+            assert.ok(Math.abs(y + pixels * Math.cos(angle)) < 1e-8);
+            const moved = gripPosition(drag, x, y, [0, 20]);
             assert.ok(Math.abs(moved - (10 + mm)) < 1e-8);
         }
     }
@@ -30,6 +35,7 @@ test("end-on grip stays vertical near the axis and does not switch direction dur
     const moving = gripMotion(camera, corner, new Vector3(1, 0, 1), 600, true, near);
     for (const motion of [straight, near, moving]) {
         assert.equal(motion.endOn, true);
+        assert.equal(motion.angleDeg, 0);
         const drag = { ...motion, start: 5, x: 10, y: 20 };
         assert.equal(gripPosition(drag, 20, 20, [0, 10]), 5);
         assert.ok(gripPosition(drag, 10, 15, [0, 10]) > 5);

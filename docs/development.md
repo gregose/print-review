@@ -36,7 +36,7 @@ com.github.copilot/extensions/print-review/
   web/review.js                             # shared view presets, colors and Review filters
   web/translucent.js                        # entry, exit and rear-wall rendering
   web/overlay.js                            # depth and section passes for each material region
-  web/grip.js                               # Section arrow and projected drag motion
+  web/grip.js                               # Section chevron direction and projected drag motion
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
   lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
@@ -357,11 +357,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   the length of a screen pixel at the orbit target; Page keys step ten times as far. Shift
   sets the unit to 1 mm. Home and End reach the two limits. At compact widths the controls
   wrap beside the legend. Linked Z uses only the layer rail.
-  A lit double arrow sits at one visible plane corner. The corner stays selected until the
-  hit target would leave the view, meet a control or label, or pass behind the model. Drag
-  locks that corner and inverts perspective along the plane normal. When the projected
-  heads would overlap, the arrow and drag both turn vertical. With no corner visible the
-  slider and numeric field stay in place.
+  A 12 px ring sits at one visible plane corner. Two open chevrons follow the projected
+  drag direction. Hover, keyboard focus and drag increase only the stroke opacity.
+  The corner stays selected until its 60 px target would leave the view, meet a control
+  or label, or pass behind the model. Drag locks that corner and inverts perspective
+  along the plane normal. Near an end-on view, the chevrons and drag turn vertical.
+  With no corner visible the slider and numeric field stay in place.
 - **Theme:** native semantic tokens on the root or body remain authoritative. Without them, the
   viewer supplies complete light/dark palettes, using the host's explicit colour mode when present,
   otherwise the browser's preferred colour scheme. Theme changes refresh the grid, screenshot

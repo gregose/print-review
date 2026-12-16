@@ -71,7 +71,7 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange arrow at a visible corner, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
+Use **Line types** to hide or show paths. **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
 With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 

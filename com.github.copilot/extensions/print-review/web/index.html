@@ -98,7 +98,12 @@
         <div id="section-body" hidden></div>
       </div>
     </div>
-    <div id="plane-handle" role="slider" tabindex="0" aria-label="Section position" hidden></div>
+    <div id="plane-handle" role="slider" tabindex="0" aria-label="Section position" hidden>
+      <svg aria-hidden="true" viewBox="-30 -30 60 60" fill="none" stroke="#d4580a" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.4">
+        <circle r="6"/>
+        <path id="plane-direction" d="M-2.75 -9.5L0 -12.1L2.75 -9.5 M-2.75 9.5L0 12.1L2.75 9.5"/>
+      </svg>
+    </div>
     <div id="pop" class="overlay pop" role="dialog" hidden></div>
     <div id="layer-rail" class="overlay" hidden>
       <button type="button" id="layer-up" class="icon" aria-label="Layer up" title="Layer up (↑)"></button>

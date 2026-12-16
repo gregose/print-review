@@ -584,6 +584,8 @@ export class ReviewDocument {
             const existing = this.annotations.find((a) => a.id === input.id);
             if (!existing) throw new M.MeasureError("id_unknown", `No annotation ${input.id}`);
             for (const key of ["text", "severity", "status", "kind", "measurementId", "comparisonId"]) if (input[key] !== undefined) existing[key] = input[key];
+            if (input.decision === null) delete existing.decision;
+            else if (input.decision) existing.decision = input.decision;
             if (input.at !== undefined) existing.position = input.at ? r4(input.at) : null;
             if (typeof input.show === "boolean") existing.visible = input.show;
             existing.updatedAt = now();
@@ -605,6 +607,7 @@ export class ReviewDocument {
             severity: input.severity ?? (kind === "finding" ? "medium" : "info"),
             status: input.status ?? "open",
             measurementId: input.measurementId ?? null,
+            ...(input.decision && { decision: input.decision }),
             ...(input.comparisonId ? { comparisonId: input.comparisonId } : {}),
             visible: input.show !== false,
             createdBy,
@@ -614,24 +617,28 @@ export class ReviewDocument {
         return entry;
     }
 
-    findings({ includeMeasurements = true, ...filter } = {}) {
-        const rank = (s) => SEVERITIES.indexOf(s);
-        const annotations = this.annotations
-            .filter((a) => matchesFinding(a, filter))
-            .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt));
+    findings(filter = {}) {
         const counts = {};
         for (const a of this.annotations) counts[a.status] = (counts[a.status] ?? 0) + 1;
         return {
             key: this.key,
             models: this.models,
             counts,
-            annotations,
-            measurements: includeMeasurements ? this.measurements.map(({ id, itemId, no, label, kind, summary, createdBy, visible, view }) =>
-                ({ id, itemId, no, label, kind, summary, createdBy, visible, view })) : undefined,
+            ...findingList(this, filter),
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
             restoreWarning: this.restoreWarning ?? undefined,
         };
     }
+}
+
+export function findingList(items, { includeMeasurements = true, ...filter }) {
+    const rank = (s) => SEVERITIES.indexOf(s);
+    return {
+        annotations: items.annotations.filter((a) => matchesFinding(a, filter))
+            .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt)),
+        measurements: includeMeasurements ? items.measurements.map(({ id, itemId, no, label, kind, summary, createdBy, visible, view, canvas }) =>
+            ({ id, itemId, no, label, kind, summary, createdBy, visible, view, ...(canvas && { canvas }) })) : undefined,
+    };
 }
 
 // Atomic replace through a fresh temp file: the random name and exclusive create mean concurrent

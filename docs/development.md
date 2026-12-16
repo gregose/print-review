@@ -838,6 +838,21 @@ the scene, then publishes the restored view and highlight together. A linked cut
 the restored rail. Back keeps the previous selection and the view at departure in the panel's
 scene record; it never restores an old copy of the review document.
 
+**Needs decision** selects only open annotations with `decision.options`. Each named
+option has a distinct role and a version bound to its exact source and content. Related
+items use `decision.evidence` (Review item IDs), separate from the annotation's own
+number and count. Resolving or withdrawing the ask leaves the evidence intact.
+`list_findings` with `scope: "session"` joins the session's saved reviews to matching
+canvas records by model set, versions and ordered comparison. It reports the canvas title,
+instance and number even when no renderer is attached; a missing association has a null
+instance. Selection by `itemId` and row selection use the same provider operation.
+
+Chat currently uses a title, number and question. Native links need the app to carry
+only the opaque item ID, retain the authorized owner and provider association, resume
+the session, find the matching panel, focus it without reloading or restore it without
+replacing the scene, wait for readiness and dispatch selection once. Missing inputs and
+unavailable panels need an error in chat. Loopback renderer URLs are ephemeral.
+
 ### Readiness
 
 `status` reports three things separately:

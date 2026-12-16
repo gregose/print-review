@@ -66,7 +66,9 @@
     <div id="message" class="overlay" hidden></div>
     <form id="composer" class="overlay" role="dialog" aria-labelledby="composer-title" hidden>
       <p id="composer-title"></p>
-      <textarea id="note-text" rows="2" maxlength="2000" placeholder="What should someone check here?" aria-label="Note text"></textarea>
+      <textarea id="note-text" rows="2" maxlength="2000" placeholder="What should the user check here?" aria-label="Note text"></textarea>
+      <label class="check-line"><input type="checkbox" id="note-decision" aria-controls="decision-fields">Needs decision</label>
+      <div id="decision-fields" hidden></div>
       <div class="composer-row">
         <label>Severity
           <select id="note-severity"><option value="">Note</option><option value="info">Info</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
@@ -124,7 +126,9 @@
         <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false" hidden>Filter</button>
         <button type="button" id="findings-visible" hidden></button>
       </div>
-      <div id="filter-panel" hidden></div>
+      <div id="filter-panel" hidden>
+        <label class="check-line"><input type="checkbox" id="filter-decisions">Needs decision</label>
+      </div>
       <div id="filter-count" hidden>
         <span role="status"></span>
         <button type="button" id="filter-clear">Clear</button>

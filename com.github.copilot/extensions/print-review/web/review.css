@@ -57,6 +57,20 @@
 .feature-group .note-line { gap: 3px; }
 .feature-group .in-compare { display: block; }
 .review-context { font-size: 11px; color: var(--muted); }
+#review-list .decision .note-text > span:nth-child(2) { font-weight: var(--font-weight-semibold, 600); }
+.decision .sev-line:not(.resolved) { color: var(--accent); }
+.decision .option { font-size: 11px; color: var(--muted); }
+.option strong { color: var(--fg); }
+.evidence { display: flex; flex-direction: column; align-items: flex-start; margin-left: 27px; }
+.evidence .review-link { text-align: left; overflow-wrap: anywhere; }
+#filter-panel .check-line, .check-line { display: flex; gap: 5px; align-items: center; justify-content: flex-start; }
+#composer { max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: auto; }
+.composer-row { flex-wrap: wrap; }
+#decision-fields .option { display: grid; grid-template-columns: 2fr 3fr; gap: 4px; margin-bottom: 6px; }
+#decision-fields .option span { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
+#decision-fields input[type="text"] { width: 100%; min-width: 0; }
+#decision-fields summary { cursor: pointer; }
+#decision-fields .check-line { padding: 3px 0; overflow-wrap: anywhere; }
 
 :root[data-review-color-mode="dark"] #render-style [aria-checked="true"] { background: #18385a; border-color: #4493f8; }
 :root[data-review-color-mode="dark"] #model-color { background: #161b22; border-color: #495566; box-shadow: 0 4px 9px #0004, 0 12px 36px #01040988; }

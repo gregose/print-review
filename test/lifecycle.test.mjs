@@ -47,6 +47,56 @@ function workspace(t) {
 
 const ctxFor = (dir, instanceId, input) => ({ instanceId, input, session: { workspacePath: dir }, workingDirectory: dir });
 
+test("session decisions locate closed panels by permanent item ID and bind their roles to exact versions", async (t) => {
+    const ws = workspace(t);
+    const first = await provider(t);
+    const front = ctxFor(ws.dir, "front", { title: "Front", files: [ws.ladder] });
+    const rear = ctxFor(ws.dir, "rear", { title: "Rear", files: [ws.tube] });
+    await first.open(rear);
+    await first.open(front);
+    const ask = (version) => ({ options: [{ role: "Current", name: "Floor", version }] });
+    await first.act(front, "annotate", { text: "Other open finding", severity: "high" });
+    const floor = await first.act(front, "annotate", { text: "Keep this wall?", decision: ask("wall-ladder.stl") });
+    const old = await first.act(rear, "annotate", { text: "Discarded trial", decision: ask("tube.stl") });
+    await first.act(rear, "annotate", { id: old.id, decision: null });
+    const tip = await first.act(rear, "annotate", { text: "Other side", at: [0, 0, 1] });
+    const before = await first.act(rear, "status");
+    const { versions: [a, b] } = await first.act(rear, "load", { files: [ws.ladder], version: true });
+    const pair = await first.act(rear, "compare", { op: "add", kind: "geometry", a: a.id, b: b.id, show: false });
+    const view = { compare: { id: pair.id, mode: "flip", showing: "b" }, section: { axis: "x", position: 0 } };
+    const options = [{ role: "Current", name: "Round", version: a.id }, { role: "Alternative", name: "Flat", version: b.id }];
+    const input = { text: "Which shape?", view, show: false };
+    await assert.rejects(first.act(rear, "annotate", { ...input, decision: { options, evidence: [floor.itemId] } }), { code: "input_invalid" });
+    await assert.rejects(first.act(rear, "annotate", { ...input, decision: ask("missing") }), { code: "input_invalid" });
+    const shape = await first.act(rear, "annotate", { ...input, decision: { options, evidence: [tip.itemId] } });
+    assert.equal(shape.no, tip.no + 1);
+    assert.deepEqual(shape.decision.options.map((o) => o.version.sha256), [a.sha256, b.sha256]);
+    assert.deepEqual((await first.act(rear, "status")).view.camera, before.view.camera);
+    assert.equal((await first.act(rear, "status")).review.selected, null);
+    assert.deepEqual((await first.act(rear, "list_findings", { needsDecision: true })).annotations.map((a) => a.id), [shape.id]);
+
+    const second = await provider(t);
+    const directory = ctxFor(ws.dir, "empty", {});
+    await second.open(directory);
+    const query = { scope: "session", needsDecision: true, includeMeasurements: false };
+    const listed = await second.act(directory, "list_findings", query);
+    assert.deepEqual(listed.annotations.map((a) => a.canvas.title).sort(), ["Front", "Rear"]);
+    const item = listed.annotations.find((a) => a.itemId === shape.itemId);
+    assert.equal(item.no, shape.no);
+    assert.equal(item.canvas.instanceId, rear.instanceId);
+    const reopen = ctxFor(ws.dir, item.canvas.instanceId, {});
+    await second.open(reopen);
+    await second.act(reopen, "select_review_item", { itemId: item.itemId });
+    const current = await second.act(reopen, "status");
+    assert.equal(current.view.compare.showing, "b");
+    assert.equal(current.view.section.position, 0);
+    assert.equal(current.review.selected, shape.itemId);
+    await second.act(reopen, "review_back");
+    assert.equal((await second.act(reopen, "status")).view.compare, null);
+    await second.act(reopen, "annotate", { id: shape.id, status: "resolved" });
+    assert.deepEqual((await second.act(directory, "list_findings", query)).annotations.map((a) => a.itemId), [floor.itemId]);
+});
+
 test("a panel restored without input rebuilds its latest scene, view and findings after a provider restart", async (t) => {
     const ws = workspace(t);
     const first = await provider(t);

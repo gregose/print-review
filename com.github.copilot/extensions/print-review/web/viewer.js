@@ -1248,6 +1248,7 @@ const ICONS = {
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
+    decision: "M8 1l7 7-7 7-7-7zM6.4 6.4a1.6 1.6 0 1 1 2.3 1.4c-.5.25-.7.5-.7 1M8 11v.1",
     eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
     eyeOff: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 2.5l11 11",
     up: "M4 10l4-4 4 4",
@@ -1432,6 +1433,9 @@ function sideName(c, side) {
     const id = c[side];
     if (c.kind === "geometry") {
         const layer = state.layers.find((l) => l.id === id);
+        const question = state.annotations.find((a) => a.id === selectedFinding && a.comparisonId === c.id);
+        const option = question?.decision?.options.find((o) => o.version.source === layer?.sourceKey);
+        if (option && c.id === state.compare?.id) return `${option.role}: ${option.name}`;
         return layer ? versionName(layer) : c.labels?.[side] ?? "?";
     }
     const slice = sliceById(id);
@@ -1575,7 +1579,7 @@ function renderToolbar() {
         button.disabled = !hasMesh || blocked;
         button.title = blocked ? `${name}: close the comparison to measure` : name;
     }
-    if (tool && (!hasMesh || toolBlocked(tool))) setTool(null);
+    if (tool && (!hasMesh || toolBlocked(tool))) setTool(null, { keepComposer: hasMesh });
     for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.setAttribute("aria-current", String(item.dataset.camera === currentPreset));
 }
 
@@ -3412,13 +3416,13 @@ function renderToolStrip() {
     $("thinnest").hidden = tool !== "thickness";
 }
 
-function setTool(next) {
+function setTool(next, { keepComposer = false } = {}) {
     if (next && toolBlocked(next)) return;
     tool = tool === next ? null : next;
     picks = [];
     clearHover();
     clearGroup(pendingGroup);
-    closeComposer();
+    if (!keepComposer) closeComposer();
     for (const button of document.querySelectorAll("[data-tool]")) button.setAttribute("aria-pressed", String(button.dataset.tool === tool));
     $("viewport").classList.toggle("picking", Boolean(tool));
     renderToolStrip();
@@ -3750,6 +3754,43 @@ glCanvas.addEventListener("pointerleave", () => {
 
 let composing = null; // { at } or { measurementId }
 
+function decisionFields() {
+    const plan = comparePlan();
+    const models = plan?.kind === "geometry" ? [plan.a, plan.b].map((id) => state.layers.find((l) => l.id === id))
+        : versionsOf().filter(layerShown);
+    if (!models.length && baseModel()) models.push(baseModel());
+    const rows = models.map((model, i) => {
+        const label = model.versionName ?? model.label;
+        const role = i === 0 ? "Current" : i === 1 ? "Alternative" : "";
+        const row = el("div", { class: "option", "data-version": model.id },
+            el("span", { text: `${versionName(model)} · ${model.info.source.sha256.slice(0, 7)}` }),
+            el("input", { type: "text", placeholder: "Role", value: role, "aria-label": `Role for ${label}` }),
+            el("input", { type: "text", placeholder: "Option", value: label, "aria-label": `Option for ${label}` }));
+        return row;
+    });
+    const related = [...state.measurements, ...state.annotations].filter((a) => a.id !== composing.measurementId);
+    if (related.length) rows.push(el("details", {}, el("summary", { text: "Evidence" }),
+        ...related.map((a) => el("label", { class: "check-line" }, el("input", { type: "checkbox", value: a.itemId }),
+            `${a.no} · ${a.text ?? measureText(a)}`))));
+    $("decision-fields").replaceChildren(...rows);
+}
+
+function placeComposer() {
+    if (!composing) return;
+    const box = $("composer");
+    const view = $("viewport").getBoundingClientRect();
+    const [x, y] = composing.screen;
+    const right = $("layer-rail").hidden ? 10 : $("layer-rail").offsetWidth + 20;
+    box.style.left = `${Math.max(8, Math.min(view.width - box.offsetWidth - right, x + 14))}px`;
+    box.style.top = `${Math.max(8, Math.min(view.height - box.offsetHeight - 8, y - box.offsetHeight / 2))}px`;
+}
+new ResizeObserver(placeComposer).observe($("composer"));
+$("note-decision").addEventListener("change", () => {
+    $("decision-fields").hidden = !$("note-decision").checked;
+    if (!$("decision-fields").hidden && !$("decision-fields").childElementCount) decisionFields();
+    placeComposer();
+});
+
 function openComposer(target) {
     composing = target;
     const box = $("composer");
@@ -3759,6 +3800,9 @@ function openComposer(target) {
         : `Note at ${target.at.map((v) => fmt(v, 1)).join(", ")}`;
     $("note-text").value = "";
     $("note-severity").value = "";
+    $("note-decision").checked = false;
+    $("decision-fields").hidden = true;
+    $("decision-fields").replaceChildren();
     box.hidden = false;
     // Place it beside the pin (or the measurement's label), inside the view.
     const view = $("viewport").getBoundingClientRect();
@@ -3766,10 +3810,8 @@ function openComposer(target) {
     const anchor = measurement?.overlay?.anchor;
     if (!xy && anchor) xy = project(toWorld(anchor), camera, glCanvas.clientWidth, glCanvas.clientHeight);
     if (!xy) xy = [view.width / 2, 60];
-    const w = box.offsetWidth;
-    const h = box.offsetHeight;
-    box.style.left = `${Math.min(view.width - w - 76, Math.max(10, xy[0] + 14))}px`;
-    box.style.top = `${Math.min(view.height - h - 10, Math.max(10, xy[1] - h / 2))}px`;
+    composing.screen = xy;
+    placeComposer();
     $("note-text").focus();
 }
 
@@ -3792,6 +3834,14 @@ $("composer").addEventListener("submit", (event) => {
     }
     const severity = $("note-severity").value;
     const input = { text, ...(severity ? { severity } : {}) };
+    if ($("note-decision").checked) {
+        const options = [...$("decision-fields").querySelectorAll(".option")].map((row) => {
+            const [role, name] = row.querySelectorAll("input");
+            return { role: role.value, name: name.value, version: row.dataset.version };
+        });
+        const evidence = [...$("decision-fields").querySelectorAll("input:checked")].map((item) => item.value);
+        input.decision = { options, evidence };
+    }
     // A note made while a comparison is open is one of its findings.
     if (state?.compare?.id && !composing?.measurementId) input.comparisonId = state.compare.id;
     if (composing?.measurementId) input.measurementId = composing.measurementId;
@@ -3920,7 +3970,7 @@ function noteLine(a, grouped = false) {
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
             submit({ kind: "annotation", id: a.id, visible: !shown })));
     } else actions.append(el("span", { class: "icon-space" }));
-    if (a.kind === "finding" && a.status === "open") {
+    if ((a.kind === "finding" || a.decision) && a.status === "open") {
         actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
     } else actions.append(el("span", { class: "icon-space" }));
     actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
@@ -3929,19 +3979,42 @@ function noteLine(a, grouped = false) {
     // Severity is a dot in the pin's colour and a word, not a pill, so nothing reads as a control.
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
         el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
-            el("span", { text: a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
+            el("span", { text: a.decision && a.status === "open" ? "Needs decision"
+                : a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
         el("span", { text: a.text }),
-        c ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
+        c && !a.decision ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
+    for (const option of a.decision?.options ?? []) {
+        text.append(el("span", { class: "option", title: `${option.version.label} · ${option.version.sha256}` },
+            `${option.role}: `, el("strong", { text: option.name })));
+    }
     text.id = `finding-${a.id}`;
     if (a.analysis) analysisDetails(a, text, grouped);
     if (!matchesFinding(a, filters)) text.prepend(el("span", { class: "review-context", text: "Outside filter" }));
     text.addEventListener("click", () => selectFinding(a.id));
-    return el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
+    const line = el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
-        kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
+        a.decision ? kindMark("decision", "Decision") : kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
+    if (!a.decision) return line;
+    const links = el("div", { class: "evidence" });
+    for (const id of a.decision.evidence) {
+        const entry = [...state.measurements, ...state.annotations].find((item) => item.itemId === id);
+        if (!entry) {
+            links.append(el("span", { class: "muted", text: "Evidence unavailable" }));
+            continue;
+        }
+        const link = el("button", { type: "button", class: "review-link", text: `${entry.no} · ${entry.text ?? measureText(entry)}` });
+        link.addEventListener("click", () => selectFinding(entry.id));
+        links.append(link);
+    }
+    return el("div", { class: "decision" }, line, links);
 }
 
 const filters = {};
+$("filter-decisions").addEventListener("change", (event) => {
+    if (event.target.checked) filters.needsDecision = true;
+    else delete filters.needsDecision;
+    renderReview();
+});
 const collapsedFeatures = new Set();
 const featureOf = (a) => a?.analysis?.featureKey && `${a.analysis.inputHash}:${a.analysis.featureKey}`;
 const statusName = (value) => value === "wontfix" ? "Won’t fix" : titleCase(value);
@@ -3976,6 +4049,7 @@ function filteredAnnotations(annotations) {
     $("filter-toggle").hidden = !annotations.length && !active;
     if ($("filter-toggle").hidden) showFilters(false);
     $("filter-toggle").textContent = active ? `Filter ${active}` : "Filter";
+    $("filter-decisions").checked = Boolean(filters.needsDecision);
     for (const [key, , options] of filterFields) {
         const select = $(`filter-${key}`);
         const choices = new Map([["", "Any"]]);
@@ -3997,7 +4071,7 @@ function filteredAnnotations(annotations) {
     }
     const matched = annotations.filter((a) => matchesFinding(a, filters));
     $("filter-count").hidden = !active;
-    $("filter-count").firstElementChild.textContent = `${matched.length} ${matched.length === 1 ? "match" : "matches"}`;
+    $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${matched.length} ${matched.length === 1 ? "match" : "matches"}`;
     const included = new Set(matched.map((a) => a.id));
     if (selectedFinding) included.add(selectedFinding);
     return annotations.filter((a) => included.has(a.id));

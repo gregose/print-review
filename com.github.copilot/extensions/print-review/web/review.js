@@ -20,8 +20,9 @@ export const rgb = (hex) => hex.slice(1).match(/../g).map((v) => parseInt(v, 16)
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];
 
-export function matchesFinding(a, { status, severity, kind, inputHash, rule, category }) {
-    return (!status || a.status === status) && (!kind || a.kind === kind)
+export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, needsDecision }) {
+    return (!needsDecision || (a.decision && a.status === "open"))
+        && (!status || a.status === status) && (!kind || a.kind === kind)
         && (!severity || SEVERITIES.indexOf(a.severity) >= SEVERITIES.indexOf(severity))
         && (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash)
         && (!category || a.analysis?.category === category);

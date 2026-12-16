@@ -1135,6 +1135,26 @@
                         "additionalProperties": false,
                         "properties": {
                             "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
+                            "decision": {
+                                "description": "Mark the text as a decision. Name each option and its role, using an exact version ID or unique label. List related itemIds as evidence. Set to null to withdraw the ask.",
+                                "type": ["object", "null"],
+                                "additionalProperties": false,
+                                "required": ["options"],
+                                "properties": {
+                                    "options": {
+                                        "type": "array", "minItems": 1,
+                                        "items": {
+                                            "type": "object", "additionalProperties": false, "required": ["role", "name", "version"],
+                                            "properties": {
+                                                "role": { "type": "string", "minLength": 1 },
+                                                "name": { "type": "string", "minLength": 1 },
+                                                "version": { "type": "string", "minLength": 1 }
+                                            }
+                                        }
+                                    },
+                                    "evidence": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1 } }
+                                }
+                            },
                             "text": {
                                 "type": "string",
                                 "minLength": 1,
@@ -1225,11 +1245,13 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read the review: annotations (highest severity first) with optional filters, and a summary of saved measurements.",
+                    "description": "Read annotations (highest severity first) and measurements. Use needsDecision for open asks and scope: session to find their saved canvas, number and itemId.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "needsDecision": { "type": "boolean", "description": "Only explicitly marked open decisions." },
+                            "scope": { "type": "string", "enum": ["canvas", "session"], "default": "canvas" },
                             "status": {
                                 "type": "string",
                                 "enum": [

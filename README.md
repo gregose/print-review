@@ -55,6 +55,8 @@ Select a number in the viewport or an item in **Review** to return to its camera
 
 Use **Review → Filter** to combine status, minimum severity, kind, input, rule and category. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
+Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
+
 **Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
 > Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.

@@ -14,7 +14,7 @@ claiming it; nozzle diameter alone won't tell you. Quote a supplied diff status 
 
 ## Open
 
-Call `open_canvas` with `canvasId: "print-review"`, a fresh `instanceId` and an
+Call `open_canvas` with `canvasId: "print-review"`, the panel's `instanceId` and an
 optional input:
 
 | Field | Meaning |
@@ -57,7 +57,7 @@ and check `status` before relying on the current view.
 | `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Use `deep: false` to read current results immediately. |
-| `list_findings` | Read annotations (filter by `status`, minimum `severity`, `kind`, `inputHash`, `rule` or `category`) and the measurement list. Each measurement and annotation has a `no`, the number the panel shows next to it. |
+| `list_findings` | Combine `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category` and `needsDecision`. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
 | `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
@@ -460,6 +460,20 @@ with Z up. `visible` lists model IDs, `placement` names a placement ID, `toolpat
 `mode` and `showing`. Use `null` to clear `toolpath` or `compare`. For linked Z select
 the layer and use `section: {"axis":"z","layerLink":true}`. Use `set_view` with these
 same fields only when moving the shared view is the goal.
+
+For decisions, read `status` and `list_findings` first. Create related close-ups first.
+Use `annotate` with the short question as `text`, a `view`, `show: false`, and e.g.
+`decision: {"options":[{"role":"Current","name":"Trimmed taper","version":"<version ID>"},{"role":"Alternative","name":"Curved arch","version":"<other version ID>"}],"evidence":["<related itemId>"]}`.
+Use `measurementId` for a question about a measurement and `comparisonId` for a pair.
+Read back the option roles, version hashes and number. Resolve with `status: "resolved"`
+or withdraw a superseded ask with `decision: null`.
+
+Find open questions with `list_findings` and `{"scope":"session","needsDecision":true,"includeMeasurements":false}`.
+Hand off `canvas.title`, `no` and the question together, e.g. **Rear · 17 — Which counterbore shape?**
+The user selects that number in Review. For requested navigation, use `canvas.instanceId`
+to resume a closed panel without replacement input, then `select_review_item` with the
+`itemId`. A null `instanceId` means the matching scene is no longer saved. Chat has no
+native Review item link. The renderer URL changes on restart.
 
 1. Open the canvas with the model, and run `status` to read its size and mesh integrity results.
 2. Take a screenshot from `iso`, then from `top` or `front` for whatever needs a closer look.

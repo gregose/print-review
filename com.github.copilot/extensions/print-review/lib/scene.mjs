@@ -2,7 +2,7 @@
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // External diff report format: docs/development.md.
 
-import { readFile, rename, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
@@ -13,7 +13,7 @@ import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseM
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
+import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset } from "./catalogue.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
@@ -21,7 +21,7 @@ import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 import { PRESETS, rgb } from "../web/review.js";
-import { analysisView, applyView, assignColor, cameraPose, captureView, modelColor, prepareView, sameView } from "./views.mjs";
+import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, sameView } from "./views.mjs";
 
 // Grey baseline, green added and red removed material, matching common diff overlays.
 const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
@@ -1014,6 +1014,7 @@ export class Review {
     }
 
     async setView(input) {
+        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before setting a view.");
         if (Object.keys(input).length === 1 && input.translucent !== undefined) {
             await this.setRendering(input.translucent);
             return captureView(this);
@@ -1035,6 +1036,13 @@ export class Review {
         const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
         let saved = back ? last.view : entry.view;
         const legacy = !saved;
+        if (!back && entry.decision) {
+            for (const { version, name } of entry.decision.options) {
+                if (!this.versions().some((l) => l.sourceKey === version.source && l.info.source.sha256 === version.sha256)) {
+                    throw new CanvasError("view_unavailable", `Version unavailable: ${name} (${version.sha256.slice(0, 7)})`);
+                }
+            }
+        }
         if (!back && entry.analysis?.sliceKey) {
             const e = this.slices.get(entry.analysis.sliceKey);
             if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Slice unavailable");
@@ -2133,6 +2141,10 @@ export class Review {
         if (input.comparisonId && !this.comparisons.some((c) => c.id === input.comparisonId)) throw new CanvasError("not_found", `No comparison ${input.comparisonId}`);
         let saved;
         if (view !== undefined && (input.id || input.remove)) throw new CanvasError("input_invalid", "An existing item keeps its view.");
+        const prior = input.id && this.reviewItem(input.id);
+        if ((input.decision || prior?.decision) && !(input.text ?? prior?.text)?.trim()) {
+            throw new CanvasError("input_invalid", "Write the decision question.");
+        }
         if (!input.id && !input.remove) {
             const camera = this.captureCamera(capture);
             if (input.comparisonId && view?.compare && input.comparisonId !== view.compare.id) throw new CanvasError("input_invalid", "The comparison does not match the view.");
@@ -2140,6 +2152,7 @@ export class Review {
             saved = view === undefined ? captureView(this, camera) : (await prepareView(this, { input: view, camera })).view;
             if (saved.compare) input.comparisonId = saved.compare.id;
         }
+        if (input.decision !== undefined) input.decision = bindDecision(this, input.decision, saved ?? prior?.view, input.id);
         let result;
         try {
             result = this.doc.annotate(input, createdBy, saved);
@@ -2154,7 +2167,67 @@ export class Review {
     }
 
     listFindings(filter = {}) {
+        if (filter.scope === "session") return this.sessionFindings(filter);
         return { ...this.doc.findings(filter), saveError: this.saveError ?? undefined };
+    }
+
+    // Read saved reviews once, not once per panel. A panel may be closed or have
+    // since moved on to a different model. Listing never opens or rewrites it.
+    async sessionFindings(filter) {
+        if (!this.doc.workspacePath) throw new CanvasError("workspace_unavailable", "This session has no workspace folder.");
+        const dir = path.join(this.doc.workspacePath, "files", "print-review");
+        const files = async (root) => {
+            try {
+                return (await readdir(root, { withFileTypes: true })).filter((f) => f.isFile()).map((f) => f.name).sort();
+            } catch (error) {
+                if (error.code === "ENOENT") return [];
+                throw error;
+            }
+        };
+        const panels = [], unavailable = [];
+        for (const file of await files(path.join(dir, "canvases"))) {
+            if (!file.endsWith(".json")) continue;
+            const instanceId = file.slice(0, -5);
+            try {
+                const record = await readCanvasRecord(canvasRecordPath(this.doc.workspacePath, instanceId));
+                if (record?.reviewKey) panels.push({ ...record, instanceId });
+            } catch (error) {
+                unavailable.push({ instanceId, reason: error.message });
+            }
+        }
+        panels.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+        const items = { measurements: [], annotations: [] }, seen = new Set();
+        const add = (doc) => {
+            const candidates = panels.filter((p) => p.reviewKey === doc.key);
+            for (const kind of ["annotations", "measurements"]) {
+                if (kind === "measurements" && filter.includeMeasurements === false) continue;
+                for (const entry of doc[kind]) {
+                    if (entry.itemId && seen.has(entry.itemId)) continue;
+                    seen.add(entry.itemId);
+                    const v = entry.view;
+                    const panel = candidates.find((p) => (!v?.compare || p.comparisons?.some((c) =>
+                        c.kind === v.compare.kind && c.a === v.compare.a && c.b === v.compare.b))
+                        && (v?.models ?? []).every((m) => !m.visible || p.layers?.some((l) => l.sourceKey === m.source && l.sha256 === m.sha256)));
+                    const canvas = { title: panel?.title ?? doc.title, instanceId: panel?.instanceId ?? null, reviewKey: doc.key };
+                    items[kind].push({ ...entry, canvas });
+                }
+            }
+        };
+        for (const file of await files(dir)) {
+            if (!/^[a-f0-9]{16}\.json$/.test(file)) continue;
+            const key = file.slice(0, -5);
+            try {
+                const doc = JSON.parse(await readFile(path.join(dir, file), "utf8"));
+                if (doc?.schema !== REVIEW_SCHEMA || doc.key !== key || !Array.isArray(doc.measurements) || !Array.isArray(doc.annotations)) {
+                    throw new Error("Invalid saved review");
+                }
+                add(doc);
+            } catch (error) {
+                unavailable.push({ key, reason: error.message });
+            }
+        }
+        if (this.saveError) add(this.doc);
+        return { scope: "session", ...findingList(items, filter), unavailable, saveError: this.saveError ?? undefined };
     }
 
     async saveReview({ to = "session", path: rel, checkout }, workingDirectory) {

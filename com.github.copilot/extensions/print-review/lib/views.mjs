@@ -60,6 +60,34 @@ const model = (l) => ({ ...ref(l), visible: l.visible, cut: l.cut });
 const placement = (l) => l ? { ...ref(l), id: l.poses.active.id, center: l.poses.transform.center } : null;
 const same = (l, m) => l.sourceKey === m.source && l.info.source.sha256 === m.sha256;
 const lookup = (scene, m) => scene.layers.find((l) => same(l, m));
+
+export function bindDecision(scene, decision, view, editing) {
+    if (decision === null) return null;
+    const { options, evidence = [] } = decision ?? {};
+    if (!view || !Array.isArray(options) || !options.length) invalid("A decision needs a saved view and named options.");
+    const items = [...scene.doc.measurements, ...scene.doc.annotations];
+    if (!Array.isArray(evidence) || new Set(evidence).size !== evidence.length ||
+        !evidence.every((id) => items.some((item) => item.itemId === id && item.id !== editing))) {
+        invalid("Choose related Review items from this canvas.");
+    }
+    const roles = new Set();
+    const bound = options.map((option) => {
+        const { version, role, name } = option ?? {};
+        if (typeof name !== "string" || !name.trim() || typeof role !== "string" || !role.trim()) invalid("Name the option and its role.");
+        const key = role.trim().toLowerCase();
+        if (roles.has(key)) invalid("Give each option a distinct role.");
+        roles.add(key);
+        const matches = scene.versions().filter((l) => l.id === version || l.label === version);
+        const [layer] = matches;
+        if (matches.length !== 1 || !view.models.some((m) => same(layer, m)) ||
+            (view.compare?.kind === "geometry" && ![view.compare.a, view.compare.b].includes(layer.info.source.sha256))) {
+            invalid("Choose a version in the decision view by ID or unique label.");
+        }
+        return { role: role.trim(), name: name.trim(), version: ref(layer) };
+    });
+    return { options: bound, evidence };
+}
+
 const paths = (t, view = t.view) => ({ key: t.key, sha256: t.source.sha256, transform: [...t.transform], layer: view.layer, below: view.below,
     visible: view.visible, travel: view.travel, hidden: view.hidden });
 

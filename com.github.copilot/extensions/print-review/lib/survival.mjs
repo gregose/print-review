@@ -400,6 +400,11 @@ function collect(groups, sample, layer, pitch) {
     }
     for (const other of matched.slice(1)) {
         group.first = Math.min(group.first, other.first);
+        for (const peer of other.peers ?? []) {
+            peer.peers.delete(other);
+            connect(group, peer);
+        }
+        if (other.runs) group.runs = (group.runs ?? []).concat(other.runs);
         for (let k = 0; k < 2; k++) {
             group.min[k] = Math.min(group.min[k], other.min[k]);
             group.max[k] = Math.max(group.max[k], other.max[k]);
@@ -414,6 +419,38 @@ function collect(groups, sample, layer, pitch) {
     if (sample.observed.modelWidthMm > group.sample.observed.modelWidthMm ||
         (sample.observed.modelWidthMm === group.sample.observed.modelWidthMm && sample.central && !group.sample.central)) {
         Object.assign(group, { sample, layer });
+    }
+    return group;
+}
+
+// Link different checks only through actual unprinted intervals on the same cut.
+// Touching endpoints and overlapping bounding boxes alone don't establish a link.
+function crosses(a, b) {
+    const i = a.axis, j = 1 - i;
+    if (i === b.axis) return a.start[j] === b.start[j] && a.start[i] < b.end[i] && b.start[i] < a.end[i];
+    return a.start[i] < b.start[i] && b.start[i] < a.end[i] && b.start[j] < a.start[j] && a.start[j] < b.end[j];
+}
+
+function connect(a, b) {
+    (a.peers ??= new Set()).add(b);
+    (b.peers ??= new Set()).add(a);
+}
+
+function identifyFeatures(groups, inputHash) {
+    const visited = new Set();
+    for (const g of groups) {
+        if (!g.peers || visited.has(g)) continue;
+        const feature = new Set([g]);
+        for (const member of feature) {
+            visited.add(member);
+            for (const peer of member.peers) feature.add(peer);
+        }
+        const members = [...feature];
+        // A roof spanning two separate losses cannot identify either one.
+        if (new Set(members.map((m) => m.key)).size !== members.length) continue;
+        const traces = members.map(({ first, last, sample }) => [first, last, sample.start, sample.end]);
+        const key = hash([inputHash, traces.sort()]);
+        for (const member of members) member.featureKey = key;
     }
 }
 
@@ -430,7 +467,8 @@ function record(group, rule, data, lastChecked) {
     const location = { at, boundsMm, layer: layer.index, layerRange: [first, last], heightRangeMm, cutHeightMm, moves };
     const observed = { ...sample.observed, checkedLayers: Math.max(0, Math.min(last, lastChecked) - first + 1), totalLayers: last - first + 1 };
     const text = `${names[key]} · ${observed.modelWidthMm} mm`;
-    finding(rule, { text, location, observed, region: boundsMm, severity: ["perimeters", "wallWidened"].includes(key) ? "medium" : "high" });
+    finding(rule, { text, location, observed, featureKey: group.featureKey, region: boundsMm,
+        severity: ["perimeters", "wallWidened"].includes(key) ? "medium" : "high" });
 }
 
 export function checkSurvival(positions, { result, data, retry = false, workLimit = WORK * (retry ? 2 : 1) }) {
@@ -616,7 +654,10 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
                     if (sample.excluded) return collect(skipped[sample.excluded], sample, layer, pitch);
                     if (groups.length >= regionLimit) { interrupted = "Region limit reached"; return; }
                     sample.central = centers.has(y);
-                    collect(groups, sample, layer, pitch);
+                    const group = collect(groups, sample, layer, pitch);
+                    if (["wallMissing", "roofMissing", "floorMissing"].includes(sample.key) && !sample.observed.plannedWidthMm) {
+                        (group.runs ??= []).push(sample);
+                    }
                 };
                 inspectRow({ axis, y, loops, spans, beads, moves, settings, config, shape, emit,
                     adjacent: [["roofMissing", interior(above, at, axis, y)], ["floorMissing", interior(below, at, axis, y)]] });
@@ -624,11 +665,25 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
             }
             if (interrupted) break scan;
         }
+        const missing = groups.filter((g) => g.runs);
+        for (const [n, a] of missing.entries()) {
+            for (const b of missing.slice(n + 1)) {
+                if (a.key === b.key || a.peers?.has(b) || a.max.some((v, k) => v < b.min[k] || b.max[k] < a.min[k])) continue;
+                pairs: for (const x of a.runs) {
+                    for (const y of b.runs) {
+                        if (++coverage.work > workLimit) { interrupted = "Section limit reached"; break scan; }
+                        if (crosses(x, y)) { connect(a, b); break pairs; }
+                    }
+                }
+            }
+            delete a.runs;
+        }
         result.slabs.push([mm(layer.z - layer.height), mm(layer.z)]);
         lastChecked = i;
         coverage.checked++;
     }
     settle(Infinity);
+    if (!interrupted) identifyFeatures(groups, result.inputHash);
     for (const g of groups) {
         if (!interrupted && (g.key === "roofMissing" || g.key === "floorMissing")) measureSkin(g);
         record(g, rules[g.key], data, lastChecked);

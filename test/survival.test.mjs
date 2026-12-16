@@ -56,6 +56,25 @@ test("applies the offset before placement; intentional non-model moves cannot re
     assert.equal(findings(absent, "wallWidened").length, 0);
 });
 
+test("wall, floor and roof share a trace through the same missing rib, not its neighbor or another slice", async () => {
+    const faces = [...box([0, 0, 0], [12, 2, 1]), ...box([3, 1.5, 0], [3.4, 10, 1]), ...box([4, 1.5, 0], [4.32, 10, 1])];
+    const paths = Array(5).fill(";TYPE:Outer wall\n;WIDTH:2\nG0 X0 Y1\nG1 X12 E1");
+    const result = await analyze(faces, paths);
+    const walls = findings(result, "wallMissing");
+    const keys = walls.map((f) => f.featureKey);
+    assert.equal(new Set(keys).size, 2);
+    assert.ok(keys.every(Boolean));
+    for (const rule of ["roofMissing", "floorMissing"]) {
+        const checks = findings(result, rule);
+        assert.deepEqual(checks.map((f) => f.featureKey), keys);
+        assert.notEqual(checks[0].id, walls[0].id);
+    }
+    const rerun = await analyze(faces, paths);
+    assert.deepEqual(findings(rerun, "wallMissing"), walls);
+    const changed = await analyze(faces, paths, { config: "; wall_loops = 1" });
+    assert.ok(findings(changed, "wallMissing").every((f) => !keys.includes(f.featureKey)));
+});
+
 test("uses the union of nominal bead footprints for a slot, including gap fill", async () => {
     const slot = [...box([-1, 0, 0], [0, 6, 1]), ...box([0.3, 0, 0], [1.3, 6, 1])];
     const r = await analyze(slot, [[path(-0.05), path(0.34, 0.4, "Gap infill")].join("\n"), [path(-0.1), path(0.4)].join("\n")]);

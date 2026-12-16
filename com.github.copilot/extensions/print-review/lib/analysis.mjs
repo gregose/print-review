@@ -13,10 +13,10 @@ export function unavailable(result, status, reason) {
     if (!result.findings.length) result.category = "unavailable";
 }
 
-export function finding(result, { text, location, observed, region, severity = "high" }) {
+export function finding(result, { text, location, observed, region, featureKey, severity = "high" }) {
     const key = hash([result.rule, result.version, result.scope, result.tolerance, region]);
     const id = `f-${hash([result.inputHash, key]).slice(0, 24)}`;
-    result.findings.push({ id, key, text, severity, location, observed });
+    result.findings.push({ id, key, text, severity, location, observed, ...(featureKey && { featureKey }) });
 }
 
 export function analysisSummary({ rules, solid, inputHash, sliceKey }) {

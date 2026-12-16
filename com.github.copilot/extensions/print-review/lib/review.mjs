@@ -7,10 +7,10 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
+import { matchesFinding, SEVERITIES } from "../web/review.js";
+export { SEVERITIES, STATUSES } from "../web/review.js";
 
 export const REVIEW_SCHEMA = "print-review/review@1";
-export const SEVERITIES = ["info", "low", "medium", "high"];
-export const STATUSES = ["open", "resolved", "wontfix"];
 const MAX_MEASUREMENTS = 200;
 // What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
 export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
@@ -300,7 +300,7 @@ export class ReviewDocument {
         const existing = new Map(this.annotations.map((a) => [a.id, a]));
         let added = false;
         for (const { findings, observed: totals, ...rule } of result.rules) {
-            for (const { id, text, severity, location, observed } of findings) {
+            for (const { id, text, severity, location, observed, featureKey } of findings) {
                 if (this.dismissedFindings.has(id)) continue;
                 let entry = existing.get(id);
                 if (!entry) {
@@ -311,7 +311,8 @@ export class ReviewDocument {
                     added = true;
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
-                entry.analysis = { ...rule, ...source, label, location, observed };
+                if (entry.analysis?.featureKey !== featureKey) added = true;
+                entry.analysis = { ...rule, ...source, label, location, observed, ...(featureKey && { featureKey }) };
                 if (!entry.view && viewFor) {
                     entry.view = viewFor(entry.analysis);
                     added = true;
@@ -613,11 +614,10 @@ export class ReviewDocument {
         return entry;
     }
 
-    findings({ status, severity, kind, rule, inputHash, category, includeMeasurements = true } = {}) {
+    findings({ includeMeasurements = true, ...filter } = {}) {
         const rank = (s) => SEVERITIES.indexOf(s);
         const annotations = this.annotations
-            .filter((a) => (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash) && (!category || a.analysis?.category === category))
-            .filter((a) => (!kind || a.kind === kind) && (!status || a.status === status) && (!severity || rank(a.severity) >= rank(severity)))
+            .filter((a) => matchesFinding(a, filter))
             .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt));
         const counts = {};
         for (const a of this.annotations) counts[a.status] = (counts[a.status] ?? 0) + 1;

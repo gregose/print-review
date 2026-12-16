@@ -2336,6 +2336,7 @@ export class Review {
             layers: this.layers.map((layer) => ({
                 id: layer.id,
                 label: layer.label,
+                versionName: layer.spec?.label,
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,

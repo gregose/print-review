@@ -65,6 +65,33 @@ test("measure errors surface as canvas errors", async (t) => {
     await assert.rejects(new Review({}).measure({ kind: "extents" }), { code: "scene_empty" });
 });
 
+test("combined Review filters retain measurement context and edits when analysis repeats", async (t) => {
+    const r = await open(t, tempDir(t));
+    const m = await r.measure({ kind: "extents" });
+    await r.annotate({ text: "Pin", measurementId: m.id, severity: "high" });
+    const layer = r.layers[0];
+    const evidence = { id: "analysis", text: "Missing roof", severity: "medium", featureKey: "roof",
+        location: { at: [3, 4, 5] }, observed: {} };
+    const query = { rule: "slice.roofMissing", category: "process risk", inputHash: layer.info.source.sha256 };
+    const result = { rules: [{ ...query, findings: [evidence] }] };
+    const record = () => r.doc.recordAnalysis(result, layer.label, () => r.status().view);
+    record();
+    const { itemId, view } = r.reviewItem(evidence.id);
+    await r.annotate({ id: evidence.id, status: "resolved" });
+    await r.setRendering(true);
+    record();
+    const filter = { ...query, status: "resolved", kind: "finding", severity: "medium" };
+    const { annotations, measurements } = r.listFindings(filter);
+    assert.deepEqual(annotations.map((a) => a.itemId), [itemId]);
+    assert.equal(annotations[0].analysis.featureKey, "roof");
+    assert.deepEqual(annotations[0].view, view);
+    assert.deepEqual(measurements.map((entry) => entry.id), [m.id]);
+    for (const field of [{ status: "open" }, { kind: "note" }, { severity: "high" }, { category: "defect" },
+        { rule: "slice.wallMissing" }, { inputHash: query.inputHash.slice(0, 7) }]) {
+        assert.deepEqual(r.listFindings({ ...filter, ...field }).annotations, []);
+    }
+});
+
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
     const workspacePath = tempDir(t);
     const panel = () => {

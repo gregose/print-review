@@ -120,7 +120,15 @@
     </section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
       <div id="review-empty" class="empty"></div>
-      <div class="review-tools"><button type="button" id="findings-visible" hidden></button></div>
+      <div class="review-tools">
+        <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false" hidden>Filter</button>
+        <button type="button" id="findings-visible" hidden></button>
+      </div>
+      <div id="filter-panel" hidden></div>
+      <div id="filter-count" hidden>
+        <span role="status"></span>
+        <button type="button" id="filter-clear">Clear</button>
+      </div>
       <ul id="review-list" aria-label="Measurements and notes"></ul>
       <div id="review-actions">
         <button type="button" id="save-review" class="primary" title="Write the review JSON into the repository working tree (not committed)">Save review to repo</button>

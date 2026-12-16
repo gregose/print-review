@@ -41,6 +41,23 @@
 #color-error { color: var(--danger); text-align: right; margin-top: 5px; }
 .color-foot { margin-top: 14px; justify-content: flex-end; }
 
+.review-tools, #filter-count, #filter-panel label { display: flex; align-items: center; gap: 6px; }
+.review-tools > button { flex: 1; justify-content: center; }
+#filter-panel label { justify-content: space-between; margin: 6px 1px; }
+#filter-panel select { min-width: 0; width: 56%; padding-inline: 4px; }
+#filter-count { margin: 4px 0; justify-content: space-between; }
+#filter-clear { color: var(--accent); min-height: 0; padding: 2px 4px; border-color: transparent; }
+.feature-head { display: flex; gap: 5px; width: 100%; text-align: left; padding: 5px 2px; border: 0; }
+.feature-head > svg { flex: none; }
+.feature-head .source { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.feature-head strong { font-variant-numeric: tabular-nums; }
+.feature-group { border-top: 1px solid var(--line); padding-bottom: 5px; }
+.feature-group > ul { padding: 0 0 0 5px; margin: 0 0 0 9px; border-left: 1px solid var(--line); }
+.feature-group .review-row { border: none; }
+.feature-group .note-line { gap: 3px; }
+.feature-group .in-compare { display: block; }
+.review-context { font-size: 11px; color: var(--muted); }
+
 :root[data-review-color-mode="dark"] #render-style [aria-checked="true"] { background: #18385a; border-color: #4493f8; }
 :root[data-review-color-mode="dark"] #model-color { background: #161b22; border-color: #495566; box-shadow: 0 4px 9px #0004, 0 12px 36px #01040988; }
 :root[data-review-color-mode="dark"] #auto-color[aria-pressed="true"] { color: #a9d2ff; border-color: #4287cd; background: #1a324c; }

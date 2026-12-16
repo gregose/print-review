@@ -99,6 +99,8 @@ perimeters, closed slots, filled holes, missing pins, bosses, raised details, ro
 Check `status.slices[].featureSurvival` for the count and coverage. A listed slice starts checking
 when first read. `deep: false` returns `featureSurvival: null` for an unread slice.
 
+Group reports by `analysis.inputHash` and `analysis.featureKey` when both are present.
+Keep each check's number, status and evidence. The user can expand that feature in Review.
 Pass `featureSurvival.inputHash` to `list_findings` with `rule: "slice.wallMissing"`,
 `category: "process risk"` and `includeMeasurements: false` to read only missing walls for that job.
 Quote `no`, `analysis.location.layerRange` (zero-based, inclusive), `heightRangeMm`, and

@@ -329,8 +329,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   restart.
 - **Review tab:** measurements (details on expand) with show/hide, Add note
   and delete, and Hide all / Show all for every measurement and note. Every row's eye sits in the
-  same column (third from the right; notes keep the slot of an absent action). Hide all / Show all is
-  a full-width neutral button above the list, with its eye and label centered together. Number badges
+  same column (third from the right; notes keep the slot of an absent action). Filter and
+  `list_findings` share one predicate: exact status, kind, input hash, rule and category,
+  and inclusive minimum severity. The filtered count excludes measurement context and
+  selection outside the filter. Collapsing a feature leaves its markup in place. Number badges
   use their own line height rather than inheriting the larger body line box; annotation badges are
   centered in their rows too. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
@@ -585,6 +587,13 @@ otherwise it returns only the version and Mesh integrity. A conflicting explicit
 and returns `null` for an unread slice. The composite `inputHash` covers slice identity, model
 and G-code hashes, plate, placement and extruder mapping. Review uses that hash, `modelHash`
 and `sliceKey` to recall the right input. The existing `list_findings` filters apply.
+
+On each checked cut, wall, roof and floor losses link through intersecting unprinted
+transects, with positive overlap on the same scan line or a crossing inside both runs.
+Only the current cut's runs are kept. Consecutive cuts of the same loss connect its skin
+checks across layers. A component containing multiple losses of one rule stays separate.
+The rule-independent `analysis.featureKey` hashes the full input and sorted witness traces;
+rule-specific IDs, numbers, eye state and status stay with the individual checks.
 
 The worker sections the mesh perpendicular to print-up at each marked layer's Z minus half
 its height. It joins coincident incident edges at exact vertices, then uses signed crossings

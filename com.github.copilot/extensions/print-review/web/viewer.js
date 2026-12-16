@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb } from "./review.js";
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, STATUSES, matchesFinding } from "./review.js";
 import { translucentModel } from "./translucent.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
@@ -1129,6 +1129,7 @@ async function applyState(next) {
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
     selectedFinding = next.navigation.selected;
+    if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
     const panel = navigate && next.navigation.panel;
     if (panel) {
         expanded.clear();
@@ -1251,6 +1252,7 @@ const ICONS = {
     eyeOff: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM2.5 2.5l11 11",
     up: "M4 10l4-4 4 4",
     down: "M4 6l4 4 4-4",
+    right: "M6 4l4 4-4 4",
     trash: "M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 9h5.6l.7-9",
     check: "M3 8.5l3 3 7-7",
     addNote: "M2.5 3h11v7.5H7l-3 2.5v-2.5H2.5zM8 5v3.5M6.25 6.75h3.5",
@@ -1407,6 +1409,7 @@ const comparisonById = (id) => state?.comparisons?.find((c) => c.id === id) ?? n
 // How a version reads in lists: its git ref, the pinned baseline, the working tree, or its file name.
 function versionName(layer) {
     if (!layer) return "?";
+    if (layer.versionName) return layer.versionName;
     const src = layer.info.source;
     if (src.kind === "git") return `${src.ref}${src.commit ? ` (${src.commit.slice(0, 7)})` : ""}`;
     if (src.kind === "pinned") return "Pinned baseline";
@@ -1956,7 +1959,9 @@ function reviewLink(text, match) {
     const link = el("button", { type: "button", class: "review-link", text: `${text} ›` });
     link.addEventListener("click", () => {
         showTab("review");
-        $(`finding-${row.id}`)?.focus();
+        const button = $(`finding-${row.id}`);
+        if (button && !button.closest("[hidden]")) button.focus();
+        else selectFinding(row.id);
     });
     return link;
 }
@@ -3855,7 +3860,7 @@ function measureText(m) {
     return degrees([m.label, m.headline ?? m.summary].filter(Boolean).join(": "));
 }
 
-function analysisDetails(a, text) {
+function analysisDetails(a, text, grouped) {
     const { label, inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
     const { sliceKey, location } = a.analysis;
@@ -3870,14 +3875,19 @@ function analysisDetails(a, text) {
             if (other && pinNo(other)) source += ` #${pinNo(other)}`;
         }
     }
-    text.append(el("span", { class: "in-compare", text: source, title: inputHash }));
-    if (a.id !== selectedFinding) return;
+    if (!grouped || changes) text.append(el("span", { class: "in-compare", text: source, title: inputHash }));
+    if (a.id !== selectedFinding && !grouped) return;
     const values = [];
     if (sliceKey) {
         const slice = sliceById(sliceKey);
         const [lo, hi] = location.layerRange;
         if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Slice unavailable");
         values.push(lo === hi ? `Layer ${lo + 1}` : `Layers ${lo + 1}–${hi + 1}`);
+        if (a.id !== selectedFinding) {
+            values.push(`Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+            text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+            return;
+        }
         values.push(`${location.heightRangeMm.map((h) => fmt(h, 3)).join("–")} mm`);
         const roles = observed.roles.length ? observed.roles : [observed.expectedRole];
         for (const role of roles) values.push(`${roleName(role)}${findingPath(a) && state.toolpath.view.hidden.includes(role) ? " hidden" : ""}`);
@@ -3901,7 +3911,7 @@ function analysisDetails(a, text) {
     text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
 }
 
-function noteLine(a) {
+function noteLine(a, grouped = false) {
     const sev = a.kind === "finding" ? a.severity : "note";
     // Every row's eye sits in the same column (third from the right), so slots without a button are kept.
     const actions = el("span", { class: "row-actions" });
@@ -3919,15 +3929,99 @@ function noteLine(a) {
     // Severity is a dot in the pin's colour and a word, not a pill, so nothing reads as a control.
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
         el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
-            el("span", { text: a.status === "open" ? titleCase(sev) : `${titleCase(sev)}, ${a.status}` })),
+            el("span", { text: a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
         el("span", { text: a.text }),
         c ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     text.id = `finding-${a.id}`;
-    if (a.analysis) analysisDetails(a, text);
+    if (a.analysis) analysisDetails(a, text, grouped);
+    if (!matchesFinding(a, filters)) text.prepend(el("span", { class: "review-context", text: "Outside filter" }));
     text.addEventListener("click", () => selectFinding(a.id));
     return el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
         kindMark("note", a.kind === "finding" ? "Finding" : "Note"), text, actions);
+}
+
+const filters = {};
+const collapsedFeatures = new Set();
+const featureOf = (a) => a?.analysis?.featureKey && `${a.analysis.inputHash}:${a.analysis.featureKey}`;
+const statusName = (value) => value === "wontfix" ? "Won’t fix" : titleCase(value);
+const filterFields = [
+    ["status", "Status", STATUSES], ["severity", "Minimum severity", SEVERITIES], ["kind", "Kind", ["note", "finding"]],
+    ["inputHash", "Input"], ["rule", "Rule"], ["category", "Category", ["defect", "process risk", "requirement violation", "unavailable"]],
+];
+for (const [key, label] of filterFields) {
+    const select = el("select", { id: `filter-${key}` });
+    select.addEventListener("change", () => {
+        if (select.value) filters[key] = select.value;
+        else delete filters[key];
+        renderReview();
+    });
+    $("filter-panel").append(el("label", {}, label, select));
+}
+
+function showFilters(show) {
+    $("filter-toggle").setAttribute("aria-expanded", String(show));
+    $("filter-panel").hidden = !show;
+}
+$("filter-toggle").addEventListener("click", () => showFilters($("filter-panel").hidden));
+$("filter-clear").addEventListener("click", () => {
+    for (const key of Object.keys(filters)) delete filters[key];
+    showFilters(false);
+    renderReview();
+    $("filter-toggle").focus();
+});
+
+function filteredAnnotations(annotations) {
+    const active = Object.keys(filters).length;
+    $("filter-toggle").hidden = !annotations.length && !active;
+    if ($("filter-toggle").hidden) showFilters(false);
+    $("filter-toggle").textContent = active ? `Filter ${active}` : "Filter";
+    for (const [key, , options] of filterFields) {
+        const select = $(`filter-${key}`);
+        const choices = new Map([["", "Any"]]);
+        if (options) for (const value of options) choices.set(value, statusName(value));
+        else {
+            for (const { analysis } of annotations) {
+                const value = analysis?.[key];
+                if (value) choices.set(value, key === "inputHash" ? `${analysis.label} · ${value.slice(0, 7)}` : value);
+            }
+            if (filters[key] && !choices.has(filters[key])) choices.set(filters[key], filters[key]);
+        }
+        const signature = JSON.stringify([...choices]);
+        if (signature !== select.dataset.choices) {
+            select.replaceChildren(...[...choices].map(([value, text]) => el("option", { value, text, title: value })));
+            select.dataset.choices = signature;
+        }
+        select.value = filters[key] ?? "";
+        select.title = select.value;
+    }
+    const matched = annotations.filter((a) => matchesFinding(a, filters));
+    $("filter-count").hidden = !active;
+    $("filter-count").firstElementChild.textContent = `${matched.length} ${matched.length === 1 ? "match" : "matches"}`;
+    const included = new Set(matched.map((a) => a.id));
+    if (selectedFinding) included.add(selectedFinding);
+    return annotations.filter((a) => included.has(a.id));
+}
+
+function featureGroup(key, members, shown) {
+    const open = !collapsedFeatures.has(key);
+    const { label, inputHash, location } = members[0].analysis;
+    const [x, y] = location.at;
+    const count = shown.filter((a) => matchesFinding(a, filters)).length;
+    const head = el("button", { type: "button", class: "feature-head", "aria-expanded": String(open) },
+        icon(open ? "down" : "right"), el("strong", { text: `X ${fmt(x, 2)} · Y ${fmt(y, 2)}` }),
+        el("span", { class: "muted source", text: label, title: `${label} · ${inputHash}` }),
+        el("span", { class: "muted", text: count === members.length ? String(count) : `${count}/${members.length}` }));
+    const children = el("ul", {}, ...shown.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));
+    children.hidden = !open;
+    head.addEventListener("click", () => {
+        if (children.hidden) collapsedFeatures.delete(key);
+        else collapsedFeatures.add(key);
+        children.hidden = !children.hidden;
+        head.setAttribute("aria-expanded", String(!children.hidden));
+        head.firstChild.replaceWith(icon(children.hidden ? "right" : "down"));
+    });
+    return el("li", { class: "feature-group" }, head, children);
 }
 
 function renderReview() {
@@ -3937,7 +4031,7 @@ function renderReview() {
     $("review-count").textContent = total ? String(total) : "";
     const byMeasurement = new Map();
     const loose = [];
-    for (const a of annotations) {
+    for (const a of filteredAnnotations(annotations)) {
         if (a.measurementId && measurements.some((m) => m.id === a.measurementId)) {
             if (!byMeasurement.has(a.measurementId)) byMeasurement.set(a.measurementId, []);
             byMeasurement.get(a.measurementId).push(a);
@@ -3950,7 +4044,8 @@ function renderReview() {
             el("h2", { text: hasMesh ? "No measurements or notes" : "Nothing to review yet" }),
             hasMesh ? el("p", { class: "muted", text: "Measure or pin a note from the toolbar." }) : "");
     }
-    const rows = measurements.map((m) => {
+    const filtering = Object.keys(filters).length > 0;
+    const rows = measurements.filter((m) => !filtering || byMeasurement.has(m.id) || m.id === selectedFinding).map((m) => {
         const open = expanded.has(m.id);
         const no = pinNo(m.id);
         const kindName = MEASURE_NAMES[m.kind] ?? m.kind;
@@ -3972,11 +4067,27 @@ function renderReview() {
             iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
         const notes = byMeasurement.get(m.id) ?? [];
         return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
+            filtering && !notes.length ? el("span", { class: "review-context", text: "Outside filter" }) : "",
             el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", kindMark(MEASURE_ICONS[m.kind] ?? "distance", kindName), what, actions),
-            notes.length ? el("div", { class: "linked" }, ...notes.map(noteLine)) : "",
+            notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
             open ? el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }) : "");
     });
-    for (const a of loose) rows.push(el("li", { class: "review-row" }, noteLine(a)));
+    const features = new Map();
+    for (const a of annotations) {
+        const key = featureOf(a);
+        if (!key || a.measurementId) continue;
+        if (!features.has(key)) features.set(key, []);
+        features.get(key).push(a);
+    }
+    for (const a of loose) {
+        const key = featureOf(a);
+        const members = features.get(key);
+        if (members?.length > 1) {
+            const shown = loose.filter((item) => featureOf(item) === key);
+            if (a === shown[0]) rows.push(featureGroup(key, members, shown));
+        } else rows.push(el("li", { class: "review-row" }, noteLine(a)));
+    }
+    if (filtering && !rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
     $("review-list").replaceChildren(...rows);
     // Hide all / Show all covers every measurement and pinned note.
     const hideable = [...measurements, ...annotations.filter((a) => a.position)];

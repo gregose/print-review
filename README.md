@@ -132,7 +132,9 @@ Ask for one height range, box or cylinder per slice. A range can change layer he
 
 After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
 
-In **Model**, select a slice to see its **Modifiers** and compare local settings with the global values. Select the row to show the translucent box, cylinder or height range. A dashed line marks where the current layer intersects it. The eye hides or shows the volume without moving the camera or either layer handle.
+In **Model**, select a slice to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
+
+The model keeps its own eye, color and **Solid** or **Translucent** setting. Long dashes trace hidden edges of the target; short dashes mark the current layer's intersection. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
 
 **Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 

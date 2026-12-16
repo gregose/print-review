@@ -235,7 +235,10 @@ Examples (alternatives):
   not a density measurement. A clear blocker needs a supported control at the same roof.
 - Use `load_gcode` to show the individual slice with its model loaded, then `goto_layer` with
   `modifier` set to its ID to show the volume or `null` to hide it. Optional `sliceKey` checks
-  the shown slice. This preserves the layer window; request a layer or height separately.
+  the shown slice. This preserves the camera, layer window, cut and rendering mode. Use
+  `syncSection: true` to expose paths inside a solid model, or `set_view` with `translucent: true`
+  to look through it. Selecting a modifier finding temporarily reveals an untouched target at
+  the witness layer. An explicit hide or show survives Review navigation, Back and reload.
   Comparisons show paths, not volumes. Use `analyze` and `list_findings` with rule `slice.modifier`
   for exceptions. Hand off only a Bambu project that passes `export_project`, including retained
   parts, settings and independent local replay. Never present a failed export as editable evidence.

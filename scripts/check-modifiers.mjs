@@ -49,7 +49,7 @@ try {
             const candidate = await readSliceArtifact(result.artifact.path);
             const measure = (art) => observeModifier(art.tp, art.job.placement, result.modifiers[0]);
             const a = measure(control), b = measure(candidate);
-            console.log(engine, c.id, b.status, b.reason ?? "", b.wallPasses, a.inside.sparseMm, b.inside.sparseMm, a.inside.interfaceMm, b.inside.interfaceMm);
+            console.info(engine, c.id, b.status, b.reason ?? "", b.wallPasses, a.inside.sparseMm, b.inside.sparseMm, a.inside.interfaceMm, b.inside.interfaceMm);
             try {
                 const inspected = await inspectSettings({ sliceId: result.sliceId }, context);
                 assert.equal(inspected.exportEligible, engine === "bambu");

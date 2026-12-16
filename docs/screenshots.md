@@ -158,7 +158,7 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
 1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
    Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
    Wait for **Mesh integrity** and **Feature survival**. Orbit from (450, 340) by (−36, 56),
-   wheel −520, pan by (44, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
+   wheel −520, pan by (85, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
    to `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Select
    **18.22 mm** in **Review**. Check the outlined endpoints and line, the label's Distance
    and Add note icons, layer 58 at 11.6 mm, the linked 11.5 mm cut and alignment of the
@@ -183,7 +183,8 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g
    less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
-   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
+   **Line inspector** open. Orbit from (280, 470) by (−52, 78), wheel −95, pan by (0, −208).
+   Scroll **Model** to **Slices** and **Line inspector** to **Overhang wall**.
    Wait for Feature survival on both slices. Check that neither green support base is
    obscured and the inspector shows both support weights and their difference.
 

@@ -331,6 +331,14 @@ test("modifier evidence shares the worker, numbered Review, rail and restored se
     await act("review_back", {});
     assert.deepEqual(navigation(await state()), original);
     assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    await act("select_review_item", { itemId: pin.itemId });
+    assert.ok((await post(url, { kind: "modifier", id: null, sliceKey })).ok);
+    const hidden = await state();
+    assert.equal(hidden.navigation.selected, pin.id);
+    assert.deepEqual(navigation(hidden), navigation(focused));
+    assert.equal(hidden.slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
+    await act("review_back", {});
+    assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].hidden, true);
     assert.ok((await post(url, { kind: "modifier", id: "finer", sliceKey })).ok);
     assert.deepEqual(navigation(await state()), original);
     assert.equal((await state()).navigation.canGoBack, false);
@@ -356,6 +364,13 @@ test("modifier evidence shares the worker, numbered Review, rail and restored se
     assert.equal((await reopened.act(ctx, "status")).slices[0].modifiers[0].selected, true);
     const cleared = await reopened.act(ctx, "goto_layer", { modifier: null });
     assert.deepEqual([cleared.layer, cleared.view.below], [28, 1]);
+    const restored = await provider(t);
+    await restored.open(ctx);
+    await restored.act(ctx, "analyze", { sliceKey });
+    await restored.act(ctx, "select_review_item", { itemId: pin.itemId });
+    const target = (await restored.act(ctx, "status")).slices.find((s) => s.id === sliceKey).modifiers[0];
+    assert.equal(target.hidden, true);
+    assert.equal(target.selected, false);
     await act("compare", { op: "add", kind: "toolpath", a: "control", b: sliceKey, show: true });
     assert.equal((await state()).slices.find((s) => s.id === sliceKey).modifiers[0].selected, false);
     await assert.rejects(act("goto_layer", { modifier: "finer", sliceKey }), { code: "input_invalid" });

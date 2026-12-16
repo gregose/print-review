@@ -206,7 +206,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   independently of Review navigation. In Translucent, separate targets retain the nearest
   entry, exit and far wall. The composite uses depth and normal changes for rims, including
   softer hidden lines and darker pigment contours on light backgrounds. Picks still intersect
-  the original surfaces and section caps. Screenshots use the same renderer.
+  the original surfaces and section caps. Single slices keep the model eye, swatch and
+  rendering control. Opaque path colors draw after the translucent composite but still
+  depth-test against Solid and other paths. Screenshots use the same renderer.
 - **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
   what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
   use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
@@ -1121,10 +1123,17 @@ continuous or adaptive layers, conflicting support modes, unknown keys, multiple
 sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
 
 The slice inspector separates global overrides from **Modifiers**. Its row and `goto_layer.modifier`
-show the target without seeking or reframing. The eye and `modifier: null` hide it without
-closing the details. Volumes use the same STL-space mesh as the job; height ranges span the
+show the target without seeking, reframing or adding Back history. Hover and keyboard focus
+preview an untouched target. The eye and `modifier: null` hide it without closing the details.
+The scene remembers each explicit choice by slice key, G-code hash, modifier ID and digest,
+independently of the parsed cache and Review history. A matching selected `slice.modifier`
+finding can reveal an untouched target at its witness layer. It keeps the current rendering
+mode and respects an explicit hide. A saved measurement or note restores its recorded mode;
+Back restores the view at departure. Neither overwrites a later eye choice.
+
+Volumes use the same STL-space mesh as the job; height ranges span the
 placed model's XY bounds between two print-Z planes. The whole target remains visible outside
-the range. Only the dashed intersection follows the layer midpoint. The rail bracket belongs
+the range. Outlined dashes mark occluded edges. The short dashed intersection follows the layer midpoint. The rail bracket belongs
 to the selected Review finding, not the modifier. Comparisons keep regional measurements
 but show only resulting paths, with no target controls.
 

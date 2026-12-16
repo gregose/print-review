@@ -108,7 +108,10 @@ function applyTheme() {
     const root = document.documentElement;
     const hostMode = document.body.dataset.colorMode ?? root.dataset.colorMode;
     const mode = hostMode === "light" || hostMode === "dark" ? hostMode : colorScheme.matches ? "dark" : "light";
-    if (root.dataset.reviewColorMode !== mode) root.dataset.reviewColorMode = mode;
+    if (root.dataset.reviewColorMode !== mode) {
+        root.dataset.reviewColorMode = mode;
+        if (state) renderOverlays();
+    }
     if (grid) {
         grid.material.color.setStyle(themeColor("--muted", "#59636e"));
     }
@@ -984,8 +987,10 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
         geometry.setAttribute("normal", new THREE.BufferAttribute(built.mesh.normal, 3, true));
         geometry.setAttribute("color", new THREE.BufferAttribute(built.mesh.color, 3, true));
         geometry.setIndex(new THREE.BufferAttribute(built.mesh.index, 1));
+        // Draw after the translucent shell (order 2), still depth-tested against solid
+        // surfaces and each other. The extrusion colors themselves remain opaque.
         const beads = new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
-            vertexColors: true, side: THREE.DoubleSide,
+            vertexColors: true, side: THREE.DoubleSide, transparent: true, forceSinglePass: true, blending: THREE.NoBlending,
             polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
         beads.renderOrder = 30;
@@ -995,7 +1000,9 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
         const geometry = new THREE.BufferGeometry();
         geometry.setAttribute("position", new THREE.BufferAttribute(built.line.position, 3));
         geometry.setAttribute("color", new THREE.BufferAttribute(built.line.color, 3, true));
-        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ vertexColors: true }));
+        const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({
+            vertexColors: true, transparent: true, blending: THREE.NoBlending,
+        }));
         lines.renderOrder = 31;
         group.add(lines);
     }
@@ -1209,7 +1216,7 @@ async function applyState(next) {
         expandedVersions.add(next.placement.version);
     }
     const switched = next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id;
-    if (switched || navigate || !next.toolpath?.view.visible) {
+    if (switched || navigate || !next.toolpath?.view.visible || sliceById(next.toolpath.key)?.modifiers?.[0]?.hidden) {
         modifierHover = false;
         glCanvas.style.cursor = "";
     }
@@ -2190,11 +2197,11 @@ function survivalFact(slice) {
 const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
 const regionExtent = (m) => `Z ${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
 
-function chooseRegion(m, toggle = false) {
-    const visible = !toggle || !m.selected;
+function chooseRegion(slice, m, toggle = false) {
     highlightModifier(false);
-    if (visible !== m.selected || (!toggle && visible)) {
-        postAction({ kind: "modifier", sliceKey: state.toolpath.key, id: visible ? m.id : null }).catch((e) => showToast(e.message, true));
+    // A click can pin a temporary Review reveal. Re-selecting a pinned target is a no-op.
+    if (toggle || !m.selected || state.navigation.reveal) {
+        postAction({ kind: "modifier", sliceKey: slice.id, id: toggle && m.selected ? null : m.id }).catch((e) => showToast(e.message, true));
     }
     if (narrow.matches && !toggle) setDrawer(false);
 }
@@ -2213,19 +2220,20 @@ function modifierFacts(slice, settings) {
         changes.push([label, base == null ? "–" : display(base), display(value)]);
         summary.push(`${display(value)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
     }
-    const eye = eyeButton(name, m.selected, () => chooseRegion(m, true));
+    const id = `${slice.id}:modifier:${m.id}`;
+    const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
     const row = rowItem({
-        id: m.id, lead: eye, swatch: icon(target.shape === "height" ? "heightRange" : target.shape === "box" ? "view" : "circle"),
+        id, lead: eye, swatch: icon(target.shape === "height" ? "heightRange" : target.shape === "box" ? "view" : "circle"),
         name: `${name} · ${regionExtent(m)}`, meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
-        onOpen: () => { chooseRegion(m); return false; },
+        onOpen: () => { chooseRegion(slice, m); return false; },
     });
     // A single target always owns the detail area. Its eye controls only the 3D overlay.
     const button = row.querySelector(".select");
     row.classList.add("selected");
     row.classList.toggle("lit", modifierHover);
     button.setAttribute("aria-current", "true");
-    button.dataset.modifier = m.id;
-    eye.dataset.modifier = `eye-${m.id}`;
+    button.dataset.modifier = id;
+    eye.dataset.modifier = `eye-${id}`;
     if (!slice.parent || !state.toolpath.toBed) {
         eye.disabled = button.disabled = true;
         eye.title = button.title = !slice.parent ? "Load the sliced model to show its modifier" : "Slice placement unavailable";
@@ -2948,6 +2956,7 @@ for (const button of document.querySelectorAll("#view-menu [data-camera]")) {
 const narrow = window.matchMedia("(max-width: 720px)");
 $("drawer-toggle").append(icon("menu"));
 function setDrawer(open) {
+    if (!open) highlightModifier(false);
     document.body.classList.toggle("drawer-open", open);
     requestRender();
     const toggle = $("drawer-toggle");
@@ -2960,6 +2969,7 @@ $("drawer-toggle").addEventListener("click", () => setDrawer(!document.body.clas
 narrow.addEventListener("change", () => setDrawer(false));
 
 function showTab(name) {
+    if (name !== "scene") highlightModifier(false);
     for (const [tab, panel] of [["tab-scene", "panel-scene"], ["tab-review", "panel-review"]]) {
         const on = tab === `tab-${name}`;
         $(tab).setAttribute("aria-selected", String(on));
@@ -3611,7 +3621,7 @@ function clearGroup(group) {
     for (const child of [...group.children]) {
         group.remove(child);
         child.geometry.dispose();
-        if (child.material !== snapMaterial) child.material.dispose();
+        if (child.material !== snapMaterial && child.material !== hiddenStroke) child.material.dispose();
     }
 }
 
@@ -3664,13 +3674,17 @@ const snapMaterial = new THREE.ShaderMaterial({
         }`,
 });
 
-function snapMarks(color, points, lines = []) {
+const hiddenStroke = snapMaterial.clone();
+hiddenStroke.depthTest = true;
+hiddenStroke.depthFunc = THREE.GreaterDepth;
+
+function snapMarks(color, points, lines = [], { width = 3, outline = 3, material = snapMaterial } = {}) {
     const ink = new THREE.Color(color).toArray();
     const strokes = [];
     // Outline the whole path first so a rim has uninterrupted ink at every join.
-    for (const border of [3, 0]) {
+    for (const border of [outline, 0]) {
         const rgb = border ? [1, 1, 1] : ink;
-        for (const [a, b] of lines) strokes.push(...a, ...b, ...rgb, 3 + border);
+        for (const [a, b] of lines) strokes.push(...a, ...b, ...rgb, width + border);
         for (const p of points) strokes.push(...p, ...p, ...rgb, 9 + border);
     }
     const data = new THREE.InstancedInterleavedBuffer(new Float32Array(strokes), 10);
@@ -3679,10 +3693,10 @@ function snapMarks(color, points, lines = []) {
     geometry.setAttribute("endPoint", new THREE.InterleavedBufferAttribute(data, 3, 3));
     geometry.setAttribute("stroke", new THREE.InterleavedBufferAttribute(data, 4, 6));
     geometry.instanceCount = data.count;
-    const mesh = new THREE.Mesh(geometry, snapMaterial);
+    const mesh = new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
     mesh.renderOrder = lines.length ? 1001 : 1002;
-    mesh.onBeforeRender = (r) => r.getViewport(snapMaterial.uniforms.viewport.value);
+    mesh.onBeforeRender = (r) => r.getViewport(material.uniforms.viewport.value);
     return mesh;
 }
 
@@ -3800,6 +3814,22 @@ function regionMesh(tp, entry, m) {
     return new THREE.BoxGeometry(size.x, size.y, hi - lo).translate(center.x, center.y, (lo + hi) / 2).applyMatrix4(placement.invert());
 }
 
+// Long outlined dashes read through a solid face, even when its pigment matches
+// the target. Keep these distinct from the short dashes at the active layer.
+function hiddenBoundary(vertices) {
+    const dashes = [];
+    const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3();
+    for (let i = 0; i < vertices.count; i += 2) {
+        a.fromBufferAttribute(vertices, i);
+        b.fromBufferAttribute(vertices, i + 1);
+        const count = Math.min(48, Math.ceil(a.distanceTo(b) / 1.8));
+        for (let j = 0; j < count; j++) {
+            dashes.push([p.lerpVectors(a, b, j / count).toArray(), p.lerpVectors(a, b, (j + 0.64) / count).toArray()]);
+        }
+    }
+    return snapMarks(SELECTED_COLOR, [], dashes, { width: 1.2, outline: 1.3, material: hiddenStroke });
+}
+
 function drawModifier(items) {
     const tp = state?.toolpath;
     const m = toolpathOnScreen() && !state.compare && tp.toBed ? sliceById(tp.key)?.modifiers?.[0] : null;
@@ -3818,10 +3848,7 @@ function drawModifier(items) {
     const edges = new THREE.LineSegments(new THREE.EdgesGeometry(solid, 15),
         new THREE.LineBasicMaterial({ color, transparent: true, opacity: modifierHover ? 1 : 0.86, depthWrite: false }));
     edges.renderOrder = 902;
-    const occluded = new THREE.LineSegments(edges.geometry.clone(),
-        new THREE.LineDashedMaterial({ color, transparent: true, opacity: modifierHover ? 0.88 : 0.65, dashSize: 1.1, gapSize: 0.42,
-            depthWrite: false, depthFunc: THREE.GreaterDepth }));
-    occluded.computeLineDistances();
+    const occluded = hiddenBoundary(edges.geometry.attributes.position);
     occluded.renderOrder = 903;
     overlayGroup.add(modifierVolume, edges, occluded);
     const band = m.target.shape === "height";
@@ -4628,8 +4655,10 @@ glCanvas.addEventListener("pointerup", (event) => {
     if (busy || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
     if (!tool) {
         if (hitModifier(event)) {
+            const slice = sliceById(state.toolpath.key);
+            chooseRegion(slice, slice.modifiers[0]);
             showTab("scene");
-            selectObject(state.toolpath.key);
+            selectObject(slice.id);
             if (narrow.matches) setDrawer(true);
             $("inspector").querySelector(".modifier-section")?.scrollIntoView({ block: "nearest" });
         }

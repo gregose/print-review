@@ -1054,16 +1054,20 @@ export class Review {
         await this.saveSession();
     }
 
+    // Keep the eye on the catalogue entry, not the parsed path (which can be evicted)
+    // or the Review view (whose temporary highlight must not overwrite an explicit hide).
     modifierChoice(t) {
         const choice = this.slices.get(t.key)?.modifierChoice;
-        return choice && choice.digest === t.slice?.modifierDigest && choice.id === t.slice.modifiers[0].id ? choice : null;
+        return choice && choice.sha256 === t.source.sha256 && choice.digest === t.slice?.modifierDigest &&
+            choice.id === t.slice?.modifiers?.[0]?.id ? choice : null;
     }
 
     selectedModifier() {
-        const t = this.toolpath, m = t?.slice?.modifiers?.[0];
+        const t = this.toolpath;
+        const m = t?.slice?.modifiers?.[0];
         if (this.compareView || !m || !t.view.visible || t.frame !== "model" || !this.toolpathParent()) return null;
         const a = this.navigation.reveal && this.reviewItem(this.navigation.selected)?.analysis;
-        const preview = a?.rule === "slice.modifier" && a.sliceKey === t.key && a.observed.modifierId === m.id &&
+        const preview = a?.rule === "slice.modifier" && a.sliceKey === t.key && a.observed?.modifierId === m.id &&
             this.slices.get(t.key).analysis?.inputHash === a.inputHash;
         if (!(this.modifierChoice(t)?.visible ?? preview)) return null;
         return { sliceKey: t.key, id: m.id, digest: t.slice.modifierDigest };
@@ -1120,6 +1124,7 @@ export class Review {
             if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Slice unavailable");
             const t = await this.ensureSlice(e.key);
             if (e.analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Slice changed");
+            // Generated modifier views locate the witness, not a user-chosen material.
             if (saved && entry.analysis.rule === "slice.modifier") saved = { ...saved, translucent: before.translucent };
             const pair = this.comparePair();
             if (saved && pair && [pair.c.a, pair.c.b].includes(e.key) && contextual) {
@@ -1804,7 +1809,7 @@ export class Review {
             slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement }) =>
                 ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, placement })),
             shownSlice: this.shownSlice,
-            modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => [e.key, e.modifierChoice]),
+            modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => ({ key: e.key, ...e.modifierChoice })),
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
             // Version ids are made at load, so the versions to show again on exit are kept by content.
@@ -1979,8 +1984,8 @@ export class Review {
             if (record.pose) this.view.camera = cameraPose(record.pose);
             if (record.navigation) this.navigation = record.navigation;
             if (Array.isArray(record.history)) this.history = record.history;
-            for (const [key, choice] of record.modifierChoices ?? []) {
-                if (this.slices.has(key)) this.slices.get(key).modifierChoice = choice;
+            for (const { key, ...choice } of record.modifierChoices ?? []) {
+                if (this.slices.has(key) && typeof choice.visible === "boolean") this.slices.get(key).modifierChoice = choice;
             }
         }
         this.changed();
@@ -2303,7 +2308,9 @@ export class Review {
         const version = prepared?.version ?? this.currentVersion();
         const owners = [result.layer, result.from?.layer, result.to?.layer, result.point?.layer].filter(Boolean);
         if (version && (owners.length ? owners.every((label) => label === version.label && this.layers.filter((l) => l.label === label).length === 1)
-            : this.layers.length === 1 && version.visible)) entry.modelHash = version.info.source.sha256;
+            : this.layers.length === 1 && version.visible)) {
+            entry.modelHash = version.info.source.sha256;
+        }
         if (createdBy === "user") {
             if (camera) this.view.camera = camera;
             this.navigation = { version: this.navigation.version + 1, selected: entry.id, reveal: false, created: true };
@@ -2888,7 +2895,8 @@ export class Review {
         }
         this.applyToolpathView(view, target === t ? null : target);
         if (input.modifier !== undefined) {
-            this.slices.get(t.key).modifierChoice = { id: t.slice.modifiers[0].id, digest: t.slice.modifierDigest, visible: input.modifier !== null };
+            this.slices.get(t.key).modifierChoice = { id: t.slice.modifiers[0].id, digest: t.slice.modifierDigest,
+                sha256: t.source.sha256, visible: input.modifier !== null };
         }
         const section = this.changed({ camera: input.camera });
         await this.persistScene();

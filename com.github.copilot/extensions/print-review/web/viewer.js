@@ -4,8 +4,9 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, STATUSES, matchesFinding } from "./review.js";
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding } from "./review.js";
 import { translucentModel } from "./translucent.js";
+import { materialOverlay } from "./overlay.js";
 import { gripMotion, gripPosition, sectionGrip } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
@@ -204,43 +205,88 @@ function layerShown(layer, half = null) {
     const plan = comparePlan();
     if (layer.group === "other") return layer.visible;
     if (plan?.kind === "geometry") {
-        if (layer.group === "diff") return layer.visible && (plan.mode === "overlay" || (plan.mode === "side" && half !== 0));
+        if (layer.group === "diff") {
+            if (!layer.visible || !reportMatches(plan)) return false;
+            if (plan.mode === "side") return half !== 0;
+            return plan.mode === "overlay" && (layer.wireframe || plan.c.material.status !== "completed");
+        }
         const side = layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
         if (!side) return false;
         if (plan.mode === "flip") return side === plan.showing;
-        if (plan.mode === "overlay" && side === "a" && hasReport()) return false;
         if (plan.mode === "side" && half !== null) return side === (half === 0 ? "a" : "b");
         return true;
     }
     return layer.group !== "diff" && layer.visible;
 }
 
-// A and B have one colour each wherever a comparison shows them (tags, keys, change map, geometry, diff
-// regions): a colour-blind-safe blue and amber, the amber kept clear of the section's orange.
-const SIDE_RGB = { a: [0, 0x72 / 255, 0xb2 / 255], b: [0xe6 / 255, 0x9f / 255, 0] };
 const sideCss = (side) => `rgb(${SIDE_RGB[side].map((v) => Math.round(v * 255)).join(", ")})`;
+for (const node of [document.documentElement, document.body]) {
+    for (const side of ["a", "b"]) node.style.setProperty(`--side-${side}`, sideCss(side));
+}
 
-// A geometry comparison with a diff report: its regions say what's only in A or only in B.
-const hasReport = () => Boolean(state?.layers.some((l) => l.group === "diff" && !l.wireframe && l.visible));
+function reportMatches(plan) {
+    const checks = plan.c.diffReport?.inputHashCheck;
+    return checks?.baseline === "match" && (!plan.b || checks.candidate === "match");
+}
 
-// The side a model layer is drawn as in an open geometry comparison: the versions compared, and a diff
-// report's regions (removed material is only in A, added only in B). "both" is B under a report's overlay.
 function tintSide(layer) {
     const plan = comparePlan();
     if (plan?.kind !== "geometry") return null;
     if (layer.group === "diff") return /^added/.test(layer.role ?? "") ? "b" : /^removed/.test(layer.role ?? "") ? "a" : null;
-    const side = layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
-    return side === "b" && plan.mode === "overlay" && hasReport() ? "both" : side;
+    return layer.id === plan.a ? "a" : layer.id === plan.b ? "b" : null;
 }
 
-// In a geometry overlay A is a ghost under B.
-function ghosted(layer) {
+let overlay = null;
+
+function overlayInputs(plan) {
+    const m = plan.c.material;
+    if (m.status === "completed") return [m.a, m.b, m.both].map((r) => r.triangles ? r : null);
+    const a = layers.get(plan.a)?.layer, b = layers.get(plan.b)?.layer;
+    // A matched report can still show supplied differences without a second
+    // solid. Label its context by name, never as an inferred intersection.
+    if (reportMatches(plan)) {
+        const region = (role) => state.layers.find((l) => l.role === role && l.visible);
+        const removed = region("removed"), added = region("added");
+        if (removed && (added || !b)) return [removed, added, a];
+        if (removed || added) return [removed ?? a, added ?? b, null];
+    }
+    return [a, b, null];
+}
+
+async function prepareOverlay() {
     const plan = comparePlan();
-    return plan?.kind === "geometry" && plan.mode === "overlay" && layer.id === plan.a;
+    const sources = plan?.c.material ? overlayInputs(plan) : null;
+    const key = sources?.map((r) => r?.meshUrl).join("|");
+    if (key === overlay?.key) return;
+    if (sources && overlay && [sources[1], sources[0], sources[2]].map((r) => r?.meshUrl).join("|") === overlay.key) {
+        overlay.swap();
+        overlay.key = key;
+        return;
+    }
+    overlay?.dispose();
+    overlay = null;
+    if (!sources) return;
+    const results = await Promise.allSettled(sources.map(async (r) => {
+        if (!r) return null;
+        if (r.id) return { geometry: layers.get(r.id).mesh.geometry };
+        return { geometry: await fetchGeometry(r.meshUrl, "material region"), owned: true };
+    }));
+    const failed = results.find((r) => r.status === "rejected");
+    if (failed) {
+        for (const { value } of results) if (value?.owned) value.geometry.dispose();
+        // Exiting or replacing the comparison unregisters the old URLs.
+        if (latestState !== state) return;
+        throw failed.reason;
+    }
+    const inputs = results.map((r) => r.value);
+    overlay = materialOverlay(renderer, scene, inputs, sectionEquation, makeStencil);
+    overlay.key = key;
 }
 
 function applyVisibility(half = null) {
-    for (const entry of layers.values()) entry.group.visible = layerShown(entry.layer, half);
+    for (const { group, layer } of layers.values()) {
+        group.visible = layerShown(layer, half) && (!overlay || layer.group === "other" || layer.wireframe);
+    }
     for (const child of overlayGroup.children) {
         child.visible = half === null || child.userData.half === undefined || child.userData.half === half;
     }
@@ -283,6 +329,14 @@ function modelSurfaces() {
 }
 
 function drawModels(cam, width, height) {
+    if (overlay) {
+        const plan = comparePlan();
+        const plane = (id) => sectionCutting && layers.get(id)?.layer.cut !== false ? planeGroup : null;
+        const a = plane(plan.a), b = plane(plan.b);
+        const cuts = plan.c.material.status === "completed" ? [a, b, a && b] : overlayInputs(plan).map((r) => r && plane(r.id));
+        overlay.draw(cam, modelBounds(), cuts);
+        return renderer.render(scene, cam);
+    }
     const shown = state?.view.translucent ? modelSurfaces() : [];
     if (!shown.length) return renderer.render(scene, cam);
     const saved = renderer.getRenderTarget();
@@ -583,14 +637,27 @@ function stencilPass(geometry, side, op, order) {
     return mesh;
 }
 
-async function buildLayer(layer, order) {
-    const response = await fetch(layer.meshUrl);
-    if (!response.ok) throw new Error(`Could not fetch ${layer.label} (${response.status})`);
+function makeStencil(geometry, order = 1) {
+    const stencil = new THREE.Group();
+    stencil.add(stencilPass(geometry, THREE.BackSide, THREE.IncrementWrapStencilOp, order));
+    stencil.add(stencilPass(geometry, THREE.FrontSide, THREE.DecrementWrapStencilOp, order));
+    return stencil;
+}
+
+async function fetchGeometry(url, label) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not fetch ${label} (${response.status})`);
     const positions = new Float32Array(await response.arrayBuffer());
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
     geometry.computeVertexNormals();
     geometry.computeBoundingSphere();
+    return geometry;
+}
+
+async function buildLayer(layer, order) {
+    const geometry = await fetchGeometry(layer.meshUrl, layer.label);
+    const positions = geometry.attributes.position.array;
     const material = makeMaterial(layer);
     const mesh = new THREE.Mesh(geometry, material);
     mesh.renderOrder = 10;
@@ -598,9 +665,7 @@ async function buildLayer(layer, order) {
     group.add(mesh);
 
     // Stencil cap fills the cut face of opaque, closed meshes (three.js clipping-stencil technique).
-    const stencil = new THREE.Group();
-    stencil.add(stencilPass(geometry, THREE.BackSide, THREE.IncrementWrapStencilOp, order));
-    stencil.add(stencilPass(geometry, THREE.FrontSide, THREE.DecrementWrapStencilOp, order));
+    const stencil = makeStencil(geometry, order);
     const capColor = srgb(layer.color).multiplyScalar(0.3);
     const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
         color: capColor,
@@ -700,9 +765,8 @@ function applySection() {
     for (const entry of layers.values()) {
         const { layer } = entry;
         const shown = layerShown(layer);
-        const ghost = ghosted(layer);
         const side = tintSide(layer);
-        const color = side === "both" ? CHANGE_COLORS[CHANGE_BOTH] : side ? SIDE_RGB[side] : modelRgb(layer);
+        const color = side ? SIDE_RGB[side] : modelRgb(layer);
         const tint = srgb(color);
         const pigment = layer.modelColor && !state.compare && !toolpathOnScreen();
         // Retain lit surfaces and a distinct cut even for custom black.
@@ -712,19 +776,10 @@ function applySection() {
         if (pigment) entry.outline.material.color.lerp(WHITE, 0.4);
         entry.cap.material.color.copy(tint).multiplyScalar(0.3);
         entry.group.visible = shown;
-        const cutting = enabled && layer.cut !== false && layer.group !== "other";
+        const cutting = enabled && layer.cut !== false && layer.group !== "other" && (!overlay || layer.wireframe);
         entry.material.onBeforeCompile = cutting ? clipSection : THREE.Material.prototype.onBeforeCompile;
-        if (!layer.wireframe) {
-            const transparent = ghost || layer.opacity < 1;
-            entry.material.transparent = transparent;
-            entry.material.opacity = ghost ? 0.22 : layer.opacity;
-            entry.material.depthWrite = !transparent;
-            // The ghost sits a few depth steps behind B so faces the two versions share draw as B only.
-            entry.material.polygonOffsetFactor = ghost ? 6 : 1;
-            entry.material.polygonOffsetUnits = ghost ? 6 : 1;
-        }
         entry.material.needsUpdate = true;
-        const capped = cutting && shown && !ghost && !layer.wireframe && layer.opacity >= 1;
+        const capped = cutting && shown && !layer.wireframe && layer.opacity >= 1;
         entry.stencil.visible = capped;
         entry.cap.visible = capped;
         if (capped) {
@@ -744,7 +799,8 @@ function applySection() {
         entry.outline.visible = cutting && shown;
     }
     // The section cuts models only, so its plane shows only while a model it cuts is on screen.
-    const cutsShown = [...layers.values()].some((entry) => entry.layer.group !== "other" && layerShown(entry.layer));
+    const cutsShown = [...layers.values()].some(({ layer }) => layer.group !== "other" && layer.cut !== false && layerShown(layer));
+    planeMesh.visible = !overlay;
     updatePlane(enabled && cutsShown && modelOnScreen() ? section : null);
     requestRender();
 }
@@ -1146,6 +1202,10 @@ async function applyState(next) {
     if (switched && !next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
     const wanted = new Set(next.layers.map((layer) => layer.id));
     if (snapCheck && (navigate || switched || !wanted.has(snapCheck.input.from.layer))) clearSnapCheck();
+    if (overlay && (!comparePlan()?.c.material || next.layers.some((l) => !layers.has(l.id)))) {
+        overlay.dispose();
+        overlay = null;
+    }
     for (const [id, entry] of layers) {
         if (!wanted.has(id)) {
             disposeLayer(entry);
@@ -1168,11 +1228,14 @@ async function applyState(next) {
         }
         added = true;
     }
+    await prepareOverlay();
     localToolpathLayer = null;
     localBelow = null;
     await applyToolpath();
-    // Refit when the model moves, never on Flip or a rail change within the same comparison.
-    const kind = next.compare?.id ?? modelMatrix().elements.map((v) => v.toFixed(7)).join();
+    // Switching the order of a geometry pair keeps the same camera and cut.
+    const plan = comparePlan();
+    const kind = plan?.kind === "geometry" ? [plan.a, plan.b].sort().join(":")
+        : next.compare?.id ?? modelMatrix().elements.map((v) => v.toFixed(7)).join();
     const reframe = frameKind !== null && (kind !== frameKind || (next.compare?.mode === "side") !== (previous?.compare?.mode === "side"));
     frameKind = kind;
     setFrame(modelMatrix());
@@ -1904,7 +1967,7 @@ function renderObjects() {
         const open = state.compare?.id === c.id;
         const kindName = `${KIND_NAMES[c.kind]} comparison`;
         rows.push(rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
-            meta: [KIND_NAMES[c.kind], byName(c.by), c.kind === "geometry" && !c.diff ? "no report" : ""].filter(Boolean).join(" · "),
+            meta: [KIND_NAMES[c.kind], byName(c.by)].join(" · "),
             onOpen: () => {
                 if (open) return;
                 submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
@@ -2141,6 +2204,10 @@ function comparisonInspector(c) {
         out.push(heading("Volumes", "stl"), facts([["A", volumeText(v.a, v.reasonA)], ["B", volumeText(v.b, v.reasonB)],
             ["Δ", Number.isFinite(v.delta) ? `${signed(v.delta, (x) => fmt(x, 2))} mm³` : "Unavailable"]]));
     }
+    if (c.material?.status === "completed") {
+        out.push(heading("Material", "stl"), facts(["a", "b", "both"].map((role) =>
+            [regionName(c, role), materialVolume(c.material[role])])));
+    }
     const diff = c.diffReport;
     if (diff?.mode === "report") {
         const report = diff.report;
@@ -2156,10 +2223,6 @@ function comparisonInspector(c) {
         }
         out.push(heading("Diff report", "diff"), el("p", { class: "status warn", text: `Status: ${report.status ?? "(missing)"}` }), facts(rows));
         if (c.report) out.push(el("p", { class: "mono small", text: c.report }));
-    } else if (diff?.mode === "visual") {
-        out.push(el("p", { class: "muted", text: "Overlay only. Added and removed regions need a diff report." }));
-    } else {
-        out.push(heading("Diff report"), facts([["Added / removed", "No diff report", { cls: "na" }]]));
     }
     return out;
 }
@@ -2245,7 +2308,7 @@ function renderCompareBar() {
     const split = plan?.mode === "side";
     $("viewport").classList.toggle("split", split);
     bar.hidden = !plan;
-    // Names are in the view only where a side is on screen alone: one label in Flip, one per half.
+    // Overlay names the versions in its key; the other modes label the visible side or halves.
     const sides = $("side-labels");
     sides.hidden = !plan || plan.mode === "overlay";
     if (!plan) return;
@@ -2268,6 +2331,16 @@ function renderCompareBar() {
     } else if (plan.mode === "overlay") {
         onScreen = el("span", { class: "on-screen key", role: "list", "aria-label": "Key" }, ...overlayKey(plan).map(([swatch, label, title]) =>
             el("span", { class: "key-item", role: "listitem", title }, swatch, el("span", { text: label }))));
+        const m = c.material;
+        if (m && m.status !== "completed") {
+            const message = m.status === "pending" ? "Classifying…" : `${m.status === "interrupted" ? "Interrupted" : "Classification unavailable"} · ${m.reason}`;
+            onScreen.append(el("span", { class: "material-status", role: "status", text: message }));
+            if (m.status === "interrupted") {
+                const retry = el("button", { type: "button", text: "Retry" });
+                retry.addEventListener("click", () => postUi({ kind: "compare", op: "show", id: c.id, retry: true }));
+                onScreen.append(retry);
+            }
+        }
     }
     const exit = el("button", { type: "button", class: "quiet", text: "Exit", title: "Close the comparison (it stays in the list)" });
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
@@ -2284,20 +2357,33 @@ function sideLabel(c, side) {
     return el("span", { class: "ab", title: name }, el("span", { class: `tag-ab ${side}`, text: side.toUpperCase() }), el("span", { class: "nm", text: name }));
 }
 
-// What the colours mean in an overlay; one rule for both kinds.
+const regionName = (c, role) => role === "both" ? "Both" : `Only ${sideName(c, role)}`;
+const materialVolume = (r) => r.volumeMm3 > 0 && r.volumeMm3 < .005 ? "<0.01 mm³" : `${fmt(r.volumeMm3, 2)} mm³`;
+
 function overlayKey(plan) {
     const c = plan.c;
-    const sw = (color, faded = false) => {
-        const swatch = el("span", { class: `swatch${faded ? " faded" : ""}` });
+    const sw = (color) => {
+        const swatch = el("span", { class: "swatch" });
         swatch.style.background = color;
         return swatch;
     };
-    const onlyA = [sw(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`];
-    const onlyB = [sw(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`];
-    const both = [sw(changeCss(CHANGE_BOTH)), "Both", plan.kind === "toolpath" ? "In both slices" : "In both versions"];
-    if (plan.kind === "toolpath" || hasReport()) return [onlyA, onlyB, both];
-    // Without a report nothing is classified: the key is each side as drawn, A faded under B.
-    return [[sw(sideCss("a"), true), "A", `A: ${sideName(c, "a")}, faded`], [sw(sideCss("b")), "B", `B: ${sideName(c, "b")}`]];
+    if (plan.kind === "toolpath") return [
+        [sw(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`],
+        [sw(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`],
+        [sw(changeCss(CHANGE_BOTH)), "Both", "Matching paths in both slices"],
+    ];
+    const inputs = overlayInputs(plan);
+    return ["a", "b", "both"].map((role, i) => {
+        if (c.material.status === "completed") {
+            const r = c.material[role];
+            const name = regionName(c, role);
+            return [sw(sideCss(role)), name + (r.triangles ? "" : " · 0 mm³"), `${name}: ${materialVolume(r)}`];
+        }
+        const input = inputs[i];
+        if (!input) return null;
+        const name = input.group === "diff" ? titleCase(input.role) : sideName(c, input.id === plan.a ? "a" : "b");
+        return [sw(sideCss(role === "both" ? "context" : role)), name, name];
+    }).filter(Boolean);
 }
 
 function kindIcon(kind) {
@@ -2385,8 +2471,7 @@ function comparePop(d) {
         el("div", { class: "row" }, el("span", { text: "Kind" }), kinds),
         el("div", { class: "row" }, el("span", { class: "tag-ab a", text: "A" }), pick("a")),
         el("div", { class: "row" }, el("span", { class: "tag-ab b", text: "B" }), pick("b")),
-        same ? el("p", { class: "hint", text: "Pick two different items." })
-            : d.kind === "geometry" ? el("p", { class: "hint", text: "Volumes only. Added and removed regions need a diff from the agent." }) : "",
+        same ? el("p", { class: "hint", text: "Pick two different items." }) : "",
         popFoot(existing ? "Open" : "Add comparison", add, same || !items.length),
     ];
 }
@@ -3455,19 +3540,19 @@ function pickSurface(event) {
     const x = event.clientX - rect.left - (half === 1 ? halfW : 0);
     const ndc = new THREE.Vector2((x / halfW) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, viewCamera());
-    const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half) && !ghosted(entry.layer)).map((entry) => entry.mesh);
-    const section = effectiveSection();
+    const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half)).map((entry) => entry.mesh);
     for (const hit of raycaster.intersectObjects(targets, false)) {
-        if (section?.enabled) {
+        const entry = [...layers.values()].find((e) => e.mesh === hit.object);
+        const cut = sectionCutting && entry.layer.cut !== false && entry.layer.group !== "other";
+        if (cut) {
             const distance = clipPlane.distanceToPoint(hit.point);
             // Match the shader's boundary rule, including the discarded side of a ledge.
             if (distance < -1e-6 || (Math.abs(distance) <= 1e-6 && hit.face?.normal.dot(modelPlane.normal) > 0)) continue;
         }
-        const entry = [...layers.values()].find((e) => e.mesh === hit.object);
         let point = hit.point;
         // Hitting a face from inside means the ray entered material through the cut: the visible
         // surface is the section cap, so pick on the cut plane.
-        if (section?.enabled && hit.face && hit.face.normal.clone().transformDirection(frameMatrix).dot(raycaster.ray.direction) > 0) {
+        if (cut && hit.face && hit.face.normal.clone().transformDirection(frameMatrix).dot(raycaster.ray.direction) > 0) {
             const onPlane = raycaster.ray.intersectPlane(clipPlane, new THREE.Vector3());
             if (onPlane) point = onPlane;
         }
@@ -3555,7 +3640,7 @@ function setTool(next, { keepComposer = false } = {}) {
 
 $("tool-cancel").addEventListener("click", () => setTool(null));
 $("thinnest").addEventListener("click", () => {
-    const layer = versionsOf().find((v) => layerShown(v) && !ghosted(v)) ?? baseModel();
+    const layer = versionsOf().find((v) => layerShown(v)) ?? baseModel();
     if (!layer) return;
     setTool(null);
     submit({ kind: "measure", input: { kind: "min_wall", layer: layer.id } }, () => showTab("review"));

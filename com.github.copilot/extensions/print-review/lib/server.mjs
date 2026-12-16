@@ -14,6 +14,7 @@ const ASSETS = {
     "viewer.js": ["web/viewer.js", "text/javascript; charset=utf-8"],
     "review.js": ["web/review.js", "text/javascript; charset=utf-8"],
     "grip.js": ["web/grip.js", "text/javascript; charset=utf-8"],
+    "overlay.js": ["web/overlay.js", "text/javascript; charset=utf-8"],
     "translucent.js": ["web/translucent.js", "text/javascript; charset=utf-8"],
     "review.css": ["web/review.css", "text/css; charset=utf-8"],
     "beads.js": ["web/beads.js", "text/javascript; charset=utf-8"],

@@ -162,7 +162,7 @@
                 },
                 {
                     "name": "diff",
-                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) for a visual comparison, A faded under B. To highlight changed regions, supply diffDir with an external report.json and the removed (blue, Only A) or added (amber, Only B) STLs; candidate is then optional. Check diff.inputHashCheck before quoting the report. Returns comparisonId.",
+                    "description": "Replace the scene with a geometry Overlay. Give baseline (A) and candidate (B) to classify material in Only A (teal), Only B (violet) and Both (ice blue). Or supply diffDir with report.json and optional added or removed STLs. Check diff.inputHashCheck before quoting a report. Returns comparisonId and material.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1353,7 +1353,7 @@
                 },
                 {
                     "name": "save_review",
-                    "description": "Save the review JSON, including measurements, annotations and saved placements, not the models or slice artifacts. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
+                    "description": "Save the review JSON, including measurements and annotations with their views, model colors and placements. Models and slice artifacts stay separate. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1691,7 +1691,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry (visual and volume comparison; use diff for regions), or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Plain G-code is visual only. Returns id, reusing an existing ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Both keep toolpath line colours. A rail follows the taller print; the other follows by nearest print Z until finished. Toolpath Overlay matches paths in bed coordinates across the displayed window (blue only in A, amber only in B, grey in both); adjust below after opening. op exit closes it; op remove moves its findings to the model.",
+                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material: Only A (teal), Only B (violet) and Both (ice blue) in STL coordinates. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1802,6 +1802,10 @@
                                     "b"
                                 ],
                                 "description": "op show, flip mode: the side on screen. Default b."
+                            },
+                            "retry": {
+                                "type": "boolean",
+                                "description": "op show: retry an interrupted geometry Overlay."
                             }
                         }
                     }

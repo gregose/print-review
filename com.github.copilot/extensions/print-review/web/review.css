@@ -41,6 +41,11 @@
 #color-error { color: var(--danger); text-align: right; margin-top: 5px; }
 .color-foot { margin-top: 14px; justify-content: flex-end; }
 
+.tag-ab.a, .tag-ab.b { color: #0d1117; }
+#compare-bar .key-item { max-width: 100%; min-width: 0; }
+#compare-bar .key-item > span:last-child { overflow: hidden; text-overflow: ellipsis; }
+#compare-bar .material-status { white-space: normal; overflow-wrap: anywhere; }
+
 .review-tools, #filter-count, #filter-panel label { display: flex; align-items: center; gap: 6px; }
 .review-tools > button { flex: 1; justify-content: center; }
 #filter-panel label { justify-content: space-between; margin: 6px 1px; }

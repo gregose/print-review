@@ -49,8 +49,8 @@ exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³
 
 ## Prepare the model and the comparison
 
-Use the release build in a fresh session, with an empty review and the dark theme. Check
-`status.provider.build` against the version being released. Capture the **whole panel** for the
+Use the current build in a fresh session, with an empty review and the dark theme. Check
+`status.provider.build` against the checkout. Capture the **whole panel** for the
 README and just the **viewport** for the gallery. Both include controls that the `screenshot`
 action omits.
 
@@ -130,7 +130,7 @@ Use the actual new figures if profiles, layer schedules or estimates change.
 
 ## Frame the captures
 
-Use a fresh panel for each shot in the same session. Set the viewport before opening the
+Use a fresh review for each shot with the same slice jobs. Set the viewport before opening the
 view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
 For regular model shots use **Solid** and **Auto** on the version swatch. To show an inner
 feature, switch to **Translucent** without moving the camera. Frame the part before recording
@@ -156,17 +156,21 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
 
 1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
    Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
-   Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]` to
-   `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Open **Review**.
-   Orbit from (450, 340) by (−36, 56), wheel −520, pan by (44, −10). Check the 18.22 mm span,
-   layer 58 at 11.6 mm, linked 11.5 mm cut, matching type icons on the labels and Review
-   rows, and alignment of the colored walls with the mesh. Linked Z shows no Section slider.
+   Wait for **Mesh integrity** and **Feature survival**. Orbit from (450, 340) by (−36, 56),
+   wheel −520, pan by (44, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
+   to `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Select
+   **18.22 mm** in **Review**. Check the label's Distance and Add note icons, layer 58 at
+   11.6 mm, the linked 11.5 mm cut and alignment of the colored walls with the mesh.
+   Linked Z shows no Section slider. The original's intersecting faces prevent a solid volume.
 2. **`docs/images/geometry-comparison.png`** — 1280 × 754, title **Copilot · Earpiece clearance**.
    Run `diff` with `copilot.stl` as baseline, `copilot-earpiece.stl` as candidate and `diff`
-   as `diffDir`. Check both `inputHashCheck` values are `match`. Use `annotate` with the
-   returned `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm
-   farther. Check clearance on this side.” Open **Review** in **Overlay**. Orbit from
-   (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Keep the whole model and amber tip visible.
+   as `diffDir`. Check both `inputHashCheck` values are `match`. In **Overlay**, orbit from
+   (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Use `annotate` with the returned
+   `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm farther.
+   Check clearance on this side.” Choose **Review → Filter → Kind → Note**, then close
+   Filter. The key shows **Baseline** (teal) and **Added** (violet). Both inputs have
+   intersecting faces, so the supplied mesh shows the extension and the key gives the
+   reason classification is unavailable.
 3. **`docs/images/toolpath-comparison.png`** — 1600 × 906, title **Copilot · Print orientation**.
    Load the original and open the view. Collapse the placements under **Working tree** with
    its chevron first: a toolpath comparison hides the model and dims the version rows,
@@ -176,8 +180,8 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    less support, 24 s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer`
    to `height: 12.2`, `below: 100` to include all layers up to 61. Leave **Model** and
    **Line types** open. Orbit from (280, 470) by (−52, 78), wheel −280, pan by (0, −132).
-   Check that neither green support base is obscured and the inspector ends with the
-   current-layer rows.
+   Wait for Feature survival on both slices. Check that neither green support base is
+   obscured and the inspector shows both support weights and their difference.
 
 ## Before publishing
 
@@ -188,6 +192,6 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
 - Check the [README](../README.md) version badge, prompts, alt text, measurements, layer heights, weights
   and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots)
   current, including the source revision, checksum, edits and license for each model and
-  derived screenshot. Update release notes that refer to the examples.
+  derived screenshot.
 - Review the staged filenames and PNG sizes. Keep the model, comparison data, browser profile
   and slicer output outside the checkout.

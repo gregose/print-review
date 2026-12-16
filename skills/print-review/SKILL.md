@@ -46,8 +46,8 @@ and check `status` before relying on the current view.
 |---|---|
 | `load` | Load `files` (`replace` defaults to true) and fit the view. The first file is the model. With `version: true`, add the files as versions of the loaded model instead (another git ref or file of the same part); a version whose centre is far from the model's gets a frame warning. Returns bounds in mm and any `warnings`. |
 | `place` | Preview the model on the bed before slicing. Give `placement` to create or reuse a pose, or `id` from `status.placements` to select one. Optional `version` is a loaded version id. Returns the active placement, including its `options` and preview matrix `toBed`. Hides paths without modifying them or the STL. |
-| `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (visual overlay) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId`; optional `summary` is one line for the user. |
-| `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: slice keys), optional `show` and `summary`. Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
+| `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (classify both solids) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId` and `material`; optional `summary` is one line for the user. |
+| `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: slice keys), optional `show` and `summary`. Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). Use `retry: true` to rerun an interrupted Overlay. `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
 | `remove` | Remove an added version, custom placement, other model, slice (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached slice, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or slice also removes its comparisons; findings on those move to the model. The panel offers Undo. Source and slice files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed slice is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
@@ -58,7 +58,7 @@ and check `status` before relying on the current view.
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Use `deep: false` to read current results immediately. |
 | `list_findings` | Combine `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category` and `needsDecision`. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
-| `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes findings and placements, not the whole scene or slices, into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`); it never commits. |
+| `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes numbered items with their views, model colors and placements into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`). Models and slices stay separate. It never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
 | `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
 | `layer_stats` | One layer's print Z and height, moves, path, filament and widths per role, time at commanded feedrates and the slicer's M73 estimate. |
@@ -388,11 +388,17 @@ for toolpaths, or any loaded version for geometry in the original STL frame. The
 adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
 one the user removed unless asked. To hand over a review, add the comparison that matters with
 `show: true` and a one-line `summary`. Confirm the comparison is open in `status` and pass its
-`comparisonId` to `annotate` so its findings are listed first. A geometry comparison without a
-`diffDir` gives volumes and a visual comparison, not classified regions.
+`id` as `annotate.comparisonId` to attach a finding. When preparing a question without
+moving the user's view, use `show: false` and set the item's `view.compare`.
 
-- **Geometry:** Overlay fades A under B. With a diff report and region meshes, removed
-  (Only A) is blue, added (Only B) amber, and shared material grey.
+- **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
+  `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for only A (teal),
+  only B (violet) and shared solid material (ice blue). These come from the two STLs,
+  with or without a diff report. An enclosed version has zero exclusive volume.
+  Diagonal stripes distinguish separate depths. Use **Section** to inspect the boundary.
+  For `interrupted`, report `reason` and retry with `compare` using `op: "show"`, `id`
+  and `retry: true`. For `unavailable`, quote `reason`. The key names the surfaces or
+  matching supplied differences shown. Missing report meshes give no volume.
 - **Toolpaths:** `compare` uses slice folders for settings and estimate details. Check
   `detail.unavailable`; a plain G-code file only supports visual comparison. The model is hidden.
   Different orientations open in Side by side; otherwise the default is Flip. Both use
@@ -400,7 +406,7 @@ one the user removed unless asked. To hand over a review, add the comparison tha
   the taller print (A on a tie); the other side uses the nearest print Z, then dimmed history
   without a current layer above its top. Check `rail.finished`.
 - **Toolpath Overlay:** compares paths in bed coordinates across the displayed window
-  (blue only in A, amber only in B, grey in both). Entering it expands the window downwards,
+  (teal only in A, violet only in B, grey in both). Entering it expands the window downwards,
   up to 200 layers below the current one; adjust `below` afterwards. Different layer schedules
   can narrow the window further. This is approximate path matching, not a geometry diff.
 - **Controls:** **Line types** filters both halves in Side by side; Flip lists the shown side.
@@ -492,8 +498,9 @@ native Review item link. The renderer URL changes on restart.
 4. Step the `section` through print heights: the first layers, any overhang or bridge
    starts, thin features and the top. Read each section's minimum wall width and hole
    fits. A sudden change can mean an island, a gap or a feature thinner than expected.
-5. If you have a baseline, run `diff` in a separate panel to preserve the measured scene.
-   Check supplied difference regions if available; otherwise describe the visual overlay only.
+5. For loaded versions, use `compare`. For a separate baseline and candidate or supplied report,
+   run `diff` in a separate panel to preserve the measured scene. Read `material.status` and
+   distinguish measured solid regions from supplied report evidence.
    Use `set_visibility` to hide what's in the way (a model over its toolpath, or the section)
    rather than reloading.
 6. Record what matters with `annotate` (attach it to the measurement with `measurementId`),

@@ -71,6 +71,65 @@ test("a worker startup failure is interrupted, and the inspector can retry", asy
     assert.equal(layer.volume, 1000);
 });
 
+test("Overlay Retry waits for an interrupted source check and keeps its larger budget", async (t) => {
+    const dir = tempDir(t);
+    const baseline = path.join(dir, "a.stl"), candidate = path.join(dir, "b.stl");
+    writeFileSync(baseline, binaryStl(boxTriangles()));
+    writeFileSync(candidate, binaryStl(boxTriangles([1, 1, 1], [9, 9, 9])));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    const make = review.makeLayer.bind(review);
+    review.makeLayer = async (...args) => ({ ...await make(...args), ...(args[0] === baseline && { exactPositions: () => {} }) });
+    const { comparisonId: id } = await review.run(() => review.diffScene({ baseline, candidate }, dir));
+    const failed = await review.waitForOverlay(id);
+    assert.equal(failed.status, "interrupted");
+    assert.match(failed.reason, /Mesh integrity/);
+    delete review.layers[0].exactPositions;
+    await review.handleUi({ kind: "compare", op: "show", id, retry: true });
+    const retried = await review.waitForOverlay(id);
+    assert.equal(retried.status, "completed");
+    assert.equal(Math.round(retried.both.volumeMm3), 512);
+    await review.compare({ op: "exit" });
+    await review.compare({ op: "show", id });
+    const automatic = await review.waitForOverlay(id);
+    assert.equal(retried.coverage.workLimit, 2 * automatic.coverage.workLimit);
+});
+
+test("Overlay can retry a failed worker and cannot publish stale geometry after a replacement", async (t) => {
+    const dir = tempDir(t);
+    const baseline = path.join(dir, "a.stl"), candidate = path.join(dir, "b.stl");
+    writeFileSync(baseline, binaryStl(boxTriangles()));
+    writeFileSync(candidate, binaryStl(boxTriangles([5, 0, 0], [15, 10, 10])));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    await review.load({ files: [baseline] }, dir);
+    await review.load({ files: [candidate], version: true }, dir);
+    const [a, b] = review.versions();
+    for (const l of [a, b]) await review.analyze({ version: l.id });
+    a.exactPositions = () => {};
+    const { id } = await review.handleUi({ kind: "compare", op: "add", comparisonKind: "geometry", a: a.id, b: b.id });
+    const failed = await review.waitForOverlay(id);
+    assert.equal(failed.status, "interrupted");
+    assert.match(failed.reason, /Overlay failed/);
+    assert.equal(review.server.meshes.size, 2);
+    delete a.exactPositions;
+    const retry = { kind: "compare", op: "show", id, retry: true };
+    await review.handleUi(retry);
+    const material = await review.waitForOverlay(id);
+    assert.equal(material.status, "completed");
+    assert.equal(Math.round(material.both.volumeMm3), 500);
+    await assert.rejects(review.handleUi(retry), { code: "input_invalid" });
+    await review.run(async () => {
+        await review.compare({ op: "exit" });
+        await review.compare({ op: "show", id });
+        await review.workerTail;
+        await review.load({ files: [candidate] }, dir);
+    });
+    await review.queue;
+    assert.equal(review.server.meshes.size, 1);
+    assert.equal(review.status().compare, null);
+});
+
 test("a preset screenshot renders from that preset without moving the shared or saved camera", async (t) => {
     const dir = tempDir(t);
     writeFileSync(path.join(dir, "part.stl"), binaryStl(boxTriangles()));

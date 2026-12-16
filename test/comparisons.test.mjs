@@ -84,6 +84,10 @@ test("mesh integrity shares Review numbers, preserves user choices and compares 
     assert.equal(c.volumesMm3.a, null);
     assert.equal(c.volumesMm3.b, 1000);
     assert.equal(c.volumesMm3.delta, null);
+    const overlay = await act("compare", { op: "show", id: c.id });
+    assert.equal(overlay.material.status, "unavailable");
+    assert.match(overlay.material.reason, /border/i);
+    assert.equal(overlay.material.both, undefined);
     assert.equal((await act("list_findings")).annotations[0].status, "resolved");
     await act("annotate", { remove: a.id });
     await act("load", { files: [file] });
@@ -775,6 +779,70 @@ test("the comparisons list, the open comparison, its mode and what Exit restores
     assert.equal(status.versions[0].shown, false);
 });
 
+test("geometry Overlay keeps both depths in either order and releases the pair on exit", async (t) => {
+    const dir = tempDir(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "solid-pair", {});
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const state = () => fetch(`${url}state`).then((r) => r.json());
+    const baseline = path.join(dir, "insert.stl"), candidate = path.join(dir, "cover.stl");
+    const insert = binaryStl(boxTriangles([1, 1, 1], [9, 9, 9]));
+    const cover = binaryStl(boxTriangles());
+    writeFileSync(baseline, insert);
+    writeFileSync(candidate, cover);
+    const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    writeFileSync(path.join(dir, "report.json"), JSON.stringify({ status: "supplied", inputs: {
+        baseline: { sha256: hash(insert) }, candidate: { sha256: hash(insert) },
+    } }));
+    writeFileSync(path.join(dir, "removed.stl"), cover);
+    const { material, diff } = await act("diff", { baseline, candidate, diffDir: dir });
+    assert.equal(diff.inputHashCheck.candidate, "MISMATCH");
+    assert.equal(material.status, "completed");
+    assert.deepEqual([material.a, material.b, material.both].map((r) => Math.round(r.volumeMm3)), [0, 488, 512]);
+    assert.equal(material.a.triangles, 0);
+    assert.equal(material.b.meshUrl, undefined);
+    const [c] = (await state()).comparisons;
+    const mesh = c.material.b.meshUrl;
+    assert.equal((await (await fetch(url + mesh)).arrayBuffer()).byteLength, material.b.triangles * 36);
+    const reversed = await act("compare", { op: "add", kind: "geometry", a: c.b, b: c.a, show: true });
+    assert.deepEqual(reversed.material.a, material.b);
+    assert.deepEqual(reversed.material.b, material.a);
+    const current = (await state()).comparisons.find((x) => x.open);
+    assert.equal(current.material.a.meshUrl, mesh);
+    assert.equal(current.material.both.meshUrl, c.material.both.meshUrl);
+    assert.equal(current.diffReport, undefined);
+    assert.equal((await act("compare", { op: "show", id: reversed.id, mode: "flip" })).material, undefined);
+    await act("compare", { op: "exit" });
+    assert.equal((await fetch(url + mesh)).status, 404);
+    const missing = await act("diff", { baseline, diffDir: dir });
+    assert.equal(missing.material.status, "unavailable");
+    assert.match(missing.material.reason, /candidate not loaded/i);
+    assert.equal(missing.material.both, undefined);
+});
+
+test("an identical diff restores both version roles and rebuilds its shared solid after restart", async (t) => {
+    const dir = tempDir(t);
+    const baseline = path.join(dir, "base.stl"), candidate = path.join(dir, "copy.stl");
+    writeFileSync(baseline, binaryStl(boxTriangles()));
+    copyFileSync(baseline, candidate);
+    const ctx = ctxFor(dir, "identical", {});
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const { comparisonId, material } = await api.act(ctx, "diff", { baseline, candidate });
+    assert.equal(material.a.triangles + material.b.triangles, 0);
+    assert.equal(Math.round(material.both.volumeMm3), 1000);
+    const first = (await (await fetch(url + "state")).json()).comparisons[0];
+    assert.notEqual(first.a, first.b);
+    const next = await provider(t);
+    const restored = await next.open(ctx);
+    const c = await next.act(ctx, "compare", { op: "show", id: comparisonId });
+    assert.deepEqual(c.material, material);
+    assert.notEqual(c.a, c.b);
+    const current = (await (await fetch(restored.url + "state")).json()).comparisons[0];
+    assert.notEqual(current.material.both.meshUrl, first.material.both.meshUrl);
+});
+
 test("one model per canvas: other files are listed apart with a warning, versions compare, and a diff is a comparison", async (t) => {
     const ws = cubeWorkspace(t);
     const first = await provider(t);
@@ -800,7 +868,8 @@ test("one model per canvas: other files are listed apart with a warning, version
 
     // diff replaces the scene and adds its own geometry comparison, opened as an overlay.
     const diff = await first.act(ctx, "diff", { baseline: ws.ladder, candidate: ws.tube, summary: "Swapped part" });
-    assert.match(diff.diff.notice, /diff report and region meshes/);
+    assert.equal(diff.material.status, "completed");
+    assert.ok(diff.material.both.volumeMm3 > 0);
     status = await first.act(ctx, "status");
     assert.deepEqual(status.comparisons.map((x) => [x.id, x.kind, x.open, x.summary]), [[diff.comparisonId, "geometry", true, "Swapped part"]]);
     assert.equal(status.compare.mode, "overlay");

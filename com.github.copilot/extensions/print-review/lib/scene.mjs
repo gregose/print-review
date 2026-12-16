@@ -20,17 +20,11 @@ import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
-import { PRESETS, rgb } from "../web/review.js";
+import { PRESETS, SIDE_RGB, rgb } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, sameView } from "./views.mjs";
 
-// Grey baseline, green added and red removed material, matching common diff overlays.
-const BASELINE = { color: [0.65, 0.65, 0.7], opacity: 0.18 };
-const ADDED = [0.1, 0.8, 0.2];
-const REMOVED = [0.95, 0.15, 0.1];
-const CANDIDATE = [0.33, 0.55, 0.95];
-const PALETTE = [[0.72, 0.75, 0.8], [0.33, 0.55, 0.95], [0.95, 0.6, 0.2], [0.65, 0.4, 0.9], [0.2, 0.75, 0.75]];
 const CAMERAS = Object.keys(PRESETS);
-const VISUAL_NOTICE = "Overlay fades A behind B. Supply a diff report and region meshes to highlight added or removed material.";
+const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
 const ANNOTATION_KINDS = ["note", "finding"];
 const TOOLPATH_NOTICE = "Toolpaths and statistics come from the G-code.";
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -74,9 +68,9 @@ export async function readCanvasRecord(file) {
     return record;
 }
 
-function runWorker(job, positions, options, onTopology) {
+function runWorker(job, script, positions, options, onTopology) {
     return new Promise((resolve, reject) => {
-        const worker = new Worker(new URL(onTopology ? "./integrity-worker.mjs" : "./survival-worker.mjs", import.meta.url), {
+        const worker = new Worker(new URL(script, import.meta.url), {
             workerData: { positions, options }, execArgv: [], resourceLimits: { maxOldGenerationSizeMb: 768 },
         });
         job.worker = worker;
@@ -125,6 +119,7 @@ export class Review {
         // Comparisons of two versions (geometry) or two slices (toolpath); compareView is the open one.
         this.comparisons = [];
         this.compareView = null;
+        this.overlay = null;
         this.comparisonSeq = 0;
         this.warnings = [];
         this.lastRemoved = null;
@@ -344,6 +339,7 @@ export class Review {
 
     async close() {
         this.closed = true;
+        this.dropOverlay();
         for (const e of this.slices.values()) e.check?.worker?.terminate();
         for (const layer of this.checks.keys()) this.cancelCheck(layer);
         await this.workerTail;
@@ -367,6 +363,7 @@ export class Review {
 
     changed({ fit = false, camera } = {}) {
         const sync = this.syncSectionToLayer();
+        this.syncOverlay();
         this.version++;
         if (fit || camera) this.view = { preset: camera ?? this.view.preset, version: this.view.version + 1, translucent: this.view.translucent };
         if (this.navigation.selected && !this.reviewItem(this.navigation.selected)) this.navigation.selected = null;
@@ -408,6 +405,7 @@ export class Review {
 
     replaceLayers(layers, append = false) {
         if (!append) {
+            this.dropOverlay();
             for (const layer of this.checks.keys()) this.cancelCheck(layer);
             for (const layer of this.layers) this.server.unregisterMesh(layer.meshId);
             for (const t of this.toolpaths.values()) this.server.unregisterToolpath(t.id);
@@ -447,9 +445,7 @@ export class Review {
         if (version) return this.addVersions(files, root, camera);
         const offset = replace || this.diff ? 0 : this.layers.length;
         const layers = [];
-        for (const [i, source] of files.entries()) {
-            layers.push(await this.makeLayer(source, root, "mesh", { color: PALETTE[(offset + i) % PALETTE.length] }));
-        }
+        for (const source of files) layers.push(await this.makeLayer(source, root, "mesh"));
         const append = !replace && !this.diff;
         // One base model per canvas: the first file. The same file at other refs is a version of it; any
         // other file is listed under "Other models" with a warning.
@@ -489,8 +485,7 @@ export class Review {
         const layers = [];
         const warnings = [];
         for (const source of files) {
-            const n = this.versions().length + layers.length;
-            const layer = await this.makeLayer(source, root, "mesh", { color: PALETTE[n % PALETTE.length], visible: false });
+            const layer = await this.makeLayer(source, root, "mesh", { visible: false });
             const note = frameWarning(base, layer);
             if (note) warnings.push(note);
             layers.push(layer);
@@ -530,17 +525,17 @@ export class Review {
 
     async diffScene({ baseline, candidate, diffDir, checkout, camera, summary }, workingDirectory) {
         const root = await this.checkout(checkout, workingDirectory);
-        const layers = [await this.makeLayer(baseline, root, "baseline", { ...BASELINE })];
+        const layers = [await this.makeLayer(baseline, root, "baseline")];
+        if (candidate) layers.push(await this.makeLayer(candidate, root, "candidate"));
         let diff;
         if (diffDir) {
             const folder = await readDiffFolder(diffDir, root);
-            if (candidate) layers.push(await this.makeLayer(candidate, root, "candidate", { color: CANDIDATE }));
             for (const file of folder.files) {
                 const outside = file.role.endsWith("-outside");
                 layers.push(await this.makeLayer(file.path, root, file.role, {
                     group: "diff",
                     label: `${file.role}.stl`,
-                    color: file.role.startsWith("added") ? ADDED : REMOVED,
+                    color: file.role.startsWith("added") ? SIDE_RGB.b : SIDE_RGB.a,
                     visible: !outside,
                     wireframe: outside,
                 }));
@@ -564,7 +559,7 @@ export class Review {
                 notice: REPORT_NOTICE,
             };
         } else {
-            layers.push(await this.makeLayer(candidate, root, "candidate", { color: CANDIDATE }));
+            if (!candidate) throw new CanvasError("input_invalid", "Give a candidate or a diff report.");
             diff = { mode: "visual", notice: VISUAL_NOTICE };
         }
         this.diff = diff;
@@ -1158,6 +1153,16 @@ export class Review {
         this.comparisons = this.comparisons.filter((c) => (c.kind === "geometry"
             ? shas.has(c.a) && (c.b === null || shas.has(c.b))
             : this.slices.has(c.a) && this.slices.has(c.b)));
+        // A replaced diff can keep the reversed ordered pair in the list,
+        // but the report only describes the baseline and candidate it came with.
+        for (const c of this.comparisons) {
+            if (!c.diff) continue;
+            const [a, b] = this.comparisonVersions(c);
+            if (!this.diff || a?.role !== "baseline" || (c.b && b?.role !== "candidate")) {
+                c.diff = false;
+                c.report = null;
+            }
+        }
         if (this.compareView && !this.openComparison()) this.closeCompare();
     }
 
@@ -1166,7 +1171,7 @@ export class Review {
         const existing = this.comparisons.find((c) => c.kind === kind && c.a === a && c.b === b);
         if (existing) {
             if (summary) existing.summary = summary;
-            if (report) existing.report = report;
+            if (diff || report) existing.report = report;
             if (detail) existing.detail = detail;
             if (diff) existing.diff = true;
             existing.existing = true;
@@ -1177,28 +1182,116 @@ export class Review {
         return c;
     }
 
+    comparisonVersions(c) {
+        const versions = this.versions();
+        const first = versions.find((l) => l.info.source.sha256 === c.a);
+        const second = versions.find((l) => l.info.source.sha256 === c.b && l !== first);
+        return [first, second];
+    }
+
+    dropOverlay() {
+        this.overlay?.worker?.terminate();
+        for (const r of Object.values(this.overlay?.regions ?? {})) if (r.meshId) this.server.unregisterMesh(r.meshId);
+        this.overlay = null;
+    }
+
+    // One pair in memory, never in the review file. Reversing the roles reuses
+    // the actual regions; changing the pair discards even a late worker result.
+    syncOverlay(retry = false) {
+        const c = this.openComparison();
+        const pair = c?.kind === "geometry" ? this.comparisonVersions(c) : [];
+        if (this.overlay && (retry || !pair.includes(this.overlay.a) || !pair.includes(this.overlay.b))) this.dropOverlay();
+        if (!pair[0] || !pair[1] || this.compareView.mode !== "overlay" || this.closed || this.restoring || this.overlay?.done) return;
+        if (retry) {
+            for (const l of pair) {
+                if (l.meshIntegrity?.incomplete.some((r) => r.status === "interrupted") && !this.checks.has(l)) this.startCheck(l, true);
+            }
+        }
+        const [a, b] = pair.sort((x, y) => x.info.source.sha256.localeCompare(y.info.source.sha256));
+        const job = this.overlay ??= { a, b, status: "pending", retry };
+        if (!pair.every((l) => l.analysis?.solid.volumeMm3 > 0 && !this.checks.has(l))) return;
+        this.workerTail = this.workerTail.then(async () => {
+            if (this.overlay !== job) return;
+            const sources = [a, b].map((l) => l.exactPositions ?? this.positions.get(l.id));
+            try {
+                return await runWorker(job, "./overlay-worker.mjs", sources, { retry: job.retry });
+            } catch (error) {
+                if (this.overlay !== job) return;
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : `Overlay failed: ${error.message}`;
+                return { status: "interrupted", reason };
+            }
+        });
+        job.done = this.workerTail.then((result) => {
+            if (!result) return;
+            const { status, reason, coverage, regions } = result;
+            delete result.regions;
+            return this.run(() => {
+                if (this.overlay !== job) return;
+                Object.assign(job, { status, reason, coverage });
+                if (regions) {
+                    job.regions = {};
+                    for (const [role, { positions, volumeMm3 }] of Object.entries(regions)) {
+                        const meshId = positions.length ? this.server.registerMesh(positions) : null;
+                        job.regions[role] = { meshId, triangles: positions.length / 9, volumeMm3 };
+                    }
+                }
+                this.changed();
+            });
+        });
+    }
+
+    materialStatus(c, meshes = false) {
+        const pair = this.comparisonVersions(c);
+        if (!pair[1]) return { status: "unavailable", reason: "Candidate not loaded" };
+        for (const l of pair) {
+            if (!l?.meshIntegrity || this.checks.has(l) || l.meshIntegrity.incomplete.some((r) => r.status === "pending")) return { status: "pending" };
+            const stopped = l.meshIntegrity.incomplete.find((r) => r.status === "interrupted");
+            if (stopped) return { status: "interrupted", reason: `${l.label}: ${stopped.reason}` };
+            if (!l.analysis.solid.volumeMm3) return { status: "unavailable", reason: `${l.label}: ${l.meshIntegrity.volumeReason}` };
+        }
+        const job = this.overlay;
+        if (!job) return { status: "pending" };
+        const { status, reason, coverage } = job;
+        if (!job.regions) return { status, reason, coverage };
+        const region = ({ meshId, triangles, volumeMm3 }) => ({
+            triangles, volumeMm3, ...(meshes && meshId && { meshUrl: `mesh/${meshId}` }),
+        });
+        const { a, b, both } = job.regions;
+        const reversed = job.a !== pair[0];
+        return { status, coverage, a: region(reversed ? b : a), b: region(reversed ? a : b), both: region(both) };
+    }
+
+    // Worker results join the scene queue, so callers wait outside it.
+    async waitForOverlay(id) {
+        const c = await this.run(() => this.openComparison());
+        if (c?.kind !== "geometry" || this.compareView?.mode !== "overlay" || (id && c.id !== id)) return;
+        await Promise.all(this.comparisonVersions(c).map((l) => this.checks.get(l)?.done));
+        if (c !== this.openComparison()) return;
+        await this.overlay?.done;
+        if (c === this.openComparison() && this.compareView.mode === "overlay") return this.materialStatus(c);
+    }
+
     // What status and the panel see: A and B as version ids (geometry) or slice keys (toolpath).
-    publicComparison(c) {
-        const versionOf = (sha) => this.versions().find((l) => l.info.source.sha256 === sha);
-        const side = (ref) => {
+    publicComparison(c, meshes = false) {
+        const [first, second] = c.kind === "geometry" ? this.comparisonVersions(c) : [];
+        const side = (ref, v) => {
             if (ref === null) return { id: null, label: "diff report" };
             if (c.kind === "geometry") {
-                const v = versionOf(ref);
                 return { id: v?.id ?? null, label: v?.label ?? ref.slice(0, 12), volumeMm3: v?.volume ?? null };
             }
             return { id: ref, label: this.slices.get(ref)?.label ?? ref };
         };
-        const a = side(c.a);
-        const b = side(c.b);
+        const a = side(c.a, first);
+        const b = side(c.b, second);
         const out = { id: c.id, kind: c.kind, a: a.id, b: b.id, labels: { a: a.label, b: b.label }, by: c.by, report: c.report, summary: c.summary ?? undefined,
             open: this.compareView?.id === c.id, diff: c.diff || undefined };
-        if (c.kind === "geometry" && a.id && b.id) {
-            const first = versionOf(c.a), second = versionOf(c.b);
+        if (first?.analysis && second?.analysis) {
             const valid = Number.isFinite(a.volumeMm3) && Number.isFinite(b.volumeMm3);
             out.volumesMm3 = { a: a.volumeMm3, b: b.volumeMm3, delta: valid ? round(b.volumeMm3 - a.volumeMm3, 3) : null,
                 reasonA: first.meshIntegrity.volumeReason, reasonB: second.meshIntegrity.volumeReason, source: "computed from the STL meshes" };
             out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
+        if (c.kind === "geometry" && out.open && this.compareView.mode === "overlay") out.material = this.materialStatus(c, meshes);
         if (c.detail) out.detail = c.detail;
         if (c.kind === "toolpath") {
             const x = this.slices.get(c.a), y = this.slices.get(c.b);
@@ -1231,6 +1324,14 @@ export class Review {
         if (op === "show") {
             const c = this.comparisons.find((x) => x.id === input.id);
             if (!c) throw new CanvasError("not_found", `No comparison ${JSON.stringify(input.id)}. Comparisons: ${this.comparisons.map((x) => x.id).join(", ") || "none"}`);
+            if (input.retry) {
+                if (c !== this.openComparison() || this.publicComparison(c).material?.status !== "interrupted") {
+                    throw new CanvasError("input_invalid", "Select an interrupted geometry Overlay to retry.");
+                }
+                this.syncOverlay(true);
+                this.changed();
+                return this.publicComparison(c);
+            }
             await this.openCompare(c, input);
             return this.publicComparison(c);
         }
@@ -1901,7 +2002,7 @@ export class Review {
         this.workerTail = this.workerTail.then(async () => {
             if (!current()) return;
             try {
-                return await runWorker(job, positions, options, (result) => {
+                return await runWorker(job, "./integrity-worker.mjs", positions, options, (result) => {
                     deliver(result, false);
                     partial = result;
                 });
@@ -1956,7 +2057,7 @@ export class Review {
         this.workerTail = this.workerTail.then(async () => {
             if (!current()) return;
             try {
-                return await runWorker(job, positions, options);
+                return await runWorker(job, "./survival-worker.mjs", positions, options);
             } catch (error) {
                 const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : `Feature survival interrupted: ${error.message}`;
                 const result = previous ?? options.result;
@@ -2257,7 +2358,10 @@ export class Review {
     }
 
     captionLines() {
-        const lines = [this.layers.filter((l) => l.visible).map((l) => `${l.label} (${l.role})`).join(" | ") || (this.layers.length ? "Model hidden" : "(empty)")];
+        const open = this.openComparison();
+        const visible = this.layers.filter((l) => l.visible && l.group !== "diff" && (open?.kind !== "geometry" || l.group === "other"
+            || [open.a, open.b].includes(l.info.source.sha256)));
+        const lines = [visible.map((l) => `${l.label} (${l.role})`).join(" | ") || (this.layers.length ? "Model hidden" : "(empty)")];
         const bounds = this.sceneBounds();
         if (this.section.enabled && bounds && this.section.position !== null && this.layers.some((l) => l.visible && l.cut !== false)) {
             const k = AXES[this.section.axis];
@@ -2265,7 +2369,6 @@ export class Review {
             else lines.push(`Section ${this.section.axis} = ${round(this.section.position, 2)} mm export coordinates, `
                 + `${round(this.section.position - bounds.min[k], 2)} mm above lowest point, keeping ${this.section.keep}`);
         }
-        const open = this.openComparison();
         const rail = open?.kind === "toolpath" ? this.railStatus() : null;
         // A toolpath comparison names each side's layer on the rail line below instead.
         if (this.toolpath && !(rail && this.toolpath.view.visible)) {
@@ -2273,8 +2376,10 @@ export class Review {
         }
         if (open) {
             const c = this.publicComparison(open);
-            const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay, B on top", side: "side by side" }[this.compareView.mode];
+            const mode = { flip: `flip, showing ${this.compareView.showing.toUpperCase()}`, overlay: "overlay", side: "side by side" }[this.compareView.mode];
             lines.push(`${c.kind === "toolpath" ? "Toolpath" : "Geometry"} comparison: A ${c.labels.a} vs B ${c.labels.b} (${mode})`);
+            if (c.material) lines.push(c.material.status === "completed" ? "Only A: teal. Only B: violet. Both: ice blue."
+                : `Classification ${c.material.status}${c.material.reason ? `: ${c.material.reason}` : ""}`);
             if (rail) lines.push(this.railCaption(c, rail));
         }
         const shown = this.doc.measurements.filter((m) => m.visible);
@@ -2282,16 +2387,17 @@ export class Review {
         if (shown.length > 4) lines.push(`(+${shown.length - 4} more measurements)`);
         const openFindings = this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length;
         if (openFindings) lines.push(`${openFindings} open finding${openFindings === 1 ? "" : "s"}`);
-        if (this.diff?.mode === "report") {
+        if (open?.diff && this.diff?.mode === "report") {
             lines.push(`Diff report status: ${this.diff.report.status ?? "(none)"} - ${this.diff.report.reason ?? ""}`);
-        } else if (this.diff?.mode === "visual") {
-            lines.push(VISUAL_NOTICE);
         }
         return lines;
     }
 
     async screenshot({ camera, width = 1200, height = 800, caption = true, overlays = true, saveTo, timeoutMs = 30000 }, workingDirectory) {
         if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before taking a screenshot");
+        if (this.compareView?.mode === "overlay" && this.openComparison()?.kind === "geometry" && this.materialStatus(this.openComparison()).status === "pending") {
+            throw new CanvasError("overlay_pending", "The geometry comparison is still being classified.");
+        }
         let target;
         let root;
         if (saveTo) {
@@ -2331,7 +2437,7 @@ export class Review {
             `View used: the ${view.rendered ?? "most recently connected view"}, of ${view.attachedViews} attached view${view.attachedViews === 1 ? "" : "s"}.`,
             ...this.captionLines(),
         ];
-        if (this.diff && !lines.includes(this.diff.notice)) lines.push(this.diff.notice);
+        if (this.openComparison()?.diff && this.diff && !lines.includes(this.diff.notice)) lines.push(this.diff.notice);
         if (target) lines.push(`Saved to ${saveTo}`);
         return {
             textResultForLlm: lines.join("\n"),
@@ -2400,8 +2506,9 @@ export class Review {
 
     statusText() {
         if (this.error) return `Error: ${this.error}`;
-        if (this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
-        if (this.diff?.mode === "visual") return "Visual overlay";
+        const open = this.openComparison();
+        if (open?.diff && this.diff?.mode === "report") return `Diff report: ${this.diff.report.status ?? "no status"}`;
+        if (open?.kind === "geometry" && this.compareView.mode === "overlay") return "Geometry Overlay";
         const models = `${this.layers.length} model${this.layers.length === 1 ? "" : "s"}`;
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
@@ -2445,7 +2552,7 @@ export class Review {
             rail: this.railStatus(),
             ...this.placementStatus(),
             slices: this.sliceStatus(),
-            comparisons: this.comparisons.map((c) => this.publicComparison(c)),
+            comparisons: this.comparisons.map((c) => this.publicComparison(c, true)),
             compare: this.compareView,
             warnings: this.warnings,
             layerLink: this.layerLink(),

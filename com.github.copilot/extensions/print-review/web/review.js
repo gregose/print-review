@@ -16,6 +16,7 @@ export const MODEL_COLORS = {
 };
 
 export const rgb = (hex) => hex.slice(1).match(/../g).map((v) => parseInt(v, 16) / 255);
+export const SIDE_RGB = { a: rgb(MODEL_COLORS.Teal), b: rgb(MODEL_COLORS.Violet), both: rgb("#C3E2FF"), context: rgb(MODEL_COLORS.Silver) };
 
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];

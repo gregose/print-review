@@ -28,12 +28,15 @@ com.github.copilot/extensions/print-review/
   lib/integrity.mjs                         # mesh integrity checks and solid properties
   lib/integrity-worker.mjs                  # topology, then background intersections and nesting
   lib/solid.mjs                             # intersections and shell containment
+  lib/overlay.mjs, lib/overlay-worker.mjs   # exclusive and shared material boundaries
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
-  web/review.js                             # shared view presets and model colors
+  web/review.js                             # shared view presets, colors and Review filters
   web/translucent.js                        # entry, exit and rear-wall rendering
+  web/overlay.js                            # depth and section passes for each material region
+  web/grip.js                               # Section arrow and projected drag motion
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
   lib/extruder-offset.mjs                   # map G-code XY to bed coordinates using the printer profile
@@ -143,9 +146,9 @@ project-scoped extension shadows the installed one.
 
 - **Viewer:** binary and ASCII STLs, orbit, pan and zoom, fit, camera presets, and per-file info
   (format, triangles, bounds in mm, sha256).
-- **Geometry Overlay:** without a report, A (baseline) is faded under B (candidate).
-  With a report, removed regions are blue (Only A), added regions amber (Only B) and
-  common material grey (Both). The viewer reads difference meshes; it doesn't generate them.
+- **Geometry Overlay:** both versions stay visible through each other. [Material regions](#geometry-overlay)
+  come from the two solids in STL coordinates, before placement. A section and a screenshot use
+  the same boundaries as the viewport.
 - **Section:** a clipping plane with a filled cap and cut outline. X and Y use STL axes. For a
   placed model, Z is bed height: `normal` dotted with the model point plus `offset` equals
   `bedZMm`. With a matching slice visible and the link on (the default) this is the rail's print Z
@@ -273,18 +276,14 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
   labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
   `different_settings_to_system`.
-- **Comparison sides:** A and B have one colour each wherever a comparison shows them: blue for A
-  and amber for B (a colour-blind-safe pair, the amber kept clear of the section's orange). That's
-  the row tags, a compared version's swatch, the Overlay key, the toolpath change map, the geometry
-  drawing in every mode and a diff report's regions (removed in A's colour, added in B's). Each fact
-  has one place: the sidebar tags mark which rows are A and B; names show in the view only where a
-  side is on screen alone (one label in Flip, one per half in Side by side, none in Overlay); the
-  inspector refers to the sides by their tags.
+- **Comparison sides:** A uses teal and B uses violet for row tags, compared swatches,
+  the Overlay key, the toolpath change map, the geometry in every mode and supplied regions
+  (removed in A's colour, added in B's). Exit restores the versions' own colours. Flip has
+  one label, Side by side one per half and Geometry Overlay names the versions in its key.
 - **Compare bar:** while a comparison is open, at the top left of the view (where the tool strip goes): its kind icon, Flip / Overlay /
-  Side by side, Flip's A/B switch (tags only, Space flips) or Overlay's key, and Exit; no names. The
-  key reads Only A / Only B / Both for both kinds; a geometry comparison without a report can't
-  classify, so its key is the two sides as drawn (A faded under B). The Line types palette hides for
-  geometry comparisons and toolpath overlays.
+  Side by side, Flip's A/B switch (tags only, Space flips) or Overlay's key, and Exit.
+  Both means shared solid material (ice blue) for geometry and matching paths (grey) for
+  toolpaths. The Line types palette hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each slice is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -317,10 +316,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   so omitted history isn't shown as a change. Rail layers above the shorter print's top compare with
   nothing (only the taller side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
-  colours. A geometry overlay draws A
-  faded under B, set back a few depth steps so faces both versions share draw as B only; with a diff
-  report it's a change map too: B in the neutral grey (Both) with the report's removed (Only A) and
-  added (Only B) material, and no ghost.
+  colours.
 - **Measuring in a comparison:** while a comparison is open, Distance, Angle, Circle and Thickness
   are disabled (their tooltip says to close it); Note stays, and a note made then is one of the
   comparison's findings. Measurements and notes that don't belong to the open comparison are hidden
@@ -436,9 +432,78 @@ The checkout defaults to the session working directory. Pass `checkout` (absolut
 - `added.stl`, `removed.stl`, `added-outside.stl`, `removed-outside.stl`: optional difference meshes.
   The `-outside` meshes are drawn as wireframe.
 
-`baseline` is required. Supply `candidate` for a visual overlay, `diffDir` for the report,
-or both to show the candidate with the supplied differences. Check `diff.inputHashCheck`
-for missing or mismatched inputs before relying on a report.
+`baseline` is required. Supply `candidate` to compare two solids, `diffDir` for a report,
+or both. Check `diff.inputHashCheck`: the viewer uses supplied meshes only if the baseline
+and each loaded candidate match the report. The report belongs to that ordered comparison.
+When classification is unavailable, Overlay shows the matching added or removed regions
+with the named source for context, or the loaded surfaces if no regions match. A missing
+mesh gives no evidence of zero volume. The [README example](screenshots.md#prepare-the-model-and-the-comparison)
+has intersecting faces: **Baseline** and **Added** identify the two meshes drawn.
+
+### Geometry Overlay
+
+`diff` and an open geometry `compare` in Overlay return `material`. The same result appears
+in `status.comparisons` for the open pair. `pending` includes the solid checks on both
+versions. A missing candidate or invalid solid gives `unavailable` with a reason. `completed`
+gives `a`, `b` and `both`, each with `triangles` and `volumeMm3`. These are exclusive A,
+exclusive B and their solid intersection. The inspector lists these volumes separately
+from the two source volumes and any supplied report. Only a computed empty region reads zero.
+
+The worker runs after [Mesh integrity](#mesh-integrity) confirms both solids. It traverses
+the other mesh's exact BVH for each source face. An intersecting triangle splits a convex
+piece only where its intersection segment reaches that piece. A ray from each piece's
+interior determines whether the other solid encloses it. An enclosed face bounds the
+intersection and, reversed, the cavity in the other solid's exclusive region. Matching
+outer skins contribute once. Opposite faces touching across a boundary add no shared volume.
+
+Binary STL coordinates can round differently on the same sloping wall. Two triangulations
+of a 48-sided bore with reliefs at 1.50 and 2.58 mm differed by up to 0.00000305 mm below
+both reliefs. For tilted binary surfaces, project the Float32 spacing of the three coordinates
+along the normal. Require aligned normals for a coincident skin. Allow both endpoints'
+rounding when a crossing segment ends on a face edge. Axis-aligned walls compare the
+stored coordinate directly; a single representable step can be a real gap. If a nonempty
+region has nonpositive signed volume or its integrated normal exceeds one Float32 epsilon
+times its area, repeat the binary construction using stored coordinates within the remaining
+budget. An inconsistent result gives `unavailable`, never a partial set of solids.
+
+The provider keeps one pair in memory. Swapping A and B reuses the boundaries and swaps
+the two exclusive render passes without refitting. Exit, replacement or removal releases
+the provider meshes. Only the viewer gets their temporary mesh references. It draws each
+region into its own depth and stencil buffer, so even a completely enclosed part remains
+visible. Stripes distinguish exclusive regions at separate depths. Sections cap each
+region independently; picks still use the first visible source surface or cut face.
+The review stores the input identities and view. Reopening rebuilds the regions.
+
+#### Overlay worker measurements and limits
+
+Apple M1 Max, macOS, Node 22 arm64. One cold process per row, sequentially. Start after
+preparing the arrays and stop on worker exit, including startup, input cloning and result
+transfer. Peak is `resourceUsage().maxRSS` in MiB for parent and worker, excluding the
+renderer. V8 old space is limited to 768 MiB; typed arrays use separate memory.
+For the scaling runs, copy the closed 2,860-face [added earpiece](screenshots.md#prepare-the-model-and-the-comparison)
+along Y at `8 * copyIndex` mm in Float32. Translate B by 0.15 mm along X for overlap
+or 8 mm for separation.
+
+| Pair | Input faces per side | ms | Peak MiB | Work | Output faces counted | Result |
+|---|---:|---:|---:|---:|---:|---|
+| Front panel | 2,508 / 2,508 | 210 | 77 | 355,366 | 6,594 | Completed |
+| Rear panel | 2,416 / 2,814 | 190 | 77 | 348,117 | 3,874 | Completed |
+| Enclosed insert | 624 / 956 | 53 | 69 | 3,396 | 2,204 | Completed |
+| 4 mm air gap | 624 / 956 | 52 | 67 | 0 | 1,580 | Completed |
+| 1 earpiece | 2,860 | 160 | 80 | 108,173 | 8,999 | Completed |
+| 60 overlapping | 171,600 | 3,593 | 254 | 6,545,016 | 539,127 | Completed |
+| 106 overlapping | 303,160 | 5,809 | 342 | 10,000,001 | 818,161 | Interrupted: face pairs |
+| 106 overlapping, Retry | 303,160 | 6,570 | 378 | 11,636,052 | 952,427 | Completed |
+| 186 separated | 531,960 | 3,617 | 514 | 0 | 1,048,577 | Interrupted: output faces |
+| 186 separated, Retry | 531,960 | 3,559 | 516 | 0 | 1,063,920 | Completed |
+
+Automatic classification allows **10 million** candidate face and fragment comparisons
+and **1,048,576** output faces across all regions. This covers the 60-copy overlap while
+bounding both the more expensive splits and the large, disjoint output. `interrupted`
+includes `reason` and the work and face counters in `coverage`, including the operation
+that crossed the limit. No partial meshes are shown. **Retry** (`compare` with `op: "show"`,
+`id` and `retry: true`) reruns interrupted source checks and doubles the two Overlay
+budgets once. The input face cap for Mesh integrity stays fixed.
 
 ### Mesh integrity
 
@@ -807,7 +872,7 @@ Scene state is in memory, per panel, and each panel also keeps a scene record
 (`print-review/canvas@1`) at `files/print-review/canvases/<panel>.json` in the session workspace. It
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
 the section, camera, rendering mode, Review selection and Back history, layer visibility, selected version and its placement choices. The review
-file keyed by the models holds findings and reusable placements. Additional choices from another
+file keyed by the models holds numbered items with their views, model colors and reusable placements. Additional choices from another
 panel are merged without changing this panel's selection. Removed placement ids are recorded
 so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
 clears its removal. Dismissed slices are excluded before catalogue discovery during restore.
@@ -826,7 +891,7 @@ The workspace comes from the callback's `ctx.session`, which the runtime provide
 retained canvases rehydrate. Records are kept when a panel closes.
 
 `measure`, `list_findings` and saved reviews omit the old `notice` field. Older reviews with
-that field still load. Visual overlay notices explain how to highlight changes; diff reports
+that field still load. Geometry Overlay names its coordinate frame; diff reports
 and toolpaths name their data source. Slice notes identify the slicer and export notes describe
 the re-slice and thumbnails.
 

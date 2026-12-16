@@ -108,11 +108,13 @@ On the [measured pair](docs/development.md#feature-survival), Classic omitted th
 
 > Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.
 
-![Geometry Overlay highlights the extended earpiece in amber with a numbered note at its outer edge.](docs/images/geometry-comparison.png)
+![Geometry Overlay shows the teal baseline, the violet earpiece extension and its numbered clearance note.](docs/images/geometry-comparison.png)
 
-**The earpiece extends 2 mm farther.** In the [example comparison](docs/screenshots.md#prepare-the-model-and-the-comparison), amber marks material added in B, blue marks material removed from A and grey marks shared material. Without a [diff report and region meshes](docs/development.md#diff-report-format), **Overlay** fades A under B and shows volume differences. Geometry comparisons use the original STL coordinates, regardless of print placement.
+**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline in teal and the [report's added material](docs/development.md#diff-report-format) in violet.
 
-Compare two versions or slices in **Flip**, **Overlay** or **Side by side**. Different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Overlay compares paths in bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
+For two closed solids, **Overlay** calculates the material in each version directly from the STLs. Teal belongs only to A, violet only to B, and ice blue to both. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends. Geometry comparisons use the original STL coordinates, regardless of print placement.
+
+Compare versions or slices in **Flip**, **Overlay** or **Side by side**. Different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 
@@ -128,7 +130,7 @@ Bambu Studio writes an editable `.3mf` and re-slices it. The plugin checks the s
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or slices and can include a short summary.
 
-The session saves the scene, comparisons and slices. **Save review to repo** writes findings and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
+The session saves the scene, comparisons and slices. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
 
 ## Requirements and support
 

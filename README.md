@@ -43,7 +43,7 @@ Reload extensions in any open session, or resume the session, to use the updated
 
 ## Example prompts
 
-Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) by Martin Woodward. The toolpaths come from OrcaSlicer 2.5.3. The model and derived screenshots are [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). See [credits and changes](THIRD_PARTY_NOTICES.md#readme-example-screenshots) and [how to reproduce these views](docs/screenshots.md).
+Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) by Martin Woodward. The export screenshot shows Bambu Studio toolpaths; the other toolpath screenshots use OrcaSlicer 2.5.3. The model and derived screenshots are [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). See [credits and changes](THIRD_PARTY_NOTICES.md#readme-example-screenshots) and [how to reproduce these views](docs/screenshots.md).
 
 ### Inspect
 
@@ -150,9 +150,9 @@ If verification fails, the project and `export.json` stay in the session. Your a
 
 When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed slice (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
 
-![Review selects a pass present only on A at layer 27, 5.4 mm, with its location marked on the inner wall.](docs/images/export-differences.png)
+![Review marks an extra inner-wall pass on the Copilot mascot at layer 39, 7.8 mm. Finding 119 points to line 18794 on B only.](docs/images/export-differences.png)
 
-*Illustration: the re-slice was edited to show a missing pass, an extra pass and a changed amount. The original Studio re-slice matched the reviewed extrusion.*
+On this A1 export, the export slice and the plate embedded in the project matched the reviewed extrusion. **The standalone re-slice differed.** On layer 39, B makes one extra short move along the inner wall before travelling to the next pass.
 
 ## Working with your agent
 

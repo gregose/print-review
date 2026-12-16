@@ -50,22 +50,22 @@ exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³
 
 ## Export differences
 
-Use a dark 1280 × 754 panel. Generate a block with
-`binaryStl(boxTriangles([-20,-12,0], [20,12,12]))` from `test/support/fixtures.mjs`
-(SHA-256 `a1d2ed0143832a75b9d17707429b57ead990649974601d527863ae2e1c8f4eba`).
-Slice upright with Bambu Studio 02.09.02.62, Bambu Lab A1 0.4 nozzle, 0.20mm Standard,
-Bambu PETG HF and High Temp Plate. Name the 4–8 mm height modifier **Reinforcement**,
-with five wall loops. Export and keep the original evidence separate. The A1 project
-failed the wipe tower setting check, not an extrusion check.
+Download and check the [original Copilot STL](#prepare-the-model-and-the-comparison)
+below. In a fresh **Copilot · Re-slice review** panel, slice it upright with automatic
+centring in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`, `0.20mm Standard @BBL A1`,
+`Bambu PETG HF @BBL A1` and `High Temp Plate`. Add a **Reinforcement** height modifier
+(`band`) with five wall loops from 4 to 8 mm. Export the reviewed slice as an editable 3MF.
 
-For the illustration only, use an isolated copy of the reviewed G-code as B. Change the
-first width comment on layer 12 to `0.450001` and increment the first M73 R value on
-layer 14. Use the first pass with `E1.` on each of these panel layers: omit its E on 27,
-add `G1 X128 Y128 E0.6` followed by a travel back to its endpoint on 33, and change E to
-`0.65` on 36. Compute the copy's own hash and differences with `explainStage`; don't
-assign estimates to the copy. Use `registerReplay` in the isolated scene, title it
-**Reinforcement · Illustrative re-slice** and select the first finding. Capture
-`export-differences.png` with Flip on A, Review open and only layer 27 marked at 5.4 mm.
+For this capture the export and embedded plate matched the reviewed extrusion, but the
+standalone re-slice differed. Both files are unedited. In **Review**, filter by
+`export.extrusion` and select **Extra pass · layer 39 · B only**. Check B line 18794:
+`G1 X125.425 Y123.57 E.00668` ends the inner wall before travel. Use the actual findings
+if a different build changes the result.
+
+Keep **Flip** on B and show layers 1–39 (0.2–7.8 mm). Set the camera target to
+`[9.15,3,4.8]`, direction `[-0.27,-1,0.46]` and distance `32`. Collapse **Line inspector**
+and centre the selected row in **Review**. Capture the whole dark 1280 × 767 panel
+as `export-differences.png`.
 
 ## Prepare the model and the comparison
 

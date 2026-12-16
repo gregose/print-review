@@ -265,6 +265,30 @@ test("the replay compares resolved paths, tools and decimals independently of tr
     assert.equal(explain(sample(before), Buffer.from(offset.toString().replace("G1 X2 Y2 E2", "G1 X1 Y2 E2"))).status, "unchanged");
 });
 
+test("a one-sided pass preserves an amount change immediately before the other side's flow command", () => {
+    for (const boundary of ["", `${layer(0.4)}\n`]) {
+        const extra = sample(`G1 X1 E.1\nG0 X0\n${boundary}G1 X10 E.04\nG1 X11 E.2`);
+        const flow = sample(`${boundary}G1 X10 E.044\nM221 S80\nG1 X11 E.3`);
+        for (const [a, b, change] of [[extra, flow, "missing"], [flow, extra, "added"]]) {
+            const stage = explain(a, b);
+            assert.deepEqual(stage.extrusion.map((row) => row.change), [change, "amount"]);
+            assert.equal(stage.extrusion[1].a.to[0], 10);
+            assert.equal(stage.extrusion[1].b.to[0], 10);
+        }
+    }
+});
+
+test("an extra pass before a layer break cannot make subsequent unmodelled flow comparable", () => {
+    const plain = sample(`G1 X1 E.1\n${layer(0.4)}\nG0 X0\nG1 X3 E.1\nG1 X4 E.1\nG0 X5\nG1 X6 E.1`);
+    const extra = sample(`G1 X1 E.1\nG1 X2 E.1\n${layer(0.4)}\nG0 X0\nM221 S50\nG1 X3 E.2\nG1 X4.5 E.1\nG0 X5\nT1\nG1 X6 E.1\nT0`);
+    for (const [a, b, change] of [[plain, extra, "added"], [extra, plain, "missing"]]) {
+        const stage = explain(a, b);
+        assert.match(stage.reasons[0], /M221 S50/);
+        assert.deepEqual(stage.extrusion.map((row) => [row.change, (row.a ?? row.b).layer]),
+            [[change, 0], ["path", 1], ["tool", 1]]);
+    }
+});
+
 test("a missing replay keeps independent export evidence without a listing", async (t) => {
     const { ctx, workspace, sliceId } = await sliced(t);
     const { spawn } = fakeEngine({ exportMode: "missingReplay", body: (_, text) => text.replace("X1 Y1 E1", "X1 Y1 E1.5") });

@@ -227,7 +227,8 @@ export function explainStage(a, b, settings, reviewedResult, result) {
     if (!b?.length) return { status: "unavailable", reason: "No G-code" };
     const out = { settings, estimates: estimates(reviewedResult?.sliced_plates?.[0], result?.sliced_plates?.[0]),
         annotations: [], progress: [], travel: [], extrusion: [], reasons: [] };
-    let uncertain = false, deposits = 0, motionA = false, motionB = false;
+    let untilA = Infinity, untilB = Infinity;
+    let deposits = 0, motionA = false, motionB = false;
     try {
         const ca = config(a), cb = config(b);
         if (!ca.complete || !cb.complete) out.reasons.push("Incomplete settings block");
@@ -237,7 +238,7 @@ export function explainStage(a, b, settings, reviewedResult, result) {
         }
         const invalidDiameter = (c) => c.diameters?.some((d) => !Number.isFinite(d) || d <= 0);
         if (invalidDiameter(ca) || invalidDiameter(cb) || Boolean(ca.diameters) !== Boolean(cb.diameters)) {
-            uncertain = true;
+            untilA = untilB = 0;
             out.reasons.push("Filament diameter unavailable; amounts not established");
         }
         const left = layers(a, ca), right = layers(b, cb);
@@ -260,24 +261,23 @@ export function explainStage(a, b, settings, reviewedResult, result) {
                 out.schedule = { layer: (x ?? y).index, a: at(x), b: at(y) };
                 out.reasons.push(`Layer schedules differ from layer ${out.schedule.layer + 1}: A ${describe(x)}, B ${describe(y)}`);
             }
-            let limit = uncertain ? 0 : Infinity;
+            // A one-sided pass advances only its own file. Bound amount evidence
+            // by each move's source line, not its position in the paired output.
             for (const [i, effect] of (x?.effects ?? []).entries()) {
                 const other = y?.effects[i];
                 if (effect.value === other?.value && effect.deposits === other.deposits) continue;
-                limit = Math.min(limit, effect.deposits, other?.deposits ?? Infinity);
+                untilA = Math.min(untilA, effect.line);
+                if (other) untilB = Math.min(untilB, other.line);
                 out.reasons.push(`Unmodelled ${effect.text} at A line ${effect.line}${other ? ` vs ${other.text} at B line ${other.line}` : ""}; subsequent amounts not established`);
             }
             for (const effect of y?.effects.slice(x?.effects.length ?? 0) ?? []) {
-                limit = Math.min(limit, effect.deposits);
+                untilB = Math.min(untilB, effect.line);
                 out.reasons.push(`Unmodelled ${effect.text} at B line ${effect.line}; subsequent amounts not established`);
             }
-            uncertain ||= limit < Infinity;
             if (schedule && !out.unplaced) {
-                let n = deposits;
                 for (const [a, b] of pairs(x.extrusion, y.extrusion, pathKey)) {
-                    const change = changeOf(a, b, n < limit);
+                    const change = changeOf(a, b, a?.line < untilA && b?.line < untilB);
                     if (change) out.extrusion.push({ change, a, b });
-                    n++;
                 }
             }
             deposits += x?.extrusion.length ?? 0;

@@ -1318,7 +1318,8 @@ The parser observes moves before arc tessellation and Float32 storage. Compare t
 end, arc, deposited filament and tool diameter with modal coordinates, E resets and XY offsets
 applied. Decimal sums use the finer scale, never the coarser spelling. Only numeric annotations
 can be labelled rounding, and only with unchanged extrusion. A changed unmodelled flow or
-retraction command prevents an amount conclusion after it. Keep checking independent paths,
+retraction command prevents an amount conclusion after it. Use each side's own command
+position: an extra pass on A doesn't move B's cutoff. Keep checking independent paths,
 tools and one-sided moves. Uncertain precision or unequal layer schedules give reasons for
 `not_established`; proven changes still yield `differs`. Matching print Z is navigation only.
 

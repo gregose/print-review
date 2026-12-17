@@ -906,7 +906,7 @@ slices `fixtures/wall-ladder.stl`, `fixtures/tube.stl` and `fixtures/overhang-te
 and the fixtures use supports off, normal(auto) and tree(auto) at 0.2 mm and tree(auto) at 0.1 mm. ×3,
 ×5, ×7 and the two bodies add all three at 0.1 mm; ×5, ×7 and the two bodies use only 0.1 mm. OrcaSlicer
 slices only the Copilot jobs. `scripts/check-unsupported.mjs` reads every finding back from the raw
-G-code at each bead's own width, and so were the first 60 findings of each measured job: none touches plastic.
+G-code at each bead's own width. The measured jobs were read back the same way for their first 60 findings, and none touches plastic.
 
 In one sequential Node 22 process on an Apple M1 Max, parse the slice with `readSliceArtifact`
 and `ToolpathLayer`, prepare `sliceAnalysis`, then time the check with `performance.now()`.

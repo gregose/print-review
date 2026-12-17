@@ -157,7 +157,7 @@ function cross([ax, az], [bx, bz], [cx, cz]) {
     return (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
 }
 
-function earClip(profile) {
+export function earClip(profile) {
     const ring = profile.map((_, i) => i);
     const out = [];
     const inside = (p, a, b, c) => cross(a, b, p) >= 0 && cross(b, c, p) >= 0 && cross(c, a, p) >= 0;

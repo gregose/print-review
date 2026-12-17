@@ -33,8 +33,8 @@ const mm = (x) => round(x, 4);
 const hash = (data) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
 const KEY_OFFSET = 1 << 20;
 const cellKey = (ix, iy) => (ix + KEY_OFFSET) * 2097152 + (iy + KEY_OFFSET);
-// Largest presence record kept for matching regions across revisions.
-const PRESENCE_LIMIT = 16 * 1024 * 1024;
+// Four times the largest measured presence record, kept for matching regions across revisions; see docs/development.md.
+const PRESENCE_LIMIT = 4 * 3_428_352;
 
 export function unsupportedRules({ inputHash, coverage }) {
     return UNSUPPORTED_KEYS.map((key) => ruleResult({
@@ -317,7 +317,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         let closed = false;
         const out = [];
         for (const slab of window) {
-            if (slab.z > m.bottom + ZTOL || slab.z < m.bottom - gap - slab.maxH - ZTOL) continue;
+            if (slab.z > m.z - ZTOL || slab.z < m.bottom - gap - slab.maxH - ZTOL) continue;
             for (const [which, grid] of [[0, slab.solid], [1, slab.pattern]]) {
                 if (!grid.size) continue;
                 token += 1;
@@ -333,7 +333,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
                 for (const id of out) {
                     shape.work += 1;
                     const top = slab.top[id];
-                    if (top > m.bottom + ZTOL) continue;
+                    if (top > m.z - ZTOL) continue;
                     if (slab.kind[id] === 0 ? top < m.bottom - ZTOL : top < m.bottom - gap - slab.h[id] - ZTOL) continue;
                     const exact = clipStadium(m.a[0], m.a[1], m.b[0], m.b[1], slab.ax[id], slab.ay[id], slab.bx[id], slab.by[id], m.r + slab.r[id]);
                     if (exact) plain.push(exact);
@@ -364,9 +364,10 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
                     cur.s1 = Math.max(cur.s1, s1);
                     cur.endMove = m; cur.endT = t1;
                 } else {
-                    cur = { s0, s1, startMove: m, startT: t0, endMove: m, endT: t1, width: 0, height: 0, bbox: [Infinity, Infinity, -Infinity, -Infinity] };
+                    cur = { s0, s1, startMove: m, startT: t0, endMove: m, endT: t1, width: 0, height: 0, roleMm: {}, bbox: [Infinity, Infinity, -Infinity, -Infinity] };
                     runs.push(cur);
                 }
+                cur.roleMm[m.role] = (cur.roleMm[m.role] ?? 0) + (t1 - t0) * m.length;
                 cur.width = Math.max(cur.width, m.r * 2);
                 cur.height = Math.max(cur.height, m.height);
                 for (const t of [t0, t1]) {
@@ -395,7 +396,11 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
     }
 
     // A loop's seam is one point: a covered seam anchors both of its ends.
-    function spanFrom(chain, run, wrap, total, layer, role, free) {
+    function spanFrom(chain, run, wrap, total, layer, free) {
+        const roleMm = { ...run.roleMm };
+        for (const [name, length] of Object.entries(wrap?.roleMm ?? {})) roleMm[name] = (roleMm[name] ?? 0) + length;
+        const roles = Object.keys(roleMm).sort((x, y) => roleMm[y] - roleMm[x] || (x < y ? -1 : 1));
+        const role = roles[0];
         const first = run.startMove, last = (wrap ?? run).endMove;
         const length = wrap ? run.s1 - run.s0 + wrap.s1 - wrap.s0 : run.s1 - run.s0;
         const freeStart = free && !wrap && run.s0 <= MERGE;
@@ -407,14 +412,14 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         const before = freeStart ? "free" : kindAt(chain, Math.max(0, run.s0 - MERGE / 2)) ?? "unclassified";
         const after = freeEnd ? "free" : kindAt(chain, Math.min(total, (wrap ?? run).s1 + MERGE / 2)) ?? "unclassified";
         return {
-            rule: anchor === "both" ? "unsupportedSpan" : "unanchored", role, anchor, ends: [before, after], lengthMm: length,
+            rule: anchor === "both" ? "unsupportedSpan" : "unanchored", role, roles, anchor, ends: [before, after], lengthMm: length,
             width: Math.max(run.width, wrap?.width ?? 0), height: Math.max(run.height, wrap?.height ?? 0),
             top: first.z, bottom: first.bottom, layer: layer.index, ordinal, from, to, bbox, chain,
             moves: [first.i, last.i], run, wrap, total,
         };
     }
 
-    function handle(chain, layer, slab, role) {
+    function handle(chain, layer, slab) {
         const { runs, total } = chainRuns(chain);
         if (!runs.length) return;
         const loop = Math.hypot(chain[0].a[0] - chain.at(-1).b[0], chain[0].a[1] - chain.at(-1).b[1]) < 1e-3;
@@ -423,12 +428,12 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         const free = !loop || (runs.length === 1 && lead && tail);
         let wrapped = null;
         if (loop && runs.length > 1 && lead && tail) wrapped = [runs.pop(), runs.shift()];
-        const spans = runs.map((run) => spanFrom(chain, run, null, total, layer, role, free));
-        if (wrapped) spans.push(spanFrom(chain, wrapped[0], wrapped[1], total, layer, role, false));
+        const spans = runs.map((run) => spanFrom(chain, run, null, total, layer, free));
+        if (wrapped) spans.push(spanFrom(chain, wrapped[0], wrapped[1], total, layer, false));
         for (const span of spans) {
             if (inRegion && !inRegion(span)) continue;
             if (span.lengthMm < Math.max(span.width, resolution)) { coverage.excludedRegions.short++; continue; }
-            if (role === "bridge" && span.anchor === "both") {
+            if (span.role === "bridge" && span.roles.length === 1 && span.anchor === "both") {
                 const planned = coverage.excludedRegions.plannedBridge;
                 planned.count++;
                 planned.longestMm = Math.max(planned.longestMm, mm(span.lengthMm));
@@ -533,7 +538,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
             if (ids.has(slab.move[id]) || slab.kind[id] !== 0) continue;
             const [qx, qy] = nearestOnSegment(m[0], m[1], slab.ax[id], slab.ay[id], slab.bx[id], slab.by[id]);
             if (Math.hypot(qx - m[0], qy - m[1]) > span.width / 2 + slab.r[id] + 5 * ZTOL) continue;
-            const neighbour = { a: [qx, qy], b: [qx, qy], r: slab.r[id], length: 0, bottom: slab.top[id] - slab.h[id] };
+            const neighbour = { a: [qx, qy], b: [qx, qy], r: slab.r[id], length: 0, z: slab.top[id], bottom: slab.top[id] - slab.h[id] };
             const covers = cover(neighbour).byKind;
             if (covers.some((list) => list.length)) return true;
         }
@@ -568,17 +573,18 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
             const k = n * 3;
             const a = [pts[k], pts[k + 1]], b = [pts[k + 3], pts[k + 4]], z = pts[k + 5];
             if (![...a, ...b, z].every(Number.isFinite)) { bad ??= "Path coordinates unavailable"; current = null; continue; }
-            const joined = previous === n - 1 && current && current.role === name &&
-                Math.hypot(a[0] - current.end[0], a[1] - current.end[1]) < 1e-3;
+            const joined = previous === n - 1 && current && Math.hypot(a[0] - current.end[0], a[1] - current.end[1]) < 1e-3;
             if (!joined) chainId += 1;
             slab.add(n, name, rank, a, b, z, w, h, chainId);
             previous = n;
             if (SUBJECT.has(name)) {
                 const move = { i: n, role: name, a, b, r: w / 2, height: h, z, bottom: z - h, length: Math.hypot(b[0] - a[0], b[1] - a[1]) };
-                if (joined && chains.at(-1) && chains.at(-1).role === name) chains.at(-1).moves.push(move);
-                else chains.push({ role: name, moves: [move] });
-                current = { role: name, end: b };
-            } else current = { role: name, end: b };
+                // One chain is a continuous stretch of model extrusion, whatever line types it passes through.
+                let chain = joined && current.chain;
+                if (chain) chain.moves.push(move);
+                else chains.push(chain = { moves: [move] });
+                current = { end: b, chain };
+            } else current = { end: b, chain: null };
         }
         if (bad) { problem ??= bad; continue; }
         slab.finish(shape);
@@ -592,7 +598,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
                 presence.layers.push({ z: mm(layer.z), bottom: mm(layer.z - slab.maxH), bits });
             }
         }
-        for (const { role, moves } of chains) {
+        for (const { moves } of chains) {
             if (region && !moves.some(insideMove)) continue;
             const chain = [];
             for (const m of moves) {
@@ -621,7 +627,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
                 chain.push({ ...m, byKind, uncovered: uncovered.filter(([t0, t1]) => (t1 - t0) * m.length > 1e-6) });
             }
             if (interrupted) break;
-            if (chain.length) handle(chain, layer, slab, role);
+            if (chain.length) handle(chain, layer, slab);
             if (interrupted) break;
         }
         if (interrupted) break;
@@ -673,7 +679,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         const location = { at, boundsMm, bedBoundsMm, layer: w.layer, layerRange: [group.first, group.last],
             heightRangeMm: [mm(group.bottom), mm(group.top)], cutHeightMm, moves, below: w.below };
         const observed = {
-            role: w.role, roles: [w.role], widthMm: mm(w.width), heightMm: mm(w.height), printZMm: mm(w.top), bottomZMm: mm(w.bottom),
+            role: w.role, roles: w.roles, widthMm: mm(w.width), heightMm: mm(w.height), printZMm: mm(w.top), bottomZMm: mm(w.bottom),
             fromBed: w.from.map(mm), toBed: w.to.map(mm), pathBed: w.path.map((p) => p.map(mm)), spanMm: mm(w.lengthMm), anchor: w.anchor, ends: w.ends,
             nearest: w.nearest, lateral: w.lateral, spans: group.spans, totalMm: mm(group.totalMm),
             checkedLayers: Math.max(0, Math.min(group.last, lastChecked) - group.first + 1), totalLayers: group.last - group.first + 1,

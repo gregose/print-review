@@ -32,8 +32,8 @@ const hash = (data) => createHash("sha256").update(JSON.stringify(data)).digest(
 // Four measured worst-case jobs per automatic check; see docs/development.md.
 const WORK = 4 * 179_035_414, REGIONS = 4 * 11;
 const COPY_BYTES = 184 * 1024 * 1024;
-// Provisional until measured on the largest jobs; see docs/development.md.
-const UNSUPPORTED_WORK = 4 * 179_035_414, UNSUPPORTED_REGIONS = 4 * 11;
+// Four measured worst-case jobs for unsupported extrusion; see docs/development.md.
+const UNSUPPORTED_WORK = 4 * 355_866_570, UNSUPPORTED_REGIONS = 4 * 355;
 
 export function sliceAnalysis(t, modelHash, reason) {
     const { key: sliceKey, inverse, transform, source, tp } = t;

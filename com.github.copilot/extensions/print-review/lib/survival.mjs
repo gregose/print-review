@@ -7,6 +7,7 @@ import { sectionCut, sectionLoops, fitCircle2d, isRound, round } from "./measure
 import { EXTRUDE, ROLES } from "./gcode.mjs";
 import { parseExtruderOffsets } from "./extruder-offset.mjs";
 import { containsPoint, observeModifier } from "./modifier-paths.mjs";
+import { checkUnsupported, isUnsupportedRule, unsupportedRules } from "./unsupported.mjs";
 
 const walls = new Set(["outer_wall", "inner_wall", "overhang_wall"]);
 const material = new Set([...walls, "solid_infill", "top_surface", "bottom_surface", "bridge", "gap_fill"]);
@@ -31,6 +32,8 @@ const hash = (data) => createHash("sha256").update(JSON.stringify(data)).digest(
 // Four measured worst-case jobs per automatic check; see docs/development.md.
 const WORK = 4 * 179_035_414, REGIONS = 4 * 11;
 const COPY_BYTES = 184 * 1024 * 1024;
+// Four measured worst-case jobs for unsupported extrusion; see docs/development.md.
+const UNSUPPORTED_WORK = 4 * 355_866_570, UNSUPPORTED_REGIONS = 4 * 355;
 
 export function sliceAnalysis(t, modelHash, reason) {
     const { key: sliceKey, inverse, transform, source, tp } = t;
@@ -52,19 +55,26 @@ export function sliceAnalysis(t, modelHash, reason) {
     if (!reason && t.offsetsDiffer) reason = "Extruder offsets differ";
     if (!reason && tp.config.extruder_offset && !parseExtruderOffsets(tp.config.extruder_offset)) reason = "Extruder offset unavailable";
     if (!reason && (tp.config.spiral_mode === "1" || tp.config.spiral_vase === "1")) reason = "Continuous Z extrusion";
-    if (!reason && tp.config.slicing_mode !== undefined && !FILL[tp.config.slicing_mode]) reason = "Slicing mode unsupported";
-    if (!reason && tp.config.slice_closing_radius !== undefined && !(Number.isFinite(Number(tp.config.slice_closing_radius)) && Number(tp.config.slice_closing_radius) >= 0)) reason = "Closing radius unavailable";
     if (!reason && !modelHash) reason = "Model not loaded";
-    const { layers, pts, roles, kind, widths, lines, config } = tp;
-    const extra = modifier ? { heights: tp.heights, tools: tp.tools, des: tp.des, ...(t.maskPositions && { maskPositions: t.maskPositions }) } : {};
-    const bytes = [pts, roles, kind, widths, lines, ...Object.values(extra)].reduce((n, v) => n + v.buffer.byteLength, 0);
+    // Only the mesh sections depend on the slicing mode and closing radius.
+    let sections = reason;
+    if (!sections && tp.config.slicing_mode !== undefined && !FILL[tp.config.slicing_mode]) sections = "Slicing mode unsupported";
+    if (!sections && tp.config.slice_closing_radius !== undefined && !(Number.isFinite(Number(tp.config.slice_closing_radius)) && Number(tp.config.slice_closing_radius) >= 0)) sections = "Closing radius unavailable";
+    const planned = unsupportedRules({ inputHash, coverage });
+    rules.splice(rules.length - (modifier ? 1 : 0), 0, ...planned);
+    const { layers, pts, roles, kind, widths, heights, lines, config } = tp;
+    const extra = modifier ? { tools: tp.tools, des: tp.des, ...(t.maskPositions && { maskPositions: t.maskPositions }) } : {};
+    const bytes = [pts, roles, kind, widths, heights, lines, ...Object.values(extra)].reduce((n, v) => n + v.buffer.byteLength, 0);
     if (reason || bytes > COPY_BYTES) {
         for (const r of rules) unavailable(r, reason ? "skipped" : "interrupted", reason ?? "Toolpath memory limit reached");
         return { result, data: null };
     }
-    for (const r of rules) r.status = "pending";
+    for (const r of rules) {
+        if (sections && !isUnsupportedRule(r.rule) && r.rule !== "slice.modifier") unavailable(r, "skipped", sections);
+        else r.status = "pending";
+    }
     const { markers, header, totals, usedTools, toolConfig } = tp;
-    return { result, data: { inverse, transform, layers, pts, roles, kind, widths, lines, config,
+    return { result, data: { inverse, transform, layers, pts, roles, kind, widths, heights, lines, config,
         ...(modifier && { ...extra, modifier, placement: t.modifierPlacement, markers, header, totals, usedTools, toolConfig }) } };
 }
 
@@ -509,11 +519,23 @@ function checkModifier(rule, data) {
         region: modifier.target });
 }
 
-export function checkSurvival(positions, { result, data, retry = false, workLimit = WORK * (retry ? 2 : 1) }) {
+export function checkSurvival(positions, { result, data, retry = false, workLimit = WORK * (retry ? 2 : 1), region, sections }) {
     if (!data) return result;
     const { layers, inverse, config } = data;
     const rules = Object.fromEntries(result.rules.map((r) => [r.rule.slice(6), r]));
     if (rules.modifier) checkModifier(rules.modifier, data);
+    const planned = result.rules.filter((r) => isUnsupportedRule(r.rule) && r.status === "pending");
+    if (planned.length) {
+        const found = checkUnsupported(data, planned, { workLimit: UNSUPPORTED_WORK * (retry ? 2 : 1),
+            regionLimit: UNSUPPORTED_REGIONS * (retry ? 2 : 1), region, inputHash: result.inputHash });
+        result.unsupportedSlabs = found.slabs;
+        result.presence = found.presence;
+    }
+    if (sections) {
+        for (const r of result.rules) if (r.status === "pending" && !isUnsupportedRule(r.rule)) unavailable(r, "interrupted", sections);
+        return result;
+    }
+    if (!result.rules.some((r) => r.status === "pending" && r !== rules.modifier && !isUnsupportedRule(r.rule))) return result;
     const index = new MeshIndex(positions, { spatial: false });
     const groups = [], cuts = new Map(), planes = new Map(), plans = new Map();
     const closing = closingDistance(config);
@@ -734,7 +756,7 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         record(g, rules[g.key], data, lastChecked);
     }
     for (const rule of result.rules) {
-        if (rule === rules.modifier) continue;
+        if (rule === rules.modifier || isUnsupportedRule(rule.rule)) continue;
         const reasons = EXCLUDED[rule.rule.slice(6)];
         rule.coverage = reasons ? { ...coverage, excludedRegions: Object.fromEntries(reasons.map((reason) =>
             [reason, excludedRegions[rule.rule.slice(6)]?.[reason] ?? 0])) } : { ...coverage };

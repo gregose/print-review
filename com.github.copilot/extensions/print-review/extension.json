@@ -1233,14 +1233,44 @@
                 },
                 {
                     "name": "analyze",
-                    "description": "Return meshIntegrity for a loaded version and featureSurvival for its selected slice, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting.",
+                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected slice, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region limits unsupportedExtrusion to the extrusion inside it.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
                             "version": { "type": "string", "description": "Version id from status. Defaults to the current version." },
                             "sliceKey": { "type": "string", "description": "ID from status.slices. Selects its parent version. Defaults to the matching visible slice." },
-                            "deep": { "type": "boolean" }
+                            "deep": { "type": "boolean" },
+                            "region": {
+                                "type": "object", "additionalProperties": false, "required": ["shape"],
+                                "description": "Same forms as slice modifier targets. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. Needs a selected slice.",
+                                "properties": {
+                                    "shape": { "enum": ["height", "box", "cylinder", "sphere", "mesh"] },
+                                    "fromMm": { "type": "number", "minimum": 0 },
+                                    "toMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                    "sizeMm": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 },
+                                    "axis": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                    "radiusMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "lengthMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "file": {
+                                        "description": "Mesh mask STL: a checkout-relative or absolute path, or { path, ref } or { path, pinned, manifest }, with an optional label.",
+                                        "anyOf": [
+                                            { "type": "string", "minLength": 1 },
+                                            {
+                                                "type": "object", "additionalProperties": false, "required": ["path"],
+                                                "properties": {
+                                                    "path": { "type": "string", "minLength": 1 },
+                                                    "ref": { "type": "string", "minLength": 1 },
+                                                    "pinned": { "type": "boolean" },
+                                                    "manifest": { "type": "string", "minLength": 1, "pattern": "\\.json$" },
+                                                    "label": { "type": "string", "minLength": 1, "maxLength": 120 }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
                         }
                     }
                 },
@@ -1281,6 +1311,11 @@
                             "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one slice." },
                             "rule": { "type": "string", "description": "Analysis rule name, such as mesh.border or slice.wallMissing." },
                             "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
+                            "source": {
+                                "type": "string",
+                                "enum": ["user_or_agent", "user", "agent", "analysis", "mesh_integrity", "feature_survival", "unsupported_extrusion", "modifiers", "reslice"],
+                                "description": "Who created the annotation, by createdBy: user, agent, both (user_or_agent) or any automated check (analysis), or one check family by analysis.rule. Edits don't change it."
+                            },
                             "includeMeasurements": {
                                 "type": "boolean"
                             }

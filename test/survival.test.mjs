@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { box, pin, tube } from "../fixtures/analytic.mjs";
 import { compareAnalysis } from "../com.github.copilot/extensions/print-review/lib/analysis.mjs";
 import { sliceAnalysis, checkSurvival } from "../com.github.copilot/extensions/print-review/lib/survival.mjs";
+import { isUnsupportedRule } from "../com.github.copilot/extensions/print-review/lib/unsupported.mjs";
 import "./support/register.mjs";
 
 const { ToolpathLayer } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
@@ -24,7 +25,10 @@ async function analyze(faces, paths, { heights, transform = identity, config = "
     const sha256 = createHash("sha256").update(buffer).digest("hex");
     const t = await ToolpathLayer.parse(buffer, { transform, source: { sha256 }, frame: "model" });
     t.key = `slice:${sha256.slice(0, 12)}`;
-    return checkSurvival(Float32Array.from(faces.flat(2)), { ...sliceAnalysis(t, "fixture"), workLimit });
+    const result = checkSurvival(Float32Array.from(faces.flat(2)), { ...sliceAnalysis(t, "fixture"), workLimit });
+    // The extrusion coverage rules have their own tests.
+    result.rules = result.rules.filter((r) => !isUnsupportedRule(r.rule));
+    return result;
 }
 
 test("adjacent losses share a numberable region; recovery and a later loss split the interval", async () => {

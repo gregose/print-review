@@ -56,8 +56,8 @@ and check `status` before relying on the current view.
 | `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. |
 | `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no`. |
-| `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Use `deep: false` to read current results immediately. |
-| `list_findings` | Combine `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category` and `needsDecision`. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
+| `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified slice, `featureSurvival` and `unsupportedExtrusion`. Use `sliceKey` from `status.slices[].id` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) with `sliceKey` to check unsupported extrusion again inside it. Use `deep: false` to read current results immediately. |
+| `list_findings` | Combine `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes numbered items with their views, model colors and placements into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`). Models and slices stay separate. It never commits. |
 | `load_gcode` | Show a saved slice and recall its placement on the matching version. Give one of `slice` (a session slice ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `sliceKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
 | `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed slice at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
@@ -119,6 +119,38 @@ interrupted rules. Retry with `analyze` on the same key.
 For two slices, read `findingChanges` from `compare_slices` or the toolpath comparison. Match by
 physical height even when layer schedules differ. Report `unverified` separately from `resolved`,
 `remaining` and `new`. These outcomes leave each Review row's status unchanged.
+
+## Unsupported extrusion
+
+`analyze` with a placed slice's `sliceKey` also returns `unsupportedExtrusion`: model extrusion
+the toolpath plans over no plastic. `slice.unsupportedSpan` rows rest on plastic at both ends,
+and `slice.unanchored` rows have a free start, end or whole loop. Check
+`status.slices[].unsupportedExtrusion` for the count and coverage. Pass
+`unsupportedExtrusion.inputHash` to `list_findings` with the rule to read only those rows.
+
+Each row is one place across layers. Quote `no`, `analysis.observed.spanMm` (path length, a line
+width shorter than the air it crosses), `role`, `anchor`, `ends` (model, interface, support,
+unclassified or free), `widthMm`, `printZMm`, `nearest.support` and `nearest.interface`
+(`distanceMm`, `zGapMm`), `lateral` and `analysis.location.layerRange`. Use `select_review_item`
+to show the span at its layer and `review_back` to return.
+
+Plastic beneath is planned model extrusion, or support and interface within the slice's support
+top distance plus one support layer, matched by physical height so layers of different heights
+pair. Support, interface and sparse-infill lines close across gaps up to their measured pitch;
+`coverage.pitchMm` records it. A bridge anchored at both ends is the planned way across and is
+counted in `coverage.excludedRegions.plannedBridge`. Runs shorter than the line width are counted
+in `short`. Skirt, brim, ironing, prime tower, custom and draft shield aren't cover.
+
+For one part of a slice, call `analyze` with `sliceKey` and `region`; the unsupported rows list
+each span with any part inside it, whole, and `coverage.region.moves` counts the beads in the
+region. The rows are numbered in Review; `status` and comparisons keep the whole-slice result.
+Call `analyze` again without `region` for the whole slice. Report `coverage` and `reason` for skipped or interrupted
+rules (`Path limit reached`, `Region limit reached`) and retry with `analyze` on the same key.
+
+For two slices of one model, or two versions whose `compare_slices` result has
+`comparability.designControlled`, read `findingChanges`. A finding is `resolved` only when the
+other slice plans beads over its path. A removed region is `unverified` with `reason`
+`region absent in B`.
 
 ## Measuring
 

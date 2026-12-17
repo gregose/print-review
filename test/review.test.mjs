@@ -92,6 +92,65 @@ test("combined Review filters retain measurement context and edits when analysis
     }
 });
 
+test("Source filters by who created an item and by check family, through edits, restore and the session", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const m = await r.measure({ kind: "extents" });
+    const linked = await r.annotate({ text: "Agent pin on the extents", measurementId: m.id, severity: "high" });
+    const user = await r.annotate({ text: "User note", at: [0, 0, 1] }, "user");
+    const decision = await r.annotate({ text: "Keep this wall?", kind: "finding", severity: "medium",
+        decision: { options: [{ role: "Current", name: "Ladder", version: "wall-ladder.stl" }] } });
+    const layer = r.layers[0];
+    const inputHash = layer.info.source.sha256;
+    const row = (id, featureKey) => ({ id, text: id, severity: "medium", featureKey, location: { at: [1, 2, 3] }, observed: {} });
+    const rules = [
+        ["mesh.border", "defect", [row("f-mesh")]],
+        ["slice.wallMissing", "process risk", [row("f-wall")]],
+        ["slice.unsupportedSpan", "process risk", [row("f-span-a", "a"), row("f-span-b", "b")]],
+        ["slice.unanchored", "process risk", [row("f-free", "a")]],
+        ["slice.modifier", "process risk", [row("f-modifier")]],
+        ["export.extrusion", "defect", [row("f-reslice")]],
+    ].map(([rule, category, findings]) => ({ rule, category, inputHash, findings }));
+    r.doc.recordAnalysis({ rules }, layer.label, () => r.status().view);
+    // Edits by someone else keep the original source.
+    await r.annotate({ id: linked.id, status: "resolved" }, "user");
+    await r.annotate({ id: user.id, text: "User note, edited by the agent" });
+    await r.annotate({ id: "f-span-b", status: "wontfix" }, "user");
+    const ids = (review, filter) => review.listFindings(filter).annotations.map((a) => a.id).sort();
+    const expected = {
+        user: [user.id], agent: [decision.id, linked.id].sort(), user_or_agent: [decision.id, linked.id, user.id].sort(),
+        analysis: ["f-free", "f-mesh", "f-modifier", "f-reslice", "f-span-a", "f-span-b", "f-wall"],
+        mesh_integrity: ["f-mesh"], feature_survival: ["f-wall"], unsupported_extrusion: ["f-free", "f-span-a", "f-span-b"],
+        modifiers: ["f-modifier"], reslice: ["f-reslice"],
+    };
+    for (const [source, list] of Object.entries(expected)) assert.deepEqual(ids(r, { source }), list, source);
+    assert.equal(ids(r, {}).length, 10);
+    // Source combines with the other filters; Category stays on the API.
+    assert.deepEqual(ids(r, { source: "unsupported_extrusion", status: "open" }), ["f-free", "f-span-a"]);
+    assert.deepEqual(ids(r, { source: "unsupported_extrusion", rule: "slice.unanchored" }), ["f-free"]);
+    assert.deepEqual(ids(r, { source: "analysis", category: "defect" }), ["f-mesh", "f-reslice"]);
+    assert.deepEqual(ids(r, { source: "user_or_agent", status: "resolved" }), [linked.id]);
+    assert.deepEqual(ids(r, { source: "agent", rule: "slice.wallMissing" }), []);
+    assert.deepEqual(r.listFindings({ source: "agent", kind: "finding", severity: "high" }).measurements.map((x) => x.id), [m.id]);
+    // The menu lists the fixed sources and only the families this review has, keeping a selected one.
+    const { sourceChoices } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    const families = Object.keys(expected).slice(4);
+    assert.deepEqual(sourceChoices(r.doc.annotations).map(([key]) => key), ["user_or_agent", "user", "agent", "analysis", ...families]);
+    const people = r.doc.annotations.filter((a) => !a.analysis);
+    assert.deepEqual(sourceChoices(people, "reslice").map(([, label]) => label), ["User or agent", "User", "Agent", "Automated", "Re-slice"]);
+
+    const again = await open(t, workspace);
+    for (const [source, list] of Object.entries(expected)) assert.deepEqual(ids(again, { source }), list, `restored ${source}`);
+    // A saved review from an earlier panel still says "maintainer"; the session list reads it as the user's.
+    const dir = path.join(workspace, "files", "print-review");
+    const key = "0123456789abcdef";
+    writeFileSync(path.join(dir, `${key}.json`), JSON.stringify({ schema: "print-review/review@1", key, measurements: [],
+        annotations: [{ id: "n-older", itemId: "older", kind: "note", text: "Older panel note", severity: "info", status: "open",
+            createdBy: "maintainer", createdAt: "2026-01-01T00:00:00.000Z" }] }));
+    const session = await again.listFindings({ scope: "session", source: "user", includeMeasurements: false });
+    assert.deepEqual(session.annotations.map((a) => a.id).sort(), ["n-older", user.id].sort());
+});
+
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
     const workspacePath = tempDir(t);
     const panel = () => {

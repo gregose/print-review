@@ -4,6 +4,7 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { isDeepStrictEqual } from "node:util";
 import { MODEL_COLORS, PRESETS } from "../web/review.js";
 import { AXES } from "./stl.mjs";
+import { MAX_WINDOW_LAYERS } from "./toolpath.mjs";
 
 const invalid = (message) => { throw new CanvasError("input_invalid", message); };
 const missing = (message) => { throw new CanvasError("view_unavailable", message); };
@@ -143,7 +144,7 @@ export function analysisView(scene, layer, { location }, t) {
         placement: pose ? { ...ref(layer), id: pose.id, center: slice.placement.center ?? pose.options.center }
             : layer.poses ? { ...ref(layer), id: layer.poses.upright.id, center: [0, 0] } : null,
         section: { enabled: Boolean(t), axis: "z", position: t ? z.bedZ - z.heightMm / 2 : null, keep: "below", layerLink: true },
-        toolpath: t ? paths(t, { layer: index, below: 0, hidden: [], travel: false, visible: true }) : null,
+        toolpath: t ? paths(t, { layer: index, below: Math.min(location.below ?? 0, MAX_WINDOW_LAYERS), hidden: [], travel: false, visible: true }) : null,
         compare: null, partner: null,
     };
 }

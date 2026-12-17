@@ -333,6 +333,11 @@ function maskRegion(target, toModel, positions) {
 
 const longest = (cuts) => cuts.reduce((best, cut) => (!best || cut[1] - cut[0] > best[1] - best[0] ? cut : best), null);
 
+/** A box, cylinder, sphere or mask in the toolpath's bed frame, with the bead cuts and boundary tests the modifier checks use. */
+export function bedRegion(target, toModel, positions) {
+    return maskRegion(target, toModel, positions ?? maskPositions({ target }));
+}
+
 const regions = new WeakMap();
 export function containsPoint(target, modelPoint, bedMidZ, positions) {
     if (target.shape === "height") return inBand(target, bedMidZ);

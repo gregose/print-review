@@ -57,7 +57,7 @@ Select a measurement to highlight its points and edges, or the full rim of a cir
 
 If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
 
-Use **Review → Filter** to combine status, minimum severity, kind, input, rule and category. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+Use **Review → Filter** to combine status, minimum severity, kind, input, rule and source. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
 Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
 
@@ -105,6 +105,14 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 > Slice `fixtures/wall-ladder.stl` twice, changing only the wall generator from Classic to Arachne. Show the thinnest wall at layer 26 and compare its model and planned widths.
 
 On the [measured pair](docs/development.md#feature-survival), Classic omitted the 0.20 and 0.40 mm walls over 40 layers. Arachne restored both with 0.383 mm lines. The comparison shows **2 resolved** and **1 new**: the 0.20 mm wall is now wider than the model.
+
+**Unsupported extrusion** lists planned extrusion with no planned plastic beneath it. Each numbered row in **Review** gives the span length, what each end rests on and the nearest support. Select a row to see the span at its layer. Planned bridges are counted, not listed.
+
+> Slice `fixtures/overhang-tee.stl` in OrcaSlicer for a Bambu Lab H2D 0.4 mm with 0.20mm Standard, Bambu PETG HF and no supports, then with normal supports. Show the unsupported extrusion on the flat overhang.
+
+Without supports, OrcaSlicer plans a 28.3 mm overhang wall over air and two 3.7 mm unanchored bridge ends. Normal and tree supports leave none. The [measured jobs](docs/development.md#unsupported-extrusion-measurements) cover a flat beam over an 8.4 mm recess, a corbelled arch that replaces it and a 7× scaled Copilot.
+
+Slices of a revised design compare by print height: a finding is **resolved** when the revision plans beads over its path, and **unverified** when its region is gone.
 
 ### Compare
 

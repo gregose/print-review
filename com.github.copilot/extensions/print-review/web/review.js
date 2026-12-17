@@ -274,10 +274,43 @@ export function rayHits(grid, origin, direction) {
 export const SEVERITIES = ["info", "low", "medium", "high"];
 export const STATUSES = ["open", "resolved", "wontfix"];
 
-export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, needsDecision }) {
+// What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
+export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
+
+export const UNSUPPORTED_KEYS = ["unsupportedSpan", "unanchored"];
+
+// Automated check families by rule, in the order Review lists them.
+export const CHECK_FAMILIES = {
+    mesh_integrity: "Mesh integrity", feature_survival: "Feature survival", unsupported_extrusion: "Unsupported extrusion",
+    modifiers: "Modifiers", reslice: "Re-slice",
+};
+export function checkFamily(rule) {
+    if (typeof rule !== "string") return null;
+    if (rule.startsWith("mesh.")) return "mesh_integrity";
+    if (rule === "export.extrusion") return "reslice";
+    if (rule === "slice.modifier") return "modifiers";
+    if (UNSUPPORTED_KEYS.some((key) => rule === `slice.${key}`)) return "unsupported_extrusion";
+    return rule.startsWith("slice.") ? "feature_survival" : null;
+}
+
+// Source is who created an item, not who last edited it: user, agent or an automated check ("analysis").
+export const SOURCES = { user_or_agent: "User or agent", user: "User", agent: "Agent", analysis: "Automated", ...CHECK_FAMILIES };
+export function matchesSource(a, source) {
+    const by = attribution(a.createdBy);
+    if (source === "user_or_agent") return by === "user" || by === "agent";
+    if (source === "user" || source === "agent" || source === "analysis") return by === source;
+    return by === "analysis" && checkFamily(a.analysis?.rule) === source;
+}
+// The fixed sources, then the check families present in these items.
+export function sourceChoices(items, selected) {
+    const present = new Set(items.filter((a) => attribution(a.createdBy) === "analysis").map((a) => checkFamily(a.analysis?.rule)));
+    return Object.entries(SOURCES).filter(([key]) => !(key in CHECK_FAMILIES) || present.has(key) || key === selected);
+}
+
+export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, source, needsDecision }) {
     return (!needsDecision || (a.decision && a.status === "open"))
         && (!status || a.status === status) && (!kind || a.kind === kind)
         && (!severity || SEVERITIES.indexOf(a.severity) >= SEVERITIES.indexOf(severity))
         && (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash)
-        && (!category || a.analysis?.category === category);
+        && (!category || a.analysis?.category === category) && (!source || matchesSource(a, source));
 }

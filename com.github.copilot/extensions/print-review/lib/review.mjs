@@ -7,13 +7,11 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
-import { matchesFinding, SEVERITIES } from "../web/review.js";
-export { SEVERITIES, STATUSES } from "../web/review.js";
+import { matchesFinding, attribution, SEVERITIES } from "../web/review.js";
+export { SEVERITIES, STATUSES, attribution } from "../web/review.js";
 
 export const REVIEW_SCHEMA = "print-review/review@1";
 const MAX_MEASUREMENTS = 200;
-// What a person adds in the panel is by "user"; earlier reviews said "maintainer" or "you".
-export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
 const withUser = (entry) => (entry && typeof entry === "object"
     ? { ...entry, createdBy: attribution(entry.createdBy), ...(entry.updatedBy ? { updatedBy: attribution(entry.updatedBy) } : {}) }
     : entry);

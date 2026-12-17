@@ -106,6 +106,14 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 
 On the [measured pair](docs/development.md#feature-survival), Classic omitted the 0.20 and 0.40 mm walls over 40 layers. Arachne restored both with 0.383 mm lines. The comparison shows **2 resolved** and **1 new**: the 0.20 mm wall is now wider than the model.
 
+**Unsupported extrusion** lists planned extrusion with no planned plastic beneath it. Each numbered row in **Review** gives the span length, what each end rests on and the nearest support. Select a row to see the span at its layer. Planned bridges are counted, not listed.
+
+> Slice `fixtures/overhang-tee.stl` in OrcaSlicer for a Bambu Lab H2D 0.4 mm with 0.20mm Standard, Bambu PETG HF and no supports, then with normal supports. Show the unsupported extrusion on the flat overhang.
+
+Without supports, OrcaSlicer plans a 28.3 mm overhang wall over air and two 3.7 mm unanchored bridge ends. Normal and tree supports leave none. The [measured jobs](docs/development.md#unsupported-extrusion-measurements) cover a flat beam over an 8.4 mm recess, a corbelled arch that replaces it and a 7× scaled Copilot.
+
+Slices of a revised design compare by print height: a finding is **resolved** when the revision plans beads over its path, and **unverified** when its region is gone.
+
 ### Compare
 
 > Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.

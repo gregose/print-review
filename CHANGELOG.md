@@ -22,6 +22,11 @@ Earlier versions were not tagged.
   slicer's fill rule and closing distance. Openings the slicer closes and slope slivers printed on
   an adjacent layer are counted in coverage. Select a numbered Review finding to see the affected
   layers. Compare slices by print height to see which findings are resolved, remaining or new.
+- Unsupported extrusion finds model extrusion the toolpath plans over no plastic, with the span's
+  length, what each end rests on and the nearest support and interface. Findings are numbered
+  Review rows. Normal bridges, support at its planned gap and pattern gaps the lines close are
+  counted in coverage, not listed. `analyze` takes a `region` to check one part of a slice, and
+  slices of a controlled design revision compare by print height.
 - Mesh integrity checks topology on load, then intersections and nesting automatically in the background.
   Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.

@@ -825,6 +825,132 @@ after the check stays at about 6 to 8 MiB. The worker copy of typed move buffers
 measured process peak (184 MiB); the largest measured input used 577,930 bytes. The Mesh integrity face and worker heap caps
 also apply. Limits report `interrupted` and retain collected observations.
 
+### Unsupported extrusion
+
+`analyze({sliceKey})` also checks a placed slice's planned extrusion against the plastic planned
+beneath it and returns `unsupportedExtrusion` beside `featureSurvival`.
+`status.slices[].unsupportedExtrusion` summarizes it. The check reads the toolpath alone, so it
+runs when the mesh sections are skipped for a face count, slicing mode or closing radius. It
+needs line types, cut heights, a placement, agreeing extruder offsets, no continuous Z and a
+loaded model, and gives a reason otherwise. Both rules share the slice's `inputHash`, number in
+Review like any finding and filter through `list_findings` with `rule: "slice.unsupportedSpan"`
+or `"slice.unanchored"`.
+
+Each model bead (outer, inner and overhang walls, solid fill, top and bottom surfaces, bridges
+and gap fill) is a round-ended line. It rests on every planned bead below it whose footprint
+meets its own. Model plastic counts when its top reaches the bead's bottom within 0.002 mm.
+Support and interface count within the support gap, the largest of `support_top_z_distance`,
+`support_material_contact_distance` and `raft_contact_distance`, plus the support layer's height.
+Matching is by physical height, so support and object layers of different heights pair, and
+plastic on the bead's own layer is never cover. A bead whose bottom is at the bed rests on it.
+Skirt, brim, ironing, prime tower, custom and draft shield are not cover. The uncovered
+intervals of each bead are exact.
+
+Support, interface and sparse infill are line patterns. Each role's median line pitch is
+measured per layer, and the lines close across gaps up to that pitch with their ends kept.
+Gaps that only this closing covers are counted in `coverage.excludedRegions.pitch` and the pitch
+ranges in `coverage.pitchMm`. Closing can lengthen a covered run at a line end by the closing
+radius minus the bead radius: 0.05 mm at a 0.5 mm pitch.
+
+A chain is one continuous stretch of model extrusion across line types. Uncovered runs within
+0.01 mm merge, and a closed loop's seam is one point. A run with covered extrusion at both ends
+is `slice.unsupportedSpan`, "Unsupported span · n mm". One free end is `slice.unanchored`,
+"Unanchored start" or "Unanchored end", and a loop uncovered all round is "Unanchored extrusion".
+`observed.ends` names what each end meets: model, interface, support, unclassified or free.
+`observed.spanMm` is path length, so a 0.4 mm line closing an 8.4 mm recess reads 8.0 mm: its
+footprint reaches 0.2 mm onto each rim. A bridge anchored at both ends is the planned way across
+a gap and is counted in `coverage.excludedRegions.plannedBridge` (`count`, `longestMm`) instead
+of listed. Runs shorter than the line width or `resolution` are counted in `short`.
+
+Spans on consecutive layers whose bounds are within a line width form one place per rule and
+role. Places beyond 1,420 stop the check with Region limit reached. The longest span is the
+witness. It records width, height, print Z, `roles`, a 17-point `pathBed`, `lateral` (a covered
+neighbour on the same layer within the line width), `nearest.support` and `nearest.interface`
+(`distanceMm` and `zGapMm` from the span's midpoint, within 10 mm or the span length) and
+`below`, the layers the cover window reaches. Severity is high for an unanchored start or free
+loop and medium otherwise. Selecting a row marks the span at its layer with beads at half
+their width, so neighbours stay out of the highlight. The slice inspector's Feature survival
+row adds an interrupted extrusion check and its Retry to the incomplete list; its count stays
+the survival findings.
+
+`analyze` takes `region` with a `sliceKey`: any modifier target (height, box, cylinder, sphere
+or STL mask) in model millimetres. Chains with a bead inside the region are checked again and
+only spans whose midpoint lies inside are kept. `coverage.region.moves` counts the beads inside.
+It replaces the slice's unsupported results in `analyze` and `status`, leaves the other rules
+alone and keeps the Review rows already numbered. `analyze` without `region` checks the whole
+slice again.
+
+Each job keeps `unsupportedSlabs` (the height range of every checked layer) and `presence`
+(a 1 mm bitmap per layer of where the subject beads were planned, null above 13,713,408 bytes).
+`analyze` doesn't return either. Toolpath comparisons and `compare_slices` match findings by
+`location.bedBoundsMm`, in the bed frame, for two slices of one model at equal placement and
+for two versions when the saved comparison has `designControlled` true, a `placement` check of
+`same` and `models.a.sha256` and `models.b.sha256` equal to the two analyses' `modelHash`. Any
+other pair reports both rules `incomplete` and their findings `unverified`; the other rules keep
+the same-parent guard. A finding resolves only when the other job planned beads over at least
+half of its sampled path in an overlapping layer and checked that height. A removed region reads
+`unverified` with `reason` "region absent in B" (or A), and a job without a presence record
+"footprint record unavailable in B" (or A).
+
+Interrupted work reports `Path limit reached`, `Region limit reached`, `Toolpath memory limit
+reached` or `Worker memory limit reached` and keeps what it found. Retry doubles the work and
+place limits once; a region run always uses the doubled limits.
+
+#### Unsupported extrusion measurements
+
+Bambu Studio 02.09.02.62 and OrcaSlicer 2.5.3, Bambu Lab H2D 0.4 nozzle, 0.20mm Standard @BBL H2D,
+Bambu PETG HF and High Temp Plate. The Copilot STL from the
+[pinned octoprints model](screenshots.md#prepare-the-model-and-the-comparison) is scaled ×1, ×2, ×3,
+×5 and ×7, and two Copilot ×3 bodies 200 × 190 mm apart stand for a bed-wide plate. Bambu Studio also
+slices `fixtures/wall-ladder.stl`, `fixtures/tube.stl` and `fixtures/overhang-tee.stl`. Jobs up to ×3
+and the fixtures use supports off, normal(auto) and tree(auto) at 0.2 mm and tree(auto) at 0.1 mm. ×3,
+×5, ×7 and the two bodies add all three at 0.1 mm; ×5, ×7 and the two bodies use only 0.1 mm. OrcaSlicer
+slices only the Copilot jobs. `scripts/check-unsupported.mjs` reads every finding back from the raw
+G-code at each bead's own width, and so were the first 60 findings of each measured job: none touches plastic.
+
+In one sequential Node 22 process on an Apple M1 Max, parse the slice with `readSliceArtifact`
+and `ToolpathLayer`, prepare `sliceAnalysis`, then time the check with `performance.now()`.
+Peak is cumulative `process.resourceUsage().maxRSS` to that point, including every earlier
+slice and parsed input, excluding worker startup and the viewer. Time, work, places and result
+size come from a check without limits, so interrupted jobs are measured too.
+
+| Slicer | Job | G-code (MiB) | Layers | Moves | Beads checked | Work | Time (ms) | Peak (MiB) | Places | Result (KiB) | Presence (KiB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Bambu Studio | Tube, tree 0.1 mm | 1.53 | 99 | 58,363 | 40,420 | 10,161,667 | 561 | 267 | 0 | 1 | 5 |
+| Bambu Studio | Copilot, normal | 0.81 | 81 | 31,104 | 15,358 | 3,414,463 | 312 | 268 | 7 | 10 | 4 |
+| Bambu Studio | Copilot ×3, tree 0.1 mm | 9.17 | 432 | 469,437 | 149,629 | 43,464,292 | 4,137 | 386 | 31 | 40 | 171 |
+| Bambu Studio | Copilot ×5, tree 0.1 mm | 22.03 | 720 | 1,260,217 | 106,892 | 89,127,001 | 7,849 | 495 | 58 | 74 | 704 |
+| Bambu Studio | Copilot ×7, tree 0.1 mm | 40.36 | 1,009 | 2,501,865 | 18,178 | 160,864,021 | 14,446 | 785 | 106 | 134 | 1,780 |
+| Bambu Studio | Copilot ×7, no supports 0.1 mm | 22.5 | 1,009 | 975,284 | 10,275 | 83,758,438 | 5,850 | 785 | 236 | 282 | 1,748 |
+| Bambu Studio | Two Copilot ×3, tree 0.1 mm | 17.83 | 432 | 958,855 | 299,009 | 90,187,633 | 8,793 | 785 | 34 | 44 | 3,348 |
+| OrcaSlicer | Copilot, normal | 0.64 | 80 | 25,699 | 15,205 | 3,205,418 | 296 | 255 | 6 | 9 | 4 |
+| OrcaSlicer | Copilot ×3, tree 0.1 mm | 7.4 | 432 | 443,482 | 197,481 | 58,358,120 | 5,258 | 466 | 44 | 56 | 157 |
+| OrcaSlicer | Copilot ×5, tree 0.1 mm | 19.84 | 720 | 1,363,464 | 461,013 | 153,022,237 | 15,121 | 631 | 49 | 63 | 671 |
+| OrcaSlicer | Copilot ×7, tree 0.1 mm | 38.97 | 1,009 | 2,984,202 | 15,467 | 355,866,570 | 29,887 | 947 | 182 | 227 | 1,828 |
+| OrcaSlicer | Copilot ×7, no supports 0.1 mm | 18.51 | 1,009 | 1,212,113 | 7,636 | 182,404,751 | 12,498 | 947 | 355 | 423 | 1,748 |
+
+The four fixture cubes (H2D Bambu Studio, and three MK4S OrcaSlicer) and both square G-code
+fixtures give no findings in 1 to 35 ms, from 8,920 to 220,011 work. The H2D cube has five
+bridges anchored at both ends, counted and not listed, and 17 pattern gaps closed by a 3.3 to
+4.0 mm sparse-infill pitch. The MK4S cubes close 18 to 44 gaps at pitches of 1.5 to 8.0 mm.
+With supports off, the overhang tee reports 3 places in OrcaSlicer, a 28.3 mm overhang-wall span
+and an unanchored bridge start and end, and 2 in Bambu Studio, a 27 mm overhang-wall span and an
+unanchored bridge end. With normal or tree supports it reports none. The portal, two piers 8.4 mm
+apart closed by a flat beam, reports four 8 mm overhang-wall spans and one 8.1 mm gap-fill span in
+OrcaSlicer, and two 8 mm walls and one 8 mm gap fill in Bambu Studio, all `model` to `model`. With
+normal(auto) supports it reports none, and so does the corbelled arch that replaces the beam. In a
+saved comparison of the portal and a solid block of the same footprint, all of the portal's
+findings resolve in Bambu Studio and four of five in OrcaSlicer. The fifth is a gap-fill span with
+no planned bead over its path in the block and reads unverified. Against the arch, every portal
+finding reads unverified, "region absent in B".
+
+Time follows work at 10 to 18 million units a second. The ×7 jobs at 0.1 mm take 6 to 30 s.
+Automatic work allows four times the busiest job (355,866,570 units, 30 s), and place storage
+four times the largest result (355 places, 423 KiB). The presence record allows four times the
+largest measured (3,428,352 bytes, two Copilot bodies across the bed), and the worker copy of typed
+move buffers keeps the 184 MiB cap, now counting the height buffer; the largest measured copy
+was 77,589,264 bytes. A job at the work limit runs about two minutes. Retry doubles it.
+
 ### Toolpaths
 
 `lib/gcode.mjs` parses G-code as a stream into typed arrays (about 34 bytes per move), so a 40 MB

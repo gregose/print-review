@@ -75,6 +75,10 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     assert.ok(scoped.unsupportedExtrusion.rules.every((r) => r.status === "completed"));
     assert.deepEqual(scoped.featureSurvival.rules.map((r) => r.status), featureSurvival.rules.map((r) => r.status));
 
+    const whole = await act("analyze", { sliceKey });
+    assert.equal(whole.unsupportedExtrusion.rules[0].findings.length, 2);
+    assert.deepEqual((await act("list_findings", { rule: "slice.unsupportedSpan" })).annotations.map((r) => r.no).sort(), span.findings.map((f) => f.no).sort());
+
     await assert.rejects(act("analyze", { sliceKey, region: { shape: "torus" } }), { code: "invalid_input" });
     await assert.rejects(act("analyze", { region: { shape: "height", fromMm: 1, toMm: 2 } }), { code: "input_invalid" });
 });

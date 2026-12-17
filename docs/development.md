@@ -902,6 +902,18 @@ half of its sampled path in an overlapping layer and checked that height. A remo
 `unverified` with `reason` "region absent in B" (or A), and a job without a presence record
 "footprint record unavailable in B" (or A).
 
+`node --import ./test/support/register.mjs scripts/check-unsupported-revision.mjs [--engine orca|bambu]`
+slices three versions of one 2 mm plate with each installed slicer at the same placement: a 1 mm
+flat beam closing an 8.4 mm recess, a 45 degree corbelled arch that leaves the recess open, and the
+recess filled solid. It reads every resolved or new finding back from the other version's raw G-code.
+With Bambu Studio 02.09.02.62 and OrcaSlicer
+2.5.3 the beam reports 3 and 5 findings. The arch prints over 30 to 35 % of each path and resolves
+none. The block prints over all of each path and resolves 3 of 3 and 4 of 5, and the reverse pair
+reads the same findings as new. The fifth, an OrcaSlicer overhang wall on the outer edge of the
+block's footprint record, reads `unverified` (region absent in B). Region runs on either version
+leave the comparison and the slice status unchanged, and a pair from different slicers reads both
+rules `incomplete`.
+
 Interrupted work reports `Path limit reached`, `Region limit reached`, `Toolpath memory limit
 reached` or `Worker memory limit reached` and keeps what it found. Retry doubles the work and
 place limits once; a region run always uses the doubled limits.

@@ -62,6 +62,14 @@ function geometry(target, id) {
     return { shape, centerMm, axis: Math.abs(n - 1) <= Number.EPSILON ? axis : axis.map((v) => v / n), radiusMm, lengthMm };
 }
 
+/** A region for `analyze` takes the modifier target forms; a mesh is read from its file, others pass through. */
+export async function resolveRegion(region, checkout) {
+    const target = geometry(region, "region");
+    if (target.shape !== "mesh") return { target, positions: null };
+    const read = await readModifierMask({ id: "region", target }, checkout);
+    return { target, positions: maskPositions(read) };
+}
+
 function options(input, scope, { engine, catalog, presets, overrides }) {
     const { id, kind } = input;
     const effective = (key) => overrides[key] ?? presets.process._config[key];

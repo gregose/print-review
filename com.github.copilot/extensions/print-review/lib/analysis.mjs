@@ -28,16 +28,40 @@ export function analysisSummary({ rules, solid, inputHash, sliceKey }) {
     };
 }
 
-function overlaps(first, second) {
+export const UNSUPPORTED_KEYS = ["unsupportedSpan", "unanchored"];
+export const isUnsupportedRule = (rule) => UNSUPPORTED_KEYS.some((key) => rule === `slice.${key}`);
+
+function overlaps(first, second, frame = "boundsMm") {
     const x = first.location.heightRangeMm, y = second.location.heightRangeMm;
     if (x && y && (x[1] <= y[0] || y[1] <= x[0])) return false;
-    const a = first.location.boundsMm, b = second.location.boundsMm;
+    const a = first.location[frame], b = second.location[frame];
     return !a || !b || a.min.every((x, k) => x <= b.max[k] && a.max[k] >= b.min[k]);
+}
+
+// Whether the other job printed a model bead along at least half of the finding's path at its heights.
+// Absent plastic is not a fix. Null means the footprint record was not kept.
+function printedOver(presence, { location, observed }) {
+    const path = observed?.pathBed ?? (observed?.fromBed && [observed.fromBed, observed.toBed]);
+    if (!presence?.layers || !path?.length || !location.heightRangeMm) return null;
+    const { cellMm, origin, cols, rows, layers } = presence;
+    const samples = [path[0]];
+    for (let k = 1; k < path.length; k++) {
+        const [x, y] = path[k - 1], steps = Math.max(1, Math.ceil(Math.hypot(path[k][0] - x, path[k][1] - y) / (cellMm / 2)));
+        for (let n = 1; n <= steps; n++) samples.push([x + (path[k][0] - x) * n / steps, y + (path[k][1] - y) * n / steps]);
+    }
+    const cells = samples.map(([x, y]) => [Math.floor((x - origin[0]) / cellMm), Math.floor((y - origin[1]) / cellMm)]);
+    const [lo, hi] = location.heightRangeMm;
+    return layers.some(({ z, bottom, bits }) => z > lo + 1e-6 && bottom < hi - 1e-6 &&
+        cells.filter(([ix, iy]) => ix >= 0 && iy >= 0 && ix < cols && iy < rows && bits[(iy * cols + ix) >> 3] & (1 << ((iy * cols + ix) & 7))).length * 2 >= cells.length);
 }
 
 // Layer numbers and midpoints can change together. Match only one-to-one
 // overlaps in the common print-height range, keeping splits/merges unverified.
-function compareSpans(left, right, a, b, changes) {
+// Extrusion coverage matches by where plastic is printed (bed frame) and needs the other job's
+// own footprint evidence before it calls a finding resolved or new.
+function compareSpans(left, right, a, b, changes, planned) {
+    const frame = planned ? "bedBoundsMm" : "boundsMm";
+    const checked = (side) => (planned ? side.unsupportedSlabs : side.slabs) ?? [];
     const covered = (f, slabs) => {
         const [lo, hi] = f.location.heightRangeMm;
         let end = lo;
@@ -48,9 +72,15 @@ function compareSpans(left, right, a, b, changes) {
         }
         return false;
     };
+    // Why a finding cannot be called fixed or new against this side, or null when it is printed over there.
+    const absent = (f, side, name) => {
+        if (!planned) return null;
+        const printed = printedOver(side.presence, f);
+        return printed ? null : printed === null ? `footprint record unavailable in ${name}` : `region absent in ${name}`;
+    };
     const pairs = new Map();
     for (const f of left) {
-        const hits = right.filter((g) => overlaps(f, g));
+        const hits = right.filter((g) => overlaps(f, g, frame));
         pairs.set(f, hits);
         for (const g of hits) {
             if (!pairs.has(g)) pairs.set(g, []);
@@ -59,18 +89,27 @@ function compareSpans(left, right, a, b, changes) {
     }
     for (const f of left) {
         const hits = pairs.get(f);
-        if (!hits.length && covered(f, b.slabs)) changes.resolved.push({ a: f.id });
-        else if (hits.length === 1 && pairs.get(hits[0]).length === 1 && covered(f, b.slabs) && covered(hits[0], a.slabs)) {
+        if (!hits.length && covered(f, checked(b))) {
+            const reason = absent(f, b, "B");
+            if (reason) changes.unverified.push({ a: f.id, reason });
+            else changes.resolved.push({ a: f.id });
+        } else if (hits.length === 1 && pairs.get(hits[0]).length === 1 && covered(f, checked(b)) && covered(hits[0], checked(a))) {
             changes.remaining.push({ a: f.id, b: hits[0].id });
         } else changes.unverified.push({ a: f.id });
     }
     for (const g of right) {
-        if (!pairs.has(g) && covered(g, a.slabs)) changes.new.push({ b: g.id });
-        else if (!changes.remaining.some((pair) => pair.b === g.id)) changes.unverified.push({ b: g.id });
+        if (!pairs.has(g) && covered(g, checked(a))) {
+            const reason = absent(g, a, "A");
+            if (reason) changes.unverified.push({ b: g.id, reason });
+            else changes.new.push({ b: g.id });
+        } else if (!changes.remaining.some((pair) => pair.b === g.id)) changes.unverified.push({ b: g.id });
     }
 }
 
-export function compareAnalysis(a, b, sameFrame) {
+// `frame` is one boolean for every rule, or { parent, bed }: whether the models are the same version
+// and whether the toolpaths share the bed frame. Extrusion coverage reads only the toolpath.
+export function compareAnalysis(a, b, frame) {
+    const frames = typeof frame === "object" ? frame : { parent: frame, bed: frame };
     const changes = { resolved: [], remaining: [], new: [], unverified: [], incomplete: [] };
     const left = new Map(a.rules.map((r) => [r.rule, r]));
     const right = new Map(b.rules.map((r) => [r.rule, r]));
@@ -79,7 +118,8 @@ export function compareAnalysis(a, b, sameFrame) {
         // A control has no local rule. Its regional evidence comes from the matched A/B windows.
         if (rule === "slice.modifier" && !x?.findings.length && !y?.findings.length &&
             (!x || x.status === "completed") && (!y || y.status === "completed")) continue;
-        if (!sameFrame || x?.status !== "completed" || y?.status !== "completed" || x.version !== y.version ||
+        const planned = isUnsupportedRule(rule);
+        if (!(planned ? frames.bed : frames.parent) || x?.status !== "completed" || y?.status !== "completed" || x.version !== y.version ||
             JSON.stringify([x.scope, x.tolerance]) !== JSON.stringify([y.scope, y.tolerance])) {
             changes.incomplete.push(rule);
             for (const f of x?.findings ?? []) changes.unverified.push({ a: f.id });
@@ -87,7 +127,7 @@ export function compareAnalysis(a, b, sameFrame) {
             continue;
         }
         if (a.sliceKey && b.sliceKey) {
-            compareSpans(x.findings, y.findings, a, b, changes);
+            compareSpans(x.findings, y.findings, a, b, changes, planned);
             continue;
         }
         const remaining = new Map(y.findings.map((f) => [f.key, f]));

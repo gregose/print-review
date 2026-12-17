@@ -2148,7 +2148,7 @@ function analysisFact(summary, inputHash, input) {
     if (!summary) return "Not checked";
     const { findings, incomplete, coverage } = summary;
     const slot = el("div", { class: "integrity", role: "status" });
-    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash && a.analysis.rule !== "slice.modifier"));
+    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash && a.analysis.rule !== "slice.modifier" && !isUnsupported(a.analysis.rule)));
     if (!incomplete.length && !findings) slot.append("No findings");
     const pending = incomplete.some((r) => r.status === "pending");
     const interrupted = incomplete.find((r) => r.status === "interrupted");
@@ -2203,8 +2203,10 @@ function modelInspector(layer) {
     ];
 }
 
+// The slice checks share one row; extrusion coverage adds its own interruptions and retries to it.
 function survivalFact(slice) {
-    const result = slice.featureSurvival;
+    const { featureSurvival: survival, unsupportedExtrusion: coverage } = slice;
+    const result = survival && coverage ? { ...survival, incomplete: [...survival.incomplete, ...coverage.incomplete] } : survival;
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
@@ -2312,6 +2314,8 @@ function sliceInspector(slice) {
 }
 
 const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
+const isUnsupported = (rule) => rule === "slice.unsupportedSpan" || rule === "slice.unanchored";
+const checkName = (rule) => rule === "slice.modifier" ? "Modifiers" : isUnsupported(rule) ? "Unsupported extrusion" : rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "");
 
 function findingsFor(id) {
     const items = (state.annotations ?? []).filter((a) => a.comparisonId === id);
@@ -2322,9 +2326,11 @@ function findingsFor(id) {
         const ids = new Set(CHANGE_TYPES.flatMap((k) => changes[k].flatMap(({ a, b }) => [a, b])));
         out.push(reviewLink(labels.join(" · "), (a) => ids.has(a.id)));
         if (changes.incomplete.length) {
-            const checks = [...new Set(changes.incomplete.map((rule) => rule === "slice.modifier" ? "Modifiers" : rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "")))];
+            const checks = [...new Set(changes.incomplete.map(checkName))];
             out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
         }
+        const reasons = [...new Set(changes.unverified.flatMap(({ reason }) => reason ? [reason[0].toUpperCase() + reason.slice(1)] : []))];
+        if (reasons.length) out.push(el("p", { class: "muted", text: reasons.join(" · ") }));
     }
     if (!items.length && !out.length) return [];
     const list = el("ol", { class: "findings" });
@@ -3796,7 +3802,8 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
     const anchor = new THREE.Vector3(...location.at).addScaledVector(up, z - location.cutHeightMm);
     if (!lit) return anchor.toArray();
     const bounds = new THREE.Box3(new THREE.Vector3(...location.boundsMm.min), new THREE.Vector3(...location.boundsMm.max));
-    const radius = Math.max(observed.modelWidthMm, observed.plannedWidthMm) / 2;
+    // A span's bounds are its centreline: half a bead keeps the neighbouring beads out.
+    const radius = observed.widthMm !== undefined ? observed.widthMm / 4 : Math.max(observed.modelWidthMm, observed.plannedWidthMm) / 2;
     bounds.expandByScalar(radius);
     const draw = (points, dashed) => {
         if (!points.length) return;
@@ -4930,7 +4937,7 @@ function analysisDetails(a, text, grouped) {
         text.append(el("span", { class: "in-compare", text: lines.join(" · ") }));
         return;
     }
-    let source = `${a.analysis.rule === "slice.modifier" ? "Modifiers" : sliceKey ? "Feature survival" : "Mesh integrity"} · ${label}`;
+    let source = `${sliceKey ? checkName(a.analysis.rule) : "Mesh integrity"} · ${label}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
             const link = changes[type].find((x) => x.a === a.id || x.b === a.id);
@@ -4949,12 +4956,24 @@ function analysisDetails(a, text, grouped) {
         const [lo, hi] = location.layerRange;
         if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Slice unavailable");
         values.push(lo === hi ? `Layer ${lo + 1}` : `Layers ${lo + 1}–${hi + 1}`);
+        const coverage = isUnsupported(a.analysis.rule);
         if (a.id !== selectedFinding) {
-            values.push(`Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+            values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
             text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
             return;
         }
         values.push(`${location.heightRangeMm.map((h) => fmt(h, 3)).join("–")} mm`);
+        if (coverage) {
+            const end = (kind) => kind === "free" ? "free" : `on ${kind === "unclassified" ? "other plastic" : kind}`;
+            const near = (name, n) => n && `${name} ${fmt(n.distanceMm, 1)} mm away, ${fmt(n.zGapMm, 2)} mm below`;
+            values.push(`${roleName(observed.role)}${findingPath(a) && state.toolpath.view.hidden.includes(observed.role) ? " hidden" : ""}`,
+                `Span ${fmt(observed.spanMm, 1)} mm`, `Start ${end(observed.ends[0])}`, `End ${end(observed.ends[1])}`);
+            for (const detail of [near("Support", observed.nearest?.support), near("Interface", observed.nearest?.interface)]) if (detail) values.push(detail);
+            if (observed.lateral) values.push("Neighbour covered");
+            values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
+            text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+            return;
+        }
         if (a.analysis.rule === "slice.modifier") {
             values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
             text.append(el("span", { class: "in-compare", text: values.join(" · ") }));

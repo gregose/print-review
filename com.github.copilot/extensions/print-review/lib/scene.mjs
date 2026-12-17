@@ -17,10 +17,11 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
-import { editableModifier, maskPositions } from "./modifiers.mjs";
+import { editableModifier, maskPositions, resolveRegion } from "./modifiers.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
+import { isUnsupportedRule } from "./unsupported.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 import { PRESETS, SIDE_RGB, rgb } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
@@ -1030,8 +1031,10 @@ export class Review {
                     exportEligible: t.slice.exportEligible, selected: this.selectedModifier()?.sliceKey === e.key,
                     hidden: this.modifierChoice(t)?.visible === false,
                 }] }),
-                featureSurvival: e.analysis && this.sliceParent(e)?.info.source.sha256 === e.analysis.modelHash
-                    ? analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => r !== rule) }) : undefined,
+                ...(e.analysis && this.sliceParent(e)?.info.source.sha256 === e.analysis.modelHash && {
+                    featureSurvival: analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => r !== rule && !isUnsupportedRule(r.rule)) }),
+                    unsupportedExtrusion: analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => isUnsupportedRule(r.rule)) }),
+                }),
                 preset: e.preset ?? null,
                 // From the parsed toolpath's overview, else what the slice folder records (slices not parsed now).
                 printTimeS: est?.printTimeS?.value ?? null,
@@ -1413,9 +1416,13 @@ export class Review {
         if (c.kind === "toolpath") {
             const x = this.slices.get(c.a), y = this.slices.get(c.b);
             if (x?.analysis && y?.analysis) {
-                const same = this.sliceParent(x) && this.sliceParent(x) === this.sliceParent(y) &&
-                    JSON.stringify(x.analysis.placement) === JSON.stringify(y.analysis.placement);
-                out.findingChanges = compareAnalysis(x.analysis, y.analysis, same);
+                const placed = JSON.stringify(x.analysis.placement) === JSON.stringify(y.analysis.placement);
+                const parent = Boolean(this.sliceParent(x) && this.sliceParent(x) === this.sliceParent(y) && placed);
+                // Extrusion coverage also matches across revisions the comparison itself marks design-controlled.
+                const { detail } = out;
+                const revision = placed && detail?.designControlled === true && detail.checks?.find((k) => k.name === "placement")?.status === "same" &&
+                    detail.models?.a?.sha256 === x.analysis.modelHash && detail.models?.b?.sha256 === y.analysis.modelHash;
+                out.findingChanges = compareAnalysis(x.analysis, y.analysis, { parent, bed: parent || Boolean(revision) });
             }
         }
         if (out.open && c.kind === "toolpath") {
@@ -2205,13 +2212,14 @@ export class Review {
         if (changed) await this.saveSession();
     }
 
-    startSurvival(t, retry = false) {
+    startSurvival(t, retry = false, region = null) {
         const entry = this.slices.get(t.key);
         if (entry.spec?.replay) return;
         const parent = this.sliceParent(entry);
         const reason = t.slice?.inputs?.length > 1 ? "Multiple model inputs" : entry.placementError;
         const options = sliceAnalysis(t, parent?.info.source.sha256, reason);
         const { inputHash } = options.result;
+        if (region) return options.data && entry.analysis?.inputHash === inputHash ? this.startRegion(t, entry, parent, options, region) : undefined;
         if (entry.analysis?.inputHash === inputHash && (!retry || entry.check)) return entry.check;
         const previous = entry.analysis?.inputHash === inputHash ? entry.analysis : null;
         entry.check?.worker?.terminate();
@@ -2220,10 +2228,11 @@ export class Review {
         entry.check = null;
         if (!options.data) return;
         options.retry = retry || this.doc.deepChecks.has(inputHash);
-        const positions = this.positions.get(parent.id);
+        // Extrusion coverage reads the toolpath alone; only the mesh sections need the model's triangles.
+        let positions = this.positions.get(parent.id);
         if (positions.length / 9 > MAX_FACES) {
-            for (const r of entry.analysis.rules) unavailable(r, "interrupted", "Mesh face limit reached");
-            return;
+            options.sections = "Mesh face limit reached";
+            positions = new Float32Array(0);
         }
         entry.check = job;
         const current = () => !this.closed && this.slices.get(t.key)?.check === job && this.layers.includes(parent);
@@ -2251,7 +2260,37 @@ export class Review {
         return job;
     }
 
-    async analyze({ version, sliceKey, deep = true } = {}, panel = false) {
+    // A region run checks extrusion coverage again inside the region and leaves the other checks as they are.
+    startRegion(t, entry, parent, options, region) {
+        const job = {};
+        const { inputHash } = options.result;
+        options.retry = true;
+        options.region = region;
+        options.sections = "Region check";
+        const current = () => !this.closed && this.slices.get(t.key) === entry && entry.analysis?.inputHash === inputHash && this.layers.includes(parent);
+        this.workerTail = this.workerTail.then(async () => {
+            if (!current()) return;
+            try {
+                return await runWorker(job, "./survival-worker.mjs", new Float32Array(0), options);
+            } catch (error) {
+                const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : `Extrusion coverage interrupted: ${error.message}`;
+                for (const r of options.result.rules) if (isUnsupportedRule(r.rule)) unavailable(r, "interrupted", reason);
+                return options.result;
+            }
+        });
+        job.done = this.workerTail.then((result) => this.run(async () => {
+            if (!result || !current()) return;
+            const planned = new Map(result.rules.filter((r) => isUnsupportedRule(r.rule)).map((r) => [r.rule, r]));
+            entry.analysis = { ...entry.analysis, rules: entry.analysis.rules.map((r) => planned.get(r.rule) ?? r),
+                unsupportedSlabs: result.unsupportedSlabs, presence: result.presence };
+            const added = this.doc.recordAnalysis({ ...result, rules: [...planned.values()] }, entry.label, (evidence) => analysisView(this, parent, evidence, t));
+            this.changed();
+            if (added) await this.saveSession();
+        }));
+        return job;
+    }
+
+    async analyze({ version, sliceKey, deep = true, region } = {}, panel = false) {
         const { target, job, key, check } = await this.run(async () => {
             const selected = this.slices.get(sliceKey);
             if (sliceKey !== undefined && !selected) throw new CanvasError("not_found", "Select a listed slice");
@@ -2263,8 +2302,11 @@ export class Review {
             const shown = !panel && this.toolpath?.view.visible && this.sliceParent(this.slices.get(this.shownSlice)) === target;
             const key = sliceKey ?? (shown ? this.shownSlice : null);
             if (!deep) return { target, key };
+            if (region !== undefined && !key) throw new CanvasError("input_invalid", "A region needs a selected slice");
+            const scope = region === undefined ? null : await resolveRegion(region, this.defaultCheckout);
             const t = key && await this.ensureSlice(key);
-            const check = t && this.startSurvival(t, true);
+            if (t && scope) this.startSurvival(t);
+            const check = t && this.startSurvival(t, true, scope);
             const job = panel && sliceKey ? null : this.checks.get(target) ?? this.startCheck(target, true);
             if (t || !job?.done) this.changed();
             return { target, job, key, check };
@@ -2275,11 +2317,11 @@ export class Review {
         if (key && !entry) throw new CanvasError("not_found", "Slice was removed");
         if (entry && this.sliceParent(entry) !== target) throw new CanvasError("slice_mismatch", "Sliced model changed");
         const numbers = new Map(this.doc.annotations.map((a) => [a.id, a.no]));
-        const numbered = (analysis) => ({ ...analysis, rules: analysis.rules.map((rule) => ({
-            ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })),
-        })) });
+        const numbered = ({ presence, unsupportedSlabs, ...analysis }, pick = () => true) => ({ ...analysis,
+            rules: analysis.rules.filter(pick).map((rule) => ({ ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })) })) });
         return { version: target.id, meshIntegrity: numbered(target.analysis),
-            ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis) : null }) };
+            ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis, (r) => !isUnsupportedRule(r.rule)) : null,
+                unsupportedExtrusion: entry.analysis ? numbered(entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
     async saveSession() {

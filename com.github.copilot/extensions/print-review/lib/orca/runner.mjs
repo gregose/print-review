@@ -22,7 +22,7 @@ import { PART_ENCODING, bedFromPrintableArea, build3mf, computePlacement, fitsPo
 import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 import { orcaModifierProject } from "../bambu/project.mjs";
-import { checkedLaunch, recordModifier, resolveModifier } from "../modifiers.mjs";
+import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
 
 export { SANDBOX_PROFILE };
 
@@ -372,6 +372,7 @@ async function execute(job) {
         if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
         record.artifacts = statistics ? [artifactRecord("orca-statistics", "statistics.json", statistics)] : [];
+        await pinMask(record, job.modifier, artifactDir);
         recordModifier(record, job.modifier, project);
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         return { record, artifactDir, gcode, statistics: statistics ? JSON.parse(statistics.toString("utf8")) : null };

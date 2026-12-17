@@ -278,6 +278,11 @@ export function checkIntegrity(positions, { inputHash, exactPositions, grid, tra
     function finish() {
         component.observed.components = shells.slice(0, 500).map(({ faces, signedVolumeMm3, ...s }) => ({ ...s, triangles: faces.length }));
         component.coverage.componentsShown = component.observed.components.length;
+        // Every shell, not only the listed ones, once nesting assigned all of them a role.
+        if (shells.length && shells.every((s) => s.role)) {
+            component.observed.roles = {};
+            for (const { role } of shells) component.observed.roles[role] = (component.observed.roles[role] ?? 0) + 1;
+        }
         for (const r of rules) r.findings.sort((a, b) => a.key.localeCompare(b.key));
         const defect = rules.find((r) => r !== small && r.findings.length);
         solid.reason = defect?.findings[0].text.split(" · ")[0] ?? rules.find((r) => r.status !== "completed")?.reason ?? null;

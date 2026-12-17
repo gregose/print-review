@@ -219,10 +219,24 @@ Examples (alternatives):
 ```json
 {"modifiers":[{"id":"seat","kind":"support_blocker","target":{"shape":"cylinder","centerMm":[10,0,5],"axis":[0,0,1],"radiusMm":5,"lengthMm":10}}]}
 ```
+```json
+{"modifiers":[{"id":"dome","kind":"support_blocker","target":{"shape":"sphere","centerMm":[12.5,0,4.5],"radiusMm":6}}]}
+```
+```json
+{"modifiers":[{"id":"boss","kind":"settings","target":{"shape":"mesh","file":"masks/boss-mask.stl"},"overrides":{"sparse_infill_density":"60%","wall_loops":3}}]}
+```
 
 - Height uses print-up mm after placement; the lower endpoint includes a layer midpoint, the upper
   excludes it. Omit `layer_height` to inherit the global or process height. Volumes use original
   STL coordinates. Boxes follow the STL axes. Neither the mask nor its centre changes placement.
+- A `mesh` target's `file` takes the same forms as `slice.files[]` (path, `{path, ref}` or a
+  pinned baseline) and an optional `label`. Its vertices are in the model's own STL coordinates,
+  with no transform; it takes no `source`. Give one or more separate closed shells, at most
+  1,048,576 faces. A mask that is wholly inside out is turned outward; quote any other validation
+  error, such as an open, intersecting or nested mask, and fix the file rather than the request.
+  The slice pins the mask's bytes; `inspect_settings.modifiers[0].target.file` echoes its source
+  and SHA-256, and `mask` gives triangles, shells, size and centre. Size a support blocker to the
+  overhang it should clear: a small blocker inside a large overhang can leave most support in place.
 - For `support_blocker` set global `enable_support: true`, `support_type: "normal(auto)"`.
   For `support_enforcer` use `"normal(manual)"`. Keep support options global, never on the mask.
 - To supply the centre from the loaded version, add `source: {modelHash, findingId, inputHash}`

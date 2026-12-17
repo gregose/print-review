@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText, cylinderOffsets } from "./review.js";
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText, maskEdges, silhouette, dashChains, triangleGrid, rayHits } from "./review.js";
 import { translucentModel } from "./translucent.js";
 import { materialOverlay } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
@@ -379,7 +379,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
         setFrame(modelMatrix());
-        if (updateCylinder) updateCylinder(toModel(cam.position));
+        updateSilhouette(toModel(cam.position));
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
         drawModels(cam, width, height);
@@ -1333,6 +1333,8 @@ const ICONS = {
     plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     heightRange: "M1.5 4L8 1.5 14.5 4 8 6.5ZM1.5 12L8 9.5 14.5 12 8 14.5Z",
+    sphere: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM2.5 8c1.6 2.1 9.4 2.1 11 0",
+    mesh: "M2.5 5.5L7.5 1.5l6 3-1 7.5-6.5 2.5-4-4.5zM7.5 1.5L7 8.5l6.5-4M7 8.5l5.5 3.5M7 8.5l-.5 5.5M7 8.5L2.5 5.5M7 8.5l-5 1.5",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
     finding: "M8 1.5l7 12H1zM8 5.8v3.1M8 11v.1",
@@ -1486,7 +1488,7 @@ function sliceNames(slices, paired = false) {
         return context.join(" · ");
     };
     for (const [label, group] of Map.groupBy(slices, labelFor)) {
-        const field = ["engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
+        const field = ["mask", "engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
         group.forEach((s, i) => names.set(s, group.length === 1 ? label : `${label} · ${field ? s[field] : `#${i + 1}`}`));
     }
     return names;
@@ -1500,6 +1502,7 @@ function facts(rows) {
         const dd = value instanceof Node ? el("dd", {}, value) : el("dd", { text: value });
         if (extra.cls) dd.className = extra.cls;
         if (extra.title) dd.title = extra.title;
+        if (extra.describe) dd.setAttribute("aria-description", extra.title);
         dl.append(el("dt", {}, term), dd);
     }
     return dl;
@@ -1567,6 +1570,14 @@ function sideName(c, side) {
     return slice ? sliceNames([sliceById(c.a), sliceById(c.b)].filter(Boolean), true).get(slice) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
+
+// Two masks named alike are told apart by their short SHA-256, as in the slice names.
+function modifierTitle(c, slice) {
+    const m = slice?.modifiers?.[0];
+    if (!m) return null;
+    const other = sliceById(slice.id === c.a ? c.b : c.a);
+    return other?.modifiers?.[0]?.title === m.title && slice.mask && other.mask && other.mask !== slice.mask ? `${m.title} · ${slice.mask}` : m.title;
+}
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
 // A row title that says what differs: a toolpath comparison's first settings, else the two sides.
@@ -2210,7 +2221,8 @@ function survivalFact(slice) {
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
-const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Height range" : titleCase(m.target.shape));
+const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Height range" : m.target.shape === "mesh" ? m.target.file?.label ?? "Mask" : titleCase(m.target.shape));
+const SHAPE_ICONS = { height: "heightRange", box: "view", cylinder: "circle", sphere: "sphere", mesh: "mesh" };
 const regionExtent = (m) => `Z ${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
 
 function chooseRegion(slice, m, toggle = false) {
@@ -2221,6 +2233,10 @@ function chooseRegion(slice, m, toggle = false) {
     }
     if (narrow.matches && !toggle) setDrawer(false);
 }
+
+// Where a mask came from, for its title: the checkout path, ref and commit or pin manifest, and SHA-256.
+const maskSource = (file) => file ? [file.path, file.ref && `@ ${file.ref}`, file.commit?.slice(0, 12), file.manifest && `pinned in ${file.manifest}`,
+    `sha256 ${file.sha256}`].filter(Boolean).join(" · ") : "";
 
 function modifierFacts(slice, settings) {
     const m = slice?.modifiers?.[0];
@@ -2239,7 +2255,7 @@ function modifierFacts(slice, settings) {
     const id = `${slice.id}:modifier:${m.id}`;
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
     const row = rowItem({
-        id, lead: eye, swatch: icon(target.shape === "height" ? "heightRange" : target.shape === "box" ? "view" : "circle"),
+        id, lead: eye, swatch: icon(SHAPE_ICONS[target.shape]),
         name: `${name} · ${regionExtent(m)}`, meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
         onOpen: () => { chooseRegion(slice, m); return false; },
     });
@@ -2261,11 +2277,20 @@ function modifierFacts(slice, settings) {
     button.addEventListener("focusin", () => { if (!m.hidden && button.matches(":focus-visible")) highlightModifier(true); });
     button.addEventListener("focusout", () => highlightModifier(false));
 
-    const extent = target.shape === "box" ? `${target.sizeMm.join(" × ")} mm` :
-        target.shape === "cylinder" ? `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm` : regionExtent(m);
+    const mask = target.shape === "mesh" && m.mask;
+    const shape = {
+        height: ["Print height", regionExtent(m)],
+        box: ["Box", `${target.sizeMm?.join(" × ")} mm`],
+        cylinder: ["Cylinder", `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm`],
+        sphere: ["Sphere", `Ø${fmt(2 * target.radiusMm)} mm`],
+        mesh: ["Mask", target.file?.label ?? "Mask", { title: maskSource(target.file), describe: true }],
+    }[target.shape];
+    const centre = mask ? mask.centerMm : target.centerMm;
     const details = el("div", { class: "region-detail", role: "group", "aria-label": name }, facts([
-        [target.shape === "height" ? "Print height" : titleCase(target.shape), extent],
-        target.centerMm && ["Centre (STL)", `${target.centerMm.join(", ")} mm`],
+        shape,
+        mask && ["Size", `${mask.sizeMm.map((v) => fmt(v)).join(" × ")} mm`],
+        centre && ["Centre (STL)", `${centre.map((v) => fmt(v)).join(", ")} mm`],
+        mask && ["Triangles", `${mask.triangles.toLocaleString("en-US")}${mask.shells > 1 ? ` · ${mask.shells} parts` : ""}`],
         observed?.layers && ["Layers", `${observed.layers[0] + 1}–${observed.layers[1] + 1}`],
     ]));
     if (changes.length) details.append(deltaTable(["Setting", "Global", "Local"], changes));
@@ -2455,9 +2480,9 @@ function comparisonInspector(c) {
             for (const r of d.modifiers) {
                 const key = r.change === "removed" ? c.a : c.b;
                 const slice = sliceById(key);
-                const before = r.change === "changed" && sliceById(c.a)?.modifiers?.[0];
-                if (before) out.push(el("span", { text: before.title }));
-                out.push(el("span", { text: slice?.modifiers?.[0]?.title ?? slice?.settingsLabel ?? r.id }));
+                const before = r.change === "changed" && sliceById(c.a);
+                if (before?.modifiers) out.push(el("span", { text: modifierTitle(c, before) }));
+                out.push(el("span", { text: modifierTitle(c, slice) ?? slice?.settingsLabel ?? r.id }));
                 const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
                 out.push(el("p", { class: "sub", text: `${side} · ${titleCase(r.change)} · ${r.reason ?? r.status}` }));
                 if (!r.inside) continue;
@@ -3690,6 +3715,7 @@ let snapCheck = null;
 function clearGroup(group) {
     for (const child of [...group.children]) {
         group.remove(child);
+        if (child.userData.keep) continue;
         child.geometry.dispose();
         if (child.material !== snapMaterial && child.material !== hiddenStroke) child.material.dispose();
     }
@@ -3852,7 +3878,109 @@ const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new T
 
 let modifierHover = false;
 let modifierVolume = null;
-let updateCylinder = null;
+let modifierOutline = null;
+let maskView = null;
+
+const keep = (object) => { object.userData.keep = true; return object; };
+
+// Creases and the eye-dependent silhouette of one target, drawn solid where visible and
+// in long outlined dashes behind a solid face, even when its pigment matches the target.
+// Keep these distinct from the short dashes at the active layer.
+function outlineOf(positions, cached) {
+    const edges = maskEdges(positions);
+    const lines = (points) => new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(points, 3)),
+        new THREE.LineBasicMaterial({ transparent: true, depthWrite: false }));
+    const creases = lines(edges.creases);
+    creases.renderOrder = 902;
+    const hidden = snapMarks(SELECTED_COLOR, [], dashChains(edges.creases), { width: 1.2, outline: 1.3, material: hiddenStroke });
+    hidden.renderOrder = 903;
+    if (cached) [creases, hidden].forEach(keep);
+    return { edges, creases, hidden, cached, eye: null, sides: [], cuts: new Map(), labels: null };
+}
+
+// A volume's triangles arrive once per mask and stay with it across overlay redraws.
+function volumeMask(outline) {
+    const key = `${outline.url}#${outline.digest}`;
+    if (maskView?.key === key) return maskView.fill ? maskView : null;
+    disposeMask();
+    const view = maskView = { key };
+    fetchGeometry(outline.url, "modifier volume").then((geometry) => {
+        if (maskView !== view) return geometry.dispose();
+        const positions = geometry.attributes.position.array;
+        view.fill = keep(new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
+            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false,
+        })));
+        view.fill.renderOrder = 901;
+        view.grid = triangleGrid(positions);
+        Object.assign(view, outlineOf(positions, true));
+        renderOverlays();
+    }, (e) => { if (maskView === view) showToast(e.message, true); });
+    return null;
+}
+
+function disposeOutline(o) {
+    for (const object of [o.creases, o.hidden, ...o.sides]) {
+        if (!object) continue;
+        object.removeFromParent();
+        object.geometry.dispose();
+        if (object.material !== hiddenStroke) object.material.dispose();
+    }
+    o.sides = [];
+}
+
+function disposeMask() {
+    if (!maskView) return;
+    clearTimeout(maskView.timer);
+    if (maskView.fill) {
+        maskView.fill.removeFromParent();
+        maskView.fill.geometry.dispose();
+        maskView.fill.material.dispose();
+        disposeOutline(maskView);
+    }
+    maskView = null;
+}
+
+// Redraw the silhouette only when the eye moves. Above about 400k faces (10 ms a view at the 2^20 limit),
+// a curved mask redraws at most every 120 ms while orbiting and once more when the camera settles.
+function updateSilhouette(eye) {
+    const o = modifierOutline;
+    if (!o?.edges.smooth.points.length || o.eye?.equals(eye)) return;
+    const now = performance.now();
+    clearTimeout(o.timer);
+    if (o.edges.smooth.points.length > 3.6e6 && now - (o.at ?? 0) < 120) {
+        o.timer = setTimeout(requestRender, 130);
+        return;
+    }
+    o.at = now;
+    o.eye = eye.clone();
+    for (const object of o.sides) {
+        object.removeFromParent();
+        object.geometry.dispose();
+        if (object.material !== hiddenStroke) object.material.dispose();
+    }
+    const points = silhouette(o.edges.smooth, eye.toArray());
+    o.labels = null;
+    o.sides = [];
+    if (!points.length) return;
+    const lines = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(points, 3)), o.creases.material.clone());
+    lines.renderOrder = 902;
+    const hidden = snapMarks(SELECTED_COLOR, [], dashChains(points), { width: 1.2, outline: 1.3, material: hiddenStroke });
+    hidden.renderOrder = 903;
+    o.sides = o.cached ? [keep(lines), keep(hidden)] : [lines, hidden];
+    o.silhouette = points;
+    overlayGroup.add(lines, hidden);
+}
+
+// The highest point on screen lies on a crease or the silhouette; sample at most 4,096 of them.
+function outlinePoints(o) {
+    if (o.labels) return o.labels;
+    const all = [o.edges.creases, o.sides.length ? o.silhouette : new Float32Array()];
+    const count = all.reduce((n, a) => n + a.length / 3, 0), stride = Math.max(1, Math.ceil(count / 4096));
+    const out = [];
+    let i = 0;
+    for (const a of all) for (let j = 0; j < a.length; j += 3, i++) if (i % stride === 0) out.push(a[j], a[j + 1], a[j + 2]);
+    return (o.labels = new Float32Array(out));
+}
 
 function highlightModifier(on, viewport = false) {
     if (on && (tool || snapCheck || composing || state.compare || !toolpathOnScreen())) return;
@@ -3870,91 +3998,64 @@ function hitModifier(event) {
         2 * (event.clientX - rect.left) / rect.width - 1,
         1 - 2 * (event.clientY - rect.top) / rect.height), camera);
     modifierVolume.updateWorldMatrix(true, false);
-    return raycaster.intersectObject(modifierVolume, false).length > 0;
+    if (modifierVolume !== maskView?.fill) return raycaster.intersectObject(modifierVolume, false).length > 0;
+    const local = raycaster.ray.clone().applyMatrix4(modifierVolume.matrixWorld.clone().invert());
+    return rayHits(maskView.grid, local.origin.toArray(), local.direction.toArray());
 }
 
-function regionMesh(tp, entry, m) {
-    if (m.target.shape !== "height") {
-        return new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(state.modifierOutline, 3));
-    }
-    // Bound the slab in bed coordinates, then bring it into the same STL frame as the volume masks.
+// Bound the slab in bed coordinates, then bring it into the same STL frame as the volume masks.
+function heightSlab(tp, entry, m) {
     const placement = placementOf(tp);
     const box = placedBox(entry, placement);
     const [lo, hi] = m.heightRangeMm;
     const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
-    return new THREE.BoxGeometry(size.x, size.y, hi - lo).translate(center.x, center.y, (lo + hi) / 2).applyMatrix4(placement.invert());
-}
-
-// Long outlined dashes read through a solid face, even when its pigment matches
-// the target. Keep these distinct from the short dashes at the active layer.
-function hiddenBoundary(vertices) {
-    const dashes = [];
-    const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3();
-    for (let i = 0; i < vertices.count; i += 2) {
-        a.fromBufferAttribute(vertices, i);
-        b.fromBufferAttribute(vertices, i + 1);
-        const count = Math.min(48, Math.ceil(a.distanceTo(b) / 1.8));
-        for (let j = 0; j < count; j++) {
-            dashes.push([p.lerpVectors(a, b, j / count).toArray(), p.lerpVectors(a, b, (j + 0.64) / count).toArray()]);
-        }
-    }
-    return snapMarks(SELECTED_COLOR, [], dashes, { width: 1.2, outline: 1.3, material: hiddenStroke });
-}
-
-function boundary(geometry, color) {
-    const edges = new THREE.LineSegments(geometry,
-        new THREE.LineBasicMaterial({ color, transparent: true, opacity: modifierHover ? 1 : 0.86, depthWrite: false }));
-    edges.renderOrder = 902;
-    const occluded = hiddenBoundary(geometry.attributes.position);
-    occluded.renderOrder = 903;
-    overlayGroup.add(edges, occluded);
-    return [edges, occluded];
-}
-
-function cylinderBoundary(target, rim, color) {
-    const axis = new THREE.Vector3(...target.axis);
-    const center = new THREE.Vector3(...target.centerMm);
-    const end = axis.clone().multiplyScalar(target.lengthMm / 2);
-    const points = [center.clone().sub(end), center.clone().add(end)];
-    const sides = [0, 1].map(() => boundary(new THREE.BufferGeometry().setFromPoints(points), color));
-    return (eye) => {
-        const offsets = cylinderOffsets(eye, center, axis, target.radiusMm, rim);
-        sides.forEach((pair, i) => {
-            for (const stroke of pair) {
-                stroke.visible = Boolean(offsets[i]);
-                if (stroke.visible) stroke.position.copy(offsets[i]);
-            }
-        });
-    };
+    const geometry = new THREE.BoxGeometry(size.x, size.y, hi - lo).translate(center.x, center.y, (lo + hi) / 2).applyMatrix4(placement.invert()).toNonIndexed();
+    geometry.computeVertexNormals();
+    return geometry;
 }
 
 function drawModifier(items) {
     const tp = state?.toolpath;
     const m = toolpathOnScreen() && !state.compare && tp.toBed ? sliceById(tp.key)?.modifiers?.[0] : null;
     const parent = m && layers.get(tp.parent);
-    modifierVolume = null;
-    updateCylinder = null;
-    if (!parent || !(m.selected || (modifierHover && !m.hidden))) return;
-    const solid = regionMesh(tp, parent, m);
-    solid.computeVertexNormals();
+    const band = m?.target.shape === "height";
+    modifierVolume = modifierOutline = null;
+    // The mask follows the shown slice, drawn or not, so a hover doesn't wait for it.
+    const view = !band && state?.modifierOutline ? volumeMask(state.modifierOutline) : null;
+    if (!state?.modifierOutline) disposeMask();
+    if (!parent || !(m.selected || (modifierHover && !m.hidden)) || (!band && !view)) return;
     const light = document.documentElement.dataset.reviewColorMode === "light";
     const color = light ? 0x0959b5 : 0x58a6ff;
-    modifierVolume = new THREE.Mesh(solid, new THREE.MeshLambertMaterial({
-        color: SELECTED_COLOR, emissive: 0x002b68,
-        transparent: true, opacity: modifierHover ? 0.16 : 0.085, side: THREE.FrontSide, depthWrite: false, depthTest: false,
-    }));
-    modifierVolume.renderOrder = 901;
-    overlayGroup.add(modifierVolume);
-    const edges = new THREE.EdgesGeometry(solid, 15);
-    boundary(edges, color);
-    if (m.target.shape === "cylinder") updateCylinder = cylinderBoundary(m.target, edges.attributes.position, color);
-    const band = m.target.shape === "height";
+    let o;
+    if (band) {
+        const slab = heightSlab(tp, parent, m);
+        modifierVolume = new THREE.Mesh(slab, new THREE.MeshLambertMaterial({
+            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false,
+        }));
+        modifierVolume.renderOrder = 901;
+        o = outlineOf(slab.attributes.position.array, false);
+    } else {
+        modifierVolume = view.fill;
+        o = view;
+    }
+    modifierVolume.material.opacity = modifierHover ? 0.16 : 0.085;
+    o.creases.material.color.setHex(color);
+    o.creases.material.opacity = modifierHover ? 1 : 0.86;
+    for (const side of o.sides) if (side.material !== hiddenStroke) side.material.copy(o.creases.material);
+    overlayGroup.add(modifierVolume, o.creases, o.hidden, ...o.sides);
+    modifierOutline = o;
     const text = band ? `${regionName(m)} · ${regionExtent(m)}` : regionName(m);
-    items.push({ text, cls: "label region", regionVertices: edges.attributes.position });
+    items.push({ text, cls: "label region", regionPoints: () => outlinePoints(o) });
 
     const [top, height] = tp.layers[windowOf(tp).layer], z = top - height / 2;
     if (z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
-    const cut = cutSegments(band ? parent.positions : solid.attributes.position.array, new THREE.Vector3(...tp.up), z - tp.toBed[11]);
+    const plane = z - tp.toBed[11], key = `${plane}:${tp.up}`;
+    let cut = o.cuts.get(key);
+    if (!cut) {
+        cut = cutSegments(band ? parent.positions : modifierVolume.geometry.attributes.position.array, new THREE.Vector3(...tp.up), plane);
+        if (o.cuts.size >= 16) o.cuts.delete(o.cuts.keys().next().value);
+        o.cuts.set(key, cut);
+    }
     if (!cut.length) return;
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(cut, 3));
     const lines = new THREE.LineSegments(geometry, new THREE.LineDashedMaterial({
@@ -4081,11 +4182,11 @@ function unstack(box, placed, down, height = Infinity) {
 }
 
 function labelPoint(item, cam, width, height) {
-    if (item.regionVertices) {
+    if (item.regionPoints) {
         let highest = null;
-        const point = new THREE.Vector3();
-        for (let i = 0; i < item.regionVertices.count; i++) {
-            const xy = project(point.fromBufferAttribute(item.regionVertices, i).applyMatrix4(frameMatrix), cam, width, height);
+        const point = new THREE.Vector3(), points = item.regionPoints();
+        for (let i = 0; i < points.length; i += 3) {
+            const xy = project(point.fromArray(points, i).applyMatrix4(frameMatrix), cam, width, height);
             if (xy && (!highest || xy[1] < highest[1])) highest = xy;
         }
         return highest;

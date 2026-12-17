@@ -21,21 +21,184 @@ export const SIDE_RGB = { a: rgb(MODEL_COLORS.Teal), b: rgb(MODEL_COLORS.Violet)
 export const gramsText = (g) => `${g > 0 && g < 0.01 ? "<0.01" : g.toFixed(2)} g`;
 export const filamentText = (mm) => `${mm > 0 && mm < 10 ? "<0.01" : (mm / 1000).toFixed(2)} m`;
 
-// Looking down the cylinder axis, the two extreme rays from the eye touch the
-// actual faceted rims. Return the offsets of the generators in the STL frame.
-export function cylinderOffsets(eye, center, axis, radius, rim) {
-    const view = eye.clone().sub(center).projectOnPlane(axis);
-    if (view.lengthSq() <= radius * radius) return [];
-    const across = axis.clone().cross(view);
-    const point = eye.clone();
-    let lo = Infinity, hi = -Infinity, left, right;
-    for (let i = 0; i < rim.count; i++) {
-        point.fromBufferAttribute(rim, i).sub(eye);
-        const slope = point.dot(across) / point.dot(view);
-        if (slope < lo) { lo = slope; left = i; }
-        if (slope > hi) { hi = slope; right = i; }
+// A modifier volume's outline, computed once per mask: creases where faces meet at the angle or more, and
+// smooth edges that become the silhouette where one of their faces turns towards the eye and the other away.
+// Corners are welded by exact coordinates, as the slicers read them.
+export function maskEdges(positions, creaseDeg = 15) {
+    const n = positions.length / 3, faces = n / 3;
+    const bits = new Uint32Array(Float32Array.from(positions).buffer);
+    for (let i = 0; i < bits.length; i++) if (bits[i] === 0x80000000) bits[i] = 0;
+    let cap = 1;
+    while (cap < 2 * n) cap *= 2;
+    const table = new Int32Array(cap).fill(-1), id = new Int32Array(n), first = [];
+    for (let i = 0; i < n; i++) {
+        const a = bits[3 * i], b = bits[3 * i + 1], c = bits[3 * i + 2];
+        for (let h = (Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(c, 83492791)) & (cap - 1); ; h = (h + 1) & (cap - 1)) {
+            const j = table[h];
+            if (j < 0) { table[h] = i; id[i] = first.length; first.push(i); break; }
+            if (bits[3 * j] === a && bits[3 * j + 1] === b && bits[3 * j + 2] === c) { id[i] = id[j]; break; }
+        }
     }
-    return [left, right].map((i) => eye.clone().fromBufferAttribute(rim, i).sub(center).projectOnPlane(axis));
+    const normals = new Float32Array(3 * faces);
+    for (let f = 0; f < faces; f++) {
+        const p = 9 * f, u = [0, 1, 2].map((k) => positions[p + 3 + k] - positions[p + k]), v = [0, 1, 2].map((k) => positions[p + 6 + k] - positions[p + k]);
+        const x = u[1] * v[2] - u[2] * v[1], y = u[2] * v[0] - u[0] * v[2], z = u[0] * v[1] - u[1] * v[0], l = Math.hypot(x, y, z) || 1;
+        normals.set([x / l, y / l, z / l], 3 * f);
+    }
+    const limit = Math.cos(creaseDeg * Math.PI / 180), V = first.length;
+    const open = new Map(), creases = [], smooth = [], sides = [];
+    const corner = (vertex) => { const i = 3 * first[vertex]; return [positions[i], positions[i + 1], positions[i + 2]]; };
+    for (let f = 0; f < faces; f++) {
+        for (let k = 0; k < 3; k++) {
+            const a = id[3 * f + k], b = id[3 * f + (k + 1) % 3], key = Math.min(a, b) * V + Math.max(a, b);
+            const g = open.get(key);
+            if (g === undefined) { open.set(key, f); continue; }
+            open.delete(key);
+            const ends = [...corner(a), ...corner(b)];
+            const dot = normals[3 * f] * normals[3 * g] + normals[3 * f + 1] * normals[3 * g + 1] + normals[3 * f + 2] * normals[3 * g + 2];
+            if (dot <= limit) creases.push(...ends);
+            else { smooth.push(...ends); sides.push(...normals.subarray(3 * g, 3 * g + 3), ...normals.subarray(3 * f, 3 * f + 3)); }
+        }
+    }
+    for (const key of open.keys()) creases.push(...corner(Math.floor(key / V)), ...corner(key % V));
+    return { creases: new Float32Array(creases), smooth: { points: new Float32Array(smooth), normals: new Float32Array(sides) } };
+}
+
+/** Smooth edges on the outline as seen from the eye, in the mask's own frame. */
+export function silhouette({ points, normals }, eye) {
+    const out = [];
+    for (let i = 0; i < points.length; i += 6) {
+        const dx = eye[0] - points[i], dy = eye[1] - points[i + 1], dz = eye[2] - points[i + 2];
+        const a = normals[i] * dx + normals[i + 1] * dy + normals[i + 2] * dz;
+        const b = normals[i + 3] * dx + normals[i + 4] * dy + normals[i + 5] * dz;
+        if ((a > 0) !== (b > 0)) for (let k = 0; k < 6; k++) out.push(points[i + k]);
+    }
+    return new Float32Array(out);
+}
+
+/**
+ * Dashes [[a], [b]] along chains of segments joined end to end, spaced by arc length, so a smooth outline of
+ * thousands of short edges keeps the rhythm of one long edge. A single segment dashes as it always has.
+ */
+export function dashChains(segments, period = 1.8, fill = 0.64) {
+    const count = segments.length / 6, key = (s, e) => `${segments[6 * s + e]},${segments[6 * s + e + 1]},${segments[6 * s + e + 2]}`;
+    const point = (s, e) => [segments[6 * s + e], segments[6 * s + e + 1], segments[6 * s + e + 2]];
+    const ends = new Map();
+    for (let s = 0; s < count; s++) for (const e of [0, 3]) {
+        const k = key(s, e);
+        if (!ends.has(k)) ends.set(k, []);
+        ends.get(k).push(s);
+    }
+    const used = new Uint8Array(count), dashes = [];
+    const walk = (s, k, out) => {
+        for (;;) {
+            const at = ends.get(k), t = at.length === 2 ? at.find((u) => u !== s) : undefined;
+            if (t === undefined || used[t]) return;
+            used[t] = 1;
+            const far = key(t, 0) === k ? 3 : 0;
+            out.push(point(t, far));
+            k = key(t, far);
+            s = t;
+        }
+    };
+    for (let s = 0; s < count; s++) {
+        if (used[s]) continue;
+        used[s] = 1;
+        const ahead = [point(s, 0), point(s, 3)], behind = [];
+        walk(s, key(s, 3), ahead);
+        walk(s, key(s, 0), behind);
+        const pts = [...behind.reverse(), ...ahead], at = [0];
+        for (let i = 1; i < pts.length; i++) at.push(at[i - 1] + Math.hypot(...[0, 1, 2].map((k) => pts[i][k] - pts[i - 1][k])));
+        const length = at.at(-1);
+        if (!length) continue;
+        const n = Math.min(48 * (pts.length - 1), Math.ceil(length / period));
+        let i = 1;
+        const lerp = (d) => {
+            while (i < pts.length - 1 && at[i] < d) i++;
+            const f = at[i] > at[i - 1] ? (d - at[i - 1]) / (at[i] - at[i - 1]) : 0;
+            return pts[i - 1].map((v, k) => v + (pts[i][k] - v) * f);
+        };
+        for (let j = 0; j < n; j++) {
+            const a = j * length / n, b = (j + fill) * length / n;
+            i = Math.max(1, i);
+            let from = lerp(a);
+            while (i < pts.length - 1 && at[i] < b) {
+                dashes.push([from, pts[i]]);
+                from = pts[i];
+                i++;
+            }
+            dashes.push([from, lerp(b)]);
+        }
+    }
+    return dashes;
+}
+
+/** Uniform cells of a triangle soup for hover hit-tests, about four faces a cell. */
+export function triangleGrid(positions) {
+    const faces = positions.length / 9, cells = Math.max(1, Math.min(64, Math.round(Math.cbrt(faces / 4))));
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < positions.length; i++) {
+        min[i % 3] = Math.min(min[i % 3], positions[i]);
+        max[i % 3] = Math.max(max[i % 3], positions[i]);
+    }
+    const size = min.map((v, k) => Math.max(max[k] - v, 1e-6) / cells);
+    const cell = (v, k) => Math.min(cells - 1, Math.max(0, Math.floor((v - min[k]) / size[k])));
+    const each = (fn) => {
+        for (let f = 0; f < faces; f++) {
+            const lo = [0, 1, 2].map((k) => cell(Math.min(positions[9 * f + k], positions[9 * f + 3 + k], positions[9 * f + 6 + k]), k));
+            const hi = [0, 1, 2].map((k) => cell(Math.max(positions[9 * f + k], positions[9 * f + 3 + k], positions[9 * f + 6 + k]), k));
+            for (let z = lo[2]; z <= hi[2]; z++) for (let y = lo[1]; y <= hi[1]; y++) for (let x = lo[0]; x <= hi[0]; x++) fn((z * cells + y) * cells + x, f);
+        }
+    };
+    const offsets = new Int32Array(cells ** 3 + 1);
+    each((c) => offsets[c + 1]++);
+    for (let c = 0; c < cells ** 3; c++) offsets[c + 1] += offsets[c];
+    const items = new Int32Array(offsets.at(-1)), fill = offsets.slice(0, -1);
+    each((c, f) => { items[fill[c]++] = f; });
+    return { min, max, size, cells, offsets, items, positions };
+}
+
+// Whether a ray from outside meets a front face (three.js FrontSide), walking only the cells it crosses.
+export function rayHits(grid, origin, direction) {
+    const { min, max, size, cells, offsets, items, positions: p } = grid;
+    let t0 = 0, t1 = Infinity;
+    for (let k = 0; k < 3; k++) {
+        if (!direction[k]) {
+            if (origin[k] < min[k] || origin[k] > max[k]) return false;
+            continue;
+        }
+        const a = (min[k] - origin[k]) / direction[k], b = (max[k] - origin[k]) / direction[k];
+        t0 = Math.max(t0, Math.min(a, b));
+        t1 = Math.min(t1, Math.max(a, b));
+    }
+    if (t0 > t1) return false;
+    const at = [0, 1, 2].map((k) => Math.min(cells - 1, Math.max(0, Math.floor((origin[k] + t0 * direction[k] - min[k]) / size[k]))));
+    const step = direction.map(Math.sign);
+    const delta = direction.map((d, k) => (d ? Math.abs(size[k] / d) : Infinity));
+    const next = direction.map((d, k) => (d > 0 ? (min[k] + (at[k] + 1) * size[k] - origin[k]) / d : d < 0 ? (min[k] + at[k] * size[k] - origin[k]) / d : Infinity));
+    const hit = (f) => {
+        const i = 9 * f, e1 = [0, 1, 2].map((k) => p[i + 3 + k] - p[i + k]), e2 = [0, 1, 2].map((k) => p[i + 6 + k] - p[i + k]);
+        const normal = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        const facing = -(direction[0] * normal[0] + direction[1] * normal[1] + direction[2] * normal[2]);
+        if (facing <= 0) return false;
+        const s = [0, 1, 2].map((k) => origin[k] - p[i + k]);
+        const q = [s[1] * e2[2] - s[2] * e2[1], s[2] * e2[0] - s[0] * e2[2], s[0] * e2[1] - s[1] * e2[0]];
+        const r = [e1[1] * s[2] - e1[2] * s[1], e1[2] * s[0] - e1[0] * s[2], e1[0] * s[1] - e1[1] * s[0]];
+        const u = -(direction[0] * q[0] + direction[1] * q[1] + direction[2] * q[2]) / facing;
+        const v = -(direction[0] * r[0] + direction[1] * r[1] + direction[2] * r[2]) / facing;
+        const t = (s[0] * normal[0] + s[1] * normal[1] + s[2] * normal[2]) / facing;
+        return u >= 0 && v >= 0 && u + v <= 1 && t >= 0;
+    };
+    for (let guard = 3 * cells + 3; guard > 0; guard--) {
+        const c = (at[2] * cells + at[1]) * cells + at[0];
+        for (let j = offsets[c]; j < offsets[c + 1]; j++) if (hit(items[j])) return true;
+        const k = next[0] < next[1] ? (next[0] < next[2] ? 0 : 2) : next[1] < next[2] ? 1 : 2;
+        if (next[k] > t1) return false;
+        at[k] += step[k];
+        if (at[k] < 0 || at[k] >= cells) return false;
+        next[k] += delta[k];
+    }
+    return false;
 }
 
 export const SEVERITIES = ["info", "low", "medium", "high"];

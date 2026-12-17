@@ -17,7 +17,7 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
-import { editableModifier, maskMesh } from "./modifiers.mjs";
+import { editableModifier, maskPositions } from "./modifiers.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
@@ -818,7 +818,7 @@ export class Review {
                 !["fromMm", "toMm"].includes(section) || target[section] !== undefined) fail("use an active print Z section for one missing height endpoint");
             return { ...input, target: { ...target, [section]: position }, source: { modelHash: sha, section, normal: plane.normal } };
         }
-        if (target?.centerMm !== undefined || !["box", "cylinder"].includes(target?.shape)) fail("a finding or measurement supplies the volume centre");
+        if (target?.centerMm !== undefined || !["box", "cylinder", "sphere"].includes(target?.shape)) fail("a finding or measurement supplies the volume centre");
         if (findingId) {
             const a = this.doc.annotations.find((v) => v.id === findingId)?.analysis;
             const hash = a?.sliceKey ? this.slices.get(a.sliceKey)?.analysis?.inputHash : current.analysis?.inputHash;
@@ -1010,6 +1010,8 @@ export class Review {
                 label: e.label,
                 origin: e.spec?.replay ? "re-slice" : undefined,
                 settingsLabel: e.settingsLabel,
+                // Names two slices whose masks share a label but not their bytes.
+                ...(typeof e.maskSha256 === "string" && { mask: e.maskSha256.slice(0, 7) }),
                 sliceId: e.sliceId ?? null,
                 engine: e.engine ?? null,
                 createdAt: e.createdAt ?? null,
@@ -2735,8 +2737,8 @@ export class Review {
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
             partner: this.partnerState(),
-            modifierOutline: !this.compareView && this.toolpath?.view.visible && this.toolpath.slice?.modifiers?.length && this.toolpathParent()
-                ? maskMesh(this.toolpath.slice.modifiers[0].target) : null,
+            modifierOutline: !this.compareView && this.toolpath?.view.visible && this.toolpath.outline && this.toolpathParent()
+                ? { url: `mesh/${this.toolpath.id}-mask`, digest: this.toolpath.slice.modifierDigest, triangles: this.toolpath.outline.length / 9 } : null,
             rail: this.railStatus(),
             ...this.placementStatus(),
             slices: this.sliceStatus(),
@@ -2781,6 +2783,7 @@ export class Review {
         let sliceDir = null;
         let jobSha256;
         let job = {};
+        let recorded = null;
         if (input.file !== undefined) {
             const read = await readSource(input.file, root, "gcode");
             ({ buffer } = read);
@@ -2802,6 +2805,7 @@ export class Review {
                 shown = input.sliceDir;
             }
             const read = await readSliceFolder(dir);
+            recorded = read.modifier;
             jobSha256 = read.jobSha256;
             ({ buffer, transform } = read);
             sliceDir = dir;
@@ -2843,6 +2847,10 @@ export class Review {
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
         layer.jobSha256 = jobSha256;
         if (job.modifiers) layer.modifierPlacement = job.placement;
+        // A mesh mask's own triangles go to the analysis worker; every volume's outline is served as binary.
+        const mask = recorded && maskPositions(recorded);
+        if (recorded?.target.shape === "mesh") layer.maskPositions = mask;
+        layer.outline = mask ? (mask instanceof Float32Array ? mask : Float32Array.from(mask)) : null;
         layer.setView({ layer: input.layer ?? (this.restoring ? undefined : 0), below: input.below,
             ...(typeof input.syncSection === "boolean" ? { syncSection: input.syncSection } : {}) });
         try {
@@ -2869,7 +2877,7 @@ export class Review {
         if (previous && this.shownSlice === key && !activate) layer.setView({ ...previous.view });
         layer.key = key;
         this.toolpaths.set(key, layer);
-        this.server.registerToolpath(layer.id, (index) => layer.pack(index));
+        this.server.registerToolpath(layer.id, (index) => layer.pack(index), layer.outline);
         const known = this.slices.get(key);
         const parent = Array.isArray(job.inputs) ? job.inputs.find((i) => typeof i?.sha256 === "string") : null;
         const estimates = layer.overview?.estimates ?? known?.estimates;
@@ -2878,7 +2886,8 @@ export class Review {
             preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,
             createdAt: slice?.createdAt ?? known?.createdAt ?? null, dir: sliceDir ?? known?.dir ?? null, spec,
-            parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, sourcePath: parent?.path, placement: boundedData(job.placement), placementId: undefined, placementError: undefined });
+            parentSha: parent?.sha256 ?? null, sourceKey: parent?.sourceKey, sourcePath: parent?.path, placement: boundedData(job.placement), placementId: undefined, placementError: undefined,
+            maskSha256: job.modifiers?.[0]?.target?.file?.sha256 ?? known?.maskSha256 });
         this.associatePlacement(this.slices.get(key));
         this.startSurvival(layer);
         this.dismissedSlices.delete(key);

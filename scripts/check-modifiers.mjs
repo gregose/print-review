@@ -25,13 +25,21 @@ const cases = [
     { id: "offset", target: { shape: "box", centerMm: [10, -1, 6], sizeMm: [16, 18, 10] }, overrides: dense },
     { id: "enforce", kind: "support_enforcer", target: mask },
     { id: "block", kind: "support_blocker", target: mask },
+    { id: "sphere", target: { shape: "sphere", centerMm: [10, 0, 6], radiusMm: 7 }, overrides: dense },
+    // Two disjoint boxes written inside out: normalised, and cut as a non-convex section.
+    { id: "mesh", target: { shape: "mesh", file: "two-shells.stl" }, overrides: dense },
+    // The same box as "block", read from an STL: the general sections must agree with the box planes.
+    { id: "mesh-block", kind: "support_blocker", target: { shape: "mesh", file: "block-mask.stl" } },
 ];
+const inverted = (triangles) => triangles.map(([a, b, c]) => [a, c, b]);
 try {
     const block = path.join(root, "block.stl"), tee = path.join(root, "tee.stl");
     await writeFile(block, binaryStl(boxTriangles([-20, -12, 0], [20, 12, 12])));
     await writeFile(tee, binaryStl([...boxTriangles([-4, -12, 0], [4, 12, 9]), ...boxTriangles([-20, -12, 9], [20, 12, 12])]));
+    await writeFile(path.join(root, "two-shells.stl"), binaryStl(inverted([...boxTriangles([2, -8, 2], [9, 8, 10]), ...boxTriangles([11, -8, 2], [18, 8, 10])])));
+    await writeFile(path.join(root, "block-mask.stl"), binaryStl(boxTriangles([4, -13, 0], [21, 13, 10])));
     for (const engine of ["bambu", "orca"]) {
-        const controls = new Map();
+        const controls = new Map(), seen = new Map();
         for (const c of cases) {
             const input = {
                 engine, files: [c.kind ? tee : block], machine: "Bambu Lab H2D 0.4 nozzle",
@@ -39,7 +47,7 @@ try {
                 ...(c.id === "offset" && { placement: { rotateZDeg: 17, center: [127, 136] } }),
                 overrides: { curr_bed_type: "High Temp Plate",
                     ...(engine === "bambu" && { filament_map: 2, filament_map_mode: "Manual" }),
-                    ...(c.kind && { enable_support: true, support_type: c.id === "block" ? "normal(auto)" : "normal(manual)",
+                    ...(c.kind && { enable_support: true, support_type: c.kind === "support_blocker" ? "normal(auto)" : "normal(manual)",
                         support_interface_top_layers: 2, support_interface_bottom_layers: 2 }) },
             };
             const key = c.kind ?? (input.placement ? "offset" : "control");
@@ -49,6 +57,7 @@ try {
             const candidate = await readSliceArtifact(result.artifact.path);
             const measure = (art) => observeModifier(art.tp, art.job.placement, result.modifiers[0]);
             const a = measure(control), b = measure(candidate);
+            seen.set(c.id, b);
             console.info(engine, c.id, b.status, b.reason ?? "", b.wallPasses, a.inside.sparseMm, b.inside.sparseMm, a.inside.interfaceMm, b.inside.interfaceMm);
             try {
                 const inspected = await inspectSettings({ sliceId: result.sliceId }, context);
@@ -71,7 +80,14 @@ try {
                 if (c.id === "box") assert.deepEqual([a.outsideWallPasses, b.outsideWallPasses, b.boundary.passes], [2, 2, 7]);
                 if (c.overrides?.sparse_infill_density) assert.ok(b.inside.sparseMm > a.inside.sparseMm);
                 if (c.id === "height") assert.deepEqual([a.schedule.objectLayers, b.schedule.objectLayers], [20, 40]);
-                if (c.id === "block") assert.ok(a.inside.interfaceMm > 0 && b.inside.interfaceMm === 0);
+                if (c.id === "block" || c.id === "mesh-block") assert.ok(a.inside.interfaceMm > 0 && b.inside.interfaceMm === 0);
+                if (c.id === "mesh") assert.deepEqual([result.modifiers[0].mask.shells, result.modifiers[0].mask.reversed], [2, true]);
+                if (c.id === "mesh-block") {
+                    const box = seen.get("block");
+                    for (const side of ["inside", "outside"]) for (const [key, value] of Object.entries(b[side])) {
+                        assert.ok(Math.abs(value - box[side][key]) <= Math.max(0.5, Math.abs(box[side][key]) * 0.01), `${side} ${key}: ${value} vs box ${box[side][key]}`);
+                    }
+                }
                 if (c.id === "enforce") assert.ok(a.inside.interfaceMm === 0 && b.inside.interfaceMm > 0);
             } catch (error) {
                 console.error(`${engine} ${c.id}: ${error.message}`);

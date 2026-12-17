@@ -17,7 +17,7 @@
 import { readZip } from "../zip.mjs";
 import { encodeParts, indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
 import { PRESET_META_KEYS, expandedPreset } from "./profiles.mjs";
-import { maskMesh } from "../modifiers.mjs";
+import { maskPositions } from "../modifiers.mjs";
 
 const xml = (s) => String(s).replace(/[<>&"']/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[ch]);
 
@@ -202,7 +202,7 @@ function meshObject(positions, id, name, type) {
 }
 
 function modelFile(positions, modelToBed, name, generator, modifier) {
-    const mask = modifier && maskMesh(modifier.target);
+    const mask = modifier && maskPositions(modifier);
     const { parts: [model, part], item } = encodeParts(mask ? [positions, mask] : [positions], modelToBed);
     const component = (id, shift) => `<component objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${shift.join(" ")}"/>`;
     const parts = [

@@ -26,7 +26,7 @@ import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools, presetVersion } from "./app.mjs";
 import { bambuInputProject, overrideSlots } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
-import { checkedLaunch, recordModifier, resolveModifier } from "../modifiers.mjs";
+import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetJson } from "./profiles.mjs";
 import { checkFilamentIndexes } from "../typed-settings.mjs";
 
@@ -197,6 +197,7 @@ async function execute(job) {
 
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         record.gcode = { file: "plate_1.gcode", sha256: sha256(gcode), bytes: gcode.length };
+        await pinMask(record, job.modifier, artifactDir);
         recordModifier(record, job.modifier, project);
         await writeFile(path.join(artifactDir, "job.json"), JSON.stringify(record, null, 2) + "\n");
         const warnings = [];

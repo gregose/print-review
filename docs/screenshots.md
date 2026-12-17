@@ -123,6 +123,27 @@ writeFileSync(join(dir, "diff", "report.json"), JSON.stringify({ inputs }));
 JS
 ```
 
+For the modifier screenshot, write an ellipsoid mask over the head in the model's own STL
+coordinates. It stretches the plugin's 3,968-triangle unit sphere:
+
+```sh
+mkdir "$work/masks"
+node --input-type=module - "$work" <<'JS'
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { maskMesh } from "./com.github.copilot/extensions/print-review/lib/mask-geometry.mjs";
+import { binaryStl } from "./fixtures/analytic.mjs";
+
+const unit = maskMesh({ shape: "sphere", centerMm: [0, 0, 0], radiusMm: 1 });
+const radii = [7, 6, 3.5], centre = [9.15, 3.35, 13], triangles = [];
+for (let i = 0; i < unit.length; i += 9) {
+    triangles.push([0, 3, 6].map((j) => [0, 1, 2].map((k) => unit[i + j + k] * radii[k] + centre[k])));
+}
+writeFileSync(join(process.argv[2], "masks", "crown-mask.stl"), binaryStl(triangles, "crown mask"));
+JS
+echo "487e820ed37fdaafec8749bc6d417580bffe723e9ab6f6a89c5350745d8069ad  $work/masks/crown-mask.stl" | shasum -a 256 -c -
+```
+
 ## Slice the original twice
 
 Use the installed OrcaSlicer on macOS (2.5.3 for these captures). Check the exact preset
@@ -211,6 +232,19 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    outlined **× Exit**, both slice estimates and both green support bases. Match the A/B marks
    in **Estimates**, **Support material** and **Current layer** to the panes. Print time should
    show 13m 16s, 13m 40s and +24s; support should show 0.32 g, 0.44 g and +0.12 g.
+
+4. **`docs/images/modifier-mask.png`** — 1280 × 860, title **Copilot · Denser head**.
+   Slice the original upright once more in OrcaSlicer with the same machine, process and
+   filament, `overrides: {"layer_height": 0.2}` and no support settings. Add
+   `modifiers: [{"id": "crown", "kind": "settings", "target": {"shape": "mesh", "file":
+   "<work>/masks/crown-mask.stl"}, "overrides": {"sparse_infill_density": "40%"}}]`. Check
+   that `inspect_settings` reports the modifier `observed` over layers 41–72. Load the slice.
+   Use `set_view` with camera target `[9.15,3.35,8]`, direction `[-0.2,-0.7,1]` and distance `38`.
+   Then use `goto_layer` with `modifier: "crown"`, followed by `height: 9`, `below: 0` and
+   `syncSection: true`. Collapse **Line inspector**. Scroll **Model** until **Modifiers** ends at
+   the bottom of the panel. Check layer 45 at 9 mm, the linked 8.9 mm cut, the outline and label
+   **crown-mask.stl**, the denser crosshatch inside the short dashed layer outline, and
+   **Infill 15% → 40%**.
 
 ## Before publishing
 

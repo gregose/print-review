@@ -10,7 +10,7 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, roleOf } from "./gcode.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
-import { editableModifier } from "./modifiers.mjs";
+import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
 import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameDryingValue, sameValue, specOf } from "./settings.mjs";
@@ -125,7 +125,7 @@ export async function readSliceArtifact(dir, { compareCommands = false } = {}) {
     return {
         job: read.job, jobSha256: read.jobSha256, file: read.file, sha256: read.sha256, plate, transform: read.transform,
         verified: typeof read.job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp,
-        commandHash: commands?.digest("hex"),
+        commandHash: commands?.digest("hex"), modifier: read.modifier,
     };
 }
 
@@ -563,7 +563,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
     const local = art.job.modifiers ? {
         modifierDigest: art.job.modifierDigest, exportEligible: editableModifier(art.job) && Boolean(art.raw.bambuResult),
         modifiers: art.job.modifiers.map((m) => ({ ...m, serialized: m.overrides,
-            observed: observeModifier(art.tp, art.job.placement, m), retained: "Check export_project for the saved project" })),
+            observed: observeModifier(art.tp, art.job.placement, m, maskPositions(art.modifier)), retained: "Check export_project for the saved project" })),
     } : {};
     const report = await saveReport(workspace, bindingName("settings", art.jobSha256, art.sha256), {
         schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine, ...local,
@@ -828,17 +828,18 @@ function regionChanges(a, b, comp) {
     const left = a.job.modifiers?.[0], right = b.job.modifiers?.[0];
     if (!left && !right) return [];
     const same = a.job.modifierDigest === b.job.modifierDigest;
-    const windows = left && right && !same && JSON.stringify(left.target) !== JSON.stringify(right.target)
-        ? [[left, "removed"], [right, "added"]]
-        : [[right ?? left, same ? "same" : !left ? "added" : !right ? "removed" : "changed"]];
-    return windows.map(([modifier, change]) => {
+    const windows = left && right && !same && !sameRegion(left, right)
+        ? [[left, "removed", a], [right, "added", b]]
+        : [[right ?? left, same ? "same" : !left ? "added" : !right ? "removed" : "changed", right ? b : a]];
+    return windows.map(([modifier, change, owner]) => {
         const { id, target, kind } = modifier;
         const result = { id, target, kind, change };
         if (!comp.controlled) return { ...result, status: "unavailable", reason: comp.meaning };
+        const positions = maskPositions(owner.modifier);
         const read = (art) => {
             const own = art.job.modifiers?.[0];
-            const matches = own && JSON.stringify(own.target) === JSON.stringify(target) && own.kind === kind;
-            return observeModifier(art.tp, art.job.placement, matches ? own : { ...modifier, requested: {}, overrides: {} });
+            const matches = own && sameRegion(own, modifier) && own.kind === kind;
+            return observeModifier(art.tp, art.job.placement, matches ? own : { ...modifier, requested: {}, overrides: {} }, positions);
         };
         const baseline = read(a), candidate = read(b);
         const diff = (region) => Object.fromEntries(Object.keys(baseline[region]).map((key) =>

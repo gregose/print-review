@@ -780,6 +780,7 @@ button.review-link:hover { text-decoration: underline; }
 .sub { color: var(--muted); margin-bottom: 6px; word-break: break-word; }
 
 dl.facts { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+dl.facts.comparison-layers { grid-template-columns: auto minmax(0, 1fr); }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-word; }
 dl.facts dd.bad { color: var(--danger); }

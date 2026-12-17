@@ -410,7 +410,10 @@ the values and their sources. The slice list comes from `lib/catalogue.mjs`, whi
 G-code header and footer and available summary without parsing each toolpath. The parsed overview
 replaces those estimates and supplies `featureTimes` and `lineMaterial` to Line inspector. A toolpath
 comparison of two slice folders runs the same computation as `compare_slices` and keeps its
-report path. A plain G-code file has no slice folder; the comparison is visual only and
+report path. Folder keys include the job hash so two revisions can share identical G-code.
+`detail` retains the checks, `designControlled`, revision hashes in `models.a` and `models.b`,
+and a bounded schedule summary. The open pair derives `currentLayer` from the loaded toolpaths,
+not the largest changes. A plain G-code file has no slice folder; the comparison is visual only and
 `detail.unavailable` explains why.
 
 Measurements and annotations carry a permanent integer `no` from one counter, `nextNo` in the review
@@ -1578,20 +1581,35 @@ pose before slicing and does not read a verified replacement transform. The tran
   orientation or position, even for matching G-code hashes. Otherwise the kind is `identical output`
   (same G-code hash), `controlled settings comparison`
   (same model hash, placement matrix, engine and version, presets, and preset hashes and source when
-  recorded, with both G-code hashes verified), `preset comparison` (presets differ) or `uncontrolled`.
-  Identical output alone does not establish that the inputs were controlled.
+  recorded, with both G-code hashes verified), `preset comparison` (presets differ),
+  `Geometry changed, settings controlled` or `uncontrolled`.
+- **Design revisions.** `comparability.controlled` is for the same model. `designControlled` requires
+  different model hashes, verified G-code, matching placement with inverse transforms, the same
+  slicer and version, and printer, process and ordered filament presets checked against each job's
+  G-code. Compare source and expanded preset hashes when recorded. Both jobs must agree on explicit
+  overrides, local targets and settings (including inherited height), and every normalized key in
+  complete config blocks, before hiding bookkeeping in the panel. Check local support evidence and
+  each modifier's binding and pinned mask separately. `identical output` keeps precedence over the
+  design verdict. Changed geometry never qualifies for override attribution.
 - **Override effect.** `settings.effect` compares SHA-256 hashes of command lines, excluding comments,
   blank lines and surrounding whitespace. All commands count, including fan and speed changes. Requires
   controlled inputs, complete config blocks, toolpaths and matching overrides with at least one changed
   request. Otherwise the effect is unavailable. To isolate one setting's effect on this model,
   change only that setting between runs.
-- **Layers.** Per-layer deltas need identical layer Z and heights. Otherwise the result says where the
-  schedules first differ and gives none.
+- **Layers.** `layers.firstMismatch` reports the first unequal or missing print Z or thickness
+  (zero-based `index`, `baseline`, `candidate`; null side at the end of a print). No layers are
+  paired in that case. Whole-print deltas remain available. For matching schedules `layers.all`
+  includes B minus A path and filament in mm for each role present on either side. `changedAmounts`
+  counts layers where totals or role amounts differ, even if changes cancel out. `firstChange`
+  is the first such row or null. `changedLayers` also counts changes to paired slicer time estimates.
+  Comparing two saved 100-layer OrcaSlicer jobs for a 20 mm box with different cavity sizes took
+  32 ms median across seven runs after warm-up on an M1 Max with Node 22, including the 112,274-byte
+  report write. Of 60 changed layers, 59 differed in amounts and one in estimated time alone.
 - **Reports.** `files/print-review/reports/settings-<hash>.json` and `compare-<hash>.json` in the session
   workspace, schemas `print-review/settings-report@1` and `print-review/compare-report@1`. Each is
   named by a hash of the job.json and G-code hashes it was read from, and holds those hashes and the raw
   artifact hashes. Results returned to the agent are bounded (50 setting changes, 40 features, 16
-  materials, 20 layers); the report has everything.
+  materials, the first amount change and up to 20 largest filament changes); the report has everything.
 
 ### Security model
 

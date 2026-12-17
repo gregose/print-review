@@ -15,7 +15,7 @@ import { BUILD } from "./build.mjs";
 import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bambu/replay.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
-import { readSliceOverview, compareSummaries, compareSlices } from "./evidence.mjs";
+import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
 import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
 import { editableModifier, maskPositions } from "./modifiers.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
@@ -87,10 +87,6 @@ function runWorker(job, script, positions, options, onTopology) {
             else resolve(result);
         });
     });
-}
-
-function gcodeKey(sha, digest) {
-    return `gcode:${sha.slice(0, 12)}` + (digest ? `:${digest.slice(0, 12)}` : "");
 }
 
 export class Review {
@@ -1411,6 +1407,11 @@ export class Review {
         if (c.kind === "geometry" && out.open && this.compareView.mode === "overlay") out.material = this.materialStatus(c, meshes);
         if (c.detail) out.detail = c.detail;
         if (c.kind === "toolpath") {
+            const stale = ["a", "b"].some((side) => {
+                const binding = c.detail?.bindings?.[side], t = this.toolpaths.get(c[side]);
+                return binding && t && (binding.job !== t.jobSha256 || binding.gcode !== t.source.sha256);
+            });
+            if (stale) out.detail = { unavailable: "Slice changed since comparison. Compare the saved slices again." };
             const x = this.slices.get(c.a), y = this.slices.get(c.b);
             if (x?.analysis && y?.analysis) {
                 const same = this.sliceParent(x) && this.sliceParent(x) === this.sliceParent(y) &&
@@ -1423,6 +1424,9 @@ export class Review {
             out.layers = { a: at(c.a), b: at(c.b) };
             const rail = this.railStatus();
             if (rail) out.rail = { side: rail.side, heightMm: rail.heightMm, finished: rail.finished };
+            if (out.detail?.layers?.compared && Number.isInteger(out.layers.a) && out.layers.a === out.layers.b) {
+                out.currentLayer = currentLayerDelta(this.toolpaths.get(c.a).tp, this.toolpaths.get(c.b).tp, out.layers.a, out.detail.layers);
+            }
         }
         if (c.diff && this.diff) out.diffReport = this.diff;
         return out;
@@ -1476,7 +1480,9 @@ export class Review {
             const existing = this.comparisons.find((x) => x.kind === "toolpath" && x.a === a && x.b === b);
             let report = existing?.report ?? null;
             let detail = existing?.detail ?? null;
-            if (!existing) ({ report, detail } = await this.runSliceCompare(a, b));
+            if (!existing || (detail?.bindings && this.publicComparison(existing).detail.unavailable)) {
+                ({ report, detail } = await this.runSliceCompare(a, b));
+            }
             c = this.addComparison({ kind: "toolpath", a, b, by, report, detail, summary });
         }
         if (input.show) await this.openCompare(c, input);
@@ -1553,6 +1559,13 @@ export class Review {
         }
     }
 
+    // Two revisions can produce byte-identical G-code. Keep folder jobs distinct but
+    // reuse a pre-existing scene's shorter key when it already identifies this folder.
+    gcodeKey(sha, digest, jobSha256, dir) {
+        const key = `gcode:${sha.slice(0, 12)}` + (digest ? `:${digest.slice(0, 12)}` : "");
+        return !jobSha256 || this.slices.get(key)?.dir === dir ? key : `${key}:${jobSha256.slice(0, 12)}`;
+    }
+
     // compare_slices registers its result as a toolpath comparison (de-duplicated by A and B).
     async registerSliceCompare(input, result, workingDirectory, { show = false, summary } = {}) {
         const key = async (ref, side) => {
@@ -1565,11 +1578,11 @@ export class Review {
                 return k;
             }
             const sha = side.gcode?.sha256;
-            const k = typeof sha === "string" ? gcodeKey(sha, side.modifierDigest) : null;
-            if (!k) return null;
+            if (typeof sha !== "string") return null;
+            const root = await this.checkout(input.checkout, workingDirectory);
+            const { full } = await resolveFile(spec.sliceDir, root, "Slice folder");
+            const k = this.gcodeKey(sha, side.modifierDigest, side.jobSha256, full);
             if (!this.slices.has(k)) {
-                const root = await this.checkout(input.checkout, workingDirectory);
-                const { full } = await resolveFile(spec.sliceDir, root, "Slice folder");
                 this.slices.set(k, { key: k, sliceId: side.sliceId ?? null, label: side.sliceId ?? spec.sliceDir, dir: full,
                     spec: { sliceDir: spec.sliceDir, ...(root ? { checkout: root } : {}) }, parentSha: side.models?.[0]?.sha256 ?? null });
             }
@@ -2858,7 +2871,7 @@ export class Review {
         } catch (error) {
             layer.overview = { error: boundedData(String(error?.message ?? error)) };
         }
-        layer.compares = replay ? [] : await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest);
+        layer.compares = replay ? [] : await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest, jobSha256);
         if (replay) {
             layer.overview.estimates = {
                 printTimeS: { value: replay.totals.estimatedPrintS.b, source: "Re-slice result.json" },
@@ -2870,7 +2883,7 @@ export class Review {
         if (root) spec.checkout = root;
         // Each G-code is a slice in the list; loading the same one again replaces its entry.
         const key = replay ? `replay:${replay.inputHash}` : input.reviewedJob ? `reviewed:${jobSha256}`
-            : input.slice !== undefined ? `slice:${input.slice}` : gcodeKey(source.sha256, slice?.modifierDigest);
+            : input.slice !== undefined ? `slice:${input.slice}` : this.gcodeKey(source.sha256, slice?.modifierDigest, jobSha256, sliceDir);
         if (expectedKey && expectedKey !== key) throw new CanvasError("slice_mismatch", "The selected slice has changed since it was listed");
         const previous = this.toolpaths.get(key);
         if (previous) this.server.unregisterToolpath(previous.id);
@@ -2927,7 +2940,7 @@ export class Review {
 
     // Re-reads the compare reports that include the loaded slice, after compare_slices writes one.
     async refreshCompares() {
-        for (const t of this.toolpaths.values()) t.compares = await compareSummaries(this.workspacePath, t.source?.sha256, t.slice?.modifierDigest);
+        for (const t of this.toolpaths.values()) t.compares = await compareSummaries(this.workspacePath, t.source?.sha256, t.slice?.modifierDigest, t.jobSha256);
         await this.refreshCatalogue();
         this.changed();
     }

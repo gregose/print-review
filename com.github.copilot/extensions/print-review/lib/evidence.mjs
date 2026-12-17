@@ -7,13 +7,14 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, roleOf } from "./gcode.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
-import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, sameDryingValue, sameValue, specOf } from "./settings.mjs";
+import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, requestedText, sameDryingValue, sameValue, specOf } from "./settings.mjs";
 
 export const SETTINGS_REPORT_SCHEMA = "print-review/settings-report@1";
 export const COMPARE_REPORT_SCHEMA = "print-review/compare-report@1";
@@ -200,7 +201,7 @@ export function printEstimates(header, summary, plate, bambuTotalG) {
  * Normalized output metrics. `estimate` values are the slicer's predictions; `counted` values are summed
  * from the G-code moves.
  */
-export function metricsOf(art) {
+export function metricsOf(art, { includeLayers = true } = {}) {
     const { tp } = art;
     const h = tp.header;
     const stats = art.raw.statistics;
@@ -286,18 +287,20 @@ export function metricsOf(art) {
     for (const [name, r] of Object.entries(tp.totals.roles)) roles[name] = { pathMm: r.pathMm, filamentMm: r.filamentMm, moves: r.moves };
 
     const statLayers = Array.isArray(stats?.layers) ? stats.layers : null;
-    const layers = tp.layers.map((layer, i) => {
-        const st = tp.rangeStats(layer.firstMove, layer.endMove);
-        const engine = statLayers?.[i];
-        const matched = isObject(engine) && num(engine.z) !== null && Math.abs(engine.z - layer.z) <= 1e-3;
-        return {
-            index: i, zMm: round(layer.z), heightMm: round(layer.height),
-            filamentMm: st.filamentMm, pathMm: round(Object.values(st.roles).reduce((n, r) => n + r.pathMm, 0), 3),
-            estimatedS: matched ? round(engine.time, 3) : null, weightG: matched ? round(engine.weight, 5) : null,
-        };
-    });
+    const layers = includeLayers ? tp.layers.map((_, i) => layerMetrics(tp, i, statLayers?.[i])) : null;
 
     return { totals, accounting, support, auxiliary, materials, features: boundedData(features), roles, layers };
+}
+
+function layerMetrics(tp, index, engine) {
+    const layer = tp.layers[index];
+    const st = tp.rangeStats(layer.firstMove, layer.endMove);
+    const matched = isObject(engine) && num(engine.z) !== null && Math.abs(engine.z - layer.z) <= 1e-3;
+    return {
+        index, zMm: round(layer.z), heightMm: round(layer.height), roles: st.roles,
+        filamentMm: st.filamentMm, pathMm: round(Object.values(st.roles).reduce((n, r) => n + r.pathMm, 0), 3),
+        estimatedS: matched ? round(engine.time, 3) : null, weightG: matched ? round(engine.weight, 5) : null,
+    };
 }
 
 // ---------- Support ----------
@@ -495,7 +498,7 @@ async function saveReport(workspace, name, report) {
     const dir = path.join(workspace, "files", "print-review", "reports");
     await mkdir(dir, { recursive: true });
     if ((await lstat(dir)).isSymbolicLink()) throw new CanvasError("path_invalid", "The reports folder is a symlink; refusing to write through it");
-    const text = `${JSON.stringify(report, null, 2)}\n`;
+    const text = `${JSON.stringify(report, null, report.layers?.all ? 0 : 2)}\n`;
     const target = path.join(dir, name);
     const tmp = path.join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
     await writeFile(tmp, text, { flag: "wx" });
@@ -543,7 +546,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
     if (!view) {
         throw new CanvasError("gcode_invalid", "The G-code has no slicer config block (; CONFIG_BLOCK_START or ; prusaslicer_config), so its effective settings can't be read");
     }
-    const metrics = metricsOf(art);
+    const metrics = metricsOf(art, { includeLayers: false });
     const overrides = overridesOf(art.job);
     const keys = {};
     for (const key of input.keys ?? []) {
@@ -667,7 +670,105 @@ function comparability(a, b, va, vb) {
         "pose comparison": "the same model was placed differently; deltas are not attributable to settings alone",
         uncontrolled: "the inputs differ or can't be verified; output deltas are not attributable to settings alone",
     }[kind];
-    return { kind, controlled: verified && inputsSame && presetsSame, meaning, reasons, checks: boundedData(checks) };
+    return { kind, controlled: verified && inputsSame && presetsSame, designControlled: false, meaning, reasons, checks };
+}
+
+// Equal requests alone don't establish that either job used the requested presets or overrides.
+function designEvidence({ job, config, tp, transform, verified, modifier }, view) {
+    const gaps = [];
+    const named = (v) => typeof v === "string" && v.trim().length > 0;
+    if (modelHashes(job)?.length !== 1) gaps.push("Expected one model hash");
+    if (!verified) gaps.push("G-code hash missing");
+    if (!transform || !job.placement?.modelToBed) gaps.push("Placement missing");
+    const engine = engineOf(job);
+    if (!named(engine.name)) gaps.push("Slicer missing");
+    else if (!named(engine.version)) gaps.push("Slicer version missing");
+    else if (!["orca", "bambu"].includes(engine.id) || engine.name !== (engine.id === "orca" ? "OrcaSlicer" : "Bambu Studio") ||
+        engine.version !== job.engine.version) gaps.push("Slicer identity mismatch");
+    else if (tp.header.generator && tp.header.generator !== `${engine.name} ${engine.version}`) gaps.push("Slicer differs from G-code");
+    if (!tp.layers.length || !tp.totals.extrusionMoves || (tp.header.layers !== null && tp.header.layers !== tp.layers.length)) {
+        gaps.push("Incomplete toolpath");
+    }
+    if (!isObject(job.overrides)) gaps.push("Overrides not recorded");
+    const source = job.profiles?.source;
+    if (source !== undefined && ![source?.format, source?.vendor, source?.version].every(named)) gaps.push("Preset source incomplete");
+    if (!view) return [...gaps, "Settings block missing"];
+    if (!config.closed || config.truncated || config.malformed) gaps.push("Settings block incomplete");
+    for (const key of ["nozzle_diameter", "filament_diameter", "filament_type", "layer_height", "initial_layer_print_height",
+        "wall_loops", "sparse_infill_density", "enable_support"]) {
+        if (!config.entries.get(key)?.trim()) gaps.push(`${key} missing`);
+    }
+    if (config.conflict) gaps.push(`Conflicting values for ${config.conflict}`);
+    const { machine, process, filaments, inheritsGroup } = view.presets;
+    const ids = effective(config, "filament_settings_id")?.value;
+    if (!filaments.length || filaments.length !== (Array.isArray(ids) ? ids.length : 1)) gaps.push("Filament presets incomplete");
+    if (inheritsGroup?.note) gaps.push("Preset inheritance incomplete");
+    const presets = [["Printer", machine], ["Process", process], ...filaments.map((p, i) => [`Filament ${i + 1}`, p])];
+    for (const [name, p] of presets) {
+        if (p.status !== "match" || !named(p.requested?.name) || ((p.observed.inherits || engine.id === "orca") && !named(p.requested.inherits)) ||
+            (p.requested.inherits && p.requested.inherits !== p.requested.name && p.observed.inherits !== p.requested.inherits)) {
+            gaps.push(`${name} preset ${p.status === "mismatch" ? "mismatch" : "unverified"}`);
+        }
+    }
+    const profiles = [job.profiles?.machine, job.profiles?.process, ...(Array.isArray(job.profiles?.filaments) ? job.profiles.filaments : [])];
+    if (profiles.some((p) => p?.sha256 !== undefined) && !profiles.every((p) => HEX64.test(p?.sha256 ?? ""))) gaps.push("Preset hashes incomplete");
+    for (const o of view.overrideChecks) if (o.status !== "match") gaps.push(`${o.key} ${o.status}`);
+    if (modifier) {
+        const keys = modifier.kind === "settings" ? Object.keys(modifier.requested) : [modifier.kind];
+        const height = modifier.target.shape === "height";
+        const inherited = height && !modifier.requested.layer_height;
+        if (modifier.frame !== (height ? "print" : "model") ||
+            (height && (!isDeepStrictEqual(modifier.heightRangeMm, [modifier.target.fromMm, modifier.target.toMm]) ||
+                !(Number(modifier.overrides.layer_height) > 0))) ||
+            (inherited && Number(modifier.overrides.layer_height) !== Number(config.entries.get("layer_height"))) ||
+            Object.keys(modifier.overrides).some((k) => !Object.hasOwn(modifier.requested, k) && !(inherited && k === "layer_height")) ||
+            keys.some((k) => modifier.evidence?.[k]?.supported !== true || modifier.evidence[k].status !== "supported")) {
+            gaps.push("Local settings unverified");
+        } else if (modifier.requested.layer_height && observeModifier(tp, job.placement, modifier).status === "contradicted") {
+            gaps.push("Local layer height mismatch");
+        }
+    }
+    return gaps;
+}
+
+function sameModifier(a, b) {
+    if (!a || !b) return !a && !b;
+    return a.kind === b.kind && a.frame === b.frame && sameRegion(a, b) &&
+        isDeepStrictEqual(a.requested, b.requested) && isDeepStrictEqual(a.overrides, b.overrides);
+}
+
+function compareDesign(comp, a, b, va, vb, settings) {
+    const checks = comp.checks;
+    const placement = checks.find((c) => c.name === "placement");
+    if (placement.status === "same" && (!a.transform || !b.transform)) {
+        placement.status = "unverified";
+        placement.reason = "Missing inverse placement";
+    }
+    for (const [side, art, view] of [["A", a, va], ["B", b, vb]]) {
+        const gaps = designEvidence(art, view);
+        checks.push({ name: `${side} evidence`, status: gaps.length ? "unverified" : "verified",
+            ...(gaps.length && { reason: gaps.join("; ") }) });
+    }
+    const evidence = (name, changes) => ({
+        name, status: changes.length ? "different" : "same",
+        ...(changes.length && { reason: changes.map((c) => c.key).join(", ") }),
+    });
+    checks.push(isObject(a.job.overrides) && isObject(b.job.overrides) ? evidence("overrides", settings.requestedChanges)
+        : { name: "overrides", status: "unavailable", reason: "Overrides not recorded" },
+        settings.status === "compared" ? evidence("effective settings", settings.changes)
+            : { name: "effective settings", status: "unavailable", reason: settings.reason },
+        { name: "local settings", status: sameModifier(a.modifier, b.modifier) ? "same" : "different" });
+    const failures = checks.filter((c) => c.name !== "model" && !["same", "verified"].includes(c.status));
+    comp.designControlled = !failures.length;
+    if (comp.designControlled) {
+        comp.reasons = [];
+        if (comp.kind !== "identical output") {
+            comp.kind = "Geometry changed, settings controlled";
+            comp.meaning = "Different model versions with matching placement, slicer, presets, overrides, local and effective settings";
+        }
+    } else {
+        comp.reasons = ["model: different", ...failures.map((c) => `${c.name}: ${c.reason ?? c.status}`)];
+    }
 }
 
 function delta(ma, mb) {
@@ -715,12 +816,18 @@ function sameStudioSlots(key, mesh, project) {
 }
 
 function settingsChanges(va, vb, a, b, comp) {
+    const oa = overridesOf(a.job), ob = overridesOf(b.job);
+    const revision = comp.checks.some((c) => c.name === "model" && c.status === "different");
+    const requestedChanges = [...new Set([...Object.keys(oa), ...Object.keys(ob)])]
+        .filter((k) => !revision ? JSON.stringify(oa[k] ?? null) !== JSON.stringify(ob[k] ?? null) :
+            !Object.hasOwn(oa, k) || !Object.hasOwn(ob, k) ||
+            !sameValue(normalizeValue(k, requestedText(oa[k])), normalizeValue(k, requestedText(ob[k]))))
+        .map((k) => ({ key: k, baseline: oa[k] ?? null, candidate: ob[k] ?? null }));
     if (!va || !vb) {
         const which = [!va ? "baseline" : null, !vb ? "candidate" : null].filter(Boolean).join(" and ");
-        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [], requestedChanges: [] };
+        return { status: "unavailable", reason: `the ${which} G-code has no config block`, changes: [], requestedChanges };
     }
     const ea = a.config.entries, eb = b.config.entries;
-    const oa = overridesOf(a.job), ob = overridesOf(b.job);
     const meshAndProject = comp.controlled && Boolean(a.job.modifiers) !== Boolean(b.job.modifiers) &&
         singleMaterialStudio(a) && singleMaterialStudio(b) && a.tp.usedTools[0] === b.tp.usedTools[0];
     const changes = [];
@@ -729,7 +836,7 @@ function settingsChanges(va, vb, a, b, comp) {
         if (ra === rb) continue;
         const na = ra === undefined ? null : normalizeValue(key, ra);
         const nb = rb === undefined ? null : normalizeValue(key, rb);
-        if (na && nb && na.type === nb.type && sameValue(na, nb)) continue;
+        if (na && nb && (na.type === nb.type || (revision && specOf(key)?.perTool)) && sameValue(na, nb)) continue;
         if (meshAndProject && na && nb && !Object.hasOwn(oa, key) && !Object.hasOwn(ob, key) &&
             (a.job.modifiers ? sameStudioSlots(key, nb, na) : sameStudioSlots(key, na, nb))) continue;
         const change = { key, group: specOf(key)?.group ?? null, baseline: na?.raw ?? null, candidate: nb?.raw ?? null };
@@ -740,15 +847,13 @@ function settingsChanges(va, vb, a, b, comp) {
     }
     const rank = (c) => (c.requested ? 0 : c.group ? 1 : 2);
     changes.sort((x, y) => rank(x) - rank(y) || x.key.localeCompare(y.key));
-    const requestedOnly = [...new Set([...Object.keys(oa), ...Object.keys(ob)])]
-        .filter((k) => JSON.stringify(oa[k] ?? null) !== JSON.stringify(ob[k] ?? null))
-        .map((k) => ({ key: k, baseline: oa[k] ?? null, candidate: ob[k] ?? null }));
-    return { status: "compared", count: changes.length, changes, requestedChanges: requestedOnly };
+    return { status: "compared", count: changes.length, changes, requestedChanges };
 }
 
 // Compare all commands (including fan, temperature and speed), not just movement totals. A
 // group of overrides can only be assessed together; don't attribute an effect to each key.
 function settingEffect(a, b, va, vb, comp, settings) {
+    if (comp.checks.some((c) => c.name === "model" && c.status === "different")) return { status: "unavailable", reason: "Geometry changed" };
     if (!comp.controlled || comp.reasons.length) return { status: "unavailable", reason: "Requires the same verified inputs and presets" };
     if (![a, b].every((art) => art.config?.closed && !art.config.truncated && art.commandHash && art.tp.moves)) {
         return { status: "unavailable", reason: "Requires complete config blocks and toolpaths" };
@@ -790,12 +895,74 @@ function materialComparison(sa, sb) {
     return out;
 }
 
-function layerComparison(ma, mb) {
+function roleComparison(left, right, unavailableRoles, material) {
+    const roles = {};
+    for (const name of new Set([...Object.keys(left), ...Object.keys(right)])) {
+        const x = left[name], y = right[name];
+        const reason = unavailableRoles[name];
+        const amount = (key) => {
+            if (material?.[name]) return material[name].observed[key];
+            const a = x?.[key] ?? 0, b = y?.[key] ?? 0;
+            if (reason) return { baseline: null, candidate: null, status: "unavailable", reason };
+            if (!material) return { baseline: a, candidate: b, delta: round(b - a) };
+            const source = "counted from G-code";
+            return delta({ value: a, source }, { value: b, source });
+        };
+        const pathMm = amount("pathMm"), filamentMm = amount("filamentMm");
+        const change = reason ? "unavailable" : !x ? "added" : !y ? "removed" : pathMm.delta || filamentMm.delta ? "changed" : "same";
+        roles[name] = { change, pathMm, filamentMm };
+    }
+    return roles;
+}
+
+function layerDelta(x, y, unavailableRoles) {
+    const row = { index: x.index, zMm: x.zMm, heightMm: x.heightMm,
+        filamentMm: { baseline: x.filamentMm, candidate: y.filamentMm, delta: round(y.filamentMm - x.filamentMm) },
+        pathMm: { baseline: x.pathMm, candidate: y.pathMm, delta: round(y.pathMm - x.pathMm, 3) },
+        roles: roleComparison(x.roles, y.roles, unavailableRoles) };
+    if (x.estimatedS !== null && y.estimatedS !== null) row.estimatedS = { baseline: x.estimatedS, candidate: y.estimatedS, delta: round(y.estimatedS - x.estimatedS, 3) };
+    return row;
+}
+
+const changedAmounts = (r) => r.filamentMm.delta !== 0 || r.pathMm.delta !== 0 ||
+    Object.values(r.roles).some(({ change }) => change !== "same" && change !== "unavailable");
+
+// Only the open pair needs navigation beyond the action's bounded examples.
+// Remember the next change across a run of unchanged layers while scrubbing.
+const navigation = new WeakMap();
+export function currentLayerDelta(a, b, index, layers) {
+    const { unavailableRoles, firstChange } = layers;
+    if (!navigation.has(layers)) navigation.set(layers, { next: [] });
+    const cache = navigation.get(layers);
+    const { next } = cache;
+    const read = (i) => layerDelta(layerMetrics(a, i), layerMetrics(b, i), unavailableRoles);
+    if (cache.current?.index !== index) cache.current = read(index);
+    if (!firstChange || index < firstChange.index) return { ...cache.current, nextZMm: firstChange?.zMm ?? null };
+    if (next[index] === undefined) {
+        let height = null, i = index;
+        while (++i < a.layers.length) {
+            const row = read(i);
+            if (changedAmounts(row)) {
+                height = row.zMm;
+                break;
+            }
+            if (next[i] !== undefined) {
+                height = next[i];
+                break;
+            }
+        }
+        for (let j = index; j < i; j++) next[j] = height;
+    }
+    return { ...cache.current, nextZMm: next[index] };
+}
+
+function layerComparison(ma, mb, unavailableRoles) {
     const la = ma.layers, lb = mb.layers;
     let firstDiff = -1;
     const n = Math.min(la.length, lb.length);
     for (let i = 0; i < n; i++) {
-        if (Math.abs(la[i].zMm - lb[i].zMm) > 1e-4 || (la[i].heightMm !== null && lb[i].heightMm !== null && Math.abs(la[i].heightMm - lb[i].heightMm) > 1e-4)) {
+        if (la[i].zMm === null || lb[i].zMm === null || Math.abs(la[i].zMm - lb[i].zMm) > 1e-4 ||
+            la[i].heightMm === null || lb[i].heightMm === null || Math.abs(la[i].heightMm - lb[i].heightMm) > 1e-4) {
             firstDiff = i;
             break;
         }
@@ -803,38 +970,37 @@ function layerComparison(ma, mb) {
     if (firstDiff < 0 && la.length !== lb.length) firstDiff = n;
     const range = (l) => (l.length ? `${l.length} layers, z ${l[0].zMm} to ${l[l.length - 1].zMm} mm` : "no layers");
     if (firstDiff >= 0) {
-        const at = (l) => (l[firstDiff] ? `z ${l[firstDiff].zMm} mm` : "no layer");
+        const side = (l) => l[firstDiff] ? { zMm: l[firstDiff].zMm, heightMm: l[firstDiff].heightMm } : null;
+        const firstMismatch = { index: firstDiff, baseline: side(la), candidate: side(lb) };
+        const thickness = firstMismatch.baseline?.zMm === firstMismatch.candidate?.zMm;
+        const at = (l) => !l ? "no layer" : thickness ? `height ${l.heightMm === null ? "unknown" : `${l.heightMm} mm`}`
+            : l.zMm === null ? "Z unknown" : `z ${l.zMm} mm`;
         return {
-            compared: false,
-            reason: `The layer schedules differ (baseline ${range(la)}; candidate ${range(lb)}; first difference at layer ${firstDiff}: ${at(la)} vs ${at(lb)}). `
-                + "Index-to-index deltas would compare different heights, so per-layer deltas are not reported.",
+            compared: false, firstMismatch,
+            reason: `The layer schedules differ (baseline ${range(la)}; candidate ${range(lb)}; first difference at layer ${firstDiff}: ${at(firstMismatch.baseline)} vs ${at(firstMismatch.candidate)}).`,
             all: null,
         };
     }
-    const all = la.map((x, i) => {
-        const y = lb[i];
-        const row = { index: i, zMm: x.zMm, filamentMm: { baseline: x.filamentMm, candidate: y.filamentMm, delta: round(y.filamentMm - x.filamentMm) },
-            pathMm: { baseline: x.pathMm, candidate: y.pathMm, delta: round(y.pathMm - x.pathMm, 3) } };
-        if (x.estimatedS !== null && y.estimatedS !== null) row.estimatedS = { baseline: x.estimatedS, candidate: y.estimatedS, delta: round(y.estimatedS - x.estimatedS, 3) };
-        return row;
-    });
-    const changed = all.filter((r) => r.filamentMm.delta !== 0 || r.pathMm.delta !== 0 || (r.estimatedS && r.estimatedS.delta !== 0));
+    const all = la.map((x, i) => layerDelta(x, lb[i], unavailableRoles));
+    const amounts = all.filter(changedAmounts);
+    const changed = all.filter((r) => changedAmounts(r) || r.estimatedS?.delta);
     const largest = [...changed].sort((x, y) => Math.abs(y.filamentMm.delta) - Math.abs(x.filamentMm.delta) || x.index - y.index).slice(0, LIMITS.layers);
-    return { compared: true, schedule: range(la), changedLayers: changed.length, largestFilamentChanges: largest, all };
+    return { compared: true, schedule: range(la), changedLayers: changed.length, changedAmounts: amounts.length,
+        firstChange: amounts[0] ?? null, largestFilamentChanges: largest, all };
 }
 
 // Measure the same window on both sides, including when the control had no target.
 function regionChanges(a, b, comp) {
     const left = a.job.modifiers?.[0], right = b.job.modifiers?.[0];
     if (!left && !right) return [];
-    const same = a.job.modifierDigest === b.job.modifierDigest;
+    const same = sameModifier(left, right);
     const windows = left && right && !same && !sameRegion(left, right)
         ? [[left, "removed", a], [right, "added", b]]
         : [[right ?? left, same ? "same" : !left ? "added" : !right ? "removed" : "changed", right ? b : a]];
     return windows.map(([modifier, change, owner]) => {
         const { id, target, kind } = modifier;
         const result = { id, target, kind, change };
-        if (!comp.controlled) return { ...result, status: "unavailable", reason: comp.meaning };
+        if (!comp.controlled) return { ...result, status: "unavailable", reason: "Local effect requires the same verified model, placement and presets" };
         const positions = maskPositions(owner.modifier);
         const read = (art) => {
             const own = art.job.modifiers?.[0];
@@ -885,10 +1051,11 @@ export async function compareSlices(input, { workspace, checkout }) {
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
     const settings = settingsChanges(va, vb, a, b, comp);
-    const modifiers = regionChanges(a, b, comp);
-    if (a.job.modifierDigest !== b.job.modifierDigest) {
+    if (comp.checks.some((c) => c.name === "model" && c.status === "different")) compareDesign(comp, a, b, va, vb, settings);
+    if (!sameModifier(a.modifier, b.modifier)) {
         settings.requestedChanges.unshift({ key: "modifiers", baseline: a.job.modifiers ?? [], candidate: b.job.modifiers ?? [] });
     }
+    const modifiers = regionChanges(a, b, comp);
     settings.effect = settingEffect(a, b, va, vb, comp, settings);
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
@@ -904,14 +1071,13 @@ export async function compareSlices(input, { workspace, checkout }) {
         const x = ma.features[name], y = mb.features[name];
         return [name, compareFields(x, y, ["timeS", "volumeMm3", "weightG"], x?.source ?? "baseline (feature not listed)", y?.source ?? "candidate (feature not listed)")];
     }));
-    const roleNames = [...new Set([...Object.keys(ma.roles), ...Object.keys(mb.roles)])];
-    const roles = Object.fromEntries(roleNames.map((name) => {
-        const counted = "counted from G-code";
-        const x = ma.roles[name] ?? { pathMm: 0, filamentMm: 0 }, y = mb.roles[name] ?? { pathMm: 0, filamentMm: 0 };
-        const observed = support.roles[name]?.observed ?? auxiliary.roles[name]?.observed;
-        return [name, observed ? { pathMm: observed.pathMm, filamentMm: observed.filamentMm } : compareFields(x, y, ["pathMm", "filamentMm"], counted, counted)];
-    }));
-    const layers = layerComparison(ma, mb);
+    const material = { ...support.roles, ...auxiliary.roles };
+    const unavailableRoles = {};
+    for (const [name, { observed }] of Object.entries(material)) {
+        if (observed.pathMm.reason) unavailableRoles[name] = observed.pathMm.reason;
+    }
+    const roles = roleComparison(ma.roles, mb.roles, unavailableRoles, material);
+    const layers = layerComparison(ma, mb, unavailableRoles);
     const side = (art, id, view) => ({ ...id, engine: engineOf(art.job), mismatches: boundedData(view?.mismatches.slice(0, LIMITS.list) ?? []) });
     const baseline = side(a, identity(a, ra.shown), va);
     const candidate = side(b, identity(b, rb.shown), vb);
@@ -924,7 +1090,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     return {
         baseline,
         candidate,
-        comparability: comp,
+        comparability: { ...comp, reasons: boundedData(comp.reasons), checks: boundedData(comp.checks) },
         ...(modifiers.length && { modifiers }),
         settings: { ...settings, changes: boundedData(settings.changes.slice(0, LIMITS.settings)), requestedChanges: boundedData(settings.requestedChanges.slice(0, LIMITS.list)),
             ...(settings.count > LIMITS.settings ? { more: `${settings.count - LIMITS.settings} more changes in the saved report` } : {}) },
@@ -976,7 +1142,7 @@ export function sliceOverview(art) {
     const presetRow = (what, p) => ({ what, requested: p.requested?.name ?? null, used: p.observed.settingsId, status: p.status });
     const presets = view ? [presetRow("Printer", view.presets.machine), presetRow("Process", view.presets.process),
         ...view.presets.filaments.map((p, i) => presetRow(view.presets.filaments.length > 1 ? `Filament ${i + 1}` : "Filament", p))] : [];
-    const metrics = metricsOf(art);
+    const metrics = metricsOf(art, { includeLayers: false });
     const featureTimes = Object.entries(metrics.features)
         .filter(([, f]) => num(f?.timeS) !== null && f.timeS > 0)
         .map(([name, f]) => {
@@ -1055,7 +1221,7 @@ export async function readSliceOverview({ dir, job = {}, sha256, gcode, tp }) {
  * Compare reports in the session workspace that include this G-code (by sha256), newest first, reduced
  * to what the inspector shows. Read-only; unreadable reports are skipped.
  */
-export async function compareSummaries(workspace, gcodeSha256, modifierDigest) {
+export async function compareSummaries(workspace, gcodeSha256, modifierDigest, jobSha256) {
     if (!workspace || !HEX64.test(gcodeSha256 ?? "")) return [];
     const dir = path.join(workspace, "files", "print-review", "reports");
     let names;
@@ -1075,7 +1241,7 @@ export async function compareSummaries(workspace, gcodeSha256, modifierDigest) {
         }
         if (!isObject(report) || report.schema !== COMPARE_REPORT_SCHEMA) continue;
         const role = ["baseline", "candidate"].find((side) => report[side]?.gcode?.sha256 === gcodeSha256 &&
-            report[side].modifierDigest === modifierDigest);
+            report[side].modifierDigest === modifierDigest && (!jobSha256 || report[side].jobSha256 === jobSha256));
         if (!role) continue;
         const other = role === "baseline" ? report.candidate : report.baseline;
         const changes = Array.isArray(report.settings?.changes) ? report.settings.changes : [];
@@ -1086,6 +1252,7 @@ export async function compareSummaries(workspace, gcodeSha256, modifierDigest) {
             other: { sliceId: other?.sliceId ?? null, folder: other?.folder ?? null },
             kind: report.comparability?.kind ?? null,
             controlled: report.comparability?.controlled === true,
+            designControlled: report.comparability?.designControlled === true,
             meaning: report.comparability?.meaning ?? null,
             settingChanges: num(report.settings?.count) ?? changes.length,
             changes: changes.slice(0, 8).map((c) => ({ key: c.key, baseline: c.baseline, candidate: c.candidate })),

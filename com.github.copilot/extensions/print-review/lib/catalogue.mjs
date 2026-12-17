@@ -215,8 +215,25 @@ export function compareDetail(result) {
     const auxiliary = materialDetail(result?.auxiliary);
     const checks = Array.isArray(result?.comparability?.checks) ? result.comparability.checks : [];
     const changes = tidyChanges((Array.isArray(result?.settings?.changes) ? result.settings.changes : []).map((c) => ({ key: c.key, a: c.baseline, b: c.candidate })));
+    const revision = checks.some((c) => c.name === "model" && c.status === "different");
+    if (revision) {
+        const requests = result.settings.requestedChanges.filter((r) => r.key !== "modifiers" && !changes.some((c) => c.key === r.key));
+        changes.unshift(...tidyChanges(requests.map((r) => ({ key: r.key, a: r.baseline ?? "Preset", b: r.candidate ?? "Preset", requested: true }))));
+    }
+    const model = (side) => side.models.find((m) => !m.role || m.role === "model");
+    const binding = (side) => ({ job: side.jobSha256, gcode: side.gcode.sha256 });
+    const { layers } = result;
+    const unavailableRoles = Object.fromEntries(Object.entries(result.roles).filter(([, r]) => r.change === "unavailable")
+        .map(([role, r]) => [role, r.pathMm.reason]));
     return boundedData({
         controlled: result?.comparability?.controlled === true,
+        designControlled: result.comparability.designControlled,
+        checks: checks.map(({ name, status, reason }) => ({ name, status, reason })),
+        ...(revision && { models: { a: model(result.baseline), b: model(result.candidate) } }),
+        bindings: { a: binding(result.baseline), b: binding(result.candidate) },
+        layers: layers.compared ? { compared: true, changedAmounts: layers.changedAmounts, unavailableRoles,
+            firstChange: layers.firstChange && { index: layers.firstChange.index, zMm: layers.firstChange.zMm } }
+            : { compared: false, firstMismatch: layers.firstMismatch },
         comparability: result?.comparability?.kind ?? null,
         meaning: result?.comparability?.meaning ?? null,
         // Why it isn't controlled: the checks that differ or can't be verified, and how the pose differs.

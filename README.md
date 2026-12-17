@@ -138,9 +138,11 @@ After a slicer update, print-review checks each requested setting or support mas
 
 In **Model**, select a slice to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
 
-The model keeps its own eye, color and **Solid** or **Translucent** setting. The target's outline follows the camera around curved masks. Long dashes trace its hidden edges; short dashes mark the current layer's intersection. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
+Boxes, cylinders, spheres and STL masks appear as a glass shell with rings at print layers. The rings above the current layer are fainter. Short dashes mark the current layer's cut through the mask; long dashes trace hidden edges. Hover over the volume or its row to tint the part inside the mask and trace where the two meet. Dense masks show just the rings while you orbit.
 
-![An ellipsoid STL mask, crown-mask.stl, raises sparse infill in the Copilot mascot's head from 15% to 40% in OrcaSlicer. Section is linked at layer 45, 9 mm: the crosshatch is denser inside the dashed layer outline. Modifiers lists the mask's size, 14 × 12 × 7 mm, its STL centre, 3,968 triangles, layers 41–72 and Infill 15% global, 40% local.](docs/images/modifier-mask.png)
+The model keeps its own eye, color and **Solid** or **Translucent** setting. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
+
+![A blue glass shell and contour rings show the ellipsoid crown-mask.stl over the Copilot mascot's head. Section is linked at layer 45, 9 mm. Red crosshatch paths are closer together inside the dashed ring. Modifiers shows a 14 × 12 × 7 mm mask with 3,968 triangles over layers 41–72 and 15% global versus 40% local infill.](docs/images/modifier-mask.png)
 
 **Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 

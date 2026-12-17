@@ -251,7 +251,10 @@ Examples (alternatives):
   `modifier` set to its ID to show the volume or `null` to hide it. Optional `sliceKey` checks
   the shown slice. This preserves the camera, layer window, cut and rendering mode. Use
   `syncSection: true` to expose paths inside a solid model, or `set_view` with `translucent: true`
-  to look through it. Selecting a modifier finding temporarily reveals an untouched target at
+  to look through it. Boxes, cylinders, spheres and STL masks show a glass shell and print-layer
+  rings. Rings above the current layer are fainter; short dashes mark the current cut. Hover the
+  row or volume to tint the part inside the mask and trace their intersection. Dense masks show
+  only rings during orbit. Selecting a modifier finding temporarily reveals an untouched target at
   the witness layer. An explicit hide or show survives Review navigation, Back and reload.
   Comparisons show paths, not volumes. Use `analyze` and `list_findings` with rule `slice.modifier`
   for exceptions. Hand off only a Bambu project that passes `export_project`, including retained

@@ -11,7 +11,9 @@ Earlier versions were not tagged.
 - Slicing modifiers accept a sphere or a closed STL mask in the model's own coordinates, with the
   same settings and support options as a box or cylinder. Masks are checked by Mesh integrity,
   turned outward when wholly inside out and pinned in the slice folder. Toolpath evidence and
-  export verification use the mask's own triangles, and the target's outline follows the camera.
+  export verification use the mask's own triangles.
+- Boxes, cylinders, spheres and STL masks show a glass shell with layer rings. Hover the row or
+  volume to see where it meets the part. Dense masks keep only the rings visible during orbit.
 - Unverified Studio exports distinguish changed extrusion from progress, travel, comments,
   settings and estimates. Inspect an aligned re-slice in Comparisons or select a numbered
   pass in Review without losing the previous view.

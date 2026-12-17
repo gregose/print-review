@@ -4,9 +4,10 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText, maskEdges, silhouette, dashChains, triangleGrid, rayHits } from "./review.js";
-import { translucentModel } from "./translucent.js";
-import { materialOverlay } from "./overlay.js";
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText,
+    cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits } from "./review.js";
+import { translucentModel, translucentMask } from "./translucent.js";
+import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
@@ -43,7 +44,7 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1));
 
 const controls = new OrbitControls(camera, glCanvas);
 controls.enableDamping = false;
-controls.addEventListener("change", () => requestRender());
+const denseOrbit = maskOrbit(controls, requestRender);
 let lastUsedReport = 0;
 controls.addEventListener("end", () => {
     checkpoint();
@@ -340,7 +341,7 @@ function modelSurfaces() {
     return [...layers.values()].filter(({ layer }) => layerShown(layer) && layer.modelColor && !layer.wireframe);
 }
 
-function drawModels(cam, width, height) {
+function drawModels(cam, width, height, mask = null) {
     if (overlay) {
         const plan = comparePlan();
         const plane = (id) => sectionCutting && layers.get(id)?.layer.cut !== false ? planeGroup : null;
@@ -351,11 +352,21 @@ function drawModels(cam, width, height) {
         return renderer.render(scene, cam);
     }
     const shown = state?.view.translucent ? modelSurfaces() : [];
-    if (!shown.length) return renderer.render(scene, cam);
+    if (!shown.length && !mask) return renderer.render(scene, cam);
     const saved = renderer.getRenderTarget();
     const light = document.documentElement.dataset.reviewColorMode === "light";
     cam.updateMatrixWorld();
     try {
+        if (mask) {
+            mask.shell ??= translucentMask(renderer, scene, mask.geometry);
+            mask.shell.draw(cam, frameMatrix, modelPlane, light ? [0.09, 0.37, 0.87] : [0.24, 0.64, 1], light, modifierHover ? 1.05 : 0.84);
+            mask.shell.quad.visible = true;
+            if (modifierHover && mask.parent.group.visible) {
+                mask.contact ??= maskContact(renderer, scene, mask.parent, mask.geometry);
+                mask.contact.draw(cam, frameMatrix, light, state.view.translucent);
+                mask.contact.quad.visible = true;
+            }
+        }
         for (const entry of shown) {
             entry.shell ??= translucentModel(renderer, scene, entry, sectionEquation);
             entry.shell.draw(cam, frameMatrix, modelPlane, modelRgb(entry.layer), light);
@@ -366,6 +377,8 @@ function drawModels(cam, width, height) {
         renderer.setViewport(0, 0, width, height);
         renderer.render(scene, cam);
     } finally {
+        if (mask?.shell) mask.shell.quad.visible = false;
+        if (mask?.contact) mask.contact.quad.visible = false;
         for (const entry of shown) {
             if (entry.shell) entry.shell.quad.visible = false;
             entry.group.visible = true;
@@ -379,10 +392,14 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     if (!splitView()) {
         applyVisibility();
         setFrame(modelMatrix());
-        updateSilhouette(toModel(cam.position));
+        const mask = overlayGroup.visible && modifierOutline === maskView ? maskView : null;
+        const ringsOnly = mask && cam === camera && denseOrbit(mask.geometry.attributes.position.count / 3);
+        if (ringsOnly) {
+            for (const line of [mask.creases, mask.hidden, ...mask.sides]) line.visible = false;
+        } else if (overlayGroup.visible) updateSilhouette(toModel(cam.position));
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
-        drawModels(cam, width, height);
+        drawModels(cam, width, height, ringsOnly ? null : mask);
         return;
     }
     const half = viewCamera(cam, width, height, inset);
@@ -718,36 +735,6 @@ function disposeLayer(entry) {
     entry.cap.material.dispose();
     entry.outline.geometry.dispose();
     entry.outline.material.dispose();
-}
-
-// Vertices on the plane count as above, regardless of which half is kept.
-function cutSegments(positions, normal, c) {
-    const out = [];
-    const p = [0, 0, 0];
-    const distance = (i) => positions[i] * normal.x + positions[i + 1] * normal.y + positions[i + 2] * normal.z - c;
-    for (let t = 0; t < positions.length; t += 9) {
-        const a = distance(t);
-        const b = distance(t + 3);
-        const d = distance(t + 6);
-        const below = (a < 0) + (b < 0) + (d < 0);
-        if (below === 0 || below === 3) continue;
-        let n = 0;
-        const s = [a, b, d];
-        for (let i = 0; i < 3; i++) {
-            const j = (i + 1) % 3;
-            if ((s[i] < 0) !== (s[j] < 0)) {
-                const f = s[i] / (s[i] - s[j]);
-                for (let q = 0; q < 3; q++) {
-                    const u = positions[t + i * 3 + q];
-                    p[q] = u + (positions[t + j * 3 + q] - u) * f;
-                }
-                out.push(p[0], p[1], p[2]);
-                n++;
-            }
-        }
-        if (n !== 2) out.length -= n * 3;
-    }
-    return new Float32Array(out);
 }
 
 function effectiveSection() {
@@ -3219,7 +3206,7 @@ function railMove(handle, index, { commit = true } = {}) {
     renderRail();
     enqueue(async () => {
         await applyToolpath();
-        if (modifierVolume || state.annotations.some((a) => a.analysis?.location.layerRange && (a.visible || a.id === selectedFinding))) renderOverlays();
+        if (modifierOutline || state.annotations.some((a) => a.analysis?.location.layerRange && (a.visible || a.id === selectedFinding))) renderOverlays();
     });
     if (commit) commitRail();
 }
@@ -3877,7 +3864,6 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
 const cutAway = (position) => sectionCutting && modelPlane.distanceToPoint(new THREE.Vector3(...position)) < -1e-3;
 
 let modifierHover = false;
-let modifierVolume = null;
 let modifierOutline = null;
 let maskView = null;
 
@@ -3895,69 +3881,56 @@ function outlineOf(positions, cached) {
     const hidden = snapMarks(SELECTED_COLOR, [], dashChains(edges.creases), { width: 1.2, outline: 1.3, material: hiddenStroke });
     hidden.renderOrder = 903;
     if (cached) [creases, hidden].forEach(keep);
-    return { edges, creases, hidden, cached, eye: null, sides: [], cuts: new Map(), labels: null };
+    return { edges, creases, hidden, cached, eye: null, sides: [], labels: null };
 }
 
 // A volume's triangles arrive once per mask and stay with it across overlay redraws.
 function volumeMask(outline) {
     const key = `${outline.url}#${outline.digest}`;
-    if (maskView?.key === key) return maskView.fill ? maskView : null;
+    if (maskView?.key === key) return maskView.geometry ? maskView : null;
     disposeMask();
     const view = maskView = { key };
     fetchGeometry(outline.url, "modifier volume").then((geometry) => {
         if (maskView !== view) return geometry.dispose();
-        const positions = geometry.attributes.position.array;
-        view.fill = keep(new THREE.Mesh(geometry, new THREE.MeshLambertMaterial({
-            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false,
-        })));
-        view.fill.renderOrder = 901;
-        view.grid = triangleGrid(positions);
-        Object.assign(view, outlineOf(positions, true));
+        prepareMask(view, geometry);
         renderOverlays();
     }, (e) => { if (maskView === view) showToast(e.message, true); });
     return null;
 }
 
-function disposeOutline(o) {
-    for (const object of [o.creases, o.hidden, ...o.sides]) {
-        if (!object) continue;
+function prepareMask(view, geometry) {
+    const positions = geometry.attributes.position.array;
+    view.geometry = geometry;
+    view.grid = triangleGrid(positions);
+    view.rings = new Map();
+    Object.assign(view, outlineOf(positions, true));
+}
+
+function disposeLines(lines) {
+    for (const object of lines) {
         object.removeFromParent();
         object.geometry.dispose();
         if (object.material !== hiddenStroke) object.material.dispose();
     }
-    o.sides = [];
 }
 
 function disposeMask() {
     if (!maskView) return;
-    clearTimeout(maskView.timer);
-    if (maskView.fill) {
-        maskView.fill.removeFromParent();
-        maskView.fill.geometry.dispose();
-        maskView.fill.material.dispose();
-        disposeOutline(maskView);
+    if (maskView.geometry) {
+        maskView.shell?.dispose();
+        maskView.contact?.dispose();
+        maskView.geometry.dispose();
+        disposeLines([maskView.creases, maskView.hidden, ...maskView.sides, ...maskView.rings.values()]);
     }
     maskView = null;
 }
 
-// Redraw the silhouette only when the eye moves. Above about 400k faces (10 ms a view at the 2^20 limit),
-// a curved mask redraws at most every 120 ms while orbiting and once more when the camera settles.
+// Redraw the silhouette only when the eye moves.
 function updateSilhouette(eye) {
     const o = modifierOutline;
     if (!o?.edges.smooth.points.length || o.eye?.equals(eye)) return;
-    const now = performance.now();
-    clearTimeout(o.timer);
-    if (o.edges.smooth.points.length > 3.6e6 && now - (o.at ?? 0) < 120) {
-        o.timer = setTimeout(requestRender, 130);
-        return;
-    }
-    o.at = now;
     o.eye = eye.clone();
-    for (const object of o.sides) {
-        object.removeFromParent();
-        object.geometry.dispose();
-        if (object.material !== hiddenStroke) object.material.dispose();
-    }
+    disposeLines(o.sides);
     const points = silhouette(o.edges.smooth, eye.toArray());
     o.labels = null;
     o.sides = [];
@@ -3992,15 +3965,18 @@ function highlightModifier(on, viewport = false) {
 }
 
 function hitModifier(event) {
-    if (!modifierVolume || tool || snapCheck || composing || state.compare || !overlayGroup.visible) return false;
+    if (!modifierOutline || tool || snapCheck || composing || state.compare || !overlayGroup.visible) return false;
     const rect = glCanvas.getBoundingClientRect();
     raycaster.setFromCamera(new THREE.Vector2(
         2 * (event.clientX - rect.left) / rect.width - 1,
         1 - 2 * (event.clientY - rect.top) / rect.height), camera);
-    modifierVolume.updateWorldMatrix(true, false);
-    if (modifierVolume !== maskView?.fill) return raycaster.intersectObject(modifierVolume, false).length > 0;
-    const local = raycaster.ray.clone().applyMatrix4(modifierVolume.matrixWorld.clone().invert());
-    return rayHits(maskView.grid, local.origin.toArray(), local.direction.toArray());
+    const { slab, grid } = modifierOutline;
+    if (slab) {
+        slab.updateWorldMatrix(true, false);
+        return raycaster.intersectObject(slab, false).length > 0;
+    }
+    const local = raycaster.ray.clone().applyMatrix4(frameInverse);
+    return rayHits(grid, local.origin.toArray(), local.direction.toArray());
 }
 
 // Bound the slab in bed coordinates, then bring it into the same STL frame as the volume masks.
@@ -4014,12 +3990,37 @@ function heightSlab(tp, entry, m) {
     return geometry;
 }
 
+function drawRings(view, tp, range, current, light) {
+    if (!view.sections) {
+        view.sections = maskSections(view.geometry.attributes.position.array, tp, range);
+        for (const [index, points] of view.sections.rings) {
+            if (!points.length) continue;
+            const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(points, 3));
+            const line = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ transparent: true, depthTest: false, depthWrite: false }));
+            line.renderOrder = 25; // Behind the beads, above the glass and contact tint.
+            view.rings.set(index, keep(line));
+        }
+    }
+    for (const [index, line] of view.rings) {
+        if (index === current) continue;
+        line.material.color.setHex(light ? 0x0754ac : 0x85c5ff);
+        line.material.opacity = index < current ? 0.67 : 0.41;
+        overlayGroup.add(line);
+    }
+    const cut = view.sections.cut(current);
+    if (!cut?.length) return;
+    const height = tp.layers[current][1];
+    const active = snapMarks(light ? 0x005d79 : 0x0088b8, [], dashChains(cut, height * 4, 0.68), { width: 1.9, outline: 1.2 });
+    active.renderOrder = 905;
+    overlayGroup.add(active);
+}
+
 function drawModifier(items) {
     const tp = state?.toolpath;
     const m = toolpathOnScreen() && !state.compare && tp.toBed ? sliceById(tp.key)?.modifiers?.[0] : null;
     const parent = m && layers.get(tp.parent);
     const band = m?.target.shape === "height";
-    modifierVolume = modifierOutline = null;
+    modifierOutline = null;
     // The mask follows the shown slice, drawn or not, so a hover doesn't wait for it.
     const view = !band && state?.modifierOutline ? volumeMask(state.modifierOutline) : null;
     if (!state?.modifierOutline) disposeMask();
@@ -4029,33 +4030,34 @@ function drawModifier(items) {
     let o;
     if (band) {
         const slab = heightSlab(tp, parent, m);
-        modifierVolume = new THREE.Mesh(slab, new THREE.MeshLambertMaterial({
-            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false,
-        }));
-        modifierVolume.renderOrder = 901;
         o = outlineOf(slab.attributes.position.array, false);
+        o.slab = new THREE.Mesh(slab, new THREE.MeshLambertMaterial({
+            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false,
+            opacity: modifierHover ? 0.16 : 0.085,
+        }));
+        o.slab.renderOrder = 901;
+        overlayGroup.add(o.slab);
     } else {
-        modifierVolume = view.fill;
         o = view;
+        if (o.parent !== parent) {
+            o.contact?.dispose();
+            o.contact = null;
+            o.parent = parent;
+        }
     }
-    modifierVolume.material.opacity = modifierHover ? 0.16 : 0.085;
     o.creases.material.color.setHex(color);
     o.creases.material.opacity = modifierHover ? 1 : 0.86;
     for (const side of o.sides) if (side.material !== hiddenStroke) side.material.copy(o.creases.material);
-    overlayGroup.add(modifierVolume, o.creases, o.hidden, ...o.sides);
+    overlayGroup.add(o.creases, o.hidden, ...o.sides);
     modifierOutline = o;
     const text = band ? `${regionName(m)} · ${regionExtent(m)}` : regionName(m);
     items.push({ text, cls: "label region", regionPoints: () => outlinePoints(o) });
 
-    const [top, height] = tp.layers[windowOf(tp).layer], z = top - height / 2;
+    const current = windowOf(tp).layer;
+    if (!band) return drawRings(view, tp, m.heightRangeMm, current, light);
+    const [top, height] = tp.layers[current], z = top - height / 2;
     if (z < m.heightRangeMm[0] || z >= m.heightRangeMm[1]) return;
-    const plane = z - tp.toBed[11], key = `${plane}:${tp.up}`;
-    let cut = o.cuts.get(key);
-    if (!cut) {
-        cut = cutSegments(band ? parent.positions : modifierVolume.geometry.attributes.position.array, new THREE.Vector3(...tp.up), plane);
-        if (o.cuts.size >= 16) o.cuts.delete(o.cuts.keys().next().value);
-        o.cuts.set(key, cut);
-    }
+    const cut = cutSegments(parent.positions, new THREE.Vector3(...tp.up), z - tp.toBed[11]);
     if (!cut.length) return;
     const geometry = new THREE.BufferGeometry().setAttribute("position", new THREE.BufferAttribute(cut, 3));
     const lines = new THREE.LineSegments(geometry, new THREE.LineDashedMaterial({
@@ -4706,7 +4708,7 @@ function previewCircle(pick) {
 }
 
 glCanvas.addEventListener("pointermove", (event) => {
-    if (!tool && !event.buttons && event.pointerType !== "touch" && modifierVolume) highlightModifier(hitModifier(event), true);
+    if (!tool && !event.buttons && event.pointerType !== "touch" && modifierOutline) highlightModifier(hitModifier(event), true);
     if (!tool || snapCheck || event.buttons) return;
     hoverEvent = event;
     if (!hoverFrame) hoverFrame = requestAnimationFrame(showHover);

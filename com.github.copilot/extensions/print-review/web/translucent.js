@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 import * as THREE from "three";
+import { overlayLight } from "./overlay.js";
 
 // Store the first entry, nearest exit and far wall separately. The original,
 // opaque geometry stays in the picking scene, including during a section.
-function surface(renderer, entry, equation, side, far = false) {
+function surface(renderer, geometry, entry, equation, side, far = false) {
     const target = new THREE.WebGLRenderTarget(1, 1, {
-        stencilBuffer: true,
+        stencilBuffer: Boolean(entry),
         type: renderer.extensions.has("EXT_color_buffer_float") ? THREE.HalfFloatType : THREE.UnsignedByteType,
         minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
     });
@@ -44,30 +45,33 @@ function surface(renderer, entry, equation, side, far = false) {
                 #endif
             }`,
     });
-    const plane = material.clone();
-    plane.defines = { CAP: 1 };
-    Object.assign(plane, {
-        side: THREE.DoubleSide, stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
-        stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
-    });
-    const body = new THREE.Mesh(entry.mesh.geometry, material);
-    const cap = new THREE.Mesh(entry.cap.geometry, plane);
-    const stencil = entry.stencil.clone();
-    body.renderOrder = entry.cap.renderOrder + 1;
-    cap.renderOrder = entry.cap.renderOrder;
-    scene.add(stencil, body, cap);
+    const body = new THREE.Mesh(geometry, material);
+    const stencil = entry?.stencil.clone();
+    let cap;
+    if (entry) {
+        const plane = material.clone();
+        plane.uniforms = material.uniforms;
+        plane.defines = { CAP: 1 };
+        Object.assign(plane, {
+            side: THREE.DoubleSide, stencilWrite: true, stencilRef: 0, stencilFunc: THREE.NotEqualStencilFunc,
+            stencilFail: THREE.ReplaceStencilOp, stencilZFail: THREE.ReplaceStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+        });
+        cap = new THREE.Mesh(entry.cap.geometry, plane);
+        body.renderOrder = entry.cap.renderOrder + 1;
+        cap.renderOrder = entry.cap.renderOrder;
+        scene.add(stencil, cap);
+    }
+    scene.add(body);
     return {
         target,
         draw(camera, matrix, size, origin, span, capFacing) {
             scene.matrix.copy(matrix);
             scene.matrixWorldNeedsUpdate = true;
-            for (const mat of [material, plane]) {
-                mat.uniforms.origin.value = origin;
-                mat.uniforms.span.value = span;
-            }
-            material.uniforms.cut.value = entry.outlineKey !== "";
-            cap.visible = stencil.visible = entry.cap.visible && capFacing === (side === THREE.FrontSide);
-            if (cap.visible) {
+            material.uniforms.origin.value = origin;
+            material.uniforms.span.value = span;
+            material.uniforms.cut.value = Boolean(entry?.outlineKey);
+            if (cap) cap.visible = stencil.visible = entry.cap.visible && capFacing === (side === THREE.FrontSide);
+            if (cap?.visible) {
                 cap.position.copy(entry.cap.position);
                 cap.scale.copy(entry.cap.scale);
                 cap.quaternion.copy(entry.cap.quaternion);
@@ -79,17 +83,31 @@ function surface(renderer, entry, equation, side, far = false) {
         dispose() {
             target.dispose();
             material.dispose();
-            plane.dispose();
+            cap?.material.dispose();
         },
     };
 }
 
 export function translucentModel(renderer, scene, entry, equation) {
-    const passes = [surface(renderer, entry, equation, THREE.FrontSide),
-        surface(renderer, entry, equation, THREE.BackSide), surface(renderer, entry, equation, THREE.BackSide, true)];
+    return shell(renderer, scene, entry.mesh.geometry, entry.layer.info.boundsMm, entry, equation);
+}
+
+// A modifier stays whole across Section cuts. Only the near wall pair contributes
+// to its tint; keep the same light and dark contour treatments as the model.
+export function translucentMask(renderer, scene, geometry) {
+    geometry.computeBoundingBox();
+    const { min, max } = geometry.boundingBox;
+    return shell(renderer, scene, geometry, { min: min.toArray(), max: max.toArray(), size: max.clone().sub(min).toArray() });
+}
+
+function shell(renderer, scene, geometry, bounds, entry = null, equation = new THREE.Vector4()) {
+    const passes = [surface(renderer, geometry, entry, equation, THREE.FrontSide),
+        surface(renderer, geometry, entry, equation, THREE.BackSide)];
+    if (entry) passes.push(surface(renderer, geometry, entry, equation, THREE.BackSide, true));
     const uniforms = {
-        entry: { value: passes[0].target.texture }, exitFace: { value: passes[1].target.texture }, rear: { value: passes[2].target.texture },
+        entry: { value: passes[0].target.texture }, exitFace: { value: passes[1].target.texture }, rear: { value: passes.at(-1).target.texture },
         pixel: { value: new THREE.Vector2() }, aspect: { value: 1 }, pigment: { value: new THREE.Vector3() },
+        strength: { value: 1 },
     };
     const material = new THREE.ShaderMaterial({
         transparent: true, depthTest: false, depthWrite: false, uniforms,
@@ -100,6 +118,8 @@ export function translucentModel(renderer, scene, entry, equation) {
             uniform vec2 pixel;
             uniform float aspect;
             uniform vec3 pigment;
+            uniform float strength;
+            ${overlayLight}
             float line(vec4 a, vec4 b) {
                 float jump = abs(a.b-b.b)*aspect;
                 return max(max(step(.25,abs(a.a-b.a)),smoothstep(.16,.80,length(a.rg-b.rg)*2.)),smoothstep(.075,.28,jump));
@@ -153,11 +173,17 @@ export function translucentModel(renderer, scene, entry, equation) {
                 float wall=(.48+.52*dot(inside,sun))/(1.+depth*depth*depth);
                 float density=1.-exp(-1.25*depth);
                 float satin=pow(max(0.,dot(reflect(-eye,n),sun)),8.);
+                ${entry ? `
                 vec3 color=(.12+.85*pigment)*mix(.70,.88,density)*key;
                 color+=mix(vec3(.37),pigment,.33)*wall+vec3(.16)*sheen;
                 color+=vec3(.18)*satin+vec3(.075)*smoothstep(.0,.55,farDepth-depth);
                 float alpha=.50+.23*density+.12*sheen;
                 if (f.a>.75) { color=.17+.59*pigment; alpha=.91; }
+                ` : `
+                float grazing=1.-abs(dot(n,eye));
+                vec3 color=pigment*(.35+.84*incident(n))+.29*satin+.08*wall;
+                float alpha=strength*(.038+.49*pow(grazing,1.3)+.23*satin+.035*density);
+                `}
                 #ifdef LIGHT_CONTOURS
                 // Composite only the strongest rim, so coincident layers never double the stroke.
                 float edge=max(.93*nearRim,max(innerRim,farRim));
@@ -172,23 +198,23 @@ export function translucentModel(renderer, scene, entry, equation) {
     });
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material);
     quad.frustumCulled = false;
-    quad.renderOrder = 2;
+    quad.renderOrder = entry ? 2 : 22;
     quad.visible = false;
     scene.add(quad);
-    const bounds = entry.layer.info.boundsMm;
     const span = Math.hypot(...bounds.size) || 1;
     const center = new THREE.Vector3(...bounds.min).lerp(new THREE.Vector3(...bounds.max), 0.5);
     uniforms.aspect.value = span / (Math.min(...bounds.size) || span);
     return {
         quad,
-        draw(camera, matrix, plane, color, light) {
+        draw(camera, matrix, plane, color, light, strength = 1) {
+            uniforms.strength.value = strength;
             if (Boolean(material.defines.LIGHT_CONTOURS) !== light) {
                 material.defines = light ? { LIGHT_CONTOURS: 1 } : {};
                 material.needsUpdate = true;
             }
             const size = renderer.getDrawingBufferSize(new THREE.Vector2());
             const origin = -center.clone().applyMatrix4(matrix).applyMatrix4(camera.matrixWorldInverse).z;
-            const capFacing = plane.distanceToPoint(camera.position.clone().applyMatrix4(matrix.clone().invert())) < 0;
+            const capFacing = entry && plane.distanceToPoint(camera.position.clone().applyMatrix4(matrix.clone().invert())) < 0;
             uniforms.pixel.value.set(renderer.getPixelRatio() / size.x, renderer.getPixelRatio() / size.y);
             uniforms.pigment.value.fromArray(color);
             for (const pass of passes) pass.draw(camera, matrix, size, origin, span, capFacing);

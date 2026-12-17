@@ -9,7 +9,7 @@ import "./support/register.mjs";
 const lib = "../com.github.copilot/extensions/print-review/lib/";
 const { maskMesh, maskPositions, modifierDigest, pinMask, readModifierMask, readRecordedModifier, recordedModifier, recordModifier, resolveModifier } =
     await import(`${lib}modifiers.mjs`);
-const { dashChains, maskEdges, rayHits, silhouette, triangleGrid } = await import(`${lib}../web/review.js`);
+const { dashChains, maskEdges, maskOrbit, maskSections, rayHits, silhouette, triangleGrid } = await import(`${lib}../web/review.js`);
 const { Review } = await import(`${lib}scene.mjs`);
 const { listSettings } = await import(`${lib}slicer/tuning.mjs`);
 const { localProbe } = await import(`${lib}slicer/local-probe.mjs`);
@@ -45,6 +45,59 @@ test("a volume follows a tipped part; oblique cylinders reproduce the exact inpu
     assert.equal(a.meshSha256, b.meshSha256);
     assert.ok(containsPoint(a.target, [4, 7, 8], 6));
     assert.ok(!containsPoint(a.target, [6, 5, 5], 4));
+});
+
+test("rings sample actual layer midpoints in the placed frame, including a one-layer volume", () => {
+    const positions = Float32Array.from(boxTriangles().flat(2));
+    const tp = { layers: [[1, 1], [1.5, 0.5], [3, 1.5], [4, 1]], up: [-1, 0, 0], toBed: placement.modelToBed };
+    const { rings, cut } = maskSections(positions, tp, [1.25, 3.5]);
+    assert.deepEqual([...rings.keys()], [1, 2]);
+    assert.equal(cut(0), null);
+    assert.equal(cut(3), null);
+    for (const [i, x] of [[1, 8.75], [2, 7.75]]) {
+        assert.equal(cut(i), rings.get(i));
+        assert.ok(cut(i).length);
+        assert.ok(cut(i).every((v, j) => j % 3 || v === x));
+    }
+    assert.deepEqual([...maskSections(positions, tp, [2, 3]).rings.keys()], [2]);
+    assert.equal(maskSections(positions, tp, [3, 3.5]).rings.size, 0);
+});
+
+test("scrubbing keeps the first and last rings and cuts a closed contour between samples", () => {
+    const positions = Float32Array.from(maskMesh({ shape: "cylinder", centerMm: [5, 5, 5], axis: [1, 2, 3], radiusMm: 3, lengthMm: 8 }));
+    const tp = { layers: Array.from({ length: 50 }, (_, i) => [(i + 1) / 5, 0.2]), up: [-1, 0, 0], toBed: placement.modelToBed };
+    const { rings, cut } = maskSections(positions, tp, [1, 9]);
+    assert.equal(rings.size, 10);
+    assert.deepEqual([[...rings.keys()][0], [...rings.keys()].at(-1)], [5, 44]);
+    for (let i = 5; i <= 44; i++) {
+        const points = cut(i);
+        assert.ok(points.length > 0);
+        const ends = new Map();
+        for (let j = 0; j < points.length; j += 3) {
+            const key = points.subarray(j, j + 3).join();
+            ends.set(key, (ends.get(key) ?? 0) + 1);
+        }
+        assert.ok([...ends.values()].every((n) => n === 2));
+    }
+    assert.equal(cut(5), rings.get(5));
+    assert.equal(cut(43), cut(43));
+});
+
+test("only a moving dense mask drops to rings and ending the gesture renders the shell again", () => {
+    const controls = new EventTarget();
+    const frames = [];
+    const ringsOnly = maskOrbit(controls, () => frames.push([ringsOnly(3968), ringsOnly(65536)]));
+    const emit = (name) => controls.dispatchEvent(new Event(name));
+    emit("change"); // restore a saved view
+    emit("start");
+    emit("end"); // click without moving
+    assert.deepEqual(frames, [[false, false]]);
+    emit("start");
+    emit("change");
+    assert.equal(ringsOnly(65535), false);
+    assert.equal(ringsOnly(1048576), true);
+    emit("end");
+    assert.deepEqual(frames.slice(1), [[false, true], [false, false]]);
 });
 
 test("outlines keep creases and follow the eye's silhouette on curved masks; hover hits match three.js", async () => {

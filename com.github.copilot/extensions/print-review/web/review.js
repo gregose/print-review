@@ -21,6 +21,76 @@ export const SIDE_RGB = { a: rgb(MODEL_COLORS.Teal), b: rgb(MODEL_COLORS.Violet)
 export const gramsText = (g) => `${g > 0 && g < 0.01 ? "<0.01" : g.toFixed(2)} g`;
 export const filamentText = (mm) => `${mm > 0 && mm < 10 ? "<0.01" : (mm / 1000).toFixed(2)} m`;
 
+// Vertices on the plane count as above. Always interpolate from the lower endpoint
+// so the two faces of a shared edge meet exactly, even on a tilted placement.
+export function cutSegments(positions, normal, c) {
+    const out = [];
+    const distance = (i) => positions[i] * normal.x + positions[i + 1] * normal.y + positions[i + 2] * normal.z - c;
+    for (let t = 0; t < positions.length; t += 9) {
+        const a = distance(t), b = distance(t + 3), d = distance(t + 6);
+        const below = (a < 0) + (b < 0) + (d < 0);
+        if (below === 0 || below === 3) continue;
+        const s = [a, b, d];
+        for (let i = 0; i < 3; i++) {
+            const j = (i + 1) % 3;
+            if ((s[i] < 0) === (s[j] < 0)) continue;
+            const lo = s[i] < 0 ? i : j, hi = lo === i ? j : i;
+            const f = s[lo] / (s[lo] - s[hi]);
+            for (let q = 0; q < 3; q++) {
+                const u = positions[t + lo * 3 + q], v = positions[t + hi * 3 + q];
+                out.push(s[hi] === 0 ? v : u + (v - u) * f);
+            }
+        }
+    }
+    return new Float32Array(out);
+}
+
+// Sample real layer midpoints, including the first and last qualifying layers.
+// The fixed rings survive scrubbing; only the active cut moves with the rail.
+export function maskSections(positions, { layers, up, toBed }, [low, high]) {
+    const normal = { x: up[0], y: up[1], z: up[2] };
+    const mid = layers.map(([top, height]) => top - height / 2);
+    const indices = [];
+    for (let i = 0; i < mid.length; i++) if (mid[i] >= low && mid[i] < high) indices.push(i);
+    const section = (i) => cutSegments(positions, normal, mid[i] - toBed[11]);
+    const count = Math.min(10, indices.length);
+    const rings = new Map();
+    for (let n = 0; n < count; n++) {
+        const index = indices[Math.round(n * (indices.length - 1) / Math.max(1, count - 1))];
+        rings.set(index, section(index));
+    }
+    const cuts = new Map();
+    function cut(i) {
+        if (mid[i] < low || mid[i] >= high) return null;
+        if (rings.has(i)) return rings.get(i);
+        if (!cuts.has(i)) {
+            if (cuts.size >= 16) cuts.delete(cuts.keys().next().value);
+            cuts.set(i, section(i));
+        }
+        return cuts.get(i);
+    }
+    return { rings, cut };
+}
+
+// A click starts the controls too. Drop the shell only after movement, never
+// for a saved camera, and schedule the final full view even on pointer cancel.
+export function maskOrbit(controls, requestRender) {
+    let active = false, moved = false;
+    controls.addEventListener("start", () => { active = true; });
+    controls.addEventListener("change", () => {
+        moved = active;
+        requestRender();
+    });
+    controls.addEventListener("end", () => {
+        active = false;
+        if (!moved) return;
+        moved = false;
+        requestRender();
+    });
+    // First sampled mesh over 100 ms per glass frame (docs/development.md).
+    return (faces) => moved && faces >= 65_536;
+}
+
 // A modifier volume's outline, computed once per mask: creases where faces meet at the angle or more, and
 // smooth edges that become the silhouette where one of their faces turns towards the eye and the other away.
 // Corners are welded by exact coordinates, as the slicers read them.

@@ -239,11 +239,13 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    `modifiers: [{"id": "crown", "kind": "settings", "target": {"shape": "mesh", "file":
    "<work>/masks/crown-mask.stl"}, "overrides": {"sparse_infill_density": "40%"}}]`. Check
    that `inspect_settings` reports the modifier `observed` over layers 41–72. Load the slice.
-   Use `set_view` with camera target `[9.15,3.35,8]`, direction `[-0.2,-0.7,1]` and distance `38`.
+   Use dark mode and **Solid**. Use `set_view` with camera target `[9.15,3.35,9.7]`,
+   direction `[1,-1,0.85]` and distance `37`.
    Then use `goto_layer` with `modifier: "crown"`, followed by `height: 9`, `below: 0` and
    `syncSection: true`. Collapse **Line inspector**. Scroll **Model** until **Modifiers** ends at
-   the bottom of the panel. Check layer 45 at 9 mm, the linked 8.9 mm cut, the outline and label
-   **crown-mask.stl**, the denser crosshatch inside the short dashed layer outline, and
+   the bottom of the panel. Move the pointer off the mask and its row to clear the contact tint.
+   Check layer 45 at 9 mm, the linked 8.9 mm cut, the blue glass shell and rings below the
+   **crown-mask.stl** label, the denser crosshatch inside the short dashed ring, and
    **Infill 15% → 40%**.
 
 ## Before publishing

@@ -37,9 +37,9 @@ com.github.copilot/extensions/print-review/
   lib/bambu/parts.mjs                       # editable part ownership, geometry and range verification
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
-  web/review.js                             # shared view presets, colors, Review filters and mask outlines
-  web/translucent.js                        # entry, exit and rear-wall rendering
-  web/overlay.js                            # depth and section passes for each material region
+  web/review.js                             # view presets, colors, Review filters, mask contours and orbit
+  web/translucent.js                        # model walls and modifier glass
+  web/overlay.js                            # material regions, shared lighting and mask contact
   web/grip.js                               # Section chevron direction and projected drag motion
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
@@ -1175,13 +1175,55 @@ Volumes use the same STL-space mesh as the job, served once per toolpath at
 planes. The whole target remains visible outside the range. The outline is its creases (15° or
 more) and the edges on its silhouette from the current eye, so a cylinder's sides, a sphere's rim
 and a smooth STL follow the camera. Outlined dashes mark occluded edges, spaced by arc length along
-chained segments. The short dashed intersection follows the layer midpoint. Each mask's edges,
-hover grid, outline objects and the last 16 layer cuts are kept until the mask changes. At 2^20
-faces in Node the outline took 0.98 s and the grid 0.38 s, once; a silhouette took 9.9 ms and a
-hover hit 0.03 ms. Above about 400k faces the silhouette redraws at most every 120 ms while
-orbiting and once when the camera settles. The rail bracket belongs
-to the selected Review finding, not the modifier. Comparisons keep regional measurements
-but show only resulting paths, with no target controls.
+chained segments. The rail bracket belongs to the selected Review finding, not the modifier.
+Comparisons keep regional measurements but show only resulting paths, with no target controls.
+
+Boxes, cylinders, spheres and STL masks share the Translucent renderer's entry and nearest
+exit passes and light and dark contours. The glass uses Overlay's incident light, gains opacity
+toward grazing angles and stays whole across Section cuts. On hover, `maskContact` draws the
+visible model and Section cap into a separate depth buffer. Each mask crossing behind that
+surface inverts the stencil. Odd parity tints the surface inside the mask, including separate
+shells and concavities. Neighbouring untinted model pixels mark the intersection curve. Glass,
+contact and contour rings draw before the beads so the toolpaths keep their colors.
+
+`maskSections` samples up to ten real layers, from the first through the last midpoint inside
+the half-open print-height range. It cuts the triangles in STL space at
+`dot(up, point) = top - height / 2 - toBed[11]`. Interpolating from the lower endpoint of
+each edge keeps adjacent segments joined. Rings above the current layer are fainter. The
+current cut replaces a coincident ring with short, outlined dashes. Each mask retains the
+sampled rings, up to 16 other cuts, the outline and the hover grid. At 1,048,576 faces in
+Node the outline took 0.98 s and the grid 0.38 s, once; a silhouette took 9.9 ms and a hover
+hit 0.03 ms.
+
+**Orbit cost.** At **65,536 faces** and above, `maskOrbit` keeps the rings and current cut
+but skips glass, contact, creases and silhouette during a drag. The first camera change
+after gesture start activates it; gesture end schedules a full redraw at the new eye.
+A click, a restored view and a screenshot camera keep the full rendering.
+
+The sizing sweep used the crown at layer 45 and progressively finer ellipsoids with the
+same radii and centre. In headless Chrome with SwiftShader, Solid, 880 × 721 drawing buffer
+at scale 1, each value is the median of nine camera changes after warm-up, in ms, including
+the model, toolpaths and a pixel readback. The first glass frame median over 100 ms was
+65,536 faces. In this sweep the no-glass view still computed the outline.
+
+| Faces | Glass and rings | Rings and outline |
+| ---: | ---: | ---: |
+| 3,968 | 82.4 | 57.1 |
+| 16,384 | 89.2 | 59.2 |
+| 36,864 | 99.6 | 74.7 |
+| 65,536 | 112.7 | 74.2 |
+| 102,400 | 128.4 | 82.8 |
+| 147,456 | 145.3 | 84.7 |
+| 200,704 | 172.7 | 90.6 |
+| 262,144 | 189.1 | 97.3 |
+| 409,600 | 217.6 | 96.6 |
+| 589,824 | 231.9 | 110.0 |
+| 1,048,576 | 351.6 | 135.8 |
+
+A separate run of the final renderer measured **123.3 → 65.5 ms** per changed view at the
+threshold and **420.8 → 112.4 ms** at the limit (full → orbit). The 3,968-face crown kept
+the glass at **84.5 → 85.0 ms**. Rebuilding cached overlays without drawing the frame took
+0.15 ms for the crown and 1.82 ms at the limit (median of seven batches of ten).
 
 The reference cylinder has radius 8 mm. Its 64-sided inscribed ring (252 triangles including
 the caps) measured **0.009636 mm** maximum inward deviation at the chord midpoints, below the

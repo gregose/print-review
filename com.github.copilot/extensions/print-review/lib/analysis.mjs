@@ -41,6 +41,9 @@ function overlaps(first, second, frame = "boundsMm") {
 
 // Whether the other job printed a model bead along at least half of the finding's path at its heights.
 // Absent plastic is not a fix. Null means the footprint record was not kept.
+// The record's origin is its lowest float32 bead coordinate and paths are rounded to 0.1 µm, so a
+// sample up to that rounding below the origin lies on the record's first cell.
+const EDGE_MM = 1e-4;
 function printedOver(presence, { location, observed }) {
     const path = observed?.pathBed ?? (observed?.fromBed && [observed.fromBed, observed.toBed]);
     if (!presence?.layers || !path?.length || !location.heightRangeMm) return null;
@@ -50,7 +53,8 @@ function printedOver(presence, { location, observed }) {
         const [x, y] = path[k - 1], steps = Math.max(1, Math.ceil(Math.hypot(path[k][0] - x, path[k][1] - y) / (cellMm / 2)));
         for (let n = 1; n <= steps; n++) samples.push([x + (path[k][0] - x) * n / steps, y + (path[k][1] - y) * n / steps]);
     }
-    const cells = samples.map(([x, y]) => [Math.floor((x - origin[0]) / cellMm), Math.floor((y - origin[1]) / cellMm)]);
+    const index = (v, o) => v < o && v > o - EDGE_MM ? 0 : Math.floor((v - o) / cellMm);
+    const cells = samples.map(([x, y]) => [index(x, origin[0]), index(y, origin[1])]);
     const [lo, hi] = location.heightRangeMm;
     return layers.some(({ z, bottom, bits }) => z > lo + 1e-6 && bottom < hi - 1e-6 &&
         cells.filter(([ix, iy]) => ix >= 0 && iy >= 0 && ix < cols && iy < rows && bits[(iy * cols + ix) >> 3] & (1 << ((iy * cols + ix) & 7))).length * 2 >= cells.length);

@@ -15,7 +15,7 @@
 // The exporter runs with no presets or settings on the command line, so it keeps these settings and that list.
 
 import { readZip } from "../zip.mjs";
-import { indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
+import { encodeParts, indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
 import { PRESET_META_KEYS, expandedPreset } from "./profiles.mjs";
 import { maskMesh } from "../modifiers.mjs";
 
@@ -144,13 +144,15 @@ export function projectSettings(presets, version, overrides = {}, sliceConfig = 
 
 /**
  * A setting as Bambu Studio holds it once loaded, for comparing a project value with a preset file value: one value
- * per list entry, points written either way (0.3x0.5 or 0.3,0.5), and numbers by value (1.0 is 1, and a percent
- * option's 100 is 100%; both texts come through the same option's parser, so a trailing % can't change the type).
+ * per list entry, points written either way (0.3x0.5 or 0.3,0.5; ConfigOptionPoint saves x,y and reads both), and
+ * numbers by value, each coordinate included (1.0 is 1, 0.0x1.0 is 0,1, and a percent option's 100 is 100%; both
+ * texts come through the same option's parser, so a trailing % can't change the type).
  */
 function loadedValue(v) {
+    const number = (t) => /^-?\d+(\.\d+)?%?$/.test(t) ? String(Number(t.replace("%", ""))) : t;
     return (Array.isArray(v) ? v : [v]).map((e) => {
         const t = String(e).replace(/^(-?[\d.]+)x(-?[\d.]+)$/, "$1,$2");
-        return /^-?\d+(\.\d+)?%?$/.test(t) ? String(Number(t.replace("%", ""))) : t;
+        return /^-?[\d.]+,-?[\d.]+$/.test(t) ? t.split(",").map(number).join(",") : number(t);
     });
 }
 
@@ -201,17 +203,19 @@ function meshObject(positions, id, name, type) {
 
 function modelFile(positions, modelToBed, name, generator, modifier) {
     const mask = modifier && maskMesh(modifier.target);
+    const { parts: [model, part], item } = encodeParts(mask ? [positions, mask] : [positions], modelToBed);
+    const component = (id, shift) => `<component objectid="${id}" transform="1 0 0 0 1 0 0 0 1 ${shift.join(" ")}"/>`;
     const parts = [
         '<?xml version="1.0" encoding="UTF-8"?>\n',
         '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021">\n',
         ` <metadata name="Application">${xml(generator)}</metadata>\n`,
         ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n <resources>\n',
-        meshObject(positions, mask ? 2 : 1, name, "model"),
+        meshObject(model.local, mask ? 2 : 1, name, "model"),
     ];
-    if (mask) parts.push(meshObject(mask, 3, modifier.id, "other"),
-        '  <object id="1" type="model"><components><component objectid="2"/><component objectid="3"/></components></object>\n');
+    if (mask) parts.push(meshObject(part.local, 3, modifier.id, "other"),
+        `  <object id="1" type="model"><components>${component(2, model.shift)}${component(3, part.shift)}</components></object>\n`);
     parts.push(" </resources>\n");
-    parts.push(` <build>\n  <item objectid="1" transform="${threeMfTransform(modelToBed)}" printable="1"/>\n </build>\n</model>\n`);
+    parts.push(` <build>\n  <item objectid="1" transform="${threeMfTransform(item)}" printable="1"/>\n </build>\n</model>\n`);
     return Buffer.from(parts.join(""), "utf8");
 }
 

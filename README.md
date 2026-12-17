@@ -150,9 +150,9 @@ If verification fails, the project and `export.json` stay in the session. Your a
 
 When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed slice (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
 
-![Review marks an extra inner-wall pass on the Copilot mascot at layer 39, 7.8 mm. Finding 119 points to line 18794 on B only.](docs/images/export-differences.png)
+![Comparisons opens an ordinary upright A1 slice of the Copilot mascot (A) against Bambu Studio's re-slice of its project (B). Extrusion unchanged, 16m 30s against 16m 25s. Settings that differ ends with X, Y and travel acceleration: 6000 on A, 12000, 12000 and 9000 on B.](docs/images/export-differences.png)
 
-On this A1 export, the export slice and the plate embedded in the project matched the reviewed extrusion. **The standalone re-slice differed.** On layer 39, B makes one extra short move along the inner wall before travelling to the next pass.
+This ordinary A1 slice came from Bambu Studio's command line, which caps acceleration on the A1, A1 mini and A2L. The project keeps the printer's own limits, as the app does, so the re-slice is estimated 5 s faster. Extrusion is unchanged. The drying lists differ because a project keeps each filament's full lists. A modifier slice is sliced from a project, so the five-wall export above verifies.
 
 ## Working with your agent
 

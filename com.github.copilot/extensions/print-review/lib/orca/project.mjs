@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Placement of a model on the bed, and the single-plate 3MF handed to OrcaSlicer. The mesh is written in its
-// own (STL) coordinates and the build item carries the model-to-bed transform, so the slice is placed exactly
-// where the plugin says (sliced with --arrange 0) and toolpaths map back to the STL through bedToModel.
+// Placement of a model on the bed, and the single-plate 3MF handed to OrcaSlicer. The mesh is written about its
+// own bounding-box centre (see encodeParts) and the build item carries the model-to-bed transform with that
+// centre, so the slice is placed exactly where the plugin says (sliced with --arrange 0) and toolpaths map back
+// to the STL through bedToModel.
 // Matrices are 4x4, row-major, for column vectors: p_bed = modelToBed · [x y z 1]ᵀ.
 
 import { crc32 } from "node:zlib";
@@ -155,6 +156,54 @@ export function threeMfTransform(m) {
     return v.map((x) => String(Object.is(x, -0) ? 0 : x)).join(" ");
 }
 
+// Bambu Studio and OrcaSlicer move each part they load so that its binary32 bounding box is centred on the
+// origin, and save transforms at nine significant digits. A part written in any other form moves by a few
+// nanometres when Studio saves and reloads its project, which can change its paths. Write each part already in
+// that form, so a saved project reloads as the reviewed slice. Slices record the version they were written with.
+export const PART_ENCODING = 1;
+const nineDigits = (v) => (v === 0 ? 0 : Number(v.toPrecision(9)));
+
+/** Binary32 vertices about the exact midpoint of their binary32 extremes. */
+export function centredPart(positions) {
+    const local = Float32Array.from(positions);
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < local.length; i++) {
+        const k = i % 3;
+        if (local[i] < min[k]) min[k] = local[i];
+        if (local[i] > max[k]) max[k] = local[i];
+    }
+    if (!local.length) return { local, centre: [0, 0, 0] };
+    // The sum of two binary32 values is exact in binary64, so v - centre is too. Rounding it to binary32 is
+    // odd-symmetric: the extremes become exact negatives, so the slicer finds the part already centred.
+    const centre = min.map((v, k) => (v + max[k]) / 2);
+    for (let i = 0; i < local.length; i++) local[i] -= centre[i % 3];
+    return { local, centre };
+}
+
+/**
+ * One object's parts as written to a 3MF, the model part first: binary32 local vertices and a nine-digit component
+ * translation for each, and the build item (row-major 4x4). A single part carries its centre in the build item.
+ * The item's Z lifts the lowest model vertex to the bed, as the slicer's --ensure-on-bed does, so its save keeps it.
+ */
+export function encodeParts(parts, modelToBed) {
+    const item = modelToBed.map((v, i) => (i % 4 < 3 && i < 12 ? nineDigits(v) : v));
+    const centred = parts.map(centredPart);
+    const single = centred.length === 1;
+    const offset = single ? centred[0].centre : [0, 0, 0];
+    for (const r of [0, 1]) item[r * 4 + 3] = nineDigits(modelToBed[r * 4 + 3] + item[r * 4] * offset[0] + item[r * 4 + 1] * offset[1] + item[r * 4 + 2] * offset[2]);
+    const encoded = centred.map(({ local, centre }) => ({ local, shift: single ? [0, 0, 0] : centre.map(nineDigits) }));
+    const { local, shift } = encoded[0];
+    let low = Infinity;
+    for (let i = 0; i < local.length; i += 3) {
+        low = Math.min(low, item[8] * (local[i] + shift[0]) + item[9] * (local[i + 1] + shift[1]) + item[10] * (local[i + 2] + shift[2]));
+    }
+    item[11] = nineDigits(-low);
+    return { parts: encoded, item };
+}
+
+/** A part's transform in the object: its component translation, as a row-major 4x4. */
+export const partMatrix = (item, shift) => multiply(item, [1, 0, 0, shift[0], 0, 1, 0, shift[1], 0, 0, 1, shift[2], 0, 0, 0, 1]);
+
 /** Indexed mesh from a triangle soup, merging only bit-identical vertices (as an STL import does). */
 export function indexMesh(positions) {
     const index = new Map();
@@ -239,9 +288,10 @@ export function zipStore(files) {
 
 /** A minimal one-object, one-plate 3MF for `positions` (model coordinates) placed by `modelToBed`. */
 export function build3mf(positions, modelToBed, name = "model") {
+    const { parts: [part], item } = encodeParts([positions], modelToBed);
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>\n')],
         ["_rels/.rels", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>\n')],
-        ["3D/3dmodel.model", modelXml(positions, threeMfTransform(modelToBed), name)],
+        ["3D/3dmodel.model", modelXml(part.local, threeMfTransform(item), name)],
     ]);
 }

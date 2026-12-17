@@ -18,7 +18,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
-import { bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
+import { PART_ENCODING, bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
 import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 import { orcaModifierProject } from "../bambu/project.mjs";
@@ -329,6 +329,7 @@ async function execute(job) {
             },
             overrides,
             placement,
+            encoding: PART_ENCODING,
             gcode: null,
             durationMs: run.durationMs,
             exitCode: run.code,

@@ -21,6 +21,14 @@ Earlier versions were not tagged.
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Fixed
+- Bambu Studio exports of off-centre models verify. Parts are written as Bambu Studio saves them,
+  so the project's own re-slice matches the reviewed slice. Slice again before exporting a slice
+  made by an earlier build.
+- The project re-slice drops the model onto the bed as Bambu Studio does when it opens a project,
+  so tilted exports with supports re-slice with the reviewed extrusion.
+- A1 exports no longer fail the app-load check on the wipe tower position: `0,1` and `0.0x1.0`
+  load as the same point. An ordinary A1, A1 mini or A2L slice still doesn't verify: Bambu
+  Studio's command line caps its acceleration and the project doesn't.
 - Recognize a unique copy of the sliced model without applying another source's placement.
 - Report a tiny split corner once under Mesh integrity, with the intersection count on the open border.
 - Withhold volume, centroid, solid mass and dependent deltas when the mesh has no verified solid interpretation.

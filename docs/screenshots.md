@@ -52,20 +52,21 @@ exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³
 
 Download and check the [original Copilot STL](#prepare-the-model-and-the-comparison)
 below. In a fresh **Copilot · Re-slice review** panel, slice it upright with automatic
-centring in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`, `0.20mm Standard @BBL A1`,
-`Bambu PETG HF @BBL A1` and `High Temp Plate`. Add a **Reinforcement** height modifier
-(`band`) with five wall loops from 4 to 8 mm. Export the reviewed slice as an editable 3MF.
+centring and no modifiers in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`,
+`0.20mm Standard @BBL A1`, `Bambu PETG HF @BBL A1` and `High Temp Plate`. Export the slice
+as an editable 3MF.
 
-For this capture the export and embedded plate matched the reviewed extrusion, but the
-standalone re-slice differed. Both files are unedited. In **Review**, filter by
-`export.extrusion` and select **Extra pass · layer 39 · B only**. Check B line 18794:
-`G1 X125.425 Y123.57 E.00668` ends the inner wall before travel. Use the actual findings
-if a different build changes the result.
+All three stages report **Extrusion unchanged**. The command line capped the reviewed slice's
+X, Y and travel acceleration at 6000 mm/s². The project keeps the A1's 12000 and 9000, so the
+`M201` line, the three acceleration values and the estimate (16m 30s, then 16m 25s) differ. The
+five `filament_dev_*` drying lists also differ: a project keeps each filament's full lists. In one
+of six runs Bambu Studio also changed 11 extrusion moves. Export again if extrusion differs.
 
-Keep **Flip** on B and show layers 1–39 (0.2–7.8 mm). Set the camera target to
-`[9.15,3,4.8]`, direction `[-0.27,-1,0.46]` and distance `32`. Collapse **Line inspector**
-and centre the selected row in **Review**. Capture the whole dark 1280 × 767 panel
-as `export-differences.png`.
+Open **Plate High Temp Plate vs Re-slice** in **Comparisons** with **Flip** on B and show all
+72 layers (0.2–14.4 mm). Set the camera target to `[9.15,3,6.6]`, direction
+`[-0.27,-1,0.46]` and distance `50`. Collapse **Line inspector** and scroll **Model** until
+**Settings that differ** ends at the bottom of the panel. Capture the whole dark
+1280 × 1000 panel as `export-differences.png`.
 
 ## Prepare the model and the comparison
 

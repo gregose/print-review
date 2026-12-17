@@ -898,7 +898,9 @@ for two versions when the saved comparison has `designControlled` true, a `place
 `same` and `models.a.sha256` and `models.b.sha256` equal to the two analyses' `modelHash`. Any
 other pair reports both rules `incomplete` and their findings `unverified`; the other rules keep
 the same-parent guard. A finding resolves only when the other job planned beads over at least
-half of its sampled path in an overlapping layer and checked that height. A removed region reads
+half of its sampled path in an overlapping layer and checked that height. The bitmap starts at the
+lowest bead coordinate, and a path sample up to 0.1 µm below it, the rounding of finding paths,
+counts as on its first cell. A removed region reads
 `unverified` with `reason` "region absent in B" (or A), and a job without a presence record
 "footprint record unavailable in B" (or A).
 
@@ -906,11 +908,10 @@ half of its sampled path in an overlapping layer and checked that height. A remo
 slices three versions of one 2 mm plate with each installed slicer at the same placement: a 1 mm
 flat beam closing an 8.4 mm recess, a 45 degree corbelled arch that leaves the recess open, and the
 recess filled solid. It reads every resolved or new finding back from the other version's raw G-code.
-With Bambu Studio 02.09.02.62 and OrcaSlicer
-2.5.3 the beam reports 3 and 5 findings. The arch prints over 30 to 35 % of each path and resolves
-none. The block prints over all of each path and resolves 3 of 3 and 4 of 5, and the reverse pair
-reads the same findings as new. The fifth, an OrcaSlicer overhang wall on the outer edge of the
-block's footprint record, reads `unverified` (region absent in B). Region runs on either version
+With Bambu Studio 02.09.02.62 and OrcaSlicer 2.5.3 the beam reports 3 and 5 findings. The arch
+prints over 30 to 35 % of each path and resolves none. The block prints over all of each path and
+resolves every finding, including an OrcaSlicer overhang wall on the outer edge of the block's
+footprint record, and the reverse pair reads the same findings as new. Region runs on either version
 leave the comparison and the slice status unchanged, and a pair from different slicers reads both
 rules `incomplete`.
 

@@ -202,6 +202,28 @@ test("revisions compare in the bed frame: fixed needs plastic printed over the f
     assert.deepEqual(blocked.resolved, []);
 });
 
+test("a path on the edge of the other revision's footprint record is printed over", async () => {
+    // Bead coordinates are float32 and finding paths are rounded to 0.1 µm, so 159.21 falls just below the
+    // revision's record origin at 159.2100067.
+    const beamAt = (y) => {
+        const side = (x) => ["Outer wall", 0.4, [[x, y], [x, y + 20]]];
+        return [[0.2, 0.4, 0.6, 0.8].map((z) => [z, 0.2, side(0), side(10)]), [[1, 0.2, side(0), side(10), strand("Outer wall", [0, y], [10, y])]]];
+    };
+    const y = 159.21;
+    const [walls, beam] = beamAt(y);
+    const open = await run(merge(walls, beam));
+    const held = await run(merge(walls, [0.2, 0.4, 0.6].map((z) => [z, 0.2, ["Support", 0.4, [[0, y], [10, y]]]]), beam));
+    const [span] = found(open, "unsupportedSpan");
+    assert.ok(span.observed.pathBed.every(([, py]) => py === y));
+    assert.ok(held.presence.origin[1] > y);
+    const bed = { parent: false, bed: true };
+    assert.deepEqual(compareAnalysis(open, held, bed).resolved, [{ a: span.id }]);
+    // A beam 0.01 mm outside the record is still outside it.
+    const outside = await run(merge(...beamAt(y - 0.01)));
+    const [moved] = found(outside, "unsupportedSpan");
+    assert.deepEqual(compareAnalysis(outside, held, bed).unverified.filter((c) => c.reason), [{ a: moved.id, reason: "region absent in B" }]);
+});
+
 test("a revision whose footprint record was not kept leaves the finding unverified", async () => {
     const open = await recess();
     const held = await recess(...supportTo(0.6, 0.2, "Support", [0, 10]));

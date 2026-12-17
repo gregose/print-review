@@ -4,7 +4,7 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
-import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, gramsText, filamentText,
+import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { materialOverlay, maskContact } from "./overlay.js";
@@ -2314,8 +2314,8 @@ function sliceInspector(slice) {
 }
 
 const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
-const isUnsupported = (rule) => rule === "slice.unsupportedSpan" || rule === "slice.unanchored";
-const checkName = (rule) => rule === "slice.modifier" ? "Modifiers" : isUnsupported(rule) ? "Unsupported extrusion" : rule.startsWith("slice.") ? "Feature survival" : rule.replace(/^mesh\./, "");
+const isUnsupported = (rule) => checkFamily(rule) === "unsupported_extrusion";
+const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
 
 function findingsFor(id) {
     const items = (state.annotations ?? []).filter((a) => a.comparisonId === id);
@@ -5061,7 +5061,7 @@ const featureOf = (a) => a?.analysis?.featureKey && `${a.analysis.inputHash}:${a
 const statusName = (value) => value === "wontfix" ? "Won’t fix" : titleCase(value);
 const filterFields = [
     ["status", "Status", STATUSES], ["severity", "Minimum severity", SEVERITIES], ["kind", "Kind", ["note", "finding"]],
-    ["inputHash", "Input"], ["rule", "Rule"], ["category", "Category", ["defect", "process risk", "requirement violation", "unavailable"]],
+    ["inputHash", "Input"], ["rule", "Rule"], ["source", "Source"],
 ];
 for (const [key, label] of filterFields) {
     const select = el("select", { id: `filter-${key}` });
@@ -5094,7 +5094,8 @@ function filteredAnnotations(annotations) {
     for (const [key, , options] of filterFields) {
         const select = $(`filter-${key}`);
         const choices = new Map([["", "Any"]]);
-        if (options) for (const value of options) choices.set(value, statusName(value));
+        if (key === "source") for (const [value, text] of sourceChoices(annotations, filters.source)) choices.set(value, text);
+        else if (options) for (const value of options) choices.set(value, statusName(value));
         else {
             for (const { analysis } of annotations) {
                 const value = analysis?.[key];
@@ -5104,11 +5105,11 @@ function filteredAnnotations(annotations) {
         }
         const signature = JSON.stringify([...choices]);
         if (signature !== select.dataset.choices) {
-            select.replaceChildren(...[...choices].map(([value, text]) => el("option", { value, text, title: value })));
+            select.replaceChildren(...[...choices].map(([value, text]) => el("option", { value, text, title: key === "source" ? text : value })));
             select.dataset.choices = signature;
         }
         select.value = filters[key] ?? "";
-        select.title = select.value;
+        select.title = key === "source" ? choices.get(select.value) : select.value;
     }
     const matched = annotations.filter((a) => matchesFinding(a, filters));
     $("filter-count").hidden = !active;

@@ -362,8 +362,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to
   change visibility. Every row's eye sits in the
   same column (third from the right; notes keep the slot of an absent action). Filter and
-  `list_findings` share one predicate: exact status, kind, input hash, rule and category,
-  and inclusive minimum severity. The filtered count excludes measurement context and
+  `list_findings` share one predicate: exact status, kind, input hash, rule, category and
+  source, and inclusive minimum severity. Source reads the original `createdBy` (with earlier
+  "maintainer" and "you" read as user) and, for automated checks, the family of
+  `analysis.rule`; editing an item doesn't change it. The panel offers Source instead of
+  Category: Any, User or agent, User, Agent, Automated, then the check families present in the
+  review. The API keeps `category`. The filtered count excludes measurement context and
   selection outside the filter. Collapsing a feature leaves its markup in place. Number badges
   use their own line height and align with the kind icon. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on

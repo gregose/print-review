@@ -31,6 +31,11 @@ Earlier versions were not tagged.
   Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
+### Changed
+- **Review → Filter** replaces Category with **Source**: user or agent, user, agent, all
+  automated checks, or one check family present in the review. Source is who created an item,
+  not who last edited it. `list_findings` takes the same `source` and keeps `category`.
+
 ### Fixed
 - Bambu Studio exports of off-centre models verify. Parts are written as Bambu Studio saves them,
   so the project's own re-slice matches the reviewed slice. Slice again before exporting a slice

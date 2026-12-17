@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import { createHash } from "node:crypto";
+import { UNSUPPORTED_KEYS, checkFamily } from "../web/review.js";
 
 const hash = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -28,8 +29,8 @@ export function analysisSummary({ rules, solid, inputHash, sliceKey }) {
     };
 }
 
-export const UNSUPPORTED_KEYS = ["unsupportedSpan", "unanchored"];
-export const isUnsupportedRule = (rule) => UNSUPPORTED_KEYS.some((key) => rule === `slice.${key}`);
+export { UNSUPPORTED_KEYS };
+export const isUnsupportedRule = (rule) => checkFamily(rule) === "unsupported_extrusion";
 
 function overlaps(first, second, frame = "boundsMm") {
     const x = first.location.heightRangeMm, y = second.location.heightRangeMm;

@@ -68,6 +68,9 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     assert.equal(listed.unsupportedExtrusion.findings, 2);
     assert.ok(!("unsupportedExtrusion" in listed.featureSurvival));
     const rows = (await act("list_findings", { rule: "slice.unsupportedSpan", inputHash: unsupportedExtrusion.inputHash })).annotations;
+    const family = (await act("list_findings", { source: "unsupported_extrusion", includeMeasurements: false })).annotations;
+    assert.ok(family.length >= rows.length && family.every((a) => a.createdBy === "analysis" && /^slice\.un/.test(a.analysis.rule)));
+    assert.deepEqual((await act("list_findings", { source: "feature_survival" })).annotations.filter((a) => /^slice\.un/.test(a.analysis.rule)), []);
     assert.deepEqual(rows.map((r) => r.no).sort(), span.findings.map((f) => f.no).sort());
 
     // The copy is compared before and after a region run on it: the region never becomes the copy's own result.

@@ -1311,6 +1311,11 @@
                             "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one slice." },
                             "rule": { "type": "string", "description": "Analysis rule name, such as mesh.border or slice.wallMissing." },
                             "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
+                            "source": {
+                                "type": "string",
+                                "enum": ["user_or_agent", "user", "agent", "analysis", "mesh_integrity", "feature_survival", "unsupported_extrusion", "modifiers", "reslice"],
+                                "description": "Who created the annotation, by createdBy: user, agent, both (user_or_agent) or any automated check (analysis), or one check family by analysis.rule. Edits don't change it."
+                            },
                             "includeMeasurements": {
                                 "type": "boolean"
                             }

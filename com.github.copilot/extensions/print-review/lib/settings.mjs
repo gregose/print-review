@@ -41,17 +41,26 @@ export function readConfigBlock(buffer) {
         const truncated = stop - start > MAX_BLOCK_BYTES;
         const text = buffer.subarray(start, Math.min(stop, start + MAX_BLOCK_BYTES)).toString("utf8");
         const entries = new Map();
-        let skipped = 0;
+        let skipped = 0, conflict;
+        let malformed = buffer.indexOf(block.start, start + block.start.length) >= 0;
         for (const line of text.split(/\r?\n/)) {
             const m = LINE.exec(line);
-            if (!m || m[1] === "prusaslicer_config") continue;
+            if (!m) {
+                if (line.trim() && line.trim() !== block.start) malformed = true;
+                continue;
+            }
+            if (m[1] === "prusaslicer_config") continue;
             if (entries.size >= MAX_KEYS) {
                 skipped++;
                 continue;
             }
-            if (!entries.has(m[1])) entries.set(m[1], m[2].length > MAX_RAW_CHARS ? m[2].slice(0, MAX_RAW_CHARS) : m[2]);
+            const [, key, raw] = m;
+            if (raw.length > MAX_RAW_CHARS) skipped++;
+            if (!entries.has(key)) entries.set(key, raw.slice(0, MAX_RAW_CHARS));
+            // OrcaSlicer can write the same coordinate twice (15.000 and 15).
+            else if (!sameValue(normalizeValue(key, entries.get(key)), normalizeValue(key, raw))) conflict ??= key;
         }
-        return { format: block.format, entries, closed: end >= 0, truncated: truncated || skipped > 0 };
+        return { format: block.format, entries, closed: end >= 0, truncated: truncated || skipped > 0, conflict, malformed };
     }
     return null;
 }

@@ -39,6 +39,89 @@ function setup(t) {
     return { root, workspace, copy, ctx: { workspace, checkout } };
 }
 
+function revision(job, dir, edit = (text) => `${text}\n; revised\n`) {
+    job.inputs[0].sha256 = "1".repeat(64);
+    const file = path.join(dir, job.gcode.file);
+    const text = edit(readFileSync(file, "utf8"));
+    writeFileSync(file, text);
+    job.gcode.sha256 = sha(text);
+    job.gcode.bytes = Buffer.byteLength(text);
+}
+
+test("a design comparison verifies requests and the complete effective config independently of output identity", async (t) => {
+    const { copy, ctx, workspace } = setup(t);
+    for (const sliceDir of [BASE, "fixtures/slices/h2d-cube-10mm-bambu"]) {
+        const candidate = copy(sliceDir, path.basename(sliceDir), (job, dir) =>
+            revision(job, dir, (s) => s.replace("; layer_height = 0.2\n", "; layer_height = 0.20\n") + "\n"));
+        const result = await compareSlices({ baseline: { sliceDir }, candidate: { sliceDir: candidate } }, ctx);
+        assert.equal(result.comparability.kind, "Geometry changed, settings controlled", result.comparability.reasons.join("; "));
+        assert.equal(result.comparability.designControlled, true);
+        assert.equal(result.comparability.controlled, false);
+        assert.equal(result.settings.effect.status, "unavailable");
+        const saved = JSON.parse(readFileSync(path.join(workspace, result.report.path)));
+        assert.deepEqual(saved.comparability, result.comparability);
+        assert.notEqual(saved.baseline.models[0].sha256, saved.candidate.models[0].sha256);
+    }
+});
+
+test("different models with mixed, missing or contradictory inputs identify the failing check", async (t) => {
+    const { copy, ctx } = setup(t);
+    const cases = [
+        [/overrides: wall_loops/, (j) => { j.overrides.wall_loops = "2"; }],
+        [/version missing/, (j) => { delete j.engine.version; }],
+        [/G-code hash missing/, (j) => { delete j.gcode.sha256; }],
+        [/Placement missing/, (j) => { delete j.placement.bedToModel; }],
+        [/Overrides not recorded/, (j) => { delete j.overrides; }],
+        [/position on the bed differs/, (j) => {
+            j.placement.modelToBed[3] += 1;
+            for (let i = 0; i < 3; i++) j.placement.bedToModel[i * 4 + 3] -= j.placement.bedToModel[i * 4];
+        }],
+        [/preset hashes incomplete/i, (j) => { j.profiles.machine.sha256 = "b".repeat(64); }],
+        [/process preset mismatch/i, (j) => { j.profiles.process.name = "Wrong"; }],
+        [/settings block incomplete/i, null, (s) => s.replace("; CONFIG_BLOCK_END", "")],
+        [/settings block incomplete/i, null, (s) => s.replace("; CONFIG_BLOCK_END", "; wall_loops =\n; incomplete\n; CONFIG_BLOCK_END")],
+        [/conflicting values for wall_loops/i, null, (s) => s.replace("; CONFIG_BLOCK_END", "; wall_loops = 5\n; CONFIG_BLOCK_END")],
+        [/effective settings: extra_key/, null, (s) => s.replace("; CONFIG_BLOCK_END", "; extra_key = 3\n; CONFIG_BLOCK_END")],
+    ];
+    for (const [index, [reason, edit, transform]] of cases.entries()) {
+        const dir = copy(BASE, `revision-${index}`, (job, dir) => {
+            revision(job, dir, transform);
+            edit?.(job);
+        });
+        const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: dir } }, ctx);
+        assert.equal(r.comparability.kind, "uncontrolled", reason.source);
+        assert.match(r.comparability.reasons.join("; "), reason);
+        assert.equal(r.settings.effect.status, "unavailable");
+    }
+});
+
+test("local design controls compare verified targets and requests, not modifier names or global config alone", async (t) => {
+    const { copy, ctx } = setup(t);
+    const { recordModifier } = await import("../com.github.copilot/extensions/print-review/lib/modifiers.mjs");
+    const band = (id, fromMm, requested, verified = true) => ({ sliceDir: copy(BASE, id, (job, dir) => {
+        if (!id.startsWith("original")) revision(job, dir);
+        job.engine.id = "orca";
+        const evidence = Object.fromEntries(Object.keys(requested).map((key) => [key, { supported: true, status: "supported" }]));
+        recordModifier(job, { version: 1, id, kind: "settings", frame: "print", target: { shape: "height", fromMm, toMm: 8 },
+            heightRangeMm: [fromMm, 8], requested, overrides: { layer_height: "0.2", ...requested }, meshSha256: null,
+            evidence: verified ? evidence : {} }, "fixture");
+    }) });
+    const walls = { wall_loops: "2" };
+    const baseline = band("original", 4, walls);
+    const matched = await compareSlices({ baseline, candidate: band("renamed", 4, walls) }, ctx);
+    assert.equal(matched.comparability.designControlled, true);
+    for (const candidate of [band("moved", 5, walls), band("changed", 4, { wall_loops: "3" }),
+        band("explicit", 4, { ...walls, layer_height: "0.2" }), band("missing", 4, walls, false), { sliceDir: copy(BASE, "removed", revision) }]) {
+        const result = await compareSlices({ baseline, candidate }, ctx);
+        assert.equal(result.comparability.kind, "uncontrolled");
+        assert.match(result.comparability.reasons.join(), /local settings/i);
+    }
+    const wrongHeight = { layer_height: "0.1" };
+    const contradicted = await compareSlices({ baseline: band("original-short", 4, wrongHeight), candidate: band("short", 4, wrongHeight) }, ctx);
+    assert.equal(contradicted.comparability.designControlled, false);
+    assert.match(contradicted.comparability.reasons.join(), /Local layer height mismatch/);
+});
+
 test("config values keep their raw text and get types, units and per-tool lists", () => {
     assert.deepEqual(normalizeValue("sparse_infill_density", "15%"), { raw: "15%", type: "percent", value: 15, unit: "%" });
     assert.deepEqual(normalizeValue("outer_wall_speed", "200,200"), { raw: "200,200", type: "list", itemType: "number", value: [200, 200], unit: "mm/s" });
@@ -210,9 +293,50 @@ test("compare_slices suppresses per-layer deltas when layer schedules differ", a
     assert.equal(r.comparability.kind, "controlled settings comparison");
     assert.equal(r.settings.changes[0].key, "layer_height");
     assert.equal(r.layers.compared, false);
+    assert.deepEqual(r.layers.firstMismatch, { index: 1, baseline: { zMm: 0.4, heightMm: 0.2 }, candidate: { zMm: 0.45, heightMm: 0.25 } });
     assert.match(r.layers.reason, /baseline 50 layers.*candidate 40 layers.*first difference at layer 1: z 0\.4 mm vs z 0\.45 mm/);
     assert.equal(r.layers.largestFilamentChanges, undefined);
     assert.equal(r.totals.layers.delta, -10);
+});
+
+test("changed line types still count when the layer totals cancel", async (t) => {
+    const { copy, ctx, workspace } = setup(t);
+    const dir = copy(BASE, "role-only", (job, dir) => revision(job, dir, (s) => s.replaceAll(";TYPE:Outer wall", ";TYPE:Gap infill")));
+    const baseline = { sliceDir: BASE }, candidate = { sliceDir: dir };
+    const r = await compareSlices({ baseline, candidate }, ctx);
+    assert.equal(r.roles.outer_wall.change, "removed");
+    assert.equal(r.roles.gap_fill.change, "added");
+    assert.equal(r.roles.gap_fill.filamentMm.delta, -r.roles.outer_wall.filamentMm.delta);
+    assert.equal(r.layers.changedAmounts, 50);
+    assert.equal(r.layers.firstChange.index, 0);
+    assert.equal(r.layers.firstChange.pathMm.delta, 0);
+    assert.equal(r.layers.firstChange.filamentMm.delta, 0);
+    assert.equal(r.layers.all, undefined);
+    const { layers } = JSON.parse(readFileSync(path.join(workspace, r.report.path)));
+    const last = layers.all.at(-1);
+    const stats = (await readSliceArtifact(dir)).tp.layerStats(last.index);
+    assert.equal(last.roles.gap_fill.pathMm.delta, stats.roles.gap_fill.pathMm);
+    assert.equal(last.roles.outer_wall.filamentMm.delta, -stats.roles.gap_fill.filamentMm);
+    const reverse = await compareSlices({ baseline: candidate, candidate: baseline }, ctx);
+    assert.equal(reverse.layers.firstChange.roles.gap_fill.change, "removed");
+    assert.equal(reverse.layers.firstChange.roles.outer_wall.change, "added");
+});
+
+test("the first thickness or length mismatch suppresses pairing independently of design control", async (t) => {
+    const { copy, ctx } = setup(t);
+    const thicker = copy(BASE, "thicker", (job, dir) => revision(job, dir, (s) => s.replace(";HEIGHT:0.2", ";HEIGHT:0.3")));
+    const shorter = copy(BASE, "shorter", (job, dir) => revision(job, dir, (s) =>
+        s.replace("total layer number: 50", "total layer number: 49").replace("total layers count = 50", "total layers count = 49")
+            .replace(/;LAYER_CHANGE\n;Z:10\n[\s\S]*?; CONFIG_BLOCK_START/, "; CONFIG_BLOCK_START")));
+    for (const sliceDir of [thicker, shorter]) {
+        const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir } }, ctx);
+        assert.equal(r.comparability.designControlled, true, r.comparability.reasons.join());
+        assert.equal(r.layers.compared, false);
+        assert.equal(r.layers.firstChange, undefined);
+        assert.equal(r.layers.firstMismatch.index, sliceDir === thicker ? 0 : 49);
+        assert.deepEqual(r.layers.firstMismatch.candidate, sliceDir === thicker ? { zMm: 0.2, heightMm: 0.3 } : null);
+        assert.ok(Number.isFinite(r.roles.outer_wall.pathMm.delta));
+    }
 });
 
 test("compare_slices does not call a different placement or unknown model a controlled comparison", async (t) => {
@@ -241,6 +365,7 @@ test("compare_slices does not call a different placement or unknown model a cont
     const otherModel = copy(BASE, "other-model", (job) => { job.inputs[0].sha256 = "1".repeat(64); });
     const identical = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: otherModel } }, ctx);
     assert.equal(identical.comparability.kind, "identical output");
+    assert.equal(identical.comparability.designControlled, true);
     assert.equal(identical.comparability.controlled, false, "identical paths do not prove that the geometry was held constant");
 
     const anonymous = copy(WALLS, "anonymous", (job) => { delete job.inputs[0].sha256; });

@@ -432,6 +432,12 @@ fails and says so.
   `identical output` means byte-identical G-code; check `comparability.controlled` separately.
   `preset comparison` and `uncontrolled` list the differing or unverifiable checks in
   `reasons`; say that the deltas then aren't attributable to one setting.
+- **Design revisions.** `comparability.designControlled` means **Geometry changed, settings controlled**.
+  Name both versions from `baseline.models` and `candidate.models`. Check `comparability.checks`
+  for placement, slicer and version, printer, process, ordered filament presets, overrides, local
+  settings and effective settings. Quote gaps by side. Report both facts for `identical output`
+  with `designControlled`. `controlled` is for the same model. A geometry change makes
+  `settings.effect` unavailable.
 - **Missing metrics are not zero.** A metric either side lacks has `status: "unavailable"` and a
   reason, including metrics reported by different sources. A zero baseline has `percent: null`. Don't
   derive waste or flush from other totals.
@@ -453,12 +459,18 @@ fails and says so.
   quote it separately. Both slicers may group raft with support and draft shield with skirt in their
   estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
   keys in `goto_layer.hidden` or toggle the corresponding paths in **Line inspector**.
-- **Layers.** Per-layer deltas are given only when both slices have the same layer schedule; otherwise
-  `layers.reason` explains why they're omitted. Compare by height with `goto_layer` instead.
+- **Layers.** When `layers.compared`, use `layers.firstChange.zMm` with `goto_layer.height`.
+  Read `currentLayer` and `currentLayer.nextZMm` on the open comparison. `roles` gives B minus A
+  `pathMm` and `filamentMm` by line type, including `added` and `removed`. Equal amounts don't
+  establish identical paths. The report has `layers.all`. If schedules differ, quote
+  `layers.firstMismatch` (index plus one in the panel, Z and thickness, null for a finished side).
+  Use whole-print role deltas and browse by print height.
 - **Saved reports.** Results are bounded. The full report is saved under `files/print-review/reports/`
   in the session workspace (`report.path`), named by and holding the hashes of the files it read. A
   mismatch against a recorded G-code or raw output hash gives `slice_mismatch`. Older jobs can
-  lack recorded hashes.
+  lack recorded hashes. Reuse the original job, G-code, recorded outputs and pinned mask. Restore
+  missing files first. Re-slice the affected version for changed inputs or missing evidence that
+  can't be recovered, or both versions if the original setup can't be matched.
 
 A typical settings test: slice the baseline, slice a candidate with one override changed, then
 `compare_slices`. Check the kind and that `settings.changes` holds the intended change and nothing

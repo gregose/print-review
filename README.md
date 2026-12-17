@@ -120,9 +120,13 @@ For two closed solids, **Overlay** calculates the material in each version from 
 
 For slices, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
+Compare saved slices of two versions in **Comparisons**. **Geometry changed, settings controlled** means placement, slicer version, presets, overrides, local settings and effective settings matched. Hover over the result for the checks or a version for its full model hash.
+
+Enter the first or next height from **Current layer** on the rail. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
+
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 
-Check the available settings, units and ranges for the installed presets. An override can appear in the G-code settings without changing any commands for this model. If you change several settings, the comparison reports their combined effect. Different layer schedules can be viewed by height but don't get per-layer deltas.
+Check the available settings, units and ranges for the installed presets. An override can appear in the G-code settings without changing any commands for this model. If you change several settings, the comparison reports their combined effect.
 
 ### Slicing modifiers
 

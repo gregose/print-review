@@ -1554,6 +1554,14 @@ function sideName(c, side) {
         return option ? `${option.role}: ${option.name}` : geometryVersion(c, side);
     }
     const slice = sliceById(c[side]);
+    const models = c.detail?.models;
+    if (models?.a?.sha256 && models.b?.sha256 && models.a.sha256 !== models.b.sha256) {
+        const { sha256, label } = models[side];
+        const version = versionsOf().find((v) => v.id === slice?.parent && v.info.source.sha256 === sha256);
+        const name = version ? versionName(version) : String(label || "Model").split(/[\\/]/).pop();
+        const length = Math.max(7, 1 + [...models.a.sha256].findIndex((ch, i) => ch !== models.b.sha256[i]));
+        return `${name} · ${sha256.slice(0, length)}`;
+    }
     return slice ? sliceNames([sliceById(c.a), sliceById(c.b)].filter(Boolean), true).get(slice) : c.labels?.[side] ?? "?";
 }
 const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
@@ -1574,7 +1582,16 @@ function comparisonTitle(c) {
         const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
         if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
     }
-    if (c.detail?.modifiers?.some((m) => m.change !== "same")) return comparisonName(c);
+    if (c.detail?.modifiers?.some((m) => m.change !== "same")) {
+        if (c.detail.models) {
+            const labels = [c.a, c.b].map((id) => {
+                const slice = sliceById(id);
+                return modifierTitle(c, slice) ?? (slice?.loaded ? "No modifier" : slice?.settingsLabel);
+            });
+            if (labels.every(Boolean)) return labels.join(" vs ");
+        }
+        return comparisonName(c);
+    }
     const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
     if (!changes.length) return comparisonName(c);
     const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
@@ -2459,8 +2476,9 @@ function comparisonInspector(c) {
         if (d.origin === "re-slice") out.push(el("p", { class: "status", text: "Bambu Studio re-sliced the exported project at the reviewed placement." }));
         if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
         if (d.comparability) {
-            out.push(el("p", { class: "status",
-                title: d.meaning ?? d.comparability, text: comparisonScope(d) }));
+            const title = d.checks?.map(({ name, status, reason }) => `${titleCase(name)}: ${status}${reason ? ` (${reason})` : ""}`).join("\n")
+                || d.meaning || d.comparability;
+            out.push(el("p", { class: "status", title, "aria-description": title, text: comparisonScope(d) }));
         }
         if (d.modifiers?.length) {
             out.push(heading("Modifiers", "gcode"));
@@ -2468,10 +2486,10 @@ function comparisonInspector(c) {
                 const key = r.change === "removed" ? c.a : c.b;
                 const slice = sliceById(key);
                 const before = r.change === "changed" && sliceById(c.a);
-                if (before?.modifiers) out.push(el("span", { text: modifierTitle(c, before) }));
-                out.push(el("span", { text: modifierTitle(c, slice) ?? slice?.settingsLabel ?? r.id }));
+                const titles = [before && modifierTitle(c, before), modifierTitle(c, slice) ?? slice?.settingsLabel ?? r.id];
+                out.push(el("span", { text: titles.filter(Boolean).join(" → ") }));
                 const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
-                out.push(el("p", { class: "sub", text: `${side} · ${titleCase(r.change)} · ${r.reason ?? r.status}` }));
+                out.push(el("p", { class: "sub", text: [side, titleCase(r.change), !d.models && (r.reason ?? r.status)].filter(Boolean).join(" · ") }));
                 if (!r.inside) continue;
                 const rows = [];
                 const add = (name, a, b, format = fmt) => {
@@ -2506,8 +2524,9 @@ function comparisonInspector(c) {
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
         if (d.changes?.length || d.resets?.length) {
-            out.push(heading("Settings that differ", d.resets?.length ? "report" : "gcode"));
-            if (d.changes.length) out.push(deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [el("span", { title: ch.key, text: ch.label ?? ch.key }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
+            out.push(heading("Settings that differ", d.resets?.length || d.changes?.some((r) => r.requested) ? "report" : "gcode"));
+            if (d.changes.length) out.push(deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [
+                el("span", { title: ch.key, text: `${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}` }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
             if (d.resets?.length) out.push(deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
@@ -2516,11 +2535,14 @@ function comparisonInspector(c) {
             const z = (side, tp, i) => {
                 if (!tp || !Number.isInteger(i)) return "–";
                 if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
-                return `${i + 1} · ${fmt(tp.layers[i][0], 2)} mm`;
+                return `${i + 1} · ${fmt(tp.layers[i][0], 4)} mm`;
             };
-            out.push(heading("Current layer", "gcode"), facts([
-                [toolpathMark("a"), z("a", ta, c.layers.a)], [toolpathMark("b"), z("b", tb, c.layers.b)],
-            ]));
+            const rows = facts([["a", ta], ["b", tb]].map(([side, tp]) => {
+                const { text, title } = layerChange(c.currentLayer, side);
+                return [toolpathMark(side), [z(side, tp, c.layers[side]), text].filter(Boolean).join(" · "), { title, describe: Boolean(title) }];
+            }));
+            rows.classList.add("comparison-layers");
+            out.push(heading(layerHeading(d.layers, c.currentLayer), "gcode"), rows);
         }
         if (d.differences) out.push(...replayDifferences(c));
         if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
@@ -2546,16 +2568,60 @@ function comparisonInspector(c) {
     return out;
 }
 
+function layerHeading(layers, current) {
+    const mismatch = layers?.firstMismatch;
+    if (mismatch) {
+        const { index, baseline, candidate } = mismatch;
+        const thickness = baseline && candidate && baseline.zMm === candidate.zMm;
+        const at = (l) => {
+            if (!l) return "finished";
+            const mm = thickness ? l.heightMm : l.zMm;
+            return Number.isFinite(mm) ? `${fmt(mm, 4)} mm` : "unknown";
+        };
+        return `${thickness ? "Thickness differs" : "Schedules differ"} at layer ${index + 1}: A ${at(baseline)}, B ${at(candidate)}`;
+    }
+    if (!current) return "Current layer";
+    const count = layers.changedAmounts;
+    const first = current.index < layers.firstChange?.index;
+    const next = current.nextZMm === null ? "" : ` · ${first ? "first" : "next"} ${fmt(current.nextZMm, 4)} mm`;
+    return `Current layer · ${count ? `${count} changed` : "Path and filament totals match"}${next}`;
+}
+
+function layerChange(current, side) {
+    if (!current) return {};
+    const roles = Object.entries(current.roles).filter(([, r]) => r.change !== "same");
+    const delta = (r) => `${signed(r.pathMm.delta, String)} mm path, ${signed(r.filamentMm.delta, String)} mm filament`;
+    const title = [`B − A: ${delta(current)}`, ...roles.map(([name, r]) =>
+        `${roleName(name)}: ${r.change === "unavailable" ? r.pathMm.reason : `${r.change}, ${delta(r)}`}`)].join("\n");
+    const highlights = roles.filter(([, r]) => r.change === (side === "a" ? "removed" : "added"));
+    if (side === "b") {
+        highlights.push(...roles.filter(([, r]) => r.change === "changed")
+            .sort(([, x], [, y]) => Math.abs(y.filamentMm.delta) - Math.abs(x.filamentMm.delta)));
+    }
+    const [first] = highlights;
+    return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
+}
+
 function comparisonScope(d) {
     if (d.comparability === "controlled settings comparison") return "Same model, placement, slicer and presets. Settings comparison.";
+    if (d.designControlled) return `${d.comparability === "identical output" ? "Identical G-code. " : ""}Geometry changed, settings controlled`;
     const names = { model: "geometry", engine: "slicer", placement: /orientation/.test(d.pose) ? "orientation" : /position/.test(d.pose) ? "position on the bed" : "placement" };
     const label = (name) => names[name] ?? name;
     const changed = (d.differs ?? []).map(label);
-    if (d.changes?.length) changed.push("settings");
+    if (d.changes?.length && !d.models) changed.push("settings");
     const parts = [];
     if (d.comparability === "identical output") parts.push("Identical G-code");
-    if (changed.length) parts.push(`${d.comparability === "pose comparison" ? "Same model, different" : "Differences:"} ${changed.join(", ")}`);
-    if (d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+    if (d.models) {
+        const gaps = d.checks.filter((c) => c.status === "unverified" && c.name.endsWith(" evidence"));
+        const changes = changed.filter((s) => s !== "geometry" && !(s === "slicer" && gaps.some((g) => /slicer/i.test(g.reason))));
+        if (changes.includes("overrides") && changes.includes("effective settings")) changes.splice(changes.indexOf("effective settings"), 1);
+        parts.push(changes.length ? `Geometry and ${changes.join(", ")} changed` : "Geometry changed");
+        for (const gap of gaps) parts.push(`${gap.name[0]}: ${gap.reason}`);
+        if (!gaps.length && d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+    } else {
+        if (changed.length) parts.push(`${d.comparability === "pose comparison" ? "Same model, different" : "Differences:"} ${changed.join(", ")}`);
+        if (d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+    }
     return parts.join(". ") || d.meaning || d.comparability;
 }
 
@@ -2740,7 +2806,8 @@ function sideLabel(c, side) {
     }
     const name = sideName(c, side);
     const slice = sliceById(c[side]);
-    const title = slice ? [sliceSource(slice), slice.preset, slice.sliceId].filter(Boolean).join("\n") : name;
+    const hash = c.detail?.models?.[side]?.sha256;
+    const title = slice ? [sliceSource(slice), slice.preset, hash ?? slice.sliceId].filter(Boolean).join("\n") : name;
     return el("span", { class: "ab", title, "aria-description": title },
         el("span", { class: "side-prefix" }, toolpathMark(side), " - "), el("span", { class: "nm", text: name }));
 }

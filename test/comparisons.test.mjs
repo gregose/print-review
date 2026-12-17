@@ -232,6 +232,81 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     assert.equal(status.versions[0].shown, true);
 });
 
+test("the rail follows revision changes beyond the action examples, including after a restart", async (t) => {
+    const { dir } = cubeWorkspace(t);
+    const baseline = path.join(dir, "files", "print-review", "slices", "base");
+    const candidate = path.join(dir, "revision");
+    cpSync(baseline, candidate, { recursive: true });
+    const file = path.join(candidate, "job.json");
+    const job = JSON.parse(readFileSync(file));
+    job.inputs[0].sha256 = "c".repeat(64);
+    job.inputs[0].label = "Revision";
+    writeFileSync(file, JSON.stringify(job));
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "revisions", {});
+    const { url } = await api.open(ctx);
+    const compare = () => api.act(ctx, "compare_slices", { baseline: { sliceDir: baseline }, candidate: { sliceDir: candidate }, show: true });
+    const identical = await compare();
+    const [pair] = (await api.act(ctx, "status")).comparisons;
+    assert.equal(pair.id, identical.comparisonId);
+    assert.notEqual(pair.a, pair.b);
+    assert.equal(pair.detail.designControlled, true);
+    assert.equal(pair.detail.comparability, "identical output");
+    assert.equal(pair.currentLayer.nextZMm, null);
+    assert.equal(pair.detail.models.b.sha256, job.inputs[0].sha256);
+    assert.equal(pair.detail.checks.find((c) => c.name === "placement").status, "same");
+
+    const gcodeFile = path.join(candidate, job.gcode.file);
+    const text = readFileSync(gcodeFile, "utf8").replaceAll(";TYPE:Outer wall", ";TYPE:Gap infill");
+    writeFileSync(gcodeFile, text);
+    job.gcode.sha256 = createHash("sha256").update(text).digest("hex");
+    job.gcode.bytes = Buffer.byteLength(text);
+    writeFileSync(file, JSON.stringify(job));
+    const report = await compare();
+    assert.equal(report.comparability.kind, "Geometry changed, settings controlled");
+    assert.ok(!report.layers.largestFilamentChanges.some((r) => r.index === 48));
+    await api.act(ctx, "goto_layer", { height: 9.8 });
+    const open = (await api.act(ctx, "status")).comparisons.find((c) => c.open);
+    assert.equal(open.detail.comparability, report.comparability.kind);
+    assert.equal(open.currentLayer.index, 48);
+    assert.equal(open.currentLayer.nextZMm, 10);
+    assert.equal(open.currentLayer.roles.outer_wall.change, "removed");
+    assert.equal(open.detail.layers.changedAmounts, 50);
+    assert.ok((await post(url, { kind: "compare", op: "add", comparisonKind: "toolpath", a: open.b, b: open.a })).ok);
+    const reversed = (await api.act(ctx, "status")).comparisons.find((c) => c.open);
+    assert.equal(reversed.by, "user");
+    assert.equal(reversed.detail.designControlled, true);
+    assert.equal(reversed.currentLayer.roles.outer_wall.change, "added");
+    assert.equal(reversed.currentLayer.roles.outer_wall.pathMm.delta, -open.currentLayer.roles.outer_wall.pathMm.delta);
+    const second = await provider(t);
+    await second.open(ctx);
+    const saved = (await second.act(ctx, "status")).comparisons.find((c) => c.open);
+    assert.deepEqual(saved.currentLayer, reversed.currentLayer);
+    assert.deepEqual(saved.detail.models, reversed.detail.models);
+});
+
+test("the inspector identifies request-only changes and the first unpaired height", async (t) => {
+    const { dir } = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "requests", {});
+    await api.open(ctx);
+    const candidate = path.join(dir, "revision");
+    cpSync(path.join(fixtures, "slices", "mk4s-cube-10mm-layer025"), candidate, { recursive: true });
+    const file = path.join(candidate, "job.json");
+    const job = JSON.parse(readFileSync(file));
+    job.inputs[0].sha256 = "c".repeat(64);
+    job.overrides.wall_loops = "2";
+    delete job.engine.version;
+    writeFileSync(file, JSON.stringify(job));
+    const report = await api.act(ctx, "compare_slices", { baseline: "base", candidate: { sliceDir: candidate }, show: true });
+    const [pair] = (await api.act(ctx, "status")).comparisons;
+    assert.equal(pair.detail.designControlled, false);
+    assert.match(pair.detail.checks.find((c) => c.name === "B evidence").reason, /version missing/);
+    assert.deepEqual(pair.detail.changes.find((c) => c.key === "wall_loops"), { key: "wall_loops", label: "Walls", a: "Preset", b: "2", requested: true });
+    assert.deepEqual(pair.detail.layers.firstMismatch, report.layers.firstMismatch);
+    assert.equal(pair.currentLayer, undefined);
+});
+
 test("a toolpath overlay opens on every layer up to the shown one, and the lower handle narrows it", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);

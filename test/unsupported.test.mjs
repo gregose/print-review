@@ -20,13 +20,13 @@ const rim = (x) => ["Outer wall", 0.4, [[x, 0], [x, 20]]];
 const strand = (role = "Outer wall", from = [0, 10], to = [10, 10], width = 0.4) => [role, width, [from, to]];
 const column = (x0, x1, role = "Support", width = 0.4) => [role, width, [[x0, 10], [x1, 10]]];
 
-async function run(layers, { config = "; support_top_z_distance = 0.2", workLimit } = {}) {
+async function run(layers, { config = "; support_top_z_distance = 0.2", workLimit, region } = {}) {
     const buffer = Buffer.from(`M83\n; line_width = 0.4\n${config}\n${layers.map(layer).join("\n")}\n`);
     const sha256 = createHash("sha256").update(buffer).digest("hex");
     const t = await ToolpathLayer.parse(buffer, { transform: identity, source: { sha256 }, frame: "model" });
     t.key = `slice:${sha256.slice(0, 12)}`;
     const { result, data } = sliceAnalysis(t, "fixture");
-    return checkSurvival(mesh, { result, data, workLimit });
+    return checkSurvival(mesh, { result, data, workLimit, region });
 }
 const rule = (result, key) => result.rules.find((r) => r.rule === `slice.${key}`);
 const found = (result, key) => rule(result, key).findings;
@@ -208,4 +208,39 @@ test("a revision whose footprint record was not kept leaves the finding unverifi
     held.presence = null;
     const change = compareAnalysis(open, held, { parent: false, bed: true }).unverified.find((c) => c.reason);
     assert.equal(change.reason, "footprint record unavailable in B");
+});
+
+const inBox = (centerMm, sizeMm) => ({ target: { shape: "box", centerMm, sizeMm }, positions: null });
+
+test("a region keeps a span that crosses it with its midpoint outside, and one that only clips its edge", async () => {
+    const layers = merge(rims, top);
+    const crossing = await run(layers, { region: inBox([1, 10, 0.9], [2, 2, 0.4]) });
+    const [span] = found(crossing, "unsupportedSpan");
+    assert.equal(found(crossing, "unsupportedSpan").length, 1);
+    assert.equal(span.observed.spanMm, 9.2);
+    assert.equal(span.observed.anchor, "both");
+    assert.ok(rule(crossing, "unsupportedSpan").coverage.region.moves > 0);
+    // The strand is 0.4 mm wide at y 10: a face at 10.1 meets its edge, a face at 10.3 clears it.
+    const clipping = await run(layers, { region: inBox([5, 11.1, 0.9], [2, 2, 0.4]) });
+    assert.deepEqual(found(clipping, "unsupportedSpan").map((f) => f.observed.spanMm), [9.2]);
+    const clear = await run(layers, { region: inBox([5, 11.3, 0.9], [2, 2, 0.4]) });
+    assert.equal(rule(clear, "unsupportedSpan").status, "completed");
+    assert.equal(found(clear, "unsupportedSpan").length, 0);
+    const band = await run(layers, { region: { target: { shape: "height", fromMm: 0.9, toMm: 1.1 }, positions: null } });
+    assert.equal(found(band, "unsupportedSpan").length, 1);
+});
+
+test("a region run is not compared as a whole slice", async () => {
+    const open = await recess();
+    const [span] = found(open, "unsupportedSpan");
+    const elsewhere = await run(merge(rims, top), { region: inBox([5, 18, 0.9], [14, 3, 0.6]) });
+    assert.equal(rule(elsewhere, "unsupportedSpan").status, "completed");
+    assert.equal(found(elsewhere, "unsupportedSpan").length, 0);
+    const bed = { parent: false, bed: true };
+    for (const [a, b] of [[open, elsewhere], [elsewhere, open]]) {
+        const changes = compareAnalysis(a, b, bed);
+        assert.deepEqual([changes.resolved, changes.new, changes.remaining], [[], [], []]);
+        assert.deepEqual(changes.incomplete.filter((r) => /unsupportedSpan|unanchored/.test(r)), ["slice.unsupportedSpan", "slice.unanchored"]);
+    }
+    assert.ok(compareAnalysis(open, elsewhere, bed).unverified.some((c) => c.a === span.id));
 });

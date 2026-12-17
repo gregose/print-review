@@ -141,9 +141,10 @@ pair. Support, interface and sparse-infill lines close across gaps up to their m
 counted in `coverage.excludedRegions.plannedBridge`. Runs shorter than the line width are counted
 in `short`. Skirt, brim, ironing, prime tower, custom and draft shield aren't cover.
 
-For one part of a slice, call `analyze` with `sliceKey` and `region`; the unsupported rows show
-only spans inside it and `coverage.region.moves` counts the beads checked. Call `analyze` again
-without `region` for the whole slice. Report `coverage` and `reason` for skipped or interrupted
+For one part of a slice, call `analyze` with `sliceKey` and `region`; the unsupported rows list
+each span with any part inside it, whole, and `coverage.region.moves` counts the beads in the
+region. The rows are numbered in Review; `status` and comparisons keep the whole-slice result.
+Call `analyze` again without `region` for the whole slice. Report `coverage` and `reason` for skipped or interrupted
 rules (`Path limit reached`, `Region limit reached`) and retry with `analyze` on the same key.
 
 For two slices of one model, or two versions whose `compare_slices` result has

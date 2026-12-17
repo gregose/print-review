@@ -119,7 +119,9 @@ export function compareAnalysis(a, b, frame) {
         if (rule === "slice.modifier" && !x?.findings.length && !y?.findings.length &&
             (!x || x.status === "completed") && (!y || y.status === "completed")) continue;
         const planned = isUnsupportedRule(rule);
-        if (!(planned ? frames.bed : frames.parent) || x?.status !== "completed" || y?.status !== "completed" || x.version !== y.version ||
+        // A region run checked part of a slice: what it did not list is unchecked, not absent.
+        const scoped = Boolean(x?.coverage?.region || y?.coverage?.region);
+        if (!(planned ? frames.bed : frames.parent) || scoped || x?.status !== "completed" || y?.status !== "completed" || x.version !== y.version ||
             JSON.stringify([x.scope, x.tolerance]) !== JSON.stringify([y.scope, y.tolerance])) {
             changes.incomplete.push(rule);
             for (const f of x?.findings ?? []) changes.unverified.push({ a: f.id });

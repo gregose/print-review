@@ -50,7 +50,9 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     const file = path.join(dir, "cube.stl");
     const bytes = binaryStl(boxTriangles());
     writeFileSync(file, bytes);
-    writeSlice(dir, "strands", createHash("sha256").update(bytes).digest("hex"), [105, 115]);
+    const modelSha = createHash("sha256").update(bytes).digest("hex");
+    writeSlice(dir, "strands", modelSha, [105, 115]);
+    writeSlice(dir, "copy", modelSha, [105, 115]);
     const act = await provider(t, dir, { files: [file] });
     const sliceKey = "slice:strands";
     const { featureSurvival, unsupportedExtrusion } = await act("analyze", { sliceKey });
@@ -65,19 +67,41 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     const listed = (await act("status")).slices.find((s) => s.id === sliceKey);
     assert.equal(listed.unsupportedExtrusion.findings, 2);
     assert.ok(!("unsupportedExtrusion" in listed.featureSurvival));
-    const rows = (await act("list_findings", { rule: "slice.unsupportedSpan" })).annotations;
+    const rows = (await act("list_findings", { rule: "slice.unsupportedSpan", inputHash: unsupportedExtrusion.inputHash })).annotations;
     assert.deepEqual(rows.map((r) => r.no).sort(), span.findings.map((f) => f.no).sort());
 
-    const scoped = await act("analyze", { sliceKey, region: { shape: "box", centerMm: [5, 5, 1.2], sizeMm: [12, 2, 0.6] } });
+    // The copy is compared before and after a region run on it: the region never becomes the copy's own result.
+    const copy = "slice:copy";
+    await act("analyze", { sliceKey: copy });
+    const ids = new Set(span.findings.map((f) => f.id));
+    const changes = async () => {
+        const all = (await act("compare_slices", { baseline: "strands", candidate: "copy" })).findingChanges;
+        const mine = (list) => list.filter((c) => ids.has(c.a ?? c.b));
+        return { remaining: mine(all.remaining), resolved: mine(all.resolved), new: mine(all.new), unverified: mine(all.unverified),
+            incomplete: all.incomplete.filter((r) => r.startsWith("slice.un")) };
+    };
+    assert.equal((await changes()).remaining.length, 2);
+
+    const region = { shape: "box", centerMm: [5, 5, 1.2], sizeMm: [12, 2, 0.6] };
+    const scoped = await act("analyze", { sliceKey, region });
     const [one] = scoped.unsupportedExtrusion.rules;
     assert.equal(one.findings.length, 1);
     assert.equal(one.findings[0].location.bedBoundsMm.min[1], 105);
+    assert.ok(one.coverage.region.moves > 0);
     assert.ok(scoped.unsupportedExtrusion.rules.every((r) => r.status === "completed"));
     assert.deepEqual(scoped.featureSurvival.rules.map((r) => r.status), featureSurvival.rules.map((r) => r.status));
+    const after = (await act("status")).slices.find((s) => s.id === sliceKey);
+    assert.equal(after.unsupportedExtrusion.findings, 2);
+    assert.ok(!("region" in after.unsupportedExtrusion.coverage));
+    await act("analyze", { sliceKey: copy, region });
+    const unchanged = await changes();
+    assert.equal(unchanged.remaining.length, 2);
+    assert.deepEqual([unchanged.resolved, unchanged.new, unchanged.unverified, unchanged.incomplete], [[], [], [], []]);
 
     const whole = await act("analyze", { sliceKey });
     assert.equal(whole.unsupportedExtrusion.rules[0].findings.length, 2);
-    assert.deepEqual((await act("list_findings", { rule: "slice.unsupportedSpan" })).annotations.map((r) => r.no).sort(), span.findings.map((f) => f.no).sort());
+    assert.ok(!("region" in whole.unsupportedExtrusion.rules[0].coverage));
+    assert.deepEqual((await act("list_findings", { rule: "slice.unsupportedSpan", inputHash: unsupportedExtrusion.inputHash })).annotations.map((r) => r.no).sort(), span.findings.map((f) => f.no).sort());
 
     await assert.rejects(act("analyze", { sliceKey, region: { shape: "torus" } }), { code: "invalid_input" });
     await assert.rejects(act("analyze", { region: { shape: "height", fromMm: 1, toMm: 2 } }), { code: "input_invalid" });

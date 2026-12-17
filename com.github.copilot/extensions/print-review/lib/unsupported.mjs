@@ -6,7 +6,7 @@ import { ruleResult, finding, unavailable, UNSUPPORTED_KEYS, isUnsupportedRule }
 import { apply } from "./mesh.mjs";
 import { round } from "./measure.mjs";
 import { EXTRUDE, ROLES } from "./gcode.mjs";
-import { containsPoint } from "./modifier-paths.mjs";
+import { bedRegion } from "./modifier-paths.mjs";
 
 export { UNSUPPORTED_KEYS, isUnsupportedRule };
 
@@ -231,9 +231,41 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
     };
     const shape = { work: 0, pitch: (slab, role, ids) => measurePitch(slab, role, ids, shape) };
     let interrupted, problem;
-    const inside = region && ((x, y, z) => containsPoint(region.target, apply(transform, [x, y, z]), z, region.positions));
-    const insideMove = (m) => inside((m.a[0] + m.b[0]) / 2, (m.a[1] + m.b[1]) / 2, m.bottom + m.height / 2);
-    const inRegion = region && ((span) => { const p = pointOnSpan(span); return inside(p[0], p[1], span.bottom + span.height / 2); });
+    // A bead is in the region where its footprint meets it. Z is the bead's mid-height, where slicers cut a modifier.
+    const band = region?.target.shape === "height" ? region.target : null;
+    const bed = region && !band ? bedRegion(region.target, transform, region.positions) : null;
+    if (region && !band && !bed) problem = "Region geometry unavailable";
+    // Intervals of the move whose footprint meets the region; a bead that only clips its edge is found by sub-width steps.
+    function reachOf(m) {
+        const z = mm(m.bottom + m.height / 2);
+        if (band) return z >= band.fromMm && z < band.toMm ? [[0, 1]] : [];
+        if (!bed) return [];
+        const dx = m.b[0] - m.a[0], dy = m.b[1] - m.a[1];
+        const cuts = bed.cuts(m.a[0], m.a[1], z, dx, dy);
+        if (cuts.length) {
+            const pad = m.length ? m.r / m.length : 0;
+            return union(cuts.map(([lo, hi]) => [Math.max(0, lo - pad), Math.min(1, hi + pad)]));
+        }
+        if (!bed.touches(m.a[0], m.a[1], z, dx, dy, m.r, cuts)) return [];
+        const n = Math.max(1, Math.ceil(m.length / (2 * m.r)));
+        const hits = [];
+        for (let k = 0; k < n; k++) {
+            const sx = m.a[0] + dx * k / n, sy = m.a[1] + dy * k / n, part = bed.cuts(sx, sy, z, dx / n, dy / n);
+            if (part.length || bed.touches(sx, sy, z, dx / n, dy / n, m.r, part)) hits.push([k / n, (k + 1) / n]);
+        }
+        shape.work += n;
+        return union(hits);
+    }
+    // Any part of the span, not its midpoint; the span is reported whole.
+    function spanReaches(span) {
+        const pieces = span.wrap ? [span.run, span.wrap] : [span.run];
+        return pieces.some(({ s0, s1 }) => span.chain.some((m) => {
+            const lo = Math.max(s0, m.offset), hi = Math.min(s1, m.offset + m.length);
+            if (hi - lo <= 1e-9) return false;
+            const t0 = (lo - m.offset) / m.length, t1 = (hi - m.offset) / m.length;
+            return m.reach.some(([a, b]) => a < t1 - 1e-9 && b > t0 + 1e-9);
+        }));
+    }
 
     // One pass: where the print lies, how tall a bead is, and where support was planned.
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, maxHeight = 0;
@@ -431,7 +463,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         const spans = runs.map((run) => spanFrom(chain, run, null, total, layer, free));
         if (wrapped) spans.push(spanFrom(chain, wrapped[0], wrapped[1], total, layer, false));
         for (const span of spans) {
-            if (inRegion && !inRegion(span)) continue;
+            if (region && !spanReaches(span)) continue;
             if (span.lengthMm < Math.max(span.width, resolution)) { coverage.excludedRegions.short++; continue; }
             if (span.role === "bridge" && span.roles.length === 1 && span.anchor === "both") {
                 const planned = coverage.excludedRegions.plannedBridge;
@@ -553,7 +585,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
         });
     }
 
-    const keep = presenceBytes * layers.length <= PRESENCE_LIMIT;
+    const keep = !region && presenceBytes * layers.length <= PRESENCE_LIMIT;
     for (const layer of layers) {
         const i = layer.index;
         if (i && layers[i - 1].z >= layer.z) { problem ??= "Non-increasing cut heights"; continue; }
@@ -599,12 +631,19 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
             }
         }
         for (const { moves } of chains) {
-            if (region && !moves.some(insideMove)) continue;
+            if (region) {
+                let reaches = false;
+                for (const m of moves) {
+                    m.reach = reachOf(m);
+                    reaches ||= m.reach.length > 0;
+                }
+                if (!reaches) continue;
+            }
             const chain = [];
             for (const m of moves) {
                 if (m.length < 1e-6) continue;
                 coverage.moves++;
-                if (region && insideMove(m)) coverage.region.moves++;
+                if (region && m.reach.length) coverage.region.moves++;
                 if (bits) mark(bits, m.a, m.b);
                 shape.work += 1;
                 if (shape.work > workLimit) { interrupted = "Path limit reached"; break; }

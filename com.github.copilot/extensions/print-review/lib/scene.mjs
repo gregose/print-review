@@ -2260,7 +2260,8 @@ export class Review {
         return job;
     }
 
-    // A region run checks extrusion coverage again inside the region and leaves the other checks as they are.
+    // A region run checks extrusion coverage inside the region. Its rows join Review and `analyze` returns its result;
+    // the slice keeps its whole-slice analysis, so status and comparisons never read a region as the slice.
     startRegion(t, entry, parent, options, region) {
         const job = {};
         const { inputHash } = options.result;
@@ -2279,13 +2280,12 @@ export class Review {
             }
         });
         job.done = this.workerTail.then((result) => this.run(async () => {
-            if (!result || !current()) return;
-            const planned = new Map(result.rules.filter((r) => isUnsupportedRule(r.rule)).map((r) => [r.rule, r]));
-            entry.analysis = { ...entry.analysis, rules: entry.analysis.rules.map((r) => planned.get(r.rule) ?? r),
-                unsupportedSlabs: result.unsupportedSlabs, presence: result.presence };
-            const added = this.doc.recordAnalysis({ ...result, rules: [...planned.values()] }, entry.label, (evidence) => analysisView(this, parent, evidence, t));
+            if (!result || !current()) return null;
+            const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule)) };
+            const added = this.doc.recordAnalysis(scoped, entry.label, (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added) await this.saveSession();
+            return scoped;
         }));
         return job;
     }
@@ -2311,7 +2311,7 @@ export class Review {
             if (t || !job?.done) this.changed();
             return { target, job, key, check };
         });
-        await Promise.all([job?.done, check?.done]);
+        const [, scoped] = await Promise.all([job?.done, check?.done]);
         if (!this.layers.includes(target)) throw new CanvasError("not_found", "Model version was removed");
         const entry = key && this.slices.get(key);
         if (key && !entry) throw new CanvasError("not_found", "Slice was removed");
@@ -2321,7 +2321,7 @@ export class Review {
             rules: analysis.rules.filter(pick).map((rule) => ({ ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })) })) });
         return { version: target.id, meshIntegrity: numbered(target.analysis),
             ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis, (r) => !isUnsupportedRule(r.rule)) : null,
-                unsupportedExtrusion: entry.analysis ? numbered(entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
+                unsupportedExtrusion: scoped?.rules ? numbered(scoped) : entry.analysis ? numbered(entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
     async saveSession() {

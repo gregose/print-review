@@ -874,11 +874,14 @@ row adds an interrupted extrusion check and its Retry to the incomplete list; it
 the survival findings.
 
 `analyze` takes `region` with a `sliceKey`: any modifier target (height, box, cylinder, sphere
-or STL mask) in model millimetres. Chains with a bead inside the region are checked again and
-only spans whose midpoint lies inside are kept. `coverage.region.moves` counts the beads inside.
-It replaces the slice's unsupported results in `analyze` and `status`, leaves the other rules
-alone and keeps the Review rows already numbered. `analyze` without `region` checks the whole
-slice again.
+or STL mask) in model millimetres. A bead is in the region where its footprint meets it, cut at
+the bead's mid-height as slicers cut a modifier; a bead that only clips the edge counts, found
+in steps of one line width. Chains with a bead in the region are checked again and a span is kept
+when any part of it meets the region, reported whole so its anchors outside stay intact.
+`coverage.region.moves` counts the beads in the region. The result comes back from `analyze` and
+its findings are numbered in Review. The slice keeps its whole-slice result, so `status` and
+comparisons read that and never a region. `analyze` without `region` checks the whole slice
+again.
 
 Each job keeps `unsupportedSlabs` (the height range of every checked layer) and `presence`
 (a 1 mm bitmap per layer of where the subject beads were planned, null above 13,713,408 bytes).

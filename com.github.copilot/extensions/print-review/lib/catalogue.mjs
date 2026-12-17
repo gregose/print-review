@@ -44,7 +44,8 @@ export function sliceLabel(job, name, includePose = true) {
 }
 
 export function modifierLabel({ label, kind, target, requested }) {
-    const subject = label ?? (target.shape === "height" ? `${target.fromMm}–${target.toMm} mm` : target.shape === "box" ? "Box" : "Cylinder");
+    const subject = label ?? (target.shape === "height" ? `${target.fromMm}–${target.toMm} mm` : target.shape === "mesh" ? target.file?.label ?? "Mask"
+        : target.shape.charAt(0).toUpperCase() + target.shape.slice(1));
     const values = Object.entries(requested ?? {}).map(([k, v]) => `${settingLabel(k)} ${v}${k === "layer_height" ? " mm" : ""}`);
     return `${subject} · ${kind === "settings" ? values.join(", ") : String(kind).replace("_", " ")}`;
 }
@@ -178,6 +179,7 @@ export async function findSlices(workspace, hashes) {
             label: sliceLabel(job, name),
             settingsLabel: sliceLabel(job, name, false),
             preset: slicePreset(job),
+            maskSha256: typeof job.modifiers?.[0]?.target?.file?.sha256 === "string" ? job.modifiers[0].target.file.sha256 : undefined,
             estimates: await sliceEstimates(path.join(dir, name), job),
             parentSha: parent.sha256,
             sourcePath: parent.path,

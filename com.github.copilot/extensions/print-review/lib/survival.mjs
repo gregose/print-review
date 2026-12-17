@@ -56,7 +56,7 @@ export function sliceAnalysis(t, modelHash, reason) {
     if (!reason && tp.config.slice_closing_radius !== undefined && !(Number.isFinite(Number(tp.config.slice_closing_radius)) && Number(tp.config.slice_closing_radius) >= 0)) reason = "Closing radius unavailable";
     if (!reason && !modelHash) reason = "Model not loaded";
     const { layers, pts, roles, kind, widths, lines, config } = tp;
-    const extra = modifier ? { heights: tp.heights, tools: tp.tools, des: tp.des } : {};
+    const extra = modifier ? { heights: tp.heights, tools: tp.tools, des: tp.des, ...(t.maskPositions && { maskPositions: t.maskPositions }) } : {};
     const bytes = [pts, roles, kind, widths, lines, ...Object.values(extra)].reduce((n, v) => n + v.buffer.byteLength, 0);
     if (reason || bytes > COPY_BYTES) {
         for (const r of rules) unavailable(r, reason ? "skipped" : "interrupted", reason ?? "Toolpath memory limit reached");
@@ -488,7 +488,7 @@ function record(group, rule, data, lastChecked) {
 
 function checkModifier(rule, data) {
     const { modifier, layers } = data;
-    const observed = observeModifier(data, data.placement, modifier);
+    const observed = observeModifier(data, data.placement, modifier, data.maskPositions);
     rule.observed = observed;
     rule.coverage = observed.coverage;
     rule.tolerance = observed.tolerance ?? {};
@@ -502,7 +502,7 @@ function checkModifier(rule, data) {
     const mismatch = observed.schedule?.firstMismatch;
     const layer = mismatch?.layer ?? observed.contact?.roof?.layer ?? observed.wallSample?.layer ?? layerRange[0];
     const cutHeightMm = layers[layer].z - layers[layer].height / 2;
-    const at = observed.at ?? modifier.target.centerMm ?? apply(data.placement.bedToModel, [...(data.placement.center ?? [0, 0]), cutHeightMm]);
+    const at = observed.at ?? modifier.target.centerMm ?? modifier.mask?.centerMm ?? apply(data.placement.bedToModel, [...(data.placement.center ?? [0, 0]), cutHeightMm]);
     finding(rule, { text: `${modifier.label ?? modifier.id}: ${observed.reason}`, severity: "medium",
         location: { at, layer, layerRange, heightRangeMm, cutHeightMm, moves: mismatch ? [mismatch] : Object.values(observed.witnesses ?? {}) },
         observed: { status: observed.status, modifierId: modifier.id, checkedLayers: observed.coverage.checked, totalLayers: observed.coverage.total },
@@ -651,7 +651,7 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         settings.singleTop = i === layers.length - 1 && config.top_one_wall_type === "all top" && moves.some((m) => m.role === "top_surface");
         if (data.modifier?.requested.wall_loops && !(i === 0 && config.only_one_wall_first_layer === "1")) {
             const z = layer.z - layer.height / 2;
-            settings.localCount = (p) => containsPoint(data.modifier.target, apply(data.transform, [...p, z]), z)
+            settings.localCount = (p) => containsPoint(data.modifier.target, apply(data.transform, [...p, z]), z, data.maskPositions)
                 ? Number(data.modifier.requested.wall_loops) : settings.count;
         }
         const { pitch } = settings;

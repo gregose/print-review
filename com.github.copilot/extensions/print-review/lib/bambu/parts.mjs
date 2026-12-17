@@ -413,7 +413,7 @@ export function verifyParts(buffer, { positions, modelToBed, modifier, maskPosit
         };
         const { kind, target, overrides = {} } = modifier;
         const band = target.shape === "height";
-        requireMatch(band ? kind === "settings" && !maskPositions : ["box", "cylinder"].includes(target.shape) && maskPositions,
+        requireMatch(band ? kind === "settings" && !maskPositions : ["box", "cylinder", "sphere", "mesh"].includes(target.shape) && maskPositions,
             "unsupported target or missing mask");
         requireMatch(kind === "settings" ? Object.keys(overrides).length : ["support_enforcer", "support_blocker"].includes(kind) && !Object.keys(overrides).length,
             `invalid ${kind} settings`);

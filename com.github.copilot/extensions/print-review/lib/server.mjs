@@ -123,12 +123,15 @@ export class InstanceServer {
         this.meshes.delete(id);
     }
 
-    registerToolpath(id, packLayer) {
+    // A slice's modifier volume lives and goes with its toolpath, at mesh/<id>-mask.
+    registerToolpath(id, packLayer, outline) {
         this.toolpaths.set(id, packLayer);
+        if (outline) this.meshes.set(`${id}-mask`, outline);
     }
 
     unregisterToolpath(id) {
         this.toolpaths.delete(id);
+        this.meshes.delete(`${id}-mask`);
     }
 
     broadcast(message) {

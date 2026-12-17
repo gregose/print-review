@@ -128,13 +128,21 @@ Check the available settings, units and ranges for the installed presets. An ove
 
 > Keep the rest of the part at two walls. Try five walls from 4 to 8 mm, then try five just around this bolt seat. Compare both with the original at the same print height. Check for an extra internal wall and show the time and filament cost.
 
-Ask for one height range, box or cylinder per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
+Ask for one height range, box, cylinder, sphere or STL mask per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
+
+> Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain slice.
+
+An STL mask uses the model's own coordinates. It can hold several separate closed solids. A mask that is wholly inside out is turned outward, as both slicers do. Open, intersecting or nested masks are refused with the reason. The slice keeps a copy of the mask, so later changes to the file don't alter it.
 
 After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
 
 In **Model**, select a slice to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
 
-The model keeps its own eye, color and **Solid** or **Translucent** setting. Long dashes trace hidden edges of the target; short dashes mark the current layer's intersection. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
+Boxes, cylinders, spheres and STL masks appear as a glass shell with rings at print layers. The rings above the current layer are fainter. Short dashes mark the current layer's cut through the mask; long dashes trace hidden edges. Hover over the volume or its row to tint the part inside the mask and trace where the two meet. Dense masks show just the rings while you orbit.
+
+The model keeps its own eye, color and **Solid** or **Translucent** setting. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
+
+![A blue glass shell and contour rings show the ellipsoid crown-mask.stl over the Copilot mascot's head. Section is linked at layer 45, 9 mm. Red crosshatch paths are closer together inside the dashed ring. Modifiers shows a 14 × 12 × 7 mm mask with 3,968 triangles over layers 41–72 and 15% global versus 40% local infill.](docs/images/modifier-mask.png)
 
 **Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 

@@ -32,13 +32,14 @@ com.github.copilot/extensions/print-review/
   lib/measure.mjs                           # measurement geometry (walls, circles, angles, sections)
   lib/survival.mjs, lib/survival-worker.mjs # placed slice sections and nominal bead coverage
   lib/modifiers.mjs, lib/modifier-paths.mjs # frozen targets, geometry, identity and path observations
+  lib/masks.mjs, lib/mask-geometry.mjs      # STL mask reading, validation and pinning; SDK-free mask meshes
   lib/slicer/local-probe.mjs                # scoped control, sentinel and independent editable replay
   lib/bambu/parts.mjs                       # editable part ownership, geometry and range verification
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
-  web/review.js                             # shared view presets, colors and Review filters
-  web/translucent.js                        # entry, exit and rear-wall rendering
-  web/overlay.js                            # depth and section passes for each material region
+  web/review.js                             # view presets, colors, Review filters, mask contours and orbit
+  web/translucent.js                        # model walls and modifier glass
+  web/overlay.js                            # material regions, shared lighting and mask contact
   web/grip.js                               # Section chevron direction and projected drag motion
   lib/sources.mjs                           # paths, git refs, pinned baselines, diff report folders
   lib/gcode.mjs                             # streamed G-code parser (Bambu/Orca and Prusa markers)
@@ -103,8 +104,8 @@ CI runs these commands without installing either slicer. The tests use fake engi
 recorded outputs. The following opt-in scripts run installed apps on macOS.
 
 `node --import ./test/support/register.mjs scripts/check-modifiers.mjs` runs the H2D PETG block and
-tee controls on both signed apps, checks regional and whole-command comparisons and independently
-replays the Studio exports. Temporary files stay outside the slice library.
+tee controls on both signed apps, including sphere, two-shell inside-out STL and STL blocker masks,
+checks regional and whole-command comparisons and independently replays the Studio exports. Temporary files stay outside the slice library.
 
 On a Mac with OrcaSlicer installed, `node --import ./test/support/register.mjs
 scripts/check-orca.mjs [--model part.stl --reference plate.gcode.3mf --overrides overrides.json --rotate 30]`
@@ -1133,10 +1134,32 @@ print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` 
 over the job inputs and G-code hash. Names and Review references don't change semantic identity.
 The writer stores `Metadata/layer_config_ranges.xml` with the required inherited or requested layer
 height, or one `normal_part` and one `modifier_part`, `support_blocker` or `support_enforcer` in
-`Metadata/model_settings.config`. Box and 64-sided cylinder masks are defined in STL coordinates and
-share the printable model's build item, each part written about its own centre (**Part encoding**).
-Only the model sets fit and centring. Reject rafts, continuous or adaptive layers, conflicting
-support modes, unknown keys, multiple masks and stale sources before slicing. STL masks, cuts, paint and cross-version transfer are not accepted.
+`Metadata/model_settings.config`. Box, 64-sided cylinder, sphere and STL masks are defined in STL
+coordinates and share the printable model's build item, each part written about its own centre
+(**Part encoding**). Only the model sets fit and centring. Reject rafts, continuous or adaptive layers,
+conflicting support modes, unknown keys, multiple masks and stale sources before slicing. Negative
+parts, cuts, paint, local mask transforms and cross-version transfer are not accepted.
+
+A sphere is a 64 × 32 UV mesh with exact poles (3,968 triangles). Its 7 mm reference encloses
+1,431 mm³, 0.4% inside the ideal ball; the writer, outline and path checks use these triangles.
+
+**STL masks.** `target.file` takes the forms of `slice.files[]` through `readSource`: a path, a
+git `ref` or a pinned baseline, whose SHA-256 must match its manifest. The mask is parsed as an
+STL, then checked by Mesh integrity in a worker without the SDK, cached per file SHA-256 (32
+entries). It must be one or more disjoint closed shells with consistent winding and no degenerate,
+duplicate, intersecting, non-manifold or pinched faces. Cavities, islands and embedded shells are
+refused, as is a mix of outward and inside-out shells. A mask that is wholly inside out is turned
+outward, as both slicers do on load; the summary records `reversed: true`. Errors name the rule
+and count, for example `mask is open (3 open edges); close it`. The limit is the integrity limit,
+2^20 (1,048,576) faces: beyond it closure can't be proven. Both slicers sliced 1.58M-triangle
+masks in under 3 s and about 1 GB.
+
+The original bytes are pinned as `mask.stl` in the slice folder, with one `modifier-mask` artifact
+in `job.json`. The record keeps the echoed source (path, kind, ref, commit or manifest, SHA-256 and
+label) and a summary (triangles, shells, size, centre, volume). `meshSha256` hashes the float32
+positions the slicers received, after any flip, so `modifierDigest` and region identity depend on
+the triangles, not the path. Reading a slice back checks the pinned bytes against the record, then
+the triangle count and `meshSha256`; a changed or missing `mask.stl` is refused.
 
 The slice inspector separates global overrides from **Modifiers**. Its row and `goto_layer.modifier`
 show the target without seeking, reframing or adding Back history. Hover and keyboard focus
@@ -1147,13 +1170,60 @@ finding can reveal an untouched target at its witness layer. It keeps the curren
 mode and respects an explicit hide. A saved measurement or note restores its recorded mode;
 Back restores the view at departure. Neither overwrites a later eye choice.
 
-Volumes use the same STL-space mesh as the job; height ranges span the
-placed model's XY bounds between two print-Z planes. The whole target remains visible outside
-the range. A cylinder's two sides follow the silhouette of the actual faceted rims as the
-camera orbits. Outlined dashes mark occluded edges. The short dashed intersection follows
-the layer midpoint. The rail bracket belongs
-to the selected Review finding, not the modifier. Comparisons keep regional measurements
-but show only resulting paths, with no target controls.
+Volumes use the same STL-space mesh as the job, served once per toolpath at
+`mesh/<toolpath id>-mask`; height ranges span the placed model's XY bounds between two print-Z
+planes. The whole target remains visible outside the range. The outline is its creases (15° or
+more) and the edges on its silhouette from the current eye, so a cylinder's sides, a sphere's rim
+and a smooth STL follow the camera. Outlined dashes mark occluded edges, spaced by arc length along
+chained segments. The rail bracket belongs to the selected Review finding, not the modifier.
+Comparisons keep regional measurements but show only resulting paths, with no target controls.
+
+Boxes, cylinders, spheres and STL masks share the Translucent renderer's entry and nearest
+exit passes and light and dark contours. The glass uses Overlay's incident light, gains opacity
+toward grazing angles and stays whole across Section cuts. On hover, `maskContact` draws the
+visible model and Section cap into a separate depth buffer. Each mask crossing behind that
+surface inverts the stencil. Odd parity tints the surface inside the mask, including separate
+shells and concavities. Neighbouring untinted model pixels mark the intersection curve. Glass,
+contact and contour rings draw before the beads so the toolpaths keep their colors.
+
+`maskSections` samples up to ten real layers, from the first through the last midpoint inside
+the half-open print-height range. It cuts the triangles in STL space at
+`dot(up, point) = top - height / 2 - toBed[11]`. Interpolating from the lower endpoint of
+each edge keeps adjacent segments joined. Rings above the current layer are fainter. The
+current cut replaces a coincident ring with short, outlined dashes. Each mask retains the
+sampled rings, up to 16 other cuts, the outline and the hover grid. At 1,048,576 faces in
+Node the outline took 0.98 s and the grid 0.38 s, once; a silhouette took 9.9 ms and a hover
+hit 0.03 ms.
+
+**Orbit cost.** At **65,536 faces** and above, `maskOrbit` keeps the rings and current cut
+but skips glass, contact, creases and silhouette during a drag. The first camera change
+after gesture start activates it; gesture end schedules a full redraw at the new eye.
+A click, a restored view and a screenshot camera keep the full rendering.
+
+The sizing sweep used the crown at layer 45 and progressively finer ellipsoids with the
+same radii and centre. In headless Chrome with SwiftShader, Solid, 880 × 721 drawing buffer
+at scale 1, each value is the median of nine camera changes after warm-up, in ms, including
+the model, toolpaths and a pixel readback. The first glass frame median over 100 ms was
+65,536 faces. In this sweep the no-glass view still computed the outline.
+
+| Faces | Glass and rings | Rings and outline |
+| ---: | ---: | ---: |
+| 3,968 | 82.4 | 57.1 |
+| 16,384 | 89.2 | 59.2 |
+| 36,864 | 99.6 | 74.7 |
+| 65,536 | 112.7 | 74.2 |
+| 102,400 | 128.4 | 82.8 |
+| 147,456 | 145.3 | 84.7 |
+| 200,704 | 172.7 | 90.6 |
+| 262,144 | 189.1 | 97.3 |
+| 409,600 | 217.6 | 96.6 |
+| 589,824 | 231.9 | 110.0 |
+| 1,048,576 | 351.6 | 135.8 |
+
+A separate run of the final renderer measured **123.3 → 65.5 ms** per changed view at the
+threshold and **420.8 → 112.4 ms** at the limit (full → orbit). The 3,968-face crown kept
+the glass at **84.5 → 85.0 ms**. Rebuilding cached overlays without drawing the frame took
+0.15 ms for the crown and 1.82 ms at the limit (median of seven batches of ten).
 
 The reference cylinder has radius 8 mm. Its 64-sided inscribed ring (252 triangles including
 the caps) measured **0.009636 mm** maximum inward deviation at the chord midpoints, below the
@@ -1162,7 +1232,14 @@ The error scales with radius as `radiusMm * (1 - cos(pi / 64))`. The writer, out
 path checks use the same polygon, not an ideal circle or a fixed error tolerance.
 
 `inspect_settings` and the shared `slice.modifier` worker rule observe actual extrusion at slab
-midpoints after tool-offset correction. The global config block cannot verify a local setting.
+midpoints after tool-offset correction. Box and cylinder clip moves with their exact planes. A sphere
+or STL mask is cut from its triangles at each slab midpoint, in 512 Z bins, with shared edge points
+interpolated from the lower vertex so neighbouring faces meet exactly. Moves are clipped by even-odd
+parity on a per-section cell grid, so disjoint shells and non-convex masks clip each move into
+several intervals. A bead edge exactly half a width from a face touches it from outside but not
+from inside, as with the planes; an STL copy of each box fixture gives identical evidence. Wall
+transects and the sparse window use the mask's bounding-box centre; when that lies outside a
+non-convex mask, the wall count is unavailable rather than guessed. The global config block cannot verify a local setting.
 Report clipped lengths, sparse volume and an unobstructed 6 mm square sample when available,
 straight wall transects, boundary stacks, a sampled bridge/contact column and object Z transitions.
 The [Studio floating vertical shell](https://github.com/bambulab/BambuStudio/blob/v02.09.02.62/src/libslic3r/Fill/Fill.cpp)

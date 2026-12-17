@@ -2,6 +2,88 @@
 import * as THREE from "three";
 import { SIDE_RGB } from "./review.js";
 
+export const overlayLight = `float incident(vec3 n) {
+    return .46 + .26 * abs(n.z) + .28 * max(0., dot(n, normalize(vec3(-.35,.52,.8))));
+}`;
+
+const screenVertex = `varying vec2 v; void main() { v=uv; gl_Position=vec4(position.xy,0.,1.); }`;
+
+// Count crossings behind the visible surface (including the Section cap). Odd
+// parity means inside, even on a concave mask or one with disconnected shells.
+export function maskContact(renderer, scene, parent, geometry) {
+    const target = new THREE.WebGLRenderTarget(1, 1, {
+        stencilBuffer: true, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    });
+    const pass = new THREE.Scene();
+    pass.matrixAutoUpdate = false;
+    const stencil = parent.stencil.clone(), cap = parent.cap.clone(), body = parent.mesh.clone();
+    cap.onAfterRender = (r) => r.clearStencil();
+    const invert = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({
+        side: THREE.DoubleSide, colorWrite: false, depthWrite: false,
+        stencilWrite: true, stencilZFail: THREE.InvertStencilOp,
+    }));
+    invert.renderOrder = 100;
+    // Encode contact as half alpha, distinct from the opaque part and clear background.
+    const plane = new THREE.PlaneGeometry(2, 2);
+    const mark = new THREE.Mesh(plane, new THREE.ShaderMaterial({
+        vertexShader: screenVertex, fragmentShader: `void main() { gl_FragColor=vec4(0.,0.,0.,.5); }`,
+        stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, depthTest: false, depthWrite: false,
+    }));
+    mark.renderOrder = 101;
+    mark.frustumCulled = false;
+    pass.add(stencil, cap, body, invert, mark);
+    const uniforms = {
+        map: { value: target.texture }, pixel: { value: new THREE.Vector2() }, light: { value: false }, accent: { value: 1 },
+    };
+    const quad = new THREE.Mesh(plane, new THREE.ShaderMaterial({
+        uniforms, vertexShader: screenVertex, depthTest: false, depthWrite: false, transparent: true,
+        fragmentShader: `
+            uniform sampler2D map;
+            uniform vec2 pixel;
+            uniform bool light;
+            uniform float accent;
+            varying vec2 v;
+            float edge(vec2 delta) { return step(.8,texture2D(map,v+delta).a); }
+            void main() {
+                float a=texture2D(map,v).a;
+                if (a<.3 || a>.8) discard;
+                vec2 x=vec2(pixel.x,0.), y=vec2(0.,pixel.y);
+                float line=max(max(edge(x),edge(-x)),max(edge(y),edge(-y)));
+                vec3 ink=light ? vec3(.02,.15,.42) : vec3(.75,.94,1.);
+                gl_FragColor=vec4(mix(vec3(.12,.4,1.),ink,line),mix(.58*accent,1.,line));
+            }`,
+    }));
+    quad.frustumCulled = false;
+    quad.renderOrder = 23;
+    quad.visible = false;
+    scene.add(quad);
+    return {
+        quad,
+        draw(camera, matrix, light, translucent) {
+            const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+            target.setSize(size.x, size.y);
+            pass.matrix.copy(matrix);
+            pass.matrixWorldNeedsUpdate = true;
+            stencil.visible = parent.stencil.visible;
+            cap.visible = parent.cap.visible;
+            cap.position.copy(parent.cap.position);
+            cap.scale.copy(parent.cap.scale);
+            cap.quaternion.copy(parent.cap.quaternion);
+            uniforms.light.value = light;
+            uniforms.accent.value = translucent ? 0.6 : 1;
+            uniforms.pixel.value.set(1.8 * renderer.getPixelRatio() / size.x, 1.8 * renderer.getPixelRatio() / size.y);
+            renderer.setRenderTarget(target);
+            renderer.render(pass, camera);
+        },
+        dispose() {
+            target.dispose();
+            plane.dispose();
+            for (const obj of [quad, mark, invert]) obj.material.dispose();
+            quad.removeFromParent();
+        },
+    };
+}
+
 function surface(uniforms, kind) {
     const cap = kind === "cap", exit = kind === "exit";
     const material = new THREE.ShaderMaterial({
@@ -25,11 +107,11 @@ function surface(uniforms, kind) {
             varying vec2 clipAt;
             varying vec3 n;
             varying float z;
+            ${overlayLight}
             void main() {
                 ${cap ? "" : "if (cut && (clipAt.x < 0. || (clipAt.x == 0. && clipAt.y > 0.))) discard;"}
                 float d = .5 + (z - centerDepth) * scaleDepth;
-                vec3 normal = normalize(n);
-                float light = .46 + .26 * abs(normal.z) + .28 * max(0., dot(normal, normalize(vec3(-.35,.52,.8))));
+                float light = incident(normalize(n));
                 gl_FragColor = vec4(${cap ? "1., 1." : "light, 0."}, d, d);
             }`,
     });
@@ -98,7 +180,7 @@ export function materialOverlay(renderer, scene, inputs, equation, makeStencil) 
     };
     const material = new THREE.ShaderMaterial({
         transparent: true, depthTest: false, depthWrite: false, uniforms,
-        vertexShader: `varying vec2 v; void main() { v=uv; gl_Position=vec4(position.xy,0.,1.); }`,
+        vertexShader: screenVertex,
         fragmentShader: `
             varying vec2 v;
             uniform sampler2D A, B, C;

@@ -2,6 +2,7 @@
 // Single-slice evidence, not an attribution of changes to a setting.
 import { EXTRUDE, ROLES } from "./gcode.mjs";
 import { gcodeBedOffset, parseExtruderOffsets, translationXY } from "./extruder-offset.mjs";
+import { maskPositions } from "./mask-geometry.mjs";
 import { apply, invertRigid, multiply, placementRotation } from "./orca/project.mjs";
 
 const mm = (x) => 0 + Math.round(x * 1e5) / 1e5;
@@ -70,11 +71,274 @@ function clip(planes, x, y, z, dx, dy, pad = 0) {
     return [lo, hi];
 }
 
+function convex({ planes, center, range }) {
+    return {
+        center, range,
+        cuts: (x, y, z, dx, dy) => {
+            const cut = clip(planes, x, y, z, dx, dy);
+            return cut ? [cut] : [];
+        },
+        // Neither wholly inside the region shrunk by half a bead nor wholly outside it grown by one.
+        touches: (x, y, z, dx, dy, half, cuts) => {
+            const inner = cuts.length && clip(planes, x, y, z, dx, dy, -half);
+            return Boolean((!inner || inner[0] > 0 || inner[1] < 1) && (cuts.length || clip(planes, x, y, z, dx, dy, half)));
+        },
+        covers: (x0, y0, x1, y1, z) => [x0, x1].every((x) => [y0, y1].every((y) => clip(planes, x, y, z, 0, 0))),
+        contains: (x, y, z) => !!clip(planes, x, y, z, 0, 0),
+    };
+}
+
+const BINS = 512, CACHED_SECTIONS = 64, EPS = 1e-7;
+
+// Rows and cells of one section's segments; a segment is listed in every cell its bounds touch.
+function sectionIndex(segs) {
+    const n = segs.length / 4;
+    if (!n) return { n };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < segs.length; i += 2) {
+        x0 = Math.min(x0, segs[i]); x1 = Math.max(x1, segs[i]);
+        y0 = Math.min(y0, segs[i + 1]); y1 = Math.max(y1, segs[i + 1]);
+    }
+    const cells = Math.max(1, Math.min(256, Math.ceil(Math.sqrt(n))));
+    const cell = Math.max(x1 - x0, y1 - y0, 1e-6) / cells;
+    const nx = Math.max(1, Math.ceil((x1 - x0) / cell)), ny = Math.max(1, Math.ceil((y1 - y0) / cell));
+    const s = { n, segs, x0, y0, x1, y1, cell, nx, ny, stamps: new Uint32Array(n), stamp: 0 };
+    const col = (x) => Math.min(nx - 1, Math.max(0, Math.floor((x - x0) / cell)));
+    const row = (y) => Math.min(ny - 1, Math.max(0, Math.floor((y - y0) / cell)));
+    s.col = col; s.row = row;
+    const span = (k) => {
+        const ax = segs[4 * k], ay = segs[4 * k + 1], bx = segs[4 * k + 2], by = segs[4 * k + 3], pad = EPS * cell;
+        return [col(Math.min(ax, bx) - pad), col(Math.max(ax, bx) + pad), row(Math.min(ay, by) - pad), row(Math.max(ay, by) + pad)];
+    };
+    const build = (size, each) => {
+        const offsets = new Int32Array(size + 1);
+        for (let k = 0; k < n; k++) each(k, (c) => offsets[c + 1]++);
+        for (let c = 0; c < size; c++) offsets[c + 1] += offsets[c];
+        const items = new Int32Array(offsets[size]), fill = offsets.slice(0, size);
+        for (let k = 0; k < n; k++) each(k, (c) => { items[fill[c]++] = k; });
+        return { offsets, items };
+    };
+    s.grid = build(nx * ny, (k, add) => {
+        const [c0, c1, r0, r1] = span(k);
+        for (let r = r0; r <= r1; r++) for (let c = c0; c <= c1; c++) add(r * nx + c);
+    });
+    s.rows = build(ny, (k, add) => {
+        const [, , r0, r1] = span(k);
+        for (let r = r0; r <= r1; r++) add(r);
+    });
+    return s;
+}
+
+// Even-odd: Mesh integrity proved the mask closed, consistently oriented and free of overlaps.
+function parity(s, x, y) {
+    if (!s.n || x < s.x0 || x > s.x1 || y < s.y0 || y > s.y1) return false;
+    const { segs, rows: { offsets, items } } = s, r = s.row(y);
+    let inside = false;
+    for (let j = offsets[r]; j < offsets[r + 1]; j++) {
+        const k = 4 * items[j], ax = segs[k], ay = segs[k + 1], bx = segs[k + 2], by = segs[k + 3];
+        if ((ay > y) !== (by > y) && x < ax + (y - ay) * (bx - ax) / (by - ay)) inside = !inside;
+    }
+    return inside;
+}
+
+// Every segment listed in the cells within r cells of the move (Amanatides–Woo), each once.
+function visit(s, x, y, dx, dy, r, fn) {
+    if (++s.stamp === 0xffffffff) { s.stamps.fill(0); s.stamp = 1; }
+    const { x0, y0, cell, nx, ny, stamps, grid: { offsets, items } } = s;
+    const fx = (x - x0) / cell, fy = (y - y0) / cell, gx = dx / cell, gy = dy / cell;
+    let t0 = 0, t1 = 1;
+    for (const [f, g, n] of [[fx, gx, nx], [fy, gy, ny]]) {
+        if (!g) {
+            if (f < -r - 1 || f > n + r + 1) return;
+            continue;
+        }
+        const a = (-r - 1 - f) / g, b = (n + r + 1 - f) / g;
+        t0 = Math.max(t0, Math.min(a, b));
+        t1 = Math.min(t1, Math.max(a, b));
+    }
+    if (t0 > t1) return;
+    let ix = Math.floor(fx + t0 * gx), iy = Math.floor(fy + t0 * gy);
+    const ex = Math.floor(fx + t1 * gx), ey = Math.floor(fy + t1 * gy);
+    const sx = Math.sign(gx), sy = Math.sign(gy);
+    const tdx = sx ? Math.abs(1 / gx) : Infinity, tdy = sy ? Math.abs(1 / gy) : Infinity;
+    let tmx = sx > 0 ? (ix + 1 - fx) / gx : sx < 0 ? (ix - fx) / gx : Infinity;
+    let tmy = sy > 0 ? (iy + 1 - fy) / gy : sy < 0 ? (iy - fy) / gy : Infinity;
+    for (let steps = nx + ny + 4 * r + 8; steps > 0; steps--) {
+        for (let cy = Math.max(0, iy - r); cy <= Math.min(ny - 1, iy + r); cy++) {
+            for (let cx = Math.max(0, ix - r); cx <= Math.min(nx - 1, ix + r); cx++) {
+                const c = cy * nx + cx;
+                for (let j = offsets[c]; j < offsets[c + 1]; j++) {
+                    const k = items[j];
+                    if (stamps[k] === s.stamp) continue;
+                    stamps[k] = s.stamp;
+                    fn(k);
+                }
+            }
+        }
+        if ((ix === ex && iy === ey) || Math.min(tmx, tmy) > t1) break;
+        if (tmx < tmy) { ix += sx; tmx += tdx; } else { iy += sy; tmy += tdy; }
+    }
+}
+
+function pointSegment(px, py, ax, ay, bx, by) {
+    const ex = bx - ax, ey = by - ay, l = ex * ex + ey * ey;
+    const t = l ? Math.min(1, Math.max(0, ((px - ax) * ex + (py - ay) * ey) / l)) : 0;
+    return Math.hypot(px - ax - t * ex, py - ay - t * ey);
+}
+
+function segmentDistance(ax, ay, bx, by, cx, cy, dx, dy) {
+    const side = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
+    const d1 = side(ax, ay, bx, by, cx, cy), d2 = side(ax, ay, bx, by, dx, dy);
+    const d3 = side(cx, cy, dx, dy, ax, ay), d4 = side(cx, cy, dx, dy, bx, by);
+    if (((d1 > 0) !== (d2 > 0)) && ((d3 > 0) !== (d4 > 0))) return 0;
+    return Math.min(pointSegment(ax, ay, cx, cy, dx, dy), pointSegment(bx, by, cx, cy, dx, dy),
+        pointSegment(cx, cy, ax, ay, bx, by), pointSegment(dx, dy, ax, ay, bx, by));
+}
+
+/**
+ * A closed mask of any shape, cut at each print Z into G-code XY segments. Shared edges are interpolated from
+ * their lower end, so neighbouring triangles meet exactly; a vertex on the plane counts as below it.
+ */
+class Sections {
+    constructor(positions, toModel) {
+        const m = invertRigid(toModel);
+        const p = new Float64Array(positions.length);
+        const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+        for (let i = 0; i < positions.length; i += 3) {
+            const x = positions[i], y = positions[i + 1], z = positions[i + 2];
+            for (let k = 0; k < 3; k++) {
+                lo[k] = Math.min(lo[k], positions[i + k]);
+                hi[k] = Math.max(hi[k], positions[i + k]);
+                p[i + k] = m[4 * k] * x + m[4 * k + 1] * y + m[4 * k + 2] * z + m[4 * k + 3];
+            }
+        }
+        let zmin = Infinity, zmax = -Infinity;
+        for (let i = 2; i < p.length; i += 3) { zmin = Math.min(zmin, p[i]); zmax = Math.max(zmax, p[i]); }
+        this.p = p;
+        this.center = apply(m, lo.map((v, k) => (v + hi[k]) / 2));
+        this.range = [zmin, zmax];
+        const width = (zmax - zmin) / BINS || 1;
+        const bin = (z) => Math.min(BINS - 1, Math.max(0, Math.floor((z - zmin) / width)));
+        this.bin = bin;
+        const count = p.length / 9, offsets = new Int32Array(BINS + 1);
+        const each = (fn) => {
+            for (let t = 0; t < count; t++) {
+                const a = p[9 * t + 2], b = p[9 * t + 5], c = p[9 * t + 8];
+                for (let k = bin(Math.min(a, b, c)); k <= bin(Math.max(a, b, c)); k++) fn(k, t);
+            }
+        };
+        each((k) => offsets[k + 1]++);
+        for (let k = 0; k < BINS; k++) offsets[k + 1] += offsets[k];
+        const items = new Int32Array(offsets[BINS]), fill = offsets.slice(0, BINS);
+        each((k, t) => { items[fill[k]++] = t; });
+        this.bins = { offsets, items };
+        this.cache = new Map();
+    }
+
+    section(z) {
+        let s = this.cache.get(z);
+        if (s) return s;
+        const { p } = this, segs = [];
+        if (z >= this.range[0] && z <= this.range[1]) {
+            const { offsets, items } = this.bins, b = this.bin(z);
+            for (let j = offsets[b]; j < offsets[b + 1]; j++) {
+                const t = 9 * items[j], points = [];
+                for (const [u, v] of [[0, 3], [3, 6], [6, 0]]) {
+                    const za = p[t + u + 2], zb = p[t + v + 2];
+                    if ((za > z) === (zb > z)) continue;
+                    const [low, high] = za > z ? [t + v, t + u] : [t + u, t + v];
+                    const f = (z - p[low + 2]) / (p[high + 2] - p[low + 2]);
+                    points.push(p[low] + f * (p[high] - p[low]), p[low + 1] + f * (p[high + 1] - p[low + 1]));
+                }
+                if (points.length === 4) segs.push(...points);
+            }
+        }
+        s = sectionIndex(Float64Array.from(segs));
+        this.cache.set(z, s);
+        if (this.cache.size > CACHED_SECTIONS) this.cache.delete(this.cache.keys().next().value);
+        return s;
+    }
+
+    contains(x, y, z) {
+        return parity(this.section(z), x, y);
+    }
+
+    cuts(x, y, z, dx, dy) {
+        const s = this.section(z);
+        if (!s.n || Math.max(x, x + dx) < s.x0 || Math.min(x, x + dx) > s.x1 || Math.max(y, y + dy) < s.y0 || Math.min(y, y + dy) > s.y1) return [];
+        if (!dx && !dy) return parity(s, x, y) ? [[0, 1]] : [];
+        const hits = [], { segs } = s;
+        visit(s, x, y, dx, dy, 0, (k) => {
+            const ax = segs[4 * k], ay = segs[4 * k + 1], bx = segs[4 * k + 2], by = segs[4 * k + 3];
+            if ((dx * (ay - y) - dy * (ax - x) > 0) === (dx * (by - y) - dy * (bx - x) > 0)) return;
+            const ex = bx - ax, ey = by - ay, det = dx * ey - dy * ex;
+            const t = det && ((ax - x) * ey - (ay - y) * ex) / det;
+            if (t > 0 && t < 1) hits.push(t);
+        });
+        hits.sort((a, b) => a - b);
+        const first = (hits[0] ?? 1) / 2;
+        let inside = parity(s, x + first * dx, y + first * dy), last = 0;
+        const out = [];
+        for (const t of hits) {
+            if (inside && t > last) out.push([last, t]);
+            inside = !inside;
+            last = t;
+        }
+        if (inside && last < 1) out.push([last, 1]);
+        return out;
+    }
+
+    touches(x, y, z, dx, dy, half, cuts) {
+        if (cuts.length && (cuts.length > 1 || cuts[0][0] > 0 || cuts[0][1] < 1)) return true;
+        const s = this.section(z);
+        if (!s.n || Math.max(x, x + dx) < s.x0 - half || Math.min(x, x + dx) > s.x1 + half ||
+            Math.max(y, y + dy) < s.y0 - half || Math.min(y, y + dy) > s.y1 + half) return false;
+        // As for the planes, a bead edge exactly on the face touches it from outside, not from inside.
+        const { segs } = s, inside = cuts.length > 0;
+        let near = false;
+        visit(s, x, y, dx, dy, Math.ceil(half / s.cell), (k) => {
+            const d = segmentDistance(x, y, x + dx, y + dy, segs[4 * k], segs[4 * k + 1], segs[4 * k + 2], segs[4 * k + 3]);
+            near ||= inside ? d < half : d <= half;
+        });
+        return near;
+    }
+
+    // An axis-aligned window wholly inside: centre inside and no section segment within or across it.
+    covers(x0, y0, x1, y1, z) {
+        const s = this.section(z);
+        if (!s.n || x0 < s.x0 || y0 < s.y0 || x1 > s.x1 || y1 > s.y1 || !parity(s, (x0 + x1) / 2, (y0 + y1) / 2)) return false;
+        const { segs, grid: { offsets, items } } = s;
+        for (let r = s.row(y0); r <= s.row(y1); r++) for (let c = s.col(x0); c <= s.col(x1); c++) {
+            for (let j = offsets[r * s.nx + c]; j < offsets[r * s.nx + c + 1]; j++) {
+                const k = 4 * items[j], ax = segs[k], ay = segs[k + 1], bx = segs[k + 2], by = segs[k + 3];
+                let lo = 0, hi = 1;
+                for (const [a, d, min, max] of [[ax, bx - ax, x0, x1], [ay, by - ay, y0, y1]]) {
+                    if (!d) { if (a < min || a > max) { lo = 1; hi = 0; } continue; }
+                    const u = (min - a) / d, v = (max - a) / d;
+                    lo = Math.max(lo, Math.min(u, v));
+                    hi = Math.min(hi, Math.max(u, v));
+                }
+                if (lo <= hi) return false;
+            }
+        }
+        return true;
+    }
+}
+
+// Box and cylinder keep their exact planes; a sphere or STL mask is cut from the triangles the slicer received.
+function maskRegion(target, toModel, positions) {
+    if (target.shape === "box" || target.shape === "cylinder") return convex(volume(target, toModel));
+    return positions?.length ? new Sections(positions, toModel) : null;
+}
+
+const longest = (cuts) => cuts.reduce((best, cut) => (!best || cut[1] - cut[0] > best[1] - best[0] ? cut : best), null);
+
 const regions = new WeakMap();
-export function containsPoint(target, modelPoint, bedMidZ) {
+export function containsPoint(target, modelPoint, bedMidZ, positions) {
     if (target.shape === "height") return inBand(target, bedMidZ);
-    if (!regions.has(target)) regions.set(target, volume(target, identity));
-    return !!clip(regions.get(target).planes, ...modelPoint, 0, 0);
+    const key = target.shape === "mesh" ? positions : target;
+    if (!regions.has(key)) regions.set(key, maskRegion(target, identity, positions ?? maskPositions({ target })));
+    return regions.get(key).contains(...modelPoint);
 }
 
 function unavailable(tp, placement, differs) {
@@ -175,9 +439,7 @@ function union(spans) {
 function sparseWindow(tp, transform, region, [cx, cy], sample, tolerance) {
     const layer = tp.layers[sample.layer], z = sample.midMm;
     const half = 3;
-    for (const x of [cx - half, cx + half]) for (const y of [cy - half, cy + half]) {
-        if (region && !clip(region.planes, x, y, z, 0, 0)) return null;
-    }
+    if (region && !region.covers(cx - half, cy - half, cx + half, cy + half, z)) return null;
     const planes = [
         { x: 1, y: 0, z: 0, d: -cx, half, xy: 1 },
         { x: 0, y: 1, z: 0, d: -cy, half, xy: 1 },
@@ -221,7 +483,7 @@ function roofSample(tp, region, transform) {
             const z = mm(layer.z - tp.heights[i]);
             if (z <= 0 || z < region.range[0] || z > region.range[1]) continue;
             const k = 3 * i, x = tp.pts[k], y = tp.pts[k + 1], dx = tp.pts[k + 3] - x, dy = tp.pts[k + 4] - y;
-            const cut = clip(region.planes, x, y, z, dx, dy);
+            const cut = longest(region.cuts(x, y, z, dx, dy));
             if (!cut) continue;
             const [lo, hi] = cut, span = Math.hypot(dx, dy) * (hi - lo);
             if (roof && span <= roof.span) continue;
@@ -244,7 +506,7 @@ function roofCrossing(roof, x, y, dx, dy, width, lo, hi) {
         span: [Math.max(0, t - half) * roof.span, Math.min(1, t + half) * roof.span] };
 }
 
-export function observeModifier(tp, placement, modifier) {
+export function observeModifier(tp, placement, modifier, positions = maskPositions(modifier)) {
     const { offset, differs } = gcodeBedOffset(tp);
     const { target, requested = {}, overrides = {} } = modifier;
     const band = target.shape === "height", mask = modifier.kind !== "settings";
@@ -255,7 +517,8 @@ export function observeModifier(tp, placement, modifier) {
     const reason = unavailable(tp, placement, differs);
     if (reason) return { ...result, reason };
     const transform = multiply(placement.bedToModel, translationXY(offset));
-    const region = !band && volume(target, transform);
+    const region = !band && maskRegion(target, transform, positions);
+    if (!band && !region) return { ...result, reason: "Mask geometry unavailable" };
     if (region) result.heightRangeMm ??= region.range.map(mm);
     const [low, high] = result.heightRangeMm, middle = (low + high) / 2;
     const center = region ? region.center : (placement.center ?? [0, 0]).map((v, i) => v - offset[i]);
@@ -307,8 +570,9 @@ export function observeModifier(tp, placement, modifier) {
             const k = i * 3, x = pts[k], y = pts[k + 1], dx = pts[k + 3] - x, dy = pts[k + 4] - y;
             const length = Math.hypot(dx, dy), width = tp.widths[i];
             const eligible = band ? inBand(target, z) : section >= low && section <= high && !(roof && aux && !projected);
-            const cut = eligible && (band ? [0, 1] : clip(region.planes, x, y, section, dx, dy));
-            const fraction = cut ? cut[1] - cut[0] : 0;
+            const cuts = !eligible ? [] : band ? [[0, 1]] : region.cuts(x, y, section, dx, dy);
+            const fraction = cuts.reduce((f, [lo, hi]) => f + hi - lo, 0);
+            const cut = longest(cuts);
             inside[key] += length * fraction;
             outside[key] += length * (1 - fraction);
             if (key === "sparseMm") {
@@ -328,7 +592,8 @@ export function observeModifier(tp, placement, modifier) {
                 };
                 if (projected) {
                     if (key === "interfaceMm" && contact.interfaceZMm.at(-1) !== mm(layer.z)) contact.interfaceZMm.push(mm(layer.z));
-                    const crossing = roofCrossing(roof, x, y, dx, dy, width, ...cut);
+                    let crossing = null;
+                    for (const part of cuts) crossing ??= roofCrossing(roof, x, y, dx, dy, width, ...part);
                     if (crossing) {
                         contacts.push(crossing.span);
                         contact.gapMm = mm(roof.z - layer.z);
@@ -336,19 +601,14 @@ export function observeModifier(tp, placement, modifier) {
                     }
                 }
             }
-            if (!band && eligible) {
-                const inner = cut && clip(region.planes, x, y, section, dx, dy, -width / 2);
-                if ((!inner || inner[0] > 0 || inner[1] < 1) && (cut || clip(region.planes, x, y, section, dx, dy, width / 2))) {
-                    coverage.boundaryMoves++;
-                }
-            }
+            if (!band && eligible && region.touches(x, y, section, dx, dy, width / 2, cuts)) coverage.boundaryMoves++;
             if (key !== "wallMm" || (!band && !eligible) || mask) continue;
             for (let a = 0; a < 2; a++) {
                 const delta = a ? dx : dy, t = (center[1 - a] - (a ? x : y)) / delta;
                 if (!(t >= 0 && t < 1)) continue;
                 const u = x + t * dx, v = y + t * dy;
                 rows[a].push({ ...witness(tp, transform, layer, i, u, v, z), width, pos: a ? v : u,
-                    inside: !!cut && t >= cut[0] && t <= cut[1],
+                    inside: cuts.some(([lo, hi]) => t >= lo && t <= hi),
                     clear: role !== "overhang_wall" && Math.abs(delta) >= 0.995 * length && Math.min(t, 1 - t) * length >= width / 2 });
             }
         }

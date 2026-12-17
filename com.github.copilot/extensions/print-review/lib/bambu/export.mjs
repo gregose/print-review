@@ -38,7 +38,7 @@ import { appLoadReplay, bambuInputProject, differenceSlots, overrideSlots, proje
 import { plateThumbnails } from "./thumbnail.mjs";
 import { modifierProject } from "./runner.mjs";
 import { savedModel, verifyParts } from "./parts.mjs";
-import { maskMesh, recordedModifier, resolveModifier } from "../modifiers.mjs";
+import { maskPositions, recordedModifier, resolveModifier, withMask } from "../modifiers.mjs";
 import { observeModifier } from "../modifier-paths.mjs";
 import { parseGcode } from "../gcode.mjs";
 import { gcodeFrom3mf } from "../toolpath.mjs";
@@ -352,10 +352,10 @@ export function exportBambuProject(job) {
         throw new CanvasError("slice_invalid", "job.json placement.modelToBed does not match the recorded orientation and center; the placement can't be reproduced");
     }
     const ready = { ...job, presets, overrides, placement, bed };
-    const saved = recordedModifier(record);
+    const saved = job.slice.modifier ?? recordedModifier(record);
     if (saved) {
         const { id, label, kind, target, source, requested } = saved;
-        const input = { id, label, kind, target, source, ...(kind === "settings" && { overrides: requested }) };
+        const input = withMask({ id, label, kind, target, source, ...(kind === "settings" && { overrides: requested }) }, saved);
         ready.modifier = resolveModifier({ ...ready, modifiers: [input] });
         if (sha256(job.slice.gcode) !== record.gcode.sha256 || sha256(modifierProject(ready)) !== record.projectSha256) {
             throw new CanvasError("slice_mismatch", "Cannot reproduce the reviewed modifier project; slice it again before export");
@@ -493,7 +493,7 @@ async function execute(job) {
             throw await fail("export_invalid", `Bambu Studio wrote a project print-review can't read: ${error.message}`);
         }
         const parts = job.modifier ? verifyParts(project, { positions: model.positions, modelToBed: placement.modelToBed,
-            modifier: job.modifier, maskPositions: maskMesh(job.modifier.target) }) : undefined;
+            modifier: job.modifier, maskPositions: maskPositions(job.modifier) }) : undefined;
         const partChecks = parts?.map(({ name, saved, ...c }) => ({ check: name, ...c }));
         report.encoding = { version: PART_ENCODING, saved: parts ? parts.filter((c) => c.saved).map((c) => ({ part: c.name.replace(/ geometry$/, ""), ...c.saved }))
             : [savedModel(project, { positions: model.positions, modelToBed: placement.modelToBed })] };

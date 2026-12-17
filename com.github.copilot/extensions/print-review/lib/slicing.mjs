@@ -18,7 +18,7 @@ import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 import { listSettings, tuningCatalog } from "./slicer/tuning.mjs";
 import { checkLocal } from "./slicer/local-probe.mjs";
-import { editableModifier } from "./modifiers.mjs";
+import { editableModifier, readModifierMask } from "./modifiers.mjs";
 
 // Each engine: its detector, catalog builder, runner and the action input that names a non-standard app location.
 export const ENGINES = {
@@ -181,10 +181,11 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
     }
     let modifiers = input.modifiers;
-    if (modifiers?.[0]?.source !== undefined) {
+    if (modifiers?.[0]?.source !== undefined && modifiers[0].target?.shape !== "mesh") {
         if (!resolveSource || !Array.isArray(modifiers) || modifiers.length !== 1) throw new CanvasError("invalid_input", "A single source target requires the loaded review");
         modifiers = [await resolveSource(modifiers[0], origin.sha256)];
     }
+    if (Array.isArray(modifiers) && modifiers.length === 1) modifiers = [await readModifierMask(modifiers[0], checkout)];
     const result = await selected.run({
         engine,
         catalog: await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify }),
@@ -245,7 +246,7 @@ export async function exportProject(input, { workspace, checkout, detect, spawn,
     const outDir = path.join(workspace, "files", "print-review", "projects", exportId);
     const { report } = await exportBambuProject({
         engine, catalog,
-        slice: { job: art.job, jobSha256: art.jobSha256, gcode: art.buffer, result: art.raw.bambuResult },
+        slice: { job: art.job, jobSha256: art.jobSha256, gcode: art.buffer, result: art.raw.bambuResult, modifier: art.modifier },
         model: { positions: mesh.positions, bounds: mesh.bounds, sha256: origin.sha256, triangles: mesh.positions.length / 9 },
         name: projectName(model?.label ?? label), outDir, spawn, timeoutMs, verify, build,
         onUnverified: onUnverified && ((report) => onUnverified({ report, dir, outDir, sliceId: input.sliceId, transform: art.transform })),

@@ -1461,19 +1461,7 @@ function figure([cls, label, entry, format, unit]) {
 
 function sliceNames(slices, paired = false) {
     const names = new Map();
-    const labelOf = (s) => s.settingsLabel ?? s.label;
-    const labelFor = (s) => {
-        if (!paired || slices.length !== 2) return labelOf(s);
-        const [a, b] = slices;
-        const context = [
-            a.parent !== b.parent && s.parent && versionName(versionsOf().find((v) => v.id === s.parent)),
-            slicePlacement(a)?.label !== slicePlacement(b)?.label && slicePlacement(s)?.label,
-            a.engine !== b.engine && s.engine,
-        ].filter(Boolean);
-        // For the same job in two poses, the poses alone identify the sides.
-        if (!context.length || labelOf(a) !== labelOf(b)) context.unshift(labelOf(s));
-        return context.join(" · ");
-    };
+    const labelFor = (s) => paired ? sliceSource(s) : s.settingsLabel ?? s.label;
     for (const [label, group] of Map.groupBy(slices, labelFor)) {
         const field = ["mask", "engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
         group.forEach((s, i) => names.set(s, group.length === 1 ? label : `${label} · ${field ? s[field] : `#${i + 1}`}`));
@@ -1528,11 +1516,24 @@ function versionName(layer) {
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
 const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
-function sliceSource(sl, includeVersion = true) {
-    const version = versionsOf().find((v) => v.id === sl.parent);
-    const placement = slicePlacement(sl);
-    return [version && includeVersion ? versionName(version) : "", placement?.label,
-        sl.engine?.replace(/ [\d.]+$/, ""), placement ? sl.settingsLabel ?? sl.label : sl.label].filter(Boolean).join(" · ");
+function inputName(sl, inputs) {
+    if (sl?.origin === "re-slice") return "Re-slice";
+    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
+    const name = version ? versionName(version) : inputs?.version ?? inputs?.sha256?.slice(0, 7);
+    return [name ?? sl?.label ?? inputs?.label, inputs?.profile ?? "Profile not recorded"].join(" · ");
+}
+
+function sliceSource(sl) {
+    const i = sl.inputs;
+    const local = i?.operation === "settings" && i.local ? `Local ${i.local.toLowerCase()}` : i?.local;
+    return [inputName(sl, i), i?.region, local, slicePlacement(sl)?.label ?? i?.placement, i?.engine ?? sl.engine].filter(Boolean).join(" · ");
+}
+
+function shortHash(side, other) {
+    const hash = side.sha256;
+    if (!hash) return null;
+    const length = Math.max(7, 1 + [...hash].findIndex((ch, i) => ch !== other.sha256?.[i]));
+    return hash.slice(0, length);
 }
 
 function geometryVersion(c, side) {
@@ -1548,23 +1549,25 @@ function sideOption(c, side) {
 }
 
 function sideName(c, side) {
-    if (c.detail?.origin === "re-slice") return c.labels[side];
+    if (c.detail?.origin === "re-slice" && side === "b") return "Re-slice";
     if (c.kind === "geometry") {
         const option = sideOption(c, side);
-        return option ? `${option.role}: ${option.name}` : geometryVersion(c, side);
+        if (option) return `${option.role}: ${option.name}`;
+        const name = geometryVersion(c, side), other = side === "a" ? "b" : "a";
+        return name === geometryVersion(c, other) ? `${name} · ${shortHash(c.sides[side], c.sides[other])}` : name;
     }
     const slice = sliceById(c[side]);
-    const models = c.detail?.models;
-    if (models?.a?.sha256 && models.b?.sha256 && models.a.sha256 !== models.b.sha256) {
-        const { sha256, label } = models[side];
-        const version = versionsOf().find((v) => v.id === slice?.parent && v.info.source.sha256 === sha256);
-        const name = version ? versionName(version) : String(label || "Model").split(/[\\/]/).pop();
-        const length = Math.max(7, 1 + [...models.a.sha256].findIndex((ch, i) => ch !== models.b.sha256[i]));
-        return `${name} · ${sha256.slice(0, length)}`;
+    const i = c.sides[side], other = side === "a" ? "b" : "a";
+    const name = inputName(slice, i);
+    const j = c.sides[other];
+    if (name !== inputName(sliceById(c[other]), j)) return name;
+    for (const key of ["sha256", "placement", "region", "local", "engine", "printer", "process", "filaments"]) {
+        const value = (s) => Array.isArray(s[key]) ? s[key].join(", ") : s[key];
+        if (value(i) && value(i) !== value(j)) return `${name} · ${key === "sha256" ? shortHash(i, j) : value(i)}`;
     }
-    return slice ? sliceNames([sliceById(c.a), sliceById(c.b)].filter(Boolean), true).get(slice) : c.labels?.[side] ?? "?";
+    return `${name} · ${slice?.sliceId ?? side.toUpperCase()}`;
 }
-const comparisonName = (c) => `${sideName(c, "a")} vs ${sideName(c, "b")}`;
+const comparisonName = (c) => `${sideName(c, "a")} → ${sideName(c, "b")}`;
 
 // Two masks named alike are told apart by their short SHA-256, as in the slice names.
 function modifierTitle(c, slice) {
@@ -1575,28 +1578,12 @@ function modifierTitle(c, slice) {
 }
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
-// A row title that says what differs: a toolpath comparison's first settings, else the two sides.
-function comparisonTitle(c) {
-    if (c.detail?.origin === "re-slice") return comparisonName(c);
-    if (c.detail?.pose) {
-        const poses = [c.a, c.b].map((id) => state.placements?.find((p) => p.id === sliceById(id)?.placementId)?.label);
-        if (poses.every(Boolean) && poses[0] !== poses[1]) return poses.join(" vs ");
-    }
-    if (c.detail?.modifiers?.some((m) => m.change !== "same")) {
-        if (c.detail.models) {
-            const labels = [c.a, c.b].map((id) => {
-                const slice = sliceById(id);
-                return modifierTitle(c, slice) ?? (slice?.loaded ? "No modifier" : slice?.settingsLabel);
-            });
-            if (labels.every(Boolean)) return labels.join(" vs ");
-        }
-        return comparisonName(c);
-    }
-    const changes = c.kind === "toolpath" ? c.detail?.changes ?? [] : [];
-    if (!changes.length) return comparisonName(c);
-    const shown = changes.slice(0, 2).map((ch) => `${ch.label ?? ch.key} ${withUnit(ch.a, ch.unit)} → ${withUnit(ch.b, ch.unit)}`);
-    return changes.length > 2 ? `${shown.join(", ")} +${changes.length - 2}` : shown.join(", ");
+function comparisonMeta(c) {
+    if (c.kind === "geometry") return c.b ? "Geometry · Two versions" : "Geometry · Diff report";
+    const missing = c.unknownInputs.length ? `Unverified: ${c.unknownInputs.join(", ")}` : "";
+    return ["Toolpath", c.changeLabel || (!missing && "No input changes"), missing].filter(Boolean).join(" · ");
 }
+const comparisonTitle = (c) => `${comparisonName(c)} · ${comparisonMeta(c)}`;
 
 // Measurements and notes keep the number they were given when made, in the list and on screen.
 function pinNo(id) {
@@ -1796,7 +1783,6 @@ function addControl({ title, label = title, fn, disabled, disabledTitle }) {
 }
 
 // Who added an item; reviews saved before "user" said "maintainer" or "you".
-const byName = (by) => (by === "agent" ? "Agent" : "User");
 
 function listHead(title, add) {
     const head = el("li", { class: "group-head" }, el("span", { text: title }));
@@ -2097,14 +2083,16 @@ function renderObjects() {
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
         const kindName = `${KIND_NAMES[c.kind]} comparison`;
-        rows.push(rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonTitle(c), title: `${kindName}: A ${sideName(c, "a")}, B ${sideName(c, "b")}`,
-            meta: [KIND_NAMES[c.kind], byName(c.by)].join(" · "),
+        const row = rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonName(c), title: comparisonTitle(c),
+            meta: comparisonMeta(c),
             onOpen: () => {
                 if (open) return;
                 submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
                 return false;
             },
-            remove: { title: `Remove ${kindName.toLowerCase()}: ${comparisonName(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } }));
+            remove: { title: `Remove ${kindName.toLowerCase()}: ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } });
+        row.classList.add("comparison-entry");
+        rows.push(row);
     }
 
     const others = otherModels();
@@ -2473,6 +2461,7 @@ function comparisonInspector(c) {
     const out = [
         el("h2", { text: `${KIND_NAMES[c.kind]} comparison` }),
         byline,
+        ...comparisonFacts(c),
         c.summary ? el("p", { class: "summary", text: c.summary }) : "",
         ...findingsFor(c.id),
     ];
@@ -2484,7 +2473,7 @@ function comparisonInspector(c) {
         if (d.comparability) {
             const title = d.checks?.map(({ name, status, reason }) => `${titleCase(name)}: ${status}${reason ? ` (${reason})` : ""}`).join("\n")
                 || d.meaning || d.comparability;
-            out.push(el("p", { class: "status", title, "aria-description": title, text: comparisonScope(d) }));
+            out.push(el("p", { class: "status", title, "aria-description": title, text: d.meaning || d.comparability }));
         }
         if (d.modifiers?.length) {
             out.push(heading("Modifiers", "gcode"));
@@ -2608,27 +2597,46 @@ function layerChange(current, side) {
     return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
 }
 
-function comparisonScope(d) {
-    if (d.comparability === "controlled settings comparison") return "Same model, placement, slicer and presets. Settings comparison.";
-    if (d.designControlled) return `${d.comparability === "identical output" ? "Identical G-code. " : ""}Geometry changed, settings controlled`;
-    const names = { model: "geometry", engine: "slicer", placement: /orientation/.test(d.pose) ? "orientation" : /position/.test(d.pose) ? "position on the bed" : "placement" };
-    const label = (name) => names[name] ?? name;
-    const changed = (d.differs ?? []).map(label);
-    if (d.changes?.length && !d.models) changed.push("settings");
-    const parts = [];
-    if (d.comparability === "identical output") parts.push("Identical G-code");
-    if (d.models) {
-        const gaps = d.checks.filter((c) => c.status === "unverified" && c.name.endsWith(" evidence"));
-        const changes = changed.filter((s) => s !== "geometry" && !(s === "slicer" && gaps.some((g) => /slicer/i.test(g.reason))));
-        if (changes.includes("overrides") && changes.includes("effective settings")) changes.splice(changes.indexOf("effective settings"), 1);
-        parts.push(changes.length ? `Geometry and ${changes.join(", ")} changed` : "Geometry changed");
-        for (const gap of gaps) parts.push(`${gap.name[0]}: ${gap.reason}`);
-        if (!gaps.length && d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
-    } else {
-        if (changed.length) parts.push(`${d.comparability === "pose comparison" ? "Same model, different" : "Differences:"} ${changed.join(", ")}`);
-        if (d.unverified?.length) parts.push(`Unverified: ${d.unverified.map(label).join(", ")}`);
+function comparisonFacts(c) {
+    if (c.kind !== "toolpath" || !c.detail?.comparability) return [];
+    const { a, b } = c.sides;
+    const shared = [], different = [];
+    const field = (label, value) => {
+        const left = value(a), right = value(b);
+        if (left && left === right) shared.push([label, left]);
+        else if (left || right) different.push([label, left || "–", right || "–"]);
+    };
+    field("Version", (s) => shortHash(s, s === a ? b : a));
+    if (a.placement !== b.placement || !c.changedInputs.includes("placement")) field("Placement", (s) => s.placement);
+    else if (a.modelToBed && b.modelToBed) {
+        const origin = (s) => [3, 7, 11].map((i) => fmt(s.modelToBed[i], 3)).join(", ") + " mm";
+        if (origin(a) !== origin(b)) field("Model origin", origin);
     }
-    return parts.join(". ") || d.meaning || d.comparability;
+    field("Engine", (s) => s.engine);
+    field("Printer", (s) => s.printer);
+    field("Process", (s) => s.process);
+    field("Filament", (s) => s.filaments?.join(", "));
+    field("Region", (s) => {
+        if (a.region !== b.region || !c.changedInputs.includes("region")) return s.region;
+        return [s.region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
+    });
+    field("Local", (s) => s.local);
+    const out = [el("p", { class: "status", text: comparisonMeta(c) })];
+    for (const check of c.detail.checks ?? []) {
+        if (check.status === "unverified" && check.reason) out.push(el("p", { class: "muted", text: `${check.name}: ${check.reason}` }));
+    }
+    if (different.length) {
+        const table = deltaTable(["", toolpathMark("a"), toolpathMark("b")], different);
+        table.classList.add("inputs");
+        out.push(table);
+    }
+    if (shared.length) out.push(heading("Shared"), facts(shared));
+    const refs = ["a", "b"].map((key) => {
+        const side = c.sides[key], slice = sliceById(c[key]);
+        return [key.toUpperCase(), [side.version, slice?.label, slice?.sliceId ?? side.sliceId].filter(Boolean).join(" · ")];
+    });
+    out.push(el("details", {}, el("summary", { text: "Slice sources" }), facts(refs)));
+    return out;
 }
 
 // ---------- Toolpath inspector ----------
@@ -2812,8 +2820,8 @@ function sideLabel(c, side) {
     }
     const name = sideName(c, side);
     const slice = sliceById(c[side]);
-    const hash = c.detail?.models?.[side]?.sha256;
-    const title = slice ? [sliceSource(slice), slice.preset, hash ?? slice.sliceId].filter(Boolean).join("\n") : name;
+    const hash = c.sides[side].sha256;
+    const title = slice ? [sliceSource(slice), slice.preset, hash, slice.sliceId].filter(Boolean).join("\n") : name;
     return el("span", { class: "ab", title, "aria-description": title },
         el("span", { class: "side-prefix" }, toolpathMark(side), " - "), el("span", { class: "nm", text: name }));
 }
@@ -2885,7 +2893,8 @@ function comparePop(d) {
     const versions = versionsOf();
     const can = { toolpath: slices.length > 1, geometry: versions.length > 1 };
     d.kind ??= can.toolpath ? "toolpath" : "geometry";
-    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, sliceSource(s)]) : versions.map((v) => [v.id, versionName(v)]);
+    const names = sliceNames(slices, true);
+    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, names.get(s)]) : versions.map((v) => [v.id, versionName(v)]);
     if (!items.some(([id]) => id === d.a)) d.a = items[0]?.[0];
     if (!items.some(([id]) => id === d.b)) d.b = items[1]?.[0] ?? items[0]?.[0];
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });

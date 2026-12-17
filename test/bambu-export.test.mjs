@@ -386,6 +386,8 @@ test("unverified export stages a reusable comparison and side-specific findings 
     assert.equal(status.comparisons.length, 1);
     assert.equal(status.comparisons[0].open, false);
     assert.equal(status.comparisons[0].detail.differences.counts.extrusion, 3);
+    assert.equal(status.comparisons[0].sides.b.label, "Re-slice");
+    assert.match(status.comparisons[0].changeLabel, /^Re-slice/);
     const request = { kind: "replay_rows", inputHash: status.comparisons[0].detail.inputHash, field: "extrusion" };
     const moves = await scene.handleUi(request);
     assert.deepEqual(moves.map(({ change }) => change), ["amount", "added", "missing"]);

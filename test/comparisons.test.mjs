@@ -80,6 +80,8 @@ test("mesh integrity shares Review numbers, preserves user choices and compares 
     assert.equal(after.meshIntegrity.findings, 0);
     await automaticResult(api, ctx, after.id);
     const c = await act("compare", { op: "add", kind: "geometry", a: before.id, b: after.id });
+    assert.equal(c.sides.a.sha256, inputHash);
+    assert.deepEqual(c.changedInputs, ["geometry"]);
     assert.deepEqual(c.findingChanges.resolved, [{ a: a.id }]);
     assert.equal(c.volumesMm3.a, null);
     assert.equal(c.volumesMm3.b, 1000);
@@ -178,6 +180,39 @@ function cubeWorkspace(t) {
     return { dir, cube, ladder: path.join(dir, "wall-ladder.stl"), tube: path.join(dir, "tube.stl") };
 }
 
+test("raw G-code retains its label and has no inferred profile or settings changes", async (t) => {
+    const ws = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "raw-pair", { files: [ws.cube] });
+    await api.open(ctx);
+    const raw = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-prusa.gcode"), label: "Square" });
+    const pair = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "slice:base", b: raw.sliceKey });
+    assert.equal(pair.sides.b.label, "Square");
+    assert.equal(pair.sides.b.profile, undefined);
+    assert.deepEqual(pair.changedInputs, []);
+    assert.deepEqual(pair.unknownInputs, ["comparison inputs"]);
+});
+
+test("a restored comparison with a changed job header drops its old changes before opening", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const ctx = ctxFor(dir, "changed-header", { files: [cube] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const pair = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    assert.deepEqual(pair.changedInputs, ["global settings"]);
+    const file = path.join(dir, "files", "print-review", "slices", "walls4", "job.json");
+    const job = JSON.parse(readFileSync(file));
+    job.overrides.wall_loops = "3";
+    writeFileSync(file, JSON.stringify(job));
+    const second = await provider(t);
+    await second.open(ctx);
+    const [restored] = (await second.act(ctx, "status")).comparisons;
+    assert.match(restored.detail.unavailable, /Slice changed/);
+    assert.deepEqual(restored.changedInputs, []);
+    assert.equal(restored.changeLabel, undefined);
+    assert.equal(restored.detail.controlled, undefined);
+});
+
 test("slices made from the model are listed, two compare with both toolpaths, and one slider drives both", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);
@@ -199,6 +234,8 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     assert.equal(added.by, "agent");
     assert.equal(added.open, true);
     assert.equal(added.summary, "Four walls");
+    assert.deepEqual(added.changedInputs, ["global settings"]);
+    assert.equal(added.sides.a.profile, status.slices[0].inputs.profile);
     assert.match(added.report, /^files\/print-review\/reports\/compare-[0-9a-f]{16}\.json$/);
     assert.equal(added.detail.controlled, true);
     assert.deepEqual(added.detail.changes.find((c) => c.key === "wall_loops")?.label, "Walls", "settings carry readable labels");
@@ -249,6 +286,8 @@ test("the rail follows revision changes beyond the action examples, including af
     const identical = await compare();
     const [pair] = (await api.act(ctx, "status")).comparisons;
     assert.equal(pair.id, identical.comparisonId);
+    assert.deepEqual(pair.sides, identical.sides);
+    assert.deepEqual(pair.changedInputs, ["geometry"]);
     assert.notEqual(pair.a, pair.b);
     assert.equal(pair.detail.designControlled, true);
     assert.equal(pair.detail.comparability, "identical output");
@@ -283,6 +322,8 @@ test("the rail follows revision changes beyond the action examples, including af
     const saved = (await second.act(ctx, "status")).comparisons.find((c) => c.open);
     assert.deepEqual(saved.currentLayer, reversed.currentLayer);
     assert.deepEqual(saved.detail.models, reversed.detail.models);
+    assert.deepEqual(saved.sides, reversed.sides);
+    assert.equal(saved.changeLabel, reversed.changeLabel);
 });
 
 test("the inspector identifies request-only changes and the first unpaired height", async (t) => {

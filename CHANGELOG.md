@@ -32,11 +32,16 @@ Earlier versions were not tagged.
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Changed
+- **Comparisons** shows both versions and their settings, including when geometry, placement,
+  presets and local settings change together. The inspector groups shared inputs and compares
+  differences side by side.
 - **Review → Filter** replaces Category with **Source**: user or agent, user, agent, all
   automated checks, or one check family present in the review. Source is who created an item,
   not who last edited it. `list_findings` takes the same `source` and keeps `category`.
 
 ### Fixed
+- OrcaSlicer slices show the selected printer, process and filament preset names instead of
+  generated wrapper names.
 - Bambu Studio exports of off-centre models verify. Parts are written as Bambu Studio saves them,
   so the project's own re-slice matches the reviewed slice. Slice again before exporting a slice
   made by an earlier build.

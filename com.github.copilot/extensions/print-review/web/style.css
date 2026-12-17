@@ -668,7 +668,7 @@ button.quiet { border-color: transparent; }
 #tree .slice-scope span:last-child { color: var(--fg); }
 #tree .slice-entry .meta { font-size: inherit; line-height: 18px; white-space: normal; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #tree .slice-entry:not(.inert) .meta { color: color-mix(in srgb, var(--fg) 78%, var(--bg)); }
-#tree .slice-entry .name { white-space: normal; overflow-wrap: anywhere; }
+#tree .slice-entry .name, #tree .comparison-entry :is(.name, .meta) { white-space: normal; overflow-wrap: anywhere; }
 #tree .none { padding: 0 4px 2px; }
 .row-item { display: flex; align-items: center; gap: 4px; padding: 1px 2px; border-radius: var(--radius); min-height: 30px; }
 .row-item:hover { background: var(--hover); }
@@ -705,6 +705,9 @@ button.quiet { border-color: transparent; }
 table.delta { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 table.delta th { text-align: left; color: var(--muted); font-weight: normal; font-size: 11px; padding: 0 4px 2px 0; }
 table.delta td { padding: 2px 4px 2px 0; vertical-align: top; overflow-wrap: break-word; }
+table.inputs { table-layout: fixed; }
+table.inputs td { overflow-wrap: anywhere; }
+table.inputs td:first-child { color: var(--muted); }
 table.delta .up { color: var(--danger); }
 table.delta .down { color: var(--true-color-green, #1a7f37); }
 .replay-details summary { cursor: pointer; padding: 4px 0; }

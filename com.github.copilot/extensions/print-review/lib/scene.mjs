@@ -16,7 +16,8 @@ import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bamb
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
-import { findSlices, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
+import { findSlices, jobHeader, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
+import { restoredInputs, sliceInputs } from "./inputs.mjs";
 import { editableModifier, maskPositions, resolveRegion } from "./modifiers.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
@@ -27,6 +28,7 @@ import { PRESETS, SIDE_RGB, rgb } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
+const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
 const ANNOTATION_KINDS = ["note", "finding"];
 const TOOLPATH_NOTICE = "Toolpaths and statistics come from the G-code.";
@@ -1007,6 +1009,7 @@ export class Review {
                 label: e.label,
                 origin: e.spec?.replay ? "re-slice" : undefined,
                 settingsLabel: e.settingsLabel,
+                inputs: e.inputs,
                 // Names two slices whose masks share a label but not their bytes.
                 ...(typeof e.maskSha256 === "string" && { mask: e.maskSha256.slice(0, 7) }),
                 sliceId: e.sliceId ?? null,
@@ -1283,17 +1286,20 @@ export class Review {
     }
 
     // Adds a comparison, or returns the existing one for the same kind, A and B (summary updated).
-    addComparison({ kind, a, b, by, report = null, detail = null, diff = false, summary }) {
+    addComparison({ kind, a, b, by, report = null, detail = null, diff = false, summary, inputs }) {
         const existing = this.comparisons.find((c) => c.kind === kind && c.a === a && c.b === b);
         if (existing) {
             if (summary) existing.summary = summary;
             if (diff || report) existing.report = report;
-            if (detail) existing.detail = detail;
+            if (detail) {
+                existing.detail = detail;
+                existing.inputs = inputs;
+            }
             if (diff) existing.diff = true;
             existing.existing = true;
             return existing;
         }
-        const c = { id: `c${++this.comparisonSeq}`, kind, a, b, by, report, detail, diff, summary: summary ?? null, createdAt: new Date().toISOString() };
+        const c = { id: `c${++this.comparisonSeq}`, kind, a, b, by, report, detail, inputs, diff, summary: summary ?? null, createdAt: new Date().toISOString() };
         this.comparisons.push(c);
         return c;
     }
@@ -1407,15 +1413,33 @@ export class Review {
                 reasonA: first.meshIntegrity.volumeReason, reasonB: second.meshIntegrity.volumeReason, source: "computed from the STL meshes" };
             out.findingChanges = compareAnalysis(first.analysis, second.analysis, !frameWarning(first, second));
         }
-        if (c.kind === "geometry" && out.open && this.compareView.mode === "overlay") out.material = this.materialStatus(c, meshes);
+        if (c.kind === "geometry") {
+            out.sides = { a: { version: a.label, sha256: c.a }, b: { version: b.label, sha256: c.b } };
+            out.changedInputs = c.b ? ["geometry"] : [];
+            out.unknownInputs = c.b ? [] : ["geometry"];
+            if (out.open && this.compareView.mode === "overlay") out.material = this.materialStatus(c, meshes);
+        }
         if (c.detail) out.detail = c.detail;
         if (c.kind === "toolpath") {
             const stale = ["a", "b"].some((side) => {
                 const binding = c.detail?.bindings?.[side], t = this.toolpaths.get(c[side]);
-                return binding && t && (binding.job !== t.jobSha256 || binding.gcode !== t.source.sha256);
+                const job = t?.jobSha256 ?? this.slices.get(c[side])?.jobSha256;
+                return binding && ((job && binding.job !== job) || (t && binding.gcode !== t.source.sha256));
             });
             if (stale) out.detail = { unavailable: "Slice changed since comparison. Compare the saved slices again." };
             const x = this.slices.get(c.a), y = this.slices.get(c.b);
+            const fallback = (entry, label, model) => entry?.inputs ?? { version: model?.label?.split(/[\\/]/).pop(), sha256: model?.sha256, label };
+            const sides = { a: fallback(x, a.label, out.detail?.models?.a), b: fallback(y, b.label, out.detail?.models?.b) };
+            if (out.detail?.origin === "re-slice") {
+                out.sides = { a: sides.a, b: { ...sides.b, version: sides.a.version, sha256: sides.a.sha256, label: "Re-slice" } };
+                out.changedInputs = out.detail.changes.length ? ["effective settings"] : [];
+                out.unknownInputs = [];
+                out.changeLabel = out.changedInputs.length ? "Re-slice · Effective settings" : "Re-slice";
+            } else if (out.detail?.comparability) {
+                Object.assign(out, c.inputs ?? restoredInputs(sides, out.detail));
+            } else {
+                Object.assign(out, { sides, changedInputs: [], unknownInputs: ["comparison inputs"] });
+            }
             if (x?.analysis && y?.analysis) {
                 const placed = JSON.stringify(x.analysis.placement) === JSON.stringify(y.analysis.placement);
                 const parent = Boolean(this.sliceParent(x) && this.sliceParent(x) === this.sliceParent(y) && placed);
@@ -1487,10 +1511,11 @@ export class Review {
             const existing = this.comparisons.find((x) => x.kind === "toolpath" && x.a === a && x.b === b);
             let report = existing?.report ?? null;
             let detail = existing?.detail ?? null;
+            let inputs = existing?.inputs;
             if (!existing || (detail?.bindings && this.publicComparison(existing).detail.unavailable)) {
-                ({ report, detail } = await this.runSliceCompare(a, b));
+                ({ report, detail, inputs } = await this.runSliceCompare(a, b));
             }
-            c = this.addComparison({ kind: "toolpath", a, b, by, report, detail, summary });
+            c = this.addComparison({ kind: "toolpath", a, b, by, report, detail, summary, inputs });
         }
         if (input.show) await this.openCompare(c, input);
         else {
@@ -1509,7 +1534,7 @@ export class Review {
         if (!dir(a) || !dir(b)) return { report: null, detail: { unavailable: "One of the two is plain G-code without a slice folder, so only the toolpaths can be compared" } };
         try {
             const result = await compareSlices({ baseline: { sliceDir: dir(a) }, candidate: { sliceDir: dir(b) } }, { workspace: this.workspacePath, checkout: null });
-            return { report: result.report?.path ?? null, detail: compareDetail(result) };
+            return { report: result.report?.path ?? null, detail: compareDetail(result), inputs: inputSummary(result) };
         } catch (error) {
             return { report: null, detail: { unavailable: boundedData(String(error?.message ?? error)) } };
         }
@@ -1598,7 +1623,10 @@ export class Review {
         const a = await key(input.baseline, result.baseline ?? {});
         const b = await key(input.candidate, result.candidate ?? {});
         if (!a || !b || a === b) return null;
-        const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result), summary: cleanSummary(summary) });
+        this.slices.get(a).inputs = result.sides.a;
+        this.slices.get(b).inputs = result.sides.b;
+        const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result),
+            inputs: inputSummary(result), summary: cleanSummary(summary) });
         if (show) await this.openCompare(c, {});
         else {
             await this.checkPair(c);
@@ -1916,7 +1944,7 @@ export class Review {
             shownSlice: this.shownSlice,
             modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => ({ key: e.key, ...e.modifierChoice })),
             dismissedSlices: [...this.dismissedSlices],
-            comparisons: this.comparisons.map(({ existing: _existing, ...c }) => c),
+            comparisons: this.comparisons.map(({ existing: _existing, inputs: _inputs, ...c }) => c),
             // Version ids are made at load, so the versions to show again on exit are kept by content.
             compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore), rail: this.railRecord() } : null,
             reviewKey: this.doc.key ?? undefined,
@@ -2007,7 +2035,8 @@ export class Review {
             for (const entry of Array.isArray(record.slices) ? record.slices : []) {
                 if (typeof entry?.key === "string" && entry.spec && typeof entry.spec === "object" && !this.slices.has(entry.key) && !this.dismissedSlices.has(entry.key)) {
                     this.associatePlacement(entry);
-                    this.slices.set(entry.key, { ...entry });
+                    const header = typeof entry.dir === "string" && await jobHeader(entry.dir);
+                    this.slices.set(entry.key, { ...entry, ...(header?.job && { inputs: sliceInputs(header.job), jobSha256: header.jobSha256 }) });
                 }
             }
             this.restorePlacements(record.placements);
@@ -2059,7 +2088,7 @@ export class Review {
                     const detail = c.detail && !c.detail.differences && typeof c.detail === "object" && Array.isArray(c.detail.changes)
                         ? (({ changes }) => ({ ...c.detail, changes, settingCount: changes.length }))({ changes: tidyChanges(c.detail.changes) })
                         : c.detail;
-                    return { ...c, by: attribution(c.by), detail };
+                    return { ...c, inputs: undefined, by: attribution(c.by), detail };
                 });
             this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
             this.pruneComparisons();
@@ -2937,6 +2966,7 @@ export class Review {
         const parent = Array.isArray(job.inputs) ? job.inputs.find((i) => typeof i?.sha256 === "string") : null;
         const estimates = layer.overview?.estimates ?? known?.estimates;
         this.slices.set(key, { ...known, key, label: input.label || named || (slice?.sliceId ?? label), sliceId: slice?.sliceId ?? known?.sliceId ?? null,
+            inputs: slice ? sliceInputs(job) : undefined, jobSha256,
             settingsLabel: input.label || (slice?.sliceId ? sliceLabel(job, slice.sliceId, false) : label),
             preset: (job && slicePreset(job)) ?? known?.preset ?? null, estimates,
             engine: slice?.engine ? [slice.engine.name, slice.engine.version].filter(Boolean).join(" ") : known?.engine ?? null,

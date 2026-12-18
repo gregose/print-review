@@ -495,6 +495,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   More options holds severity and Needs decision. The pin on a selected measurement's label
   opens the same composer, linking the new item by `measurementId` with its own view.
   Select a note or finding to recall its view, or use Reply to open its conversation in place.
+  Attach captures a view, Version, comparison or existing item's saved view. Each link opens
+  the existing inspector or Review row. Back returns to the discussion's working view and selection.
   Ctrl+Enter or Command+Enter posts from either text field. Resolve and Reopen only change status.
   Deleting an item with replies or a local reply draft requires inline confirmation.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
@@ -564,7 +566,9 @@ Panel messages posted to `/ui` (a JSON object with `kind`) that concern the revi
   `{saved}`.
 - `{kind: "annotate", input}` returns `{id, itemId, no}` for a new annotation. The panel sends
   a `noteId` with the request to reuse the item's UUID on retry. For a reply use
-  `input: {itemId, text, replyId}`; the receipt includes the saved `replyId`.
+  `input: {itemId, text, replyId}`; the receipt includes the saved `replyId`. For each attachment,
+  `prepare_reply_link` takes `link` and the renderer's `capture` and returns a temporary `draft`
+  handle. Include `links: [{draft}]` in the reply input. Only the bound view is saved.
   When deleting a discussion, the panel sends `lastReplyId` alongside `input: {remove}`.
   The provider checks the latest saved reply under the write lock before deleting.
 - A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
@@ -1242,9 +1246,19 @@ scene record; it never restores an old copy of the review document.
 `annotate` with `itemId` and `text` appends to a note or finding's optional `replies` array.
 Each entry has `replyId`, `createdBy` (user from the panel, agent from the action), `createdAt`
 and `text`. Supply a unique `replyId` before posting to retry the same message. Reusing it on
-that item with different text or authorship fails. `list_findings` with `itemId` returns just
+that item with different text, links or authorship fails. `list_findings` with `itemId` returns just
 that item and its thread, including with `scope: "session"`. Replies keep the original number,
 author, pin, Subject, view, links and status.
+
+Optional `links` takes one to eight entries. Each has a `label` (up to 80 characters) and
+one of `view` (the `set_view` fields, `{}` for the current view), `version` (Version ID),
+`comparisonId` or `itemId` (measurement, note or finding). A link stores its label, `detail`,
+Subject, prepared view and any target item's identity. The provider checks the source and
+content, ordered pair, job and G-code hashes, and the target item's saved evidence before
+navigation. `issue` names a missing or changed binding. Removing a comparison leaves a
+discussion's Subject and view intact. `select_review_item` takes the parent `itemId`, `replyId`
+and zero-based `linkIndex` to open a link. `review_back` returns directly to that discussion
+even after intervening item selections. The renderer keeps drafts, caret and focus locally.
 
 **Needs decision** selects only open annotations with `decision.options`. Each named
 option has a distinct role and a version bound to its exact source and content. Related
@@ -1272,8 +1286,9 @@ version, toolpath and comparison; `list_findings` returns it on every item. A Su
 G-code matches only items bound to the same G-code, so an item never moves to a replacement file
 under the same key; a Subject without `gcode` means the result listed now. `list_findings`
 reports `not_found` for a Subject no item or listed result has and `slice_mismatch` for a binding
-that matches neither. Removing a comparison moves its items to the model set and drops the
-comparison from their saved view; Undo restores both.
+that matches neither. Removing a comparison moves its items without replies to the model set
+and drops the comparison from their saved view; Undo restores both. Discussions keep their
+original Subject and view.
 `list_findings` keeps the separate `measurements` list unfiltered unless `itemId`, `subject` or
 `kind: "measurement"` is given; then measurements follow the direct-match rules above and carry
 `type: "measurement"`, apart from their measurement `kind`. `includeMeasurements: false` still

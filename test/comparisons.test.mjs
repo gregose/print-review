@@ -236,6 +236,49 @@ test("raw G-code retains its label and has no inferred profile or settings chang
     assert.deepEqual(pair.unknownInputs, ["comparison inputs"]);
 });
 
+test("reply links require ordered jobs and actual G-code, and removing a pair preserves the discussion", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const ctx = ctxFor(dir, "linked", { files: [cube] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    const note = await act("annotate", { text: "Check the walls.", comparisonId: pair.id });
+    const input = { itemId: note.itemId, replyId: "walls", text: "See this pair.", links: [{ label: "Walls", comparisonId: pair.id }] };
+    await act("annotate", input);
+    const follow = { itemId: note.itemId, replyId: "walls", linkIndex: 0 };
+    const read = async (panel = ctx) => (await api.act(panel, "list_findings", { itemId: note.itemId })).annotations[0];
+    const link = (await read()).replies[0].links[0];
+    assert.equal(link.subject.gcode.a, pair.subject.gcode.a);
+    assert.equal(link.subject.gcode.b, pair.subject.gcode.b);
+    const other = ctxFor(dir, "reversed", { files: [cube] });
+    await api.open(other);
+    const reverse = await api.act(other, "compare", { op: "add", kind: "toolpath", a: "walls4", b: "base" });
+    assert.equal(reverse.id, pair.id);
+    assert.equal((await read(other)).replies[0].links[0].issue, "Comparison changed");
+    await assert.rejects(api.act(other, "select_review_item", follow), { code: "view_unavailable" });
+    await act("load_gcode", { slice: "base" });
+    await act("goto_layer", { layer: 12, below: 6, syncSection: true, travel: true });
+    await act("set_view", { camera: { direction: [1, 0, 0], target: [5, 5, 2], distance: 31 } });
+    const before = (await act("status")).view;
+    await act("select_review_item", follow);
+    await act("goto_layer", { layer: 15, below: 1 });
+    await act("review_back");
+    assert.deepEqual((await act("status")).view, before);
+    const folder = path.join(dir, "files", "print-review", "slices", "walls4");
+    const job = JSON.parse(readFileSync(path.join(folder, "job.json")));
+    const file = path.join(folder, job.gcode.file);
+    writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from("\n; changed\n")]));
+    await assert.rejects(act("select_review_item", follow), /Toolpath changed/);
+    assert.deepEqual((await act("status")).view, before);
+    await act("remove", { id: pair.id });
+    const stored = await read();
+    assert.deepEqual(stored.subject, note.subject);
+    assert.deepEqual(stored.view.compare, note.view.compare);
+    assert.equal(stored.replies[0].links[0].issue, "Comparison unavailable");
+    await assert.rejects(act("select_review_item", follow), { code: "view_unavailable" });
+});
+
 test("a restored comparison with a changed job header drops its old changes before opening", async (t) => {
     const { dir, cube } = cubeWorkspace(t);
     const ctx = ctxFor(dir, "changed-header", { files: [cube] });

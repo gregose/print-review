@@ -1185,12 +1185,25 @@ let gridKey = "";
 async function applyState(next, local = false) {
     const previous = state;
     const navigate = next.navigation.version !== previous?.navigation.version;
+    const linked = navigate && next.navigation.linked;
+    const returning = navigate && next.navigation.thread;
+    if (linked && previous) rememberThread(next.navigation.returnTo);
+    const resume = returning && threadReturns.get(threadKey(returning));
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
     selectedFinding = next.navigation.selected;
-    if (navigate) openThread = next.annotations.find((a) => a.id === selectedFinding)?.itemId;
+    if (navigate) openThread = returning?.itemId ?? next.annotations.find((a) => a.id === selectedFinding)?.itemId;
     if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
-    const panel = navigate && next.navigation.panel;
+    const panel = navigate && (resume?.panel ?? next.navigation.panel);
+    if (resume) {
+        threadReturns.delete(threadKey(returning));
+        for (const key of Object.keys(filters)) delete filters[key];
+        Object.assign(filters, resume.filters);
+        showFilters(resume.filterOpen);
+        collapsedFeatures.clear();
+        for (const key of resume.collapsed) collapsedFeatures.add(key);
+        if (tool !== resume.tool) setTool(resume.tool, { keepComposer: true });
+    }
     // Open new links once. Later redraws and filters respect a closed group.
     if (!panel && next.annotations.some((a) => a.measurementId)) {
         const known = new Set(previous?.annotations.map((a) => a.id));
@@ -1203,11 +1216,18 @@ async function applyState(next, local = false) {
         Object.assign(selected, restored.selected);
         showTab(restored.tab, false);
         if (narrow.matches) setDrawer(panel.drawer);
-    } else if (navigate && selectedFinding && !next.navigation.created && !next.navigation.back) {
+    } else if (linked && !selectedFinding) {
+        const object = next.compare?.id ?? (next.toolpath?.view.visible ? next.toolpath.key : next.placement?.version);
+        const tab = tabOf(object, next) ?? "scene";
+        selected[tab] = object;
+        drillScroll[tab] = 0;
+        showTab(tab, false);
+        if (narrow.matches) setDrawer(false);
+    } else if (returning || (navigate && selectedFinding && !next.navigation.created && !next.navigation.back)) {
         const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
         if (parent) expanded.add(parent);
         showTab("review", false);
-        if (narrow.matches) setDrawer(false);
+        if (narrow.matches) setDrawer(Boolean(returning));
     }
     if (!panel) {
         // An agent's change opens its tab on the object; Review navigation selects it quietly.
@@ -1285,6 +1305,14 @@ async function applyState(next, local = false) {
     } else if (navigate && selectedFinding && !next.navigation.created) {
         document.getElementById(`finding-${selectedFinding}`)?.scrollIntoView({ block: "nearest" });
     }
+    if (resume) {
+        const field = $(`reply-${returning.itemId}`);
+        if (field && resume.selection) {
+            field.setSelectionRange(...resume.selection);
+            field.scrollTop = resume.scroll;
+        }
+        ($(resume.focus) ?? field)?.focus({ preventScroll: true });
+    } else if (linked && previous) $("review-back").focus({ preventScroll: true });
     let fitted = false;
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
@@ -1696,12 +1724,15 @@ function onFlipSide(view) {
         : view.models.some((l) => l.visible && l.source === side.sourceKey);
 }
 
+function panelPosition() {
+    return { tab: activeTab, drawer: document.body.classList.contains("drawer-open"),
+        scroll: $(`panel-${activeTab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
+}
+
 function selectFinding(id) {
     const entry = state.annotations.find((a) => a.id === id) ?? state.measurements.find((m) => m.id === id);
     if (!entry) return showToast("This Review item is unavailable.", true);
-    const tab = activeTab;
-    const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
-        scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
+    const panel = panelPosition();
     // Re-selecting the same pin at the same camera causes no scene update.
     if (id === selectedFinding && entry.text) {
         openThread = entry.itemId;
@@ -1778,7 +1809,14 @@ const toolBlocked = (name) => MEASURE_TOOLS.has(name) && Boolean(comparePlan());
 
 function renderToolbar() {
     const hasMesh = Boolean(state?.layers.length);
-    $("review-back").hidden = !state.navigation.canGoBack;
+    const back = $("review-back");
+    back.hidden = !state.navigation.canGoBack;
+    const no = state.navigation.returnTo?.no;
+    const label = no ? `Back to #${no}` : "Back";
+    back.title = label;
+    back.setAttribute("aria-label", label);
+    back.querySelector(".btn-label").textContent = label;
+    back.querySelector(".back-number").textContent = no ? `#${no}` : "";
     $("render-style").hidden = !modelSurfaces().length;
     for (const [i, button] of [...$("render-style").children].entries()) {
         const checked = i === Number(state.view.translucent);
@@ -3349,6 +3387,7 @@ function fitView() {
 }
 $("fit").addEventListener("click", fitView);
 decorate($("review-back"), "back");
+$("review-back").append(el("span", { class: "back-number", "aria-hidden": "true" }));
 $("review-back").addEventListener("click", () => postUi({ kind: "review_back" }));
 for (const [i, button] of [...$("render-style").children].entries()) {
     button.addEventListener("click", () => {
@@ -4855,7 +4894,7 @@ function pointSpec(pick, snap = $("measure-snap").value) {
 async function postAction(message) {
     const create = message.kind === "measure" && !message.preview ||
         message.kind === "annotate" && !message.input.id && !message.input.remove && !message.input.itemId;
-    if (create || message.kind === "select_review_item") {
+    if (create || message.kind === "select_review_item" || message.kind === "prepare_reply_link") {
         flushRail();
         await pendingView;
         await chain;
@@ -5574,11 +5613,26 @@ function analysisDetails(a, text, grouped) {
 
 let openThread;
 const replyDrafts = new Map();
+const threadReturns = new Map();
+const threadKey = ({ itemId, replyId, linkIndex }) => `${itemId}-${replyId}-${linkIndex}`;
+const hasDraft = (draft) => draft?.text || draft?.links.length || draft?.preparing;
+
+// Keep editing state in this renderer. A reply arriving while away must not
+// replace the draft or send its text, selection or focus to other panels.
+function rememberThread(thread) {
+    const field = $(`reply-${thread.itemId}`);
+    if (!field || activeTab !== "review" || openThread !== thread.itemId) return;
+    const focus = hasDraft(replyDrafts.get(thread.itemId)) ? field.id : document.activeElement.id;
+    threadReturns.set(threadKey(thread), {
+        panel: panelPosition(), filters: { ...filters }, filterOpen: !$("filter-panel").hidden, collapsed: [...collapsedFeatures],
+        tool, focus, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection], scroll: field.scrollTop,
+    });
+}
 const authorName = (by) => by === "user" ? "You" : by ? titleCase(by) : "Unknown";
 const replyCount = (n) => n ? `${n} ${n === 1 ? "reply" : "replies"}` : "Reply";
 
 function deleteLabel(a) {
-    if (a.replies?.length || replyDrafts.get(a.itemId)?.text) return "Delete discussion…";
+    if (a.replies?.length || hasDraft(replyDrafts.get(a.itemId))) return "Delete discussion…";
     return a.kind === "finding" ? "Delete finding" : "Delete note";
 }
 
@@ -5594,7 +5648,7 @@ function offerDelete(a, button) {
     const { itemId, replies = [] } = a;
     const lastReplyId = replies.at(-1)?.replyId;
     const remove = () => submit({ kind: "annotate", input: { remove: a.id }, lastReplyId }, () => replyDrafts.delete(itemId));
-    const draft = replyDrafts.get(itemId)?.text;
+    const draft = hasDraft(replyDrafts.get(itemId));
     if (!replies.length && !draft) return remove();
 
     const kind = a.kind === "finding" ? "finding" : "note";
@@ -5625,14 +5679,41 @@ function offerDelete(a, button) {
     cancel.focus();
 }
 
-function appendReplies(list, replies) {
+function appendReplies(list, itemId, replies) {
     for (const reply of replies.slice(list.childElementCount)) {
         const date = new Date(reply.createdAt);
-        list.append(el("li", {},
+        const row = el("li", {},
             el("strong", { text: authorName(reply.createdBy) }), " ",
             el("time", { class: "muted", datetime: reply.createdAt, title: date.toLocaleString(),
                 text: date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
-            el("p", { text: reply.text })));
+            el("p", { text: reply.text }));
+        list.append(row);
+        if (!reply.links) continue;
+        const links = el("div", { class: "reply-links" });
+        row.append(links);
+        reply.links.forEach(({ label, detail, issue }, linkIndex) => {
+            const target = { itemId, replyId: reply.replyId, linkIndex };
+            const link = el("button", { type: "button", class: "review-link", text: label, title: detail,
+                id: `link-${threadKey(target)}`, "aria-description": detail });
+            const error = el("span", { role: "alert", class: "muted" });
+            if (issue) {
+                link.disabled = true;
+                error.textContent = ` · ${issue}`;
+            }
+            link.addEventListener("click", async () => {
+                if (link.getAttribute("aria-busy") === "true") return;
+                link.setAttribute("aria-busy", "true");
+                try {
+                    await postAction({ kind: "select_review_item", ...target, panel: panelPosition() });
+                } catch (failure) {
+                    error.textContent = ` · ${failure.message}`;
+                } finally {
+                    link.removeAttribute("aria-busy");
+                }
+            });
+            links.append(el("span", {}, link, error,
+                detail === label ? "" : el("span", { class: "muted link-detail", text: detail })));
+        });
     }
 }
 
@@ -5642,9 +5723,41 @@ function updateReplies({ itemId, replies }) {
     a.replies = replies;
     refreshDelete(a);
     const list = $(`replies-${itemId}`);
-    if (list) appendReplies(list, replies);
+    if (list) {
+        const field = $(`reply-${itemId}`);
+        const top = field === document.activeElement ? field.getBoundingClientRect().top : null;
+        appendReplies(list, itemId, replies);
+        if (top !== null) $("panel-review").scrollTop += field.getBoundingClientRect().top - top;
+    }
     const count = $(`reply-count-${itemId}`);
     if (count) count.textContent = replyCount(replies.length);
+}
+
+function attachmentPicker(itemId, add) {
+    const select = el("select", { id: `attach-${itemId}`, "aria-label": "Attach a link" },
+        el("option", { value: "", text: "Attach…" }));
+    const choices = [];
+    const option = (parent, label, target) => {
+        choices.push({ label: label.length > 80 ? `${label.slice(0, 79)}…` : label, ...target });
+        parent.append(el("option", { value: choices.length, text: label }));
+    };
+    const group = (name, entries, make) => {
+        if (!entries.length) return;
+        const parent = el("optgroup", { label: name });
+        for (const entry of entries) make(parent, entry);
+        select.append(parent);
+    };
+    option(select, "Current view", { view: {} });
+    group("Versions", versionsOf(), (parent, v) => option(parent, v.label, { version: v.id }));
+    group("Comparisons", state.comparisons, (parent, c) => option(parent, comparisonName(c), { comparisonId: c.id }));
+    group("Review", [...state.measurements, ...state.annotations].filter((e) => e.view).sort((a, b) => a.no - b.no),
+        (parent, e) => option(parent, `#${e.no} · ${e.text ?? measureText(e)}`, { itemId: e.itemId }));
+    select.addEventListener("change", () => {
+        const link = choices[Number(select.value) - 1];
+        select.value = "";
+        if (link) add(link);
+    });
+    return select;
 }
 
 function conversation(a) {
@@ -5662,21 +5775,50 @@ function conversation(a) {
     }
 
     const list = el("ul", { id: `replies-${itemId}`, role: "log", "aria-label": `Replies to item ${no}` });
-    appendReplies(list, replies);
-    const draft = replyDrafts.get(itemId) ?? { text: "" };
+    appendReplies(list, itemId, replies);
+    const draft = replyDrafts.get(itemId) ?? { text: "", links: [] };
     const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000, placeholder: "Write a reply…",
         "aria-label": `Reply to item ${no}`, "aria-keyshortcuts": "Meta+Enter Control+Enter" });
     const send = el("button", { type: "submit", id: `send-${itemId}`, class: "primary" });
     const error = el("p", { role: "alert" });
-    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field, error,
-        el("div", { class: "composer-row" }, el("span", { class: "spacer" }), send));
+    const picker = attachmentPicker(itemId, async (link) => {
+        if (draft.pending || draft.preparing) return;
+        draft.preparing = true;
+        draft.error = "";
+        replyDrafts.set(itemId, draft);
+        $(`delete-question-${itemId}`)?.remove();
+        refresh();
+        try {
+            draft.links.push(await postAction({ kind: "prepare_reply_link", link }));
+        } catch (failure) {
+            draft.error = failure.message;
+        } finally {
+            draft.preparing = false;
+            refresh($(`conversation-${itemId}`) ?? form);
+        }
+    });
+    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field,
+        el("div", { class: "draft-links" }), error, el("div", { class: "composer-row" }, picker, el("span", { class: "spacer" }), send));
     function refresh(current = form) {
         const submit = current.querySelector("button[type=submit]");
         const input = current.querySelector("textarea");
         if (input.value !== draft.text) input.value = draft.text;
-        current.querySelector("[role=alert]").textContent = draft.error ?? "";
+        current.querySelector(":scope > [role=alert]").textContent = draft.error ?? "";
         submit.textContent = draft.pending ? "Posting…" : "Reply";
-        submit.setAttribute("aria-disabled", String(Boolean(draft.pending) || !draft.text.trim()));
+        submit.setAttribute("aria-disabled", String(Boolean(draft.pending || draft.preparing) || !draft.text.trim()));
+        const select = current.querySelector("select");
+        select.disabled = Boolean(draft.pending || draft.preparing || draft.links.length >= 8);
+        select.options[0].textContent = draft.preparing ? "Attaching…" : "Attach…";
+        current.querySelector(".draft-links").replaceChildren(...draft.links.map(({ label, detail }, i) => {
+            const remove = iconButton("close", `Remove ${label}`, () => {
+                draft.links.splice(i, 1);
+                draft.error = "";
+                refresh(current);
+                select.focus({ preventScroll: true });
+            });
+            remove.disabled = Boolean(draft.pending);
+            return el("div", { title: detail }, el("span", { text: label }), remove);
+        }));
         refreshDelete(a);
     }
     field.addEventListener("input", () => {
@@ -5695,9 +5837,12 @@ function conversation(a) {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const text = draft.text.trim();
-        if (!text || draft.pending) return;
+        if (!text || draft.pending || draft.preparing) return;
         $(`delete-question-${itemId}`)?.remove();
-        if (draft.attempt?.text !== text) draft.attempt = { itemId, text, replyId: crypto.randomUUID() };
+        const links = draft.links.map(({ draft }) => ({ draft }));
+        if (draft.attempt?.text !== text || JSON.stringify(draft.attempt.links ?? []) !== JSON.stringify(links)) {
+            draft.attempt = { itemId, text, replyId: crypto.randomUUID(), ...(links.length && { links }) };
+        }
         draft.pending = true;
         draft.error = "";
         refresh();
@@ -5705,6 +5850,7 @@ function conversation(a) {
             const receipt = await postAction({ kind: "annotate", input: draft.attempt });
             if (receipt?.replyId !== draft.attempt.replyId) throw new Error("Could not confirm the reply. Try again.");
             if (draft.text.trim() === text) draft.text = "";
+            draft.links = [];
             draft.attempt = null;
             showToast(`Reply posted on item ${no}`, false, null, true);
         } catch (error) {

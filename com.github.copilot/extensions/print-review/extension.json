@@ -1136,7 +1136,22 @@
                         "additionalProperties": false,
                         "properties": {
                             "itemId": { "type": "string", "minLength": 1, "description": "Reply to this note or finding from list_findings." },
-                            "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Reuse with the same itemId and text on retry." },
+                            "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Retry with the same itemId, text and links." },
+                            "links": {
+                                "description": "Optional named links under a reply. Saves each target without moving the view.",
+                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "items": {
+                                    "type": "object", "additionalProperties": false, "required": ["label"],
+                                    "oneOf": [{ "required": ["view"] }, { "required": ["version"] }, { "required": ["comparisonId"] }, { "required": ["itemId"] }],
+                                    "properties": {
+                                        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                                        "view": { "type": "object", "description": "Use {} for the current view or give set_view fields." },
+                                        "version": { "type": "string", "minLength": 1, "description": "Version ID from status." },
+                                        "comparisonId": { "type": "string", "minLength": 1, "description": "Ordered pair from status.comparisons." },
+                                        "itemId": { "type": "string", "minLength": 1, "description": "Saved view of a measurement, note or finding." }
+                                    }
+                                }
+                            },
                             "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
                             "decision": {
                                 "description": "Mark the text as a decision. Name each option and its role, using an exact version ID or unique label. List related itemIds as evidence. Set to null to withdraw the ask.",
@@ -1221,10 +1236,10 @@
                                 "description": "Show (default) or hide the pin in the view. On an update (id), shows or hides that annotation."
                             }
                         },
-                        "if": { "anyOf": [{ "required": ["itemId"] }, { "required": ["replyId"] }] },
+                        "if": { "anyOf": [{ "required": ["itemId"] }, { "required": ["replyId"] }, { "required": ["links"] }] },
                         "then": {
                             "required": ["itemId", "text"],
-                            "properties": { "itemId": {}, "text": {}, "replyId": {} },
+                            "properties": { "itemId": {}, "text": {}, "replyId": {}, "links": {} },
                             "additionalProperties": false
                         },
                         "else": { "not": { "required": ["id", "remove"] } }
@@ -1414,8 +1429,12 @@
                 },
                 {
                     "name": "select_review_item",
-                    "description": "Select a Review item in this canvas and restore its saved view. Use itemId from list_findings.",
-                    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["itemId"], "properties": { "itemId": { "type": "string" } } }
+                    "description": "Open a Review item's view. To follow one reply link instead, add its replyId and zero-based linkIndex from list_findings.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false, "required": ["itemId"],
+                        "properties": { "itemId": { "type": "string" }, "replyId": { "type": "string" }, "linkIndex": { "type": "integer", "minimum": 0 } },
+                        "dependencies": { "replyId": ["linkIndex"], "linkIndex": ["replyId"] }
+                    }
                 },
                 {
                     "name": "review_back",
@@ -1896,7 +1915,7 @@
                 },
                 {
                     "name": "remove",
-                    "description": "Remove an added version, custom placement, other model, toolpath or comparison by id from status. The base version and default Upright are protected. A placement must have no attached toolpaths, including hidden and unparsed toolpaths. Removing the selected placement returns that version to Upright. Removing a version or toolpath also removes comparisons using it; their findings move to the model. Never deletes source or toolpath files. Returns removed ids.",
+                    "description": "Remove an added version, custom placement, other model, toolpath or comparison by id from status. The base version and default Upright are protected. A placement must have no attached toolpaths, including hidden and unparsed toolpaths. Removing the selected placement returns that version to Upright. Removing a version or toolpath also removes comparisons using it; findings without replies move to the model. Discussions keep their Subject and view. Never deletes source or toolpath files. Returns removed ids.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

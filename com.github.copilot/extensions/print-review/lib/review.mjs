@@ -47,6 +47,13 @@ const now = () => new Date().toISOString();
 const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
 const isNo = (v) => Number.isInteger(v) && v > 0;
 
+// Retry identity is the request, not its resolution against a later camera or catalogue.
+export function digest(value) {
+    const json = JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
+    return createHash("sha256").update(json).digest("hex");
+}
+
 // Same measurement request: equal apart from label and show, numbers within 1e-6 (mm).
 const SAME_IGNORES = new Set(["label", "show"]);
 function sameValue(a, b) {
@@ -248,6 +255,7 @@ export class ReviewDocument {
         // A random token rather than the time, so two writes in the same millisecond still differ.
         this.syncedAt = null;
         this.savedAnnotations = new Map();
+        this.savedMeasurements = new Set();
         this.revision = null;
         this.mergeNote = null;
         this.comparisons = undefined;
@@ -282,9 +290,10 @@ export class ReviewDocument {
 
     // Annotation edits replace top-level fields. Remember their previous values so
     // a later visibility edit, for example, doesn't undo a resolution in another panel.
-    rememberSaved(revision, annotations = this.annotations) {
+    rememberSaved(revision, annotations = this.annotations, measurements = this.measurements) {
         this.syncedAt = revision;
         this.savedAnnotations = new Map(annotations.map((a) => [a.id, { ...a }]));
+        this.savedMeasurements = new Set(measurements.map((m) => m.id));
     }
 
     // Gives every entry a unique `no`. Entries are walked measurements first, then annotations, each in
@@ -396,7 +405,7 @@ export class ReviewDocument {
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
         this.createdAt = saved.createdAt ?? this.createdAt;
-        this.rememberSaved(saved.revision, saved.annotations);
+        this.rememberSaved(saved.revision, saved.annotations, saved.measurements);
         this.restoredFrom = "session";
         if (unsaved || saved.migrated || saved.unnumbered) await this.persist();
         return true;
@@ -505,7 +514,7 @@ export class ReviewDocument {
 
     // Append to the stored parent, never to a panel's possibly stale copy. No reply
     // is visible in memory (or eligible for a later autosave) until replace succeeds.
-    async reply({ itemId, text, replyId = randomUUID() }, createdBy) {
+    async reply({ itemId, text, replyId = randomUUID(), links }, createdBy, bindLinks) {
         if (typeof itemId !== "string" || !itemId || typeof text !== "string" || !text.trim() || text.length > 2000 ||
             typeof replyId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(replyId)) {
             throw new M.MeasureError("input_invalid", "A reply needs an itemId, text and a valid reply ID.");
@@ -519,12 +528,14 @@ export class ReviewDocument {
             if (!parent) throw new M.MeasureError("not_found", "This note or finding is unavailable.");
             const replies = parent.replies ?? [];
             const existing = replies.find((r) => r.replyId === replyId);
-            if (existing && (existing.createdBy !== createdBy || existing.text !== text.trim())) {
+            const linkRequest = links === undefined ? undefined : digest(links);
+            if (existing && (existing.createdBy !== createdBy || existing.text !== text.trim() || existing.linkRequest !== linkRequest)) {
                 throw new M.MeasureError("input_invalid", "That reply ID already belongs to a different message.");
             }
             if (!existing) {
+                const evidence = links === undefined ? {} : { links: await bindLinks(links, saved), linkRequest };
                 const createdAt = now();
-                replies.push({ replyId, createdBy, createdAt, text: text.trim() });
+                replies.push({ replyId, createdBy, createdAt, text: text.trim(), ...evidence });
                 parent.replies = replies;
                 await writeJson(file, { ...saved.raw, updatedAt: createdAt, revision: randomUUID() });
             }
@@ -582,11 +593,16 @@ export class ReviewDocument {
                         }
                     } else if (entry.view) own.view = entry.view;
                     if (entry.replies) own.replies = entry.replies;
+                    if (entry.replies?.length && entry.view?.compare && !own.view?.compare) {
+                        own.view = entry.view;
+                        own.subject = entry.subject;
+                    }
                     if (unnumbered(own) !== unnumbered(entry)) clashes++;
                 }
                 return [...extra, ...local];
             };
-            this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
+            this.measurements = merge(this.measurements, saved.measurements)
+                .filter((m) => !this.savedMeasurements.has(m.id) || inFile.has(m.id)).slice(-MAX_MEASUREMENTS);
             this.annotations = merge(this.annotations, saved.annotations)
                 .filter((a) => !this.savedAnnotations.has(a.id) || inFile.has(a.id));
             this.mergeAnalysis(saved);

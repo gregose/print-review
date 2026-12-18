@@ -607,6 +607,23 @@ test("overlapping replies keep both authors and the linked note through a stale 
     assert.equal(annotations[0].measurementId, m.id);
 });
 
+test("a stale panel cannot reopen or restore a deleted measurement through a reply", async (t) => {
+    const workspace = tempDir(t);
+    const panel = await open(t, workspace);
+    const m = await panel.measure({ kind: "distance", from: [0, 0, 0], to: [0, 0, 3] });
+    const { itemId } = await panel.annotate({ text: "Is there room?" });
+    const { replyId } = await panel.annotate({ itemId, text: "Check the span.", links: [{ label: "Span", itemId: m.itemId }] });
+    const stale = await open(t, workspace);
+    await panel.annotate({ remove: m.id });
+    await assert.rejects(stale.navigate(itemId, { replyId, linkIndex: 0 }), /Item unavailable/);
+    await stale.annotate({ text: "Independent note" });
+    const restored = await open(t, workspace);
+    assert.equal(restored.doc.measurements.length, 0);
+    const [link] = restored.listFindings({ itemId }).annotations[0].replies[0].links;
+    assert.equal(link.issue, "Item unavailable");
+    assert.equal(link.no, m.no);
+});
+
 test("deleting a discussion checks the offered reply under the shared writer lock", async (t) => {
     const workspace = tempDir(t);
     const panel = await open(t, workspace);

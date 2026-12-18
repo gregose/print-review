@@ -3,6 +3,7 @@
 // External diff report format: docs/development.md.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -33,6 +34,7 @@ import { isUnsupportedRule } from "./unsupported.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 import { PRESETS, SIDE_RGB, SUBJECT_REFS, comparisonSubject, rgb, sameSubject, subjectKey, subjectOf, toolpathSubject } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
+import { bindReplyLink, describeReplies, linkIssue, prepareReplyView } from "./reply-links.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
 // The view whose own control made a change. State broadcasts carry it as `origin`, so that view keeps its
@@ -123,6 +125,8 @@ export class Review {
         this.layerUnlinked = false;
         this.view = { preset: "iso", version: 0, translucent: false };
         this.history = [];
+        this.draftLinks = new Map();
+        this.linkFailures = new WeakMap();
         this.navigation = { version: 0, selected: null };
         this.error = null;
         this.instanceId = instanceId ?? null;
@@ -197,6 +201,15 @@ export class Review {
         }
         if (message.kind === "select_review_item" || message.kind === "review_back") {
             return this.run(() => this.navigate(message.kind === "review_back" ? null : message.itemId, message));
+        }
+        if (message.kind === "prepare_reply_link") {
+            return this.run(async () => {
+                const link = await bindReplyLink(this, message.link, this.captureCamera(message.capture), this.doc);
+                const draft = newId();
+                if (this.draftLinks.size >= 200) this.draftLinks.delete(this.draftLinks.keys().next().value);
+                this.draftLinks.set(draft, link);
+                return { draft, label: link.label, detail: link.detail };
+            });
         }
         if (message.kind === "analyze") {
             return this.analyze({ version: message.version, sliceKey: message.sliceKey }, true)
@@ -467,6 +480,7 @@ export class Review {
             for (const e of this.slices.values()) e.check?.worker?.terminate();
             this.slices.clear();
             this.history = [];
+            this.draftLinks.clear();
             this.navigation = { version: this.navigation.version + 1, selected: null };
             this.shownSlice = null;
             this.placedVersion = null;
@@ -1583,24 +1597,50 @@ export class Review {
         return captureView(this);
     }
 
-    async navigate(itemId, { capture, panel, contextual = false } = {}) {
+    get returnStep() {
+        return this.history.findLast((step) => step.thread);
+    }
+
+    async navigate(itemId, { capture, panel, contextual = false, replyId, linkIndex } = {}) {
         const back = itemId === null;
-        const last = this.history.at(-1);
+        const linked = replyId !== undefined || linkIndex !== undefined;
+        if (linked && (back || typeof replyId !== "string" || !Number.isInteger(linkIndex) || linkIndex < 0)) {
+            throw new CanvasError("input_invalid", "Give a replyId and linkIndex.");
+        }
+        const last = this.returnStep ?? this.history.at(-1);
         if (back && !last) throw new CanvasError("not_found", "No previous view.");
-        const entry = back ? this.reviewItem(last.selected) : [...this.doc.measurements, ...this.doc.annotations].find((e) => e.itemId === itemId);
+        let entry = back ? this.reviewItem(last.selected) : [...this.doc.measurements, ...this.doc.annotations].find((e) => e.itemId === itemId);
         if (!back && (!itemId || !entry)) throw new CanvasError("not_found", "This Review item is unavailable.");
         const before = captureView(this, this.captureCamera(capture));
         const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
-        let saved = back ? last.view : entry.view;
+        let prepared;
+        if (linked) {
+            const doc = await this.doc.readSaved();
+            const parent = doc?.annotations.find((a) => a.itemId === itemId);
+            const reply = (item) => item?.replies?.find((r) => r.replyId === replyId);
+            const link = reply(entry)?.links?.[linkIndex];
+            if (!link || parent?.id !== entry.id || reply(parent)?.linkRequest !== reply(entry).linkRequest) {
+                throw new CanvasError("view_unavailable", "Reply link unavailable");
+            }
+            previous.thread = { itemId, no: parent.no, replyId, linkIndex };
+            try {
+                ({ prepared, entry } = await prepareReplyView(this, link, doc));
+                this.linkFailures.delete(link);
+            } catch (error) {
+                if (error.code === "view_unavailable") this.linkFailures.set(link, error.message);
+                throw error;
+            }
+        }
+        let saved = back ? last.view : prepared?.view ?? entry.view;
         const legacy = !saved;
-        if (!back && entry.decision) {
+        if (!back && !linked && entry.decision) {
             for (const { version, name } of entry.decision.options) {
                 if (!this.versions().some((l) => l.sourceKey === version.source && l.info.source.sha256 === version.sha256)) {
                     throw new CanvasError("view_unavailable", `Version unavailable: ${name} (${version.sha256.slice(0, 7)})`);
                 }
             }
         }
-        if (!back && entry.analysis?.sliceKey) {
+        if (!back && !linked && entry.analysis?.sliceKey) {
             const e = this.slices.get(entry.analysis.sliceKey);
             if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Toolpath unavailable");
             const t = await this.ensureSlice(e.key);
@@ -1626,12 +1666,13 @@ export class Review {
             const camera = target ? { ...before.camera, target, distance: before.camera.distance * 0.25 } : before.camera;
             saved = (await prepareView(this, { input: { compare, camera } })).view;
         }
-        const prepared = await prepareView(this, { saved });
-        if (!back && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
+        prepared ??= await prepareView(this, { saved });
+        if (!back && !linked && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
         applyView(this, prepared);
-        if (back) this.history.pop();
+        if (back) this.history.splice(this.history.indexOf(last));
         else this.history.push(previous);
         this.navigation = { version: this.navigation.version + 1, selected: entry?.id ?? null,
+            ...(linked && { linked: true }), ...(back && last.thread && { thread: last.thread }),
             reveal: back ? last.reveal : true, panel: back ? last.panel : undefined, back };
         if (legacy) {
             // The framed view is made now, so it doesn't say what the item reviewed.
@@ -1641,7 +1682,7 @@ export class Review {
         this.changed();
         await this.persistScene();
         if (legacy) await this.saveSession();
-        return { itemId: entry?.itemId ?? null, no: entry?.no };
+        return (back ? last.thread : previous.thread) ?? { itemId: entry?.itemId ?? null, no: entry?.no };
     }
 
     // Older renderers send a second focus_finding with null on deselection. Keep a
@@ -2187,14 +2228,13 @@ export class Review {
             for (const c of this.comparisons.filter(test)) {
                 undo.comparisons.push(c);
                 removed.push(c.id);
-                // Its notes move to the model set with the comparison taken out of their view. A note whose
-                // saved view names another pair under the same panel-local id keeps that subject and view.
+                // Keep the opening evidence of discussions and any other pair with the same local ID.
                 const pair = comparisonSubject(c);
                 for (const a of this.doc.annotations.filter((x) => x.comparisonId === c.id)) {
                     const own = sameSubject(subjectOf(a, this.subjectContext()), pair);
                     undo.findings.push({ id: a.id, comparisonId: c.id, subject: a.subject, view: a.view });
                     a.comparisonId = null;
-                    if (!own) continue;
+                    if (!own || a.replies?.length) continue;
                     a.subject = { type: "modelSet", reviewKey: this.doc.key };
                     if (a.view?.compare) {
                         const toolpath = a.view.toolpath && this.slices.has(a.view.toolpath.key) ? a.view.toolpath : null;
@@ -2431,9 +2471,11 @@ export class Review {
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             placements: this.placementRecords(),
             placedSource: this.currentVersion()?.poses.source,
-            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement }) =>
-                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement })),
+            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement, gcodeSha256, jobSha256 }) =>
+                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement, gcodeSha256, jobSha256 })),
             shownSlice: this.shownSlice,
+            discoveredBindings: [...this.slices.values()].filter((e) => e.found).map(({ key, gcodeSha256, jobSha256 }) =>
+                ({ key, gcodeSha256, jobSha256 })),
             modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => ({ key: e.key, ...e.modifierChoice })),
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, inputs: _inputs, ...c }) => c),
@@ -3017,17 +3059,33 @@ export class Review {
 
     async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
-        if (input.itemId !== undefined || input.replyId !== undefined) {
-            if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId"].includes(k))) {
-                throw new CanvasError("input_invalid", "Use only itemId, text and an optional replyId to reply.");
+        if (input.itemId !== undefined || input.replyId !== undefined || input.links !== undefined) {
+            if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId", "links"].includes(k))) {
+                throw new CanvasError("input_invalid", "Use itemId, text and optional replyId and links to reply.");
             }
             let result;
             try {
-                result = await this.doc.reply(input, createdBy);
+                result = await this.doc.reply(input, createdBy, async (links, doc) => {
+                    if (!Array.isArray(links) || !links.length || links.length > 8) throw new CanvasError("input_invalid", "Attach 1 to 8 links.");
+                    const bound = [];
+                    for (const spec of links) {
+                        if (createdBy === "user" && spec?.draft && Object.keys(spec).length === 1) {
+                            const link = this.draftLinks.get(spec.draft);
+                            if (!link) throw new CanvasError("view_unavailable", "Link expired. Attach it again.");
+                            await prepareReplyView(this, link, doc);
+                            bound.push(link);
+                        } else {
+                            bound.push(await bindReplyLink(this, spec, this.captureCamera(capture), doc));
+                        }
+                    }
+                    return bound;
+                });
             } catch (error) {
+                if (error instanceof CanvasError) throw error;
                 if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
                 throw new CanvasError("save_failed", "Could not save the reply.");
             }
+            for (const spec of input.links ?? []) this.draftLinks.delete(spec.draft);
             const { replies, ...receipt } = result;
             // Patch only the conversation. A full scene refresh would reset live
             // controls, including a layer drag or text selection in another panel.
@@ -3036,7 +3094,7 @@ export class Review {
                 const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
                 if (!parent) continue;
                 parent.replies = replies;
-                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies });
+                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies: describeReplies(replies, panel.doc, panel) });
             }
             return receipt;
         }
@@ -3098,7 +3156,7 @@ export class Review {
                 this.doc.dismissedFindings.delete(input.remove);
             }
             if (conflict) {
-                this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: entry.replies ?? [] });
+                this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: describeReplies(entry.replies ?? [], this.doc, this) });
                 throw new CanvasError(conflict.code, conflict.message);
             }
             throw new CanvasError("save_failed", "Could not save the review.");
@@ -3187,7 +3245,9 @@ export class Review {
             this.checkSubject(filter.subject, withSubjects(this.doc, this.subjectContext()));
             filter = { ...filter, subject: this.currentBinding(filter.subject) };
         }
-        return { ...this.doc.findings(filter, this.subjectContext()), saveError: this.saveError ?? undefined };
+        const findings = this.doc.findings(filter, this.subjectContext());
+        for (const a of findings.annotations) if (a.replies) a.replies = describeReplies(a.replies, this.doc, this);
+        return { ...findings, saveError: this.saveError ?? undefined };
     }
 
     // Read saved reviews once, not once per panel. A panel may be closed or have
@@ -3209,7 +3269,10 @@ export class Review {
             const instanceId = file.slice(0, -5);
             try {
                 const record = await readCanvasRecord(canvasRecordPath(this.doc.workspacePath, instanceId));
-                if (record?.reviewKey) panels.push({ ...record, instanceId });
+                if (record?.reviewKey) {
+                    const bindings = [...(record.slices ?? []), ...(record.discoveredBindings ?? [])];
+                    panels.push({ ...record, instanceId, slices: new Map(bindings.map((s) => [s.key, s])) });
+                }
             } catch (error) {
                 unavailable.push({ instanceId, reason: error.message });
             }
@@ -3230,11 +3293,24 @@ export class Review {
                     if (entry.itemId && seen.has(entry.itemId)) continue;
                     seen.add(entry.itemId);
                     const v = entry.view;
-                    const panel = candidates.find((p) => (!v?.compare || p.comparisons?.some((c) =>
+                    const matching = candidates.filter((p) => (!v?.compare || p.comparisons?.some((c) =>
                         c.kind === v.compare.kind && c.a === v.compare.a && c.b === v.compare.b))
                         && (v?.models ?? []).every((m) => !m.visible || p.layers?.some((l) => l.sourceKey === m.source && l.sha256 === m.sha256)));
+                    // Prefer the panel that can open the most links, then the most recent one.
+                    const links = entry.replies?.flatMap((r) => r.links ?? []) ?? [];
+                    let panel = matching[0], available = 0;
+                    if (links.length) for (const p of matching.length ? matching : candidates) {
+                        const count = links.filter((link) => !linkIssue(link, doc, p)).length;
+                        if (count > available) {
+                            panel = p;
+                            available = count;
+                        }
+                        if (available === links.length) break;
+                    }
                     const canvas = { title: panel?.title ?? doc.title, instanceId: panel?.instanceId ?? null, reviewKey: doc.key };
-                    items[kind].push({ ...entry, subject: subjectOf(entry, context), canvas });
+                    const item = { ...entry, subject: subjectOf(entry, context), canvas };
+                    if (item.replies) item.replies = describeReplies(item.replies, doc, panel);
+                    items[kind].push(item);
                 }
             }
         };
@@ -3399,6 +3475,7 @@ export class Review {
                 key: this.doc.key,
                 selected: this.reviewItem(this.navigation.selected)?.itemId ?? null,
                 canGoBack: this.history.length > 0,
+                returnTo: this.returnStep?.thread,
                 measurements: this.doc.measurements.length,
                 annotations: this.doc.annotations.length,
                 openFindings: this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length,
@@ -3474,12 +3551,12 @@ export class Review {
             diff: this.diff,
             section: this.section,
             view: this.view,
-            navigation: { ...this.navigation, canGoBack: this.history.length > 0 },
+            navigation: { ...this.navigation, canGoBack: this.history.length > 0, returnTo: this.returnStep?.thread },
             error: this.error,
             ...(({ measurements, annotations }) => ({
                 measurements: measurements.map(({ id, itemId, no, label, kind, summary, overlay, visible, createdBy, result, view, subject }) => ({
                     id, itemId, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy, view, subject })),
-                annotations,
+                annotations: annotations.map((a) => a.replies ? { ...a, replies: describeReplies(a.replies, this.doc, this) } : a),
             }))(withSubjects(this.doc, this.subjectContext())),
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
@@ -3603,6 +3680,7 @@ export class Review {
         if (replay && source.sha256 !== replay.sha256) throw new CanvasError("slice_mismatch", "The saved re-slice has changed");
         const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
+        if (source.plate !== undefined) layer.plateHash = createHash("sha256").update(buffer).digest("hex");
         layer.jobSha256 = jobSha256;
         if (job.modifiers) layer.modifierPlacement = job.placement;
         // A mesh mask's own triangles go to the analysis worker; every volume's outline is served as binary.

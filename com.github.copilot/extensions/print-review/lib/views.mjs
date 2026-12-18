@@ -91,6 +91,7 @@ export function bindDecision(scene, decision, view, editing) {
 }
 
 const paths = (t, view = t.view) => ({ key: t.key, sha256: t.source.sha256, transform: [...t.transform], layer: view.layer, below: view.below,
+    ...(t.jobSha256 && { jobSha256: t.jobSha256 }), ...(t.plateHash && { plateHash: t.plateHash }),
     visible: view.visible, travel: view.travel, hidden: view.hidden, colorBy: view.colorBy ?? "role", hiddenFilaments: view.hiddenFilaments ?? [] });
 
 function comparison(scene, c, { mode, showing, shownBefore }) {
@@ -240,7 +241,8 @@ export async function prepareView(scene, { saved, input, camera } = {}) {
         if (!scene.slices.has(k)) missing(`Toolpath unavailable: ${k}`);
         const t = await scene.ensureSlice(k, keys);
         const previous = [view.toolpath, view.partner].find((p) => p?.key === k);
-        if (saved && (previous?.sha256 !== t.source.sha256 || !isDeepStrictEqual(previous.transform, [...t.transform]))) {
+        if (saved && (previous?.sha256 !== t.source.sha256 || !isDeepStrictEqual(previous.transform, [...t.transform])
+            || (previous.jobSha256 && previous.jobSha256 !== t.jobSha256) || (previous.plateHash && previous.plateHash !== t.plateHash))) {
             missing(`Toolpath or placement changed: ${t.label}`);
         }
         slices.push({ t, view: t.viewFor(previous ? { colorBy: "role", hiddenFilaments: [], ...previous } : {}) });

@@ -48,6 +48,88 @@ function workspace(t) {
 
 const ctxFor = (dir, instanceId, input) => ({ instanceId, input, session: { workspacePath: dir }, workingDirectory: dir });
 
+test("reply links keep one discussion, its original evidence and a single return across inspections and reopen", async (t) => {
+    const ws = workspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "revisions", { files: [ws.ladder] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const ui = async (message) => {
+        const res = await fetch(`${url}ui`, { method: "POST", body: JSON.stringify(message) });
+        assert.equal(res.status, 200);
+        return res.json();
+    };
+    const m = await act("measure", { kind: "distance", from: [0, 0, 0], to: [0, 0, 3] });
+    const { itemId } = await ui({ kind: "annotate", input: { text: "Keep this step?", at: [1, 1, 2] } });
+    const read = async () => (await act("list_findings", { itemId })).annotations[0];
+    const parent = await read();
+    const { versions: [a, b] } = await act("load", { files: [ws.tube], version: true });
+    const pair = await act("compare", { op: "add", kind: "geometry", a: a.id, b: b.id, show: false });
+    const f = await act("annotate", { text: "Edge", severity: "low", comparisonId: pair.id });
+    const camera = { direction: [1, 0, 0], target: [1, 1, 2], distance: 40 };
+    const { version } = await (await fetch(`${url}state`)).json();
+    const { draft } = await ui({ kind: "prepare_reply_link", link: { label: "Here", view: {} }, capture: { revision: version, camera } });
+    await act("set_view", { section: { axis: "x", position: 1 } });
+    const before = await act("status");
+    const input = { itemId, text: "Compare the rims.", replyId: "pair", links: [
+        { label: "Rims", view: { compare: { id: pair.id, mode: "side" }, camera } },
+        { label: "Revision", version: b.id }, { label: "Span", itemId: m.itemId }, { label: "Edge", itemId: f.itemId },
+    ] };
+    const user = { kind: "annotate", input: { itemId, text: "From here.", replyId: "point", links: [{ draft }] } };
+    await Promise.all([act("annotate", input), ui(user)]);
+    assert.equal((await ui(user)).replyId, "point");
+    assert.deepEqual((await act("status")).view, before.view);
+    assert.deepEqual((await act("status")).review, before.review);
+    const { replies, ...opening } = await read();
+    assert.deepEqual(opening, parent);
+    assert.deepEqual(replies.map((r) => r.createdBy).sort(), ["agent", "user"]);
+    assert.equal(replies.find((r) => r.replyId === "point").links[0].view.camera.distance, 40);
+    assert.equal(replies.find((r) => r.replyId === "point").links[0].view.section.enabled, false);
+    const links = replies.find((r) => r.replyId === "pair").links;
+    assert.deepEqual(links[0].subject, pair.subject);
+    assert.equal(links[1].subject.sha256, b.sha256);
+    assert.deepEqual(links.slice(2).map((l) => l.no), [m.no, f.no]);
+    await api.close(ctx);
+    const directory = ctxFor(ws.dir, "directory", { files: [ws.ladder] });
+    await api.open(directory);
+    const session = await api.act(directory, "list_findings", { scope: "session", itemId });
+    assert.equal(session.annotations[0].canvas.instanceId, ctx.instanceId);
+    assert.deepEqual(session.annotations[0].replies, replies);
+    await api.open(ctxFor(ws.dir, "revisions", {}));
+    assert.deepEqual((await read()).replies, replies);
+    const follow = (linkIndex) => act("select_review_item", { itemId, replyId: "pair", linkIndex });
+    await follow(0);
+    assert.equal((await act("status")).compare.mode, "side");
+    await act("select_review_item", { itemId: m.itemId });
+    await act("set_view", { translucent: true });
+    assert.equal((await act("review_back")).no, parent.no);
+    assert.deepEqual((await act("status")).view, before.view);
+    assert.equal((await act("status")).review.selected, itemId);
+    for (const i of [1, 2, 3]) {
+        await follow(i);
+        const s = await act("status");
+        if (i === 1) assert.deepEqual(s.view.models.filter((v) => v.visible).map((v) => v.sha256), [b.sha256]);
+        else assert.equal(s.review.selected, links[i].itemId);
+        await act("review_back");
+    }
+    await act("annotate", { remove: m.id });
+    await act("annotate", { id: f.id, text: "Different edge" });
+    assert.deepEqual((await read()).replies.find((r) => r.replyId === "pair").links.slice(2).map((l) => l.issue),
+        ["Item unavailable", "Item changed"]);
+    for (const i of [2, 3]) await assert.rejects(follow(i), { code: "view_unavailable" });
+    copyFileSync(ws.ladder, ws.tube);
+    await assert.rejects(follow(1), /Version changed/);
+    assert.equal((await read()).replies.find((r) => r.replyId === "pair").links[1].issue, "Version changed");
+    rmSync(ws.tube);
+    await assert.rejects(follow(0), /Version unavailable/);
+    assert.deepEqual((await act("status")).view, before.view);
+    assert.equal((await act("status")).review.canGoBack, false);
+    assert.equal((await act("annotate", input)).replyId, "pair");
+    await assert.rejects(act("annotate", { ...input, links: input.links.slice(1) }), { code: "input_invalid" });
+    await assert.rejects(act("annotate", { ...input, replyId: "invalid", links: [{ label: "Both", version: a.id, view: {} }] }), { code: "input_invalid" });
+    assert.equal((await read()).replies.length, 2);
+});
+
 test("session decisions locate closed panels by permanent item ID and bind their roles to exact versions", async (t) => {
     const ws = workspace(t);
     const first = await provider(t);

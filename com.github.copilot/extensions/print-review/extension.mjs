@@ -96,7 +96,7 @@ const actionHandlers = {
     measure: async (ctx) => (await review(ctx)).run((r) => r.measure(ctx.input, "agent")),
     annotate: async (ctx) => (await review(ctx)).run((r) => r.annotate(ctx.input, "agent")),
     list_findings: async (ctx) => (await review(ctx)).run((r) => r.listFindings(ctx.input)),
-    select_review_item: async (ctx) => (await review(ctx)).run((r) => r.navigate(ctx.input.itemId)),
+    select_review_item: async (ctx) => (await review(ctx)).run((r) => r.navigate(ctx.input.itemId, ctx.input)),
     review_back: async (ctx) => (await review(ctx)).run((r) => r.navigate(null)),
     set_view: async (ctx) => (await review(ctx)).run((r) => r.setView(ctx.input)),
     set_model_color: async (ctx) => (await review(ctx)).run((r) => r.setModelColor(ctx.input)),

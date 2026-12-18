@@ -8,6 +8,8 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Review** replies can link to saved views, Versions, comparisons, measurements and findings.
+  Open the link to inspect the evidence, then return to the same discussion and draft with one Back.
 - **Multi-material support interfaces** in Bambu Studio and OrcaSlicer. Assign filament slots
   to the model, support and interface, including slots that share a nozzle. Inspect tool changes,
   colour paths by filament and compare grams per slot. **Review** checks interface material,

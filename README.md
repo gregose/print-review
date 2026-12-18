@@ -206,6 +206,8 @@ Explore the model while your agent works in the same 3D canvas. Ask it to captur
 
 Choose **Note**, then pick a point or **Use current view**. Write the note and choose **Post note**. In **Review**, use **Reply** on a note or finding to continue on the same number without moving the view. Ask your agent in chat to read and reply to that number. **Resolve** and **Reopen** change its status separately.
 
+Choose **Attach** in a reply to share the current view, a Version, a comparison or a numbered item's saved view. Open a link beneath a reply to inspect it. **Back to #1** returns to that discussion, including your working view and draft. The number matches the discussion. A changed or missing target stays named in the reply.
+
 The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
 
 If you open an identical copy of a model, **Toolpaths** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.

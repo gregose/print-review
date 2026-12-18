@@ -155,7 +155,7 @@ For toolpaths, different orientations open side by side on level beds; other too
 
 Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 
-Enter the first or next height from **Layers** on the rail with `mm`. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
+Enter the first or next height from **Layers** on the rail with `mm`. The A/B rows show the paths each job prints. Expand **Path and filament by role** for each length and the B minus A difference. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 

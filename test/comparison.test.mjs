@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, layerPaths, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+
+test("layer paths report each side's extrusion, independent of the direction of the delta", () => {
+    const role = (baseline, candidate, change) => ({ change, pathMm: { baseline, candidate } });
+    const roles = { prime_tower: role(4, 6, "changed"), support: role(0, 28, "added"), support_interface: role(31, 0, "removed") };
+    assert.deepEqual(rows(layerPaths({ roles }, "Difference")), [["Support interface", "31 mm | 0 mm"], ["Support", "0 mm | 28 mm"]]);
+    const reversed = { support_interface: role(0, 31, "added"), support: role(28, 0, "removed") };
+    assert.deepEqual(rows(layerPaths({ roles: reversed }, "Difference")), [["Support interface", "0 mm | 31 mm"], ["Support", "28 mm | 0 mm"]]);
+    roles.support_interface = role(30, 30, "same");
+    assert.deepEqual(rows(layerPaths({ roles }, "Contact")), [["Contact", "Support interface | Support interface"]]);
+    assert.deepEqual(rows(layerPaths({ roles: { bridge: role(null, null, "unavailable"), outer_wall: role(10.8, 12, "changed") } })),
+        [["Bridge", "Unavailable | Unavailable"], ["Outer wall", "10.8 mm | 12 mm"]]);
+    assert.deepEqual(layerPaths(null, "Contact"), []);
+});
 
 test("interface jumps require a shared, unambiguous contact and reachable measured layers", () => {
     const rail = [[1], [1.15], [1.3]];

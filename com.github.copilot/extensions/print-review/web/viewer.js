@@ -10,7 +10,7 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
 import { translucentModel, translucentMask } from "./translucent.js";
 import { PANEL_TABS, collectionOf, collections, pathsByPlacement, pruneSelection, restorePanel, visibleSubject } from "./panel.js";
 import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts,
-    interfaceStops, settingName, settingValue } from "./comparison.js";
+    interfaceStops, layerPaths, settingName, settingValue } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, gripDirection, railEntry, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -2829,10 +2829,10 @@ function comparisonInspector(c) {
             }
             out.push(links);
         }
-        const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
-        const rows = layerParts(c.detail.layers, c.currentLayer);
-        if (ca.text || cb.text) rows.unshift({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
+        const stop = stops.find(([z]) => z === c.currentLayer?.zMm)?.[1];
+        const rows = [...layerPaths(c.currentLayer, stop), ...layerParts(c.detail.layers, c.currentLayer)];
         if (rows.length) out.push(abTable(c, rows));
+        if (c.currentLayer) out.push(layerAmounts(c));
     }
     out.push(abTable(c, namedByProfile ? parts.filter((p) => p !== profile) : parts));
     if (c.kind === "toolpath") {
@@ -2914,19 +2914,23 @@ function comparisonInspector(c) {
     return [...out, ...findingsFor(c.id)];
 }
 
-function layerChange(current, side) {
-    if (!current) return {};
-    const roles = Object.entries(current.roles).filter(([, r]) => r.change !== "same");
-    const delta = (r) => `${signed(r.pathMm.delta, String)} mm path, ${signed(r.filamentMm.delta, String)} mm filament`;
-    const title = [`B − A: ${delta(current)}`, ...roles.map(([name, r]) =>
-        `${roleName(name)}: ${r.change === "unavailable" ? r.pathMm.reason : `${r.change}, ${delta(r)}`}`)].join("\n");
-    const highlights = roles.filter(([, r]) => r.change === (side === "a" ? "removed" : "added"));
-    if (side === "b") {
-        highlights.push(...roles.filter(([, r]) => r.change === "changed")
-            .sort(([, x], [, y]) => Math.abs(y.filamentMm.delta) - Math.abs(x.filamentMm.delta)));
+function layerAmounts(c) {
+    const current = c.currentLayer;
+    const details = el("details", { "data-section": "layer-amounts" },
+        el("summary", { "data-inspector-action": "layer-amounts", text: "Path and filament by role" }));
+    const roles = Object.entries(current.roles);
+    const reasons = new Set();
+    for (const [key, label] of [["pathMm", "Path"], ["filamentMm", "Filament"]]) {
+        const rows = [...roles, ["total", current]].map(([role, amounts]) => {
+            const { baseline, candidate, delta, reason } = amounts[key];
+            if (reason) reasons.add(`${roleName(role)}: ${reason}`);
+            const value = (v) => Number.isFinite(v) ? String(v) : "Unavailable";
+            return [roleName(role), value(baseline), value(candidate), signed(delta, String) || "Unavailable"];
+        });
+        details.append(deltaTable([`${label} (mm)`, sideMark(c, "a"), sideMark(c, "b"), "B − A"], rows));
     }
-    const [first] = highlights;
-    return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
+    for (const reason of reasons) details.append(el("p", { class: "muted", text: reason }));
+    return details;
 }
 
 function sideTitle(c, side) {
@@ -5095,7 +5099,7 @@ function chooseTool(name) {
     if (name === "note" || (!plan && !toolpathOnScreen())) return setTool(name);
     const targets = $("measure-targets");
     targets.hidden = false;
-    targets.replaceChildren(el("strong", { text: `${TOOL_INFO[name].name} on` }));
+    targets.replaceChildren();
     for (const side of plan ? ["a", "b"] : [null]) {
         const key = plan ? plan[side] : state.toolpath.key;
         const slice = sliceById(key);
@@ -5111,6 +5115,7 @@ function chooseTool(name) {
         }
     }
     targets.dataset.toolName = name;
+    if (targets.querySelector("button")) targets.prepend(el("strong", { text: `${TOOL_INFO[name].name} on` }));
     targets.querySelector("button")?.focus();
 }
 $("thinnest").addEventListener("click", () => {

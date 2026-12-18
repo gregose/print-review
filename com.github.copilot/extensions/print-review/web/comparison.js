@@ -241,6 +241,24 @@ export function interfaceStops(a, b, rail) {
     return [...stops].sort(([a], [b]) => a - b);
 }
 
+// Keep the role on each side separate from the operation that takes A to B.
+export function layerPaths(current, stop) {
+    if (!current?.roles) return [];
+    const roles = Object.entries(current.roles);
+    const contact = current.roles.support_interface;
+    if (stop === "Contact" && contact?.pathMm.baseline > 0 && contact.pathMm.candidate > 0) {
+        return [{ label: "Contact", a: "Support interface", b: "Support interface", changed: true }];
+    }
+    const oneSided = roles.filter(([, r]) => r.change === "removed" || r.change === "added");
+    const priority = (name) => name === "support_interface" ? 0 : name === "support" ? 1 : 2;
+    const focus = stop ? roles.filter(([name]) => priority(name) < 2)
+        : oneSided.length ? oneSided : roles.filter(([, r]) => r.change !== "same");
+    const amount = (value) => Number.isFinite(value) ? `${value} mm` : "Unavailable";
+    return focus.sort(([a], [b]) => priority(a) - priority(b)).slice(0, 2).map(([role, { pathMm }]) => ({
+        label: titleCase(role.replaceAll("_", " ")), a: amount(pathMm.baseline), b: amount(pathMm.candidate), changed: true,
+    }));
+}
+
 // The pair's layer facts span both columns; a layer where the schedules part shows each side.
 export function layerParts(layers, current) {
     const mismatch = layers?.firstMismatch;

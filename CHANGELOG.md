@@ -9,12 +9,12 @@ Earlier versions were not tagged.
 
 ### Added
 - **Slice profiles** share printer, process, ordered filaments and global overrides across versions
-  in the session. Name a setup in Model or with `save_slice_profile`, then reuse its `profileId`
-  with `slice`. Saved toolpaths keep their original settings.
+  in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`.
+  **Profiles** lists them. Saved toolpaths keep their original settings.
 - **Regions** list where local changes apply, once per model and shared by all its versions. A
   volume (box, cylinder, sphere or STL mask) follows the model in every placement; a **Print Z**
   range stays at the same height above the bed. Earlier jobs supply their Regions. Select one in
-  Model to see it in the view, name it and open its toolpaths. A name leads the shape and size, as
+  Model to see it in the view and open its toolpaths. A name leads the shape and size, as
   in **Lid · Box 20 × 20 × 5 mm**. Save one with `save_region`, then
   pass its `regionId` to `slice` or `analyze`. STL masks are pinned with the Region.
 - Slicing modifiers accept a sphere or a closed STL mask in the model's own coordinates, with the
@@ -64,6 +64,13 @@ Earlier versions were not tagged.
   `status` has that `name`.
 - Removing a comparison moves its notes to the model set and takes the comparison out of their
   saved view. Undo restores both.
+- The panel has a tab for each kind of top-level object: **Model** (Versions, Placements, Toolpaths
+  and Regions), **Profiles**, **Compare** and **Review**. Profiles and Compare show once they have
+  content. Selecting a row pins it at the top of its tab with its inspector below, and **‹** returns
+  to the list. A link opens the related object in its own tab; a toolpath, version or comparison the
+  agent shows opens in its tab. Inspectors no longer link to Review items; use Review's Subject
+  filter. Slice profile and Region names are set by the agent.
+- Review groups indent nested items to the group's label, and the guide ends at the last one.
 
 ### Fixed
 - OrcaSlicer slices show the selected printer, process and filament preset names instead of

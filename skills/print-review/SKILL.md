@@ -202,8 +202,8 @@ or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 
 Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile**
 holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful
-job supplies one automatically. Select it under **Model → Slice profiles** to name it and open linked
-toolpaths. A name change leaves the ID and saved jobs intact. Different settings make a new profile.
+job supplies one automatically. The user sees it under **Profiles**, with links to its toolpaths. Name it
+with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
 
 To compare two versions with the same setup, call `slice` once per `version` with the same `profileId`.
 Choose each version's placement separately and pass any local modifier on that call. On `profile_changed`,
@@ -561,7 +561,7 @@ A canvas reviews one model. Expand a version under **Versions** without switchin
 **+ Add placement** is below that version's choices, even when it only has Upright. Selecting
 a placement shows that pose and filters **Toolpaths**, which names the version and placement.
 Unmatched G-code and the two sides of an open toolpath comparison have separate labels.
-**Comparisons** stays global: either side can be any saved toolpath across placements and versions
+**Compare** lists every comparison: either side can be any saved toolpath across placements and versions
 for toolpaths, or any loaded version for geometry in the original STL frame. The user
 adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
 one the user removed unless asked. To hand over a review, add the comparison that matters with

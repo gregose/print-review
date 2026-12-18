@@ -126,8 +126,13 @@ dl.volume-summary {
 .feature-head > svg { flex: none; }
 .feature-head .source { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .feature-head strong { font-variant-numeric: tabular-nums; }
-.feature-group { border-top: 1px solid var(--line); padding-bottom: 5px; }
-.feature-group > ul { padding: 0 0 0 5px; margin: 0 0 0 9px; border-left: 1px solid var(--line); }
+/* Nested items indent to the group's label. The guide joins each badge and ends at the last one. */
+.feature-group { border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.feature-group > ul { margin: 0; padding: 0 0 0 23px; }
+.feature-group > ul > li { position: relative; }
+.feature-group > ul > li::before { content: ""; position: absolute; left: -13px; top: 0; bottom: 0; border-left: 1px solid var(--line); }
+.feature-group > ul > li::after { content: ""; position: absolute; left: -13px; top: 15px; width: 9px; border-top: 1px solid var(--line); }
+.feature-group > ul > li:last-child::before { bottom: auto; height: 15px; }
 .feature-group .review-row { border: none; }
 .feature-group .note-line { gap: 3px; }
 .feature-group .in-compare { display: block; }

@@ -61,7 +61,7 @@ Use **Review → Filter** to combine Subject, source, rule, kind, status and min
 
 Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
 
-**Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. Under **Geometry → Integrity**, open the finding count and select a numbered row in **Review** to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
+**Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. **Geometry → Integrity** counts the findings. In **Review**, filter by the version's **Subject** and select a numbered row to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
 > Find open borders and flipped faces. Compare this version with the previous one and show which findings remain.
 
@@ -96,7 +96,7 @@ Use the trash icon to remove a custom placement after removing its toolpaths fro
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
-**Model → Slice profiles** lists reusable setups for this session. Select one to name it, see its presets and global overrides, or open a linked toolpath. Selecting a profile leaves the current view in place.
+**Profiles** lists reusable setups for this session. Select one to see its presets and global overrides, or open a linked toolpath. Selecting a profile leaves the current view in place.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
 
@@ -106,7 +106,7 @@ Each **Toolpath** keeps the version, placement, settings and any local modifier 
 
 In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
-**Feature survival** shows which features made it into a placed toolpath. Select the toolpath and open the finding count below **Layers**. Choose a numbered row in **Review** to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
+**Feature survival** shows which features made it into a placed toolpath. Select the toolpath to see the finding count below **Layers**. In **Review**, filter by the toolpath's **Subject** and choose a numbered row to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
 > Slice `fixtures/wall-ladder.stl` twice, changing only the wall generator from Classic to Arachne. Show the thinnest wall at layer 26 and compare its model and planned widths.
 

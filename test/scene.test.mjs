@@ -59,6 +59,9 @@ test("state broadcasts name the view whose control made the change; panel rename
     const review = await new Review({ workspacePath: dir }).start();
     t.after(() => review.close());
     await review.run(() => review.load({ files: [file] }, dir));
+    // Load returns on the first topology result; let the check deliver its last update before listening.
+    await review.workerTail;
+    await review.queue;
     const sent = [];
     review.server.broadcast = (message) => sent.push(message);
     await review.handleUi({ kind: "rendering", translucent: true, view: "panel-a" });

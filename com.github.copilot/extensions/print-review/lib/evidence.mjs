@@ -1104,18 +1104,30 @@ export async function compareSlices(input, { workspace, checkout }) {
     const support = materialComparison(ma.support, mb.support);
     const auxiliary = materialComparison(ma.auxiliary, mb.auxiliary);
     const materialIndexes = [...new Set([...ma.materials, ...mb.materials].map((m) => m.index))].slice(0, LIMITS.materials);
+    const multi = ma.materials.length > 1 || mb.materials.length > 1;
+    const engineA = engineOf(a.job).id, engineB = engineOf(b.job).id;
+    const crossEngine = engineA && engineB && engineA !== engineB;
     const materials = materialIndexes.map((index) => {
         const x = ma.materials.find((m) => m.index === index), y = mb.materials.find((m) => m.index === index);
-        const multi = ma.materials.length > 1 || mb.materials.length > 1;
         const identity = (row, art) => row && { preset: row.preset ?? presetRows(art.job)[index + 1]?.requested ?? null,
             hash: art.job.profiles?.filaments?.[index - 1]?.sha256 ?? null };
         const left = identity(x, a), right = identity(y, b);
-        if (multi && (!left?.preset || !isDeepStrictEqual(left, right))) {
-            return { index, a: x ?? null, b: y ?? null, status: !x ? "added" : !y ? "removed" : "unmatched" };
+        // Native preset hashes and summary formats differ across engines. Compare like-labelled slots
+        // from the two G-code headers without declaring the presets or their other metrics equivalent.
+        let headerWeightG;
+        if (multi && crossEngine && x?.material && x.material === y?.material && left.preset && left.preset === right.preset) {
+            const grams = ({ tp }, rows) => metric(headerAmount(tp.header, tp.header.filamentGByTool, index, rows.length), "G-code header");
+            headerWeightG = delta(grams(a, ma.materials), grams(b, mb.materials));
+        }
+        if (multi && (!left?.preset || !isDeepStrictEqual(left, right) || (x.material && y.material && x.material !== y.material))) {
+            return { index, a: x ?? null, b: y ?? null, status: !x ? "added" : !y ? "removed" : "unmatched",
+                ...(headerWeightG && { headerWeightG }) };
         }
         const fields = compareFields(x, y, ["lengthMm", "volumeMm3", "weightG", "modelWeightG", "supportWeightG", "primeTowerWeightG", "flushWeightG", "mainUsedG", "totalUsedG"], x?.source ?? "baseline", y?.source ?? "candidate");
         if (multi) {
             fields.preset = left.preset;
+            fields.material = x.material ?? y.material;
+            if (headerWeightG) fields.headerWeightG = headerWeightG;
             fields.lengthMm = delta(valueOf(x.lengthMm, x.lengthSource ?? x.source), valueOf(y.lengthMm, y.lengthSource ?? y.source));
             fields.weightG = delta(valueOf(x.weightG ?? x.totalUsedG, x.weightSource ?? x.source), valueOf(y.weightG ?? y.totalUsedG, y.weightSource ?? y.source));
         }

@@ -108,7 +108,9 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 
 **Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
 
-Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. Expand a filament under **Filament estimates** for the slicer's breakdown.
+Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
+
+In **Compare**, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates.
 
 In **Line inspector**, **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** shows length and weight per slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**.
 

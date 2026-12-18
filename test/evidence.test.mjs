@@ -690,6 +690,38 @@ test("slot evidence combines estimates by ID with observed roles and keeps zero,
     assert.equal(high.observed.support_interface.filamentMm, 3);
 });
 
+test("compatible cross-engine slot weights use both headers without matching distinct preset hashes", async (t) => {
+    const { copy, ctx } = setup(t);
+    const job = (name, engine, weights, face = "Face") => {
+        const text = `; filament used [g] = ${weights}\n${supportGcode({ tools: 2 }).replace("; CONFIG_BLOCK_END",
+            `; filament_settings_id = "Body";"${face}"\n; CONFIG_BLOCK_END`)}`;
+        const sliceDir = synthetic(copy, name, { engine, text });
+        const file = path.join(sliceDir, "job.json");
+        const job = JSON.parse(readFileSync(file, "utf8"));
+        job.profiles.filaments = ["Body", face].map(name => ({ name, sha256: sha(engine + name) }));
+        writeFileSync(file, JSON.stringify(job));
+        return { sliceDir };
+    };
+    const baseline = job("a", "bambu", "6.18,0.27");
+    const candidate = job("b", "orca", "6.16,0.19");
+    const report = await compareSlices({ baseline, candidate }, ctx);
+    assert.deepEqual(report.materials.map(r => r.status), ["unmatched", "unmatched"]);
+    const weights = compareDetail(report).filaments;
+    assert.deepEqual(weights.map(r => [r.index, r.a, r.b, r.delta, r.source]), [
+        [1, 6.18, 6.16, -0.02, "G-code header"], [2, 0.27, 0.19, -0.08, "G-code header"],
+    ]);
+    const changed = job("changed", "orca", "6.16,0", "Other");
+    const row = compareDetail(await compareSlices({ baseline, candidate: changed }, ctx)).filaments[1];
+    assert.deepEqual([row.a, row.b, row.delta], [0.27, 0, null]);
+    assert.match(row.reason, /presets differ/);
+    const sparse = job("sparse-a", "bambu", "0.27\n; filament: 2");
+    const partial = compareDetail(await compareSlices({ baseline: sparse, candidate }, ctx)).filaments;
+    assert.deepEqual(partial.map(r => [r.a, r.b, r.delta]), [[null, 6.16, null], [0.27, 0.19, -0.08]]);
+    assert.match(partial[0].reason, /baseline: G-code header/);
+    const same = compareDetail(await compareSlices({ baseline: candidate, candidate }, ctx)).filaments;
+    assert.deepEqual(same.map(r => r.delta), [0, 0]);
+});
+
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {
     const { copy, ctx } = setup(t);
     const r = await inspectSettings({ sliceDir: synthetic(copy, "two-tools", { tools: 2 }) }, ctx);

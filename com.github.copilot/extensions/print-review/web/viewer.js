@@ -9,7 +9,7 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
-import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
+import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -2625,8 +2625,8 @@ function signed(delta, format) {
     return `${value === format(0) ? "±" : delta > 0 ? "+" : "−"}${value}`;
 }
 
-function comparisonFigures({ a, b, delta, reason }, format, unit) {
-    const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: `${v} ${unit}` }) : "–";
+function comparisonFigures({ a, b, delta, reason, source }, format, unit) {
+    const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: [`${v} ${unit}`, source].filter(Boolean).join(" · ") }) : "–";
     const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
     return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
@@ -2737,13 +2737,11 @@ function comparisonInspector(c) {
                 if (rows.length) out.push(deltaTable(["", ...sideColumns()], rows));
             }
         }
-        const totals = Object.entries(d.totals ?? {});
-        if (totals.length) {
-            const formats = { estimatedPrintS: ["Print time", shortDuration, "s"], filamentWeightG: ["Filament", gramsText, "g"], filamentLengthMm: ["Length", filamentText, "mm"] };
-            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], totals.map(([key, t]) => {
-                const [label, format, unit] = formats[key];
-                return [label, ...comparisonFigures(t, format, unit)];
-            })));
+        const estimates = estimateRows(d);
+        if (estimates.length) {
+            const formats = { s: shortDuration, g: gramsText, mm: filamentText };
+            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], estimates.map(({ label, index, unit, values }) =>
+                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, formats[unit], unit)])));
         }
         for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
             if (!block) continue;
@@ -2840,7 +2838,6 @@ function abTable(c, parts) {
 const materialName = (m) => m.material ?? m.preset?.split(" @")[0] ?? "Filament";
 const routedName = (m) => `${materialName(m)}${m.nozzle ? ` · Nozzle ${m.nozzle}` : ""}`;
 const routedSlot = (m) => `${m.index} ${routedName(m)}`;
-const precisionText = (value, unit) => `${value.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${unit}`;
 
 // A single-filament job keeps the slicer's original total rather than a separate slot breakdown.
 function displayMaterials(tp) {
@@ -2878,36 +2875,22 @@ function toolSwitches(tp, tools) {
     return el("div", {}, link, details);
 }
 
-const expandedSlots = new Map();
-function filamentTable(tp, materials) {
+function filamentTable(materials) {
     const table = deltaTable(["Filament", "Length", "Weight"], []);
     table.classList.add("filament-table");
-    const amount = (value, unit, source) => el("td", { text: Number.isFinite(value) ? precisionText(value, unit) : "—",
-        title: Number.isFinite(value) ? source : "Not reported" });
-    const expanded = expandedSlots.get(tp.key) ?? new Set(materials.filter((m) => m.observed?.support_interface).map((m) => m.index));
+    const amount = (value, unit, format, source) => el("td", { text: Number.isFinite(value) ? format(value) : "–",
+        title: Number.isFinite(value) ? [`${value} ${unit}`, source].filter(Boolean).join(" · ") : "Not reported" });
     for (const m of materials) {
-        const button = el("button", { type: "button", title: [m.preset, routedSlot(m)].filter(Boolean).join(" · "),
-            "data-inspector-action": `slot-${m.index}` }, swatchOf(slotColor(m)), slotNumber(m.index), materialName(m));
-        table.append(el("tr", {}, el("td", {}, button), amount(m.lengthMm, "mm", m.lengthSource), amount(m.weightG, "g", m.weightSource)));
+        const label = el("span", { class: "slot-label", title: [m.preset, routedSlot(m)].filter(Boolean).join(" · ") },
+            swatchOf(slotColor(m)), slotNumber(m.index), materialName(m));
+        table.append(el("tr", {}, el("td", {}, label), amount(m.lengthMm, "mm", filamentText, m.lengthSource),
+            amount(m.weightG, "g", gramsText, m.weightSource)));
         const parts = [["Model", m.modelWeightG], ["Support", m.supportWeightG], ["Prime tower", m.primeTowerWeightG],
-            ["Flush", m.flushWeightG], ["Purge", m.purgeWeightG]].map(([label, value]) => {
-            const row = el("tr", { class: "slot-part" }, el("td", { text: label }), Number.isFinite(value)
-                ? el("td", { colspan: "2", text: precisionText(value, "g"), title: m.source })
-                : el("td", { colspan: "2", text: label === "Purge" ? "Not separated" : "Not reported" }));
-            table.append(row);
-            return row;
-        });
-        const update = () => {
-            button.setAttribute("aria-expanded", String(expanded.has(m.index)));
-            for (const row of parts) row.hidden = !expanded.has(m.index);
-        };
-        update();
-        button.addEventListener("click", () => {
-            if (expanded.has(m.index)) expanded.delete(m.index);
-            else expanded.add(m.index);
-            expandedSlots.set(tp.key, expanded);
-            update();
-        });
+            ["Flush", m.flushWeightG], ["Purge", m.purgeWeightG]];
+        for (const [name, weight] of parts) {
+            if (!Number.isFinite(weight)) continue;
+            table.append(el("tr", { class: "slot-part" }, el("td", { text: name, colspan: "2" }), amount(weight, "g", gramsText, m.source)));
+        }
     }
     return table;
 }
@@ -2935,7 +2918,7 @@ function interfaceFacts(slice, materials) {
     const remaining = checks.find((r) => r.rule === "slice.interfaceLayers")?.observed?.patches?.at(-1);
     if (typeof remaining === "string") rows.push(["Contacts", remaining]);
     if (incomplete.length) rows.push(["Analysis", analysisFact({ incomplete, coverage: incomplete[0].coverage }, null, { sliceKey: slice.id })]);
-    return [heading("Support interface"), facts(rows)];
+    return [heading("Support interface", "gcode"), facts(rows)];
 }
 
 function toolpathInspector(tp) {
@@ -2950,7 +2933,7 @@ function toolpathInspector(tp) {
     if (multi) {
         out.push(facts([["Tool changes", toolSwitches(tp, ov.tools)],
             ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]),
-        heading("Filament estimates"), filamentTable(tp, ov.materials));
+        heading("Filament estimates", "estimate"), filamentTable(ov.materials));
     }
     out.push(...interfaceFacts(slice, displayMaterials(tp)));
     out.push(heading("Settings", "gcode"));

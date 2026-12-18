@@ -8,6 +8,10 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Multi-material support interfaces** in Bambu Studio and OrcaSlicer. Assign filament slots
+  to the model, support and interface, including slots that share a nozzle. Inspect tool changes,
+  colour paths by filament and compare grams per slot. **Review** checks interface material,
+  layer count and contact. Editable Bambu Studio exports verify slot assignments and replay.
 - **Slice profiles** share printer, process, ordered filaments and global overrides across versions
   in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`.
   **Profiles** lists them. Saved toolpaths keep their original settings.

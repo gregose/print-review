@@ -16,6 +16,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { compareDetail } from "../com.github.copilot/extensions/print-review/lib/catalogue.mjs";
 import { compareSlices, inspectSettings } from "../com.github.copilot/extensions/print-review/lib/evidence.mjs";
 import { Review } from "../com.github.copilot/extensions/print-review/lib/scene.mjs";
 import { slice, exportProject } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
@@ -100,6 +101,7 @@ async function dualChecks(engine) {
                 back.layer === 1 && back.below === 1 && back.colorBy === "role" && back.hidden.includes("support_interface") && back.hiddenFilaments.includes(2));
         }
         if (engine === "bambu") check("Studio: editable dual-material project replays independently", (await exportProject({ sliceId }, ctx)).verified);
+        return sliceId;
     } finally {
         await review.close();
     }
@@ -164,9 +166,10 @@ async function engineChecks(engine) {
 
 try {
     const engines = opt.engine ? [opt.engine] : ["orca", "bambu"];
+    const dual = {};
     for (const engine of engines) {
         if (opt.dual) {
-            await dualChecks(engine);
+            dual[engine] = await dualChecks(engine);
             continue;
         }
         await engineChecks(engine);
@@ -176,6 +179,13 @@ try {
             () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: "banana" } }, ctx), "invalid_input", "enable_support");
         await refused(`${engine}: a support interface filament the job does not load is refused`,
             () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: true, support_interface_filament: 2 } }, ctx), "invalid_input", "support_interface_filament");
+    }
+    if (dual.bambu && dual.orca) {
+        const { filaments } = compareDetail(await compareSlices({ baseline: dual.bambu, candidate: dual.orca }, ctx));
+        check("Studio to Orca: per-slot estimates use comparable G-code headers", filaments?.length === 2 &&
+            filaments.every((r, i) => r.index === i + 1 && r.material === ["PETG", "PLA"][i] && r.source === "G-code header" &&
+                r.a > 0 && r.b > 0 && Number.isFinite(r.delta) && Math.abs(r.delta - (r.b - r.a)) < 0.0001),
+            filaments?.map(r => `${r.material}: ${r.a} → ${r.b} g`).join("; "));
     }
 } finally {
     rmSync(work, { recursive: true, force: true });

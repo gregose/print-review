@@ -760,7 +760,7 @@ table.sides { width: 100%; border-collapse: collapse; table-layout: fixed; }
 table.sides :is(th, td) { text-align: left; vertical-align: top; padding: 2px 6px 2px 0; overflow-wrap: anywhere; font-weight: normal; }
 table.sides tr:first-child th { padding-bottom: 4px; }
 table.sides th[scope="row"] { color: var(--muted); }
-table.sides tr.sub th { padding-left: 12px; }
+table.sides tr.sub th, .comparison table.delta td:first-child:has(> .slot-label) { padding-left: 12px; }
 table.sides td.same, table.sides tr.note td { color: var(--muted); }
 /* The comparison inspector's tables and facts share one label column, so A and B line up in every section. */
 #inspector.comparison { --label-col: 7.75em; }
@@ -781,21 +781,8 @@ table.sides td.same, table.sides tr.note td { color: var(--muted); }
 #inspector details[data-section] summary { color: var(--muted); }
 table.filament-table :is(th, td):not(:first-child) { text-align: right; white-space: nowrap; }
 table.filament-table :is(th, td):last-child { padding-right: 0; }
-.filament-table button {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    text-align: left;
-    border: 0;
-    padding: 0;
-    min-height: 18px;
-    background: transparent;
-    overflow-wrap: anywhere;
-}
-.filament-table button:hover { color: var(--accent); }
-.filament-table button::after { content: "›"; color: var(--muted); }
-.filament-table button[aria-expanded="true"]::after { transform: rotate(90deg); }
-table.filament-table .slot-part td:first-child { color: var(--muted); padding-left: 16px; }
+.filament-table .slot-label { overflow-wrap: anywhere; }
+table.filament-table .slot-part td:first-child { color: var(--muted); padding-left: 12px; }
 .region-group {
     margin-inline: 4px;
     border: 1px solid var(--line);

@@ -136,6 +136,7 @@ not load, are refused naming the setting.
 
 Add `--dual` to run the H2D PETG/PLA case through saved Slice profiles, slicing, inspection,
 Toolpath status, numbered Review findings and Studio's editable export and standalone re-slice.
+With both slicers, it also checks each slot's weight difference against the two G-code headers.
 
 `node --import ./test/support/register.mjs scripts/check-settings.mjs` checks typed discovery,
 override readback for each tuning family and changed versus unchanged commands with both installed
@@ -365,7 +366,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   The inspector shows the selection: a Version's STL geometry (size, lowest point, volume,
   triangles, integrity with its finding count) and source; a toolpath's read-only overview (engine,
   presets used against requested, key settings, overrides, modifiers and support material by line
-  type; unavailable values say so); or a comparison (below). Each section has a semibold heading
+  type; unavailable values say so); or a comparison (below). **Filament estimates** uses the Line
+  inspector's metres and grams per slot with exact amounts and sources on hover. Only reported
+  components appear below each slot, including reported zeros. Each section has a semibold heading
   with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
   in muted text, over label and value rows.
 - **Comparison inspector:** an **Agent** or **User** pill sits beside the type above the pinned
@@ -386,7 +389,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   (nonzero resolved, remaining, new and unverified counts, or **Changes · None**, and **Not compared**
   checks), **Estimates** and **Support material** as A, B and a neutral Δ (– when unavailable), and
   **Layers**: changed layers and the next change, or the first layer where the schedules differ with
-  each side's height. Geometry comparisons show **Volumes (mm³)** or the diff report's **Result**.
+  each side's height. **Estimates** lists slot weights under **Filament** in the same A, B and Δ
+  columns. A missing slot or a changed material has no Δ. Geometry comparisons show **Volumes (mm³)**
+  or the diff report's **Result**.
   Setting rows use the overview's readable labels with the slicer key in the tooltip, and leave out
   bookkeeping such as preset names and `different_settings_to_system` (a re-slice lists it as **Preset
   edit marker**). Hashes, job IDs and the input
@@ -1968,7 +1973,10 @@ pose before slicing and does not read a verified replacement transform. The tran
   labelled waste. Bambu Studio's header labels its filament volume `[cm^3]` but writes mm³, so its unit
   is taken only when it equals filament length × cross-section (within 2%); otherwise the volume is
   unavailable. Anything no output reports, such as a waste total, is null with a reason. A comparison of values from different sources is unavailable, and a zero baseline has no
-  percentage.
+  percentage. Across slicers, a slot with the same preset name and material can compare the two
+  G-code header weights (`materials[].headerWeightG`). This uses the recorded slot IDs for sparse
+  headers. It leaves the preset comparison and the engines' own higher-precision estimates intact.
+  The saved inspector detail keeps only the slot, label, two weights, difference and source or reason.
 - **Support.** Both tools return a `support` block. `settings` are the effective values (enabled, type,
   raft layers, interface layers, support and interface filament). `observation` compares them with
   the toolpath and says `consistent`, `none observed`, `present although off` or `unknown`; absence is

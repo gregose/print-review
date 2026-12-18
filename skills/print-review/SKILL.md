@@ -373,8 +373,11 @@ Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `
 `weightG` with their sources. `observed` counts deposited feed and derives mass by role;
 keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
 Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
-In the Toolpath inspector, **Tool changes** steps through switch layers. Expand a filament under
-**Filament estimates** to read its breakdown. In **Line inspector**, **Role** shows the slots
+In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists
+each slot's length and weight and the components reported by the slicer. In **Compare**, read
+`detail.filaments` for **Estimates** → **Filament**. Across engines, same-slot weights with matching
+material and preset names can use `materials[].headerWeightG` from both G-code headers even when
+the preset hashes differ. This compares amounts, not preset contents. In **Line inspector**, **Role** shows the slots
 that printed each role; **Filament** colours by slot. For example, `goto_layer` with
 `{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and
 all tower lines. Both filters stay active across colour changes. Clear both arrays to show

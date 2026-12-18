@@ -467,6 +467,20 @@ async function sliceSetup(t) {
     return { root, engine, workspace, model, detect: async () => engine };
 }
 
+test("Orca assigns each slot's temperature to all its inherited nozzle variants, not a shared CLI list", async (t) => {
+    const { workspace, model, detect, engine } = await sliceSetup(t);
+    const presets = structuredClone(FIXTURE_PROFILES);
+    presets.OrcaFilamentLibrary.filament[0].config.nozzle_temperature = "210,215,220";
+    writeProfiles(engine.profilesDir, presets);
+    const { calls, spawn } = fakeEngine();
+    const job = { files: [model], machine: "Acme One 0.4 nozzle", filaments: ["Acme PLA", "Acme PETG"] };
+    const run = (values) => slice({ ...job, overrides: { nozzle_temperature: values } }, { workspace, detect, spawn });
+    await assert.rejects(run([220, 250, 260]), /2 filament values/);
+    await run([220, 250]);
+    assert.deepEqual(calls[0].presets.slice(2).map((f) => f.nozzle_temperature), [["220", "220", "220"], ["250", "250", "250"]]);
+    assert.ok(!calls[0].args.some((arg) => arg.startsWith("--nozzle-temperature")));
+});
+
 test("one setup on two Versions keeps each placement and survives rename, preset drift and reopen", async (t) => {
     const { workspace, model, detect, root, engine } = await sliceSetup(t);
     const { Review } = await import(`${lib}/scene.mjs`);
@@ -554,6 +568,8 @@ test("profile saves preserve filament order, explicit settings and concurrent ed
     const [one, two] = await Promise.all([a.saveProfile({ machine, filaments }, { detect }),
         b.saveProfile({ machine, filaments: filaments.toReversed() }, { detect })]);
     assert.notEqual(one.profileId, two.profileId);
+    const defaultSlot = await a.saveProfile({ machine, filaments, overrides: { model_filament: 1 } }, { detect });
+    assert.equal(defaultSlot.profileId, one.profileId);
     const explicit = await a.saveProfile({ machine, filaments, overrides: { wall_loops: 2 } }, { detect });
     assert.notEqual(one.profileId, explicit.profileId);
     const probe = await a.saveProfile({ machine, filaments, overrides: { ironing_speed: 20 } }, { detect });
@@ -849,7 +865,12 @@ test("incompatible or unknown presets and bad overrides are refused before spawn
     await assert.rejects(run({ machine: "Acme One 0.4 nozzle", process: "0.30mm Acme Two" }), { code: "incompatible_profile" });
     await assert.rejects(run({ machine: "Acme Two 0.6 nozzle", filaments: ["Acme PETG"] }), { code: "incompatible_profile" });
     await assert.rejects(run({ machine: "Nope" }), { code: "unknown_profile" });
-    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", filaments: ["Acme PLA", "Acme PLA"] }), /1 extruder/);
+    await assert.rejects(run({ machine: "Acme One 0.4 nozzle", filaments: ["Acme PLA", "Acme PLA"], overrides: { filament_map: [1, 2] } }), /filament_map.*nozzle/);
+    for (const [key, value] of Object.entries({ model_filament: 3, filament_colour: ["#0088FF"], flush_volumes_matrix: [0, 140],
+        wipe_tower_x: 12, filament_map_mode: "Manual" })) {
+        await assert.rejects(run({ machine: "Acme One 0.4 nozzle", filaments: ["Acme PLA", "Acme PLA"], overrides: { [key]: value } }),
+            { code: "invalid_input", message: new RegExp(key === "filament_map_mode" ? "filament_map" : key) });
+    }
     await assert.rejects(run({ machine: "Acme One 0.4 nozzle", overrides: { post_process: "x" } }), { code: "invalid_input" });
     // The 10 mm part pushed past the 200 x 180 bed edge, and a bed too small for it.
     await assert.rejects(run({ machine: "Acme One 0.4 nozzle", placement: { center: [197, 90] } }), (e) => e.code === "model_outside_bed" && /outside the 200 x 180 mm bed/.test(e.message));

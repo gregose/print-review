@@ -32,9 +32,21 @@ export function extruderOf(tool, count, filamentMap) {
     return tool < count ? tool : 0;
 }
 
+export function offsetProblem(tp) {
+    if (!tp.config.extruder_offset) return;
+    const offsets = parseExtruderOffsets(tp.config.extruder_offset);
+    if (!offsets) return "Extruder offset unavailable";
+    if (offsets.every(([x, y]) => x === offsets[0][0] && y === offsets[0][1])) return;
+    if (!tp.config.filament_map && tp.usedTools.length === 1 && tp.usedTools[0] < offsets.length) return;
+    const map = String(tp.config.filament_map ?? "").split(/[,;]/).map(Number);
+    if (tp.usedTools.some((i) => !Number.isInteger(map[i]) || map[i] < 1 || map[i] > offsets.length)) {
+        return "Extruder offsets differ and the filament map is missing or incomplete";
+    }
+}
+
 /**
  * The XY offset between the G-code and the bed for a parsed toolpath: [0, 0] when the config has none, and
- * `differs` when the tools that extrude sit on extruders with different offsets (the first tool's offset is used).
+ * `differs` when a single translation cannot represent the offsets of all extruding tools.
  */
 export function gcodeBedOffset(tp) {
     const offsets = parseExtruderOffsets(tp.config?.extruder_offset);
@@ -44,6 +56,22 @@ export function gcodeBedOffset(tp) {
     const each = used.map((tool) => offsets[extruderOf(tool, offsets.length, map)]);
     const differs = each.some((o) => o[0] !== each[0][0] || o[1] !== each[0][1]);
     return { offset: [each[0][0], each[0][1]], differs };
+}
+
+// Adjacent moves share a point in the packed G-code. Translate both ends with
+// the move's own offset, never the next tool's, even at a tool change.
+export function toolOffsets(tp) {
+    const offsets = parseExtruderOffsets(tp.config.extruder_offset);
+    if (!offsets) return null;
+    const map = String(tp.config.filament_map ?? "").split(/[,;]/).map(Number);
+    return Array.from({ length: Math.max(...tp.usedTools, 0) + 1 }, (_, i) => offsets[extruderOf(i, offsets.length, map)]);
+}
+
+export function moveXY(tp, i) {
+    const k = 3 * i, p = tp.pts;
+    const shift = tp.shifts?.[tp.tools[i]];
+    const x = shift?.[0] ?? 0, y = shift?.[1] ?? 0;
+    return [p[k] + x, p[k + 1] + y, p[k + 3] + x, p[k + 4] + y];
 }
 
 /** The row-major 4 x 4 translation by [x, y] in the XY plane. */

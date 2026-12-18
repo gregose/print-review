@@ -150,7 +150,7 @@ function* layers(buffer, settings) {
             block.reasons.push(`Unresolved decimal precision at line ${line}`);
             move.unresolved = true;
         }
-        move.diameter = settings.diameters?.[tool] ?? settings.diameters?.[0];
+        move.diameter = settings.diameters?.[tool];
         block.extrusion.push(move);
         deposits++;
     }

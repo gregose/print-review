@@ -134,6 +134,9 @@ through `compare_slices` (effective support settings, support and interface move
 G-code, deltas) and checks that out-of-range or mistyped support values, and a support filament the job does
 not load, are refused naming the setting.
 
+Add `--dual` to run the H2D PETG/PLA case through saved Slice profiles, slicing, inspection,
+Toolpath status, numbered Review findings and Studio's editable export and standalone re-slice.
+
 `node --import ./test/support/register.mjs scripts/check-settings.mjs` checks typed discovery,
 override readback for each tuning family and changed versus unchanged commands with both installed
 slicers. The reference printer is a test input only.
@@ -1107,8 +1110,8 @@ must be the identity. A `.gcode.3mf` is read through `lib/zip.mjs` (`Metadata/pl
 For the X1 Carbon (`extruder_offset = 0x2`), Y 126 in G-code is Y 128 on the bed.
 The canvas reads `extruder_offset` and `filament_map` from the G-code config block and adds
 the mapped extruder's offset before calculating `bedBounds` or applying `bedToModel`.
-If the tools that extrude have different offsets, `load_gcode` reports `extruderOffsetNote`
-and uses the lowest-numbered extruding tool's offset for all moves.
+If the tools that extrude have different offsets, `load_gcode` reports `toolOffsetsMm`.
+Transform both ends of each move with that move's mapped nozzle, including at a tool switch.
 
 `inspect_path` returns `from`/`to` in the toolpath frame (model when placed, bed otherwise)
 and `fromBed`/`toBed` on the bed. For a nonzero offset, `load_gcode` and `inspect_path`
@@ -1368,8 +1371,61 @@ the slicer rejects it or, worse, silently truncates or reinterprets it (a fracti
 `%` on a distance, `organic` supports on Bambu Studio, a threshold of 0 on Bambu Studio); ranges
 and enums were checked against both installed slicers, and the slicers' own range errors, which name
 no key, are reported with the overrides that were passed. Filament indexes must name a loaded
-filament, so with one filament only 0 and 1 are accepted (the same material; a different support or
-interface material is not part of this change). Bambu Studio multi-filament slicing stays refused.
+filament. The support settings also accept 0 for the slicer's default.
+
+#### Support interface
+
+`filaments` is an ordered list of preset slots, not physical nozzles. Repeated presets are separate
+slots. `model_filament` selects the object's one-based slot through 3MF metadata. Slot 1 is the
+default and is omitted from profile identity. `support_filament` and `support_interface_filament`
+select slots for the base and interface. `filament_map` routes each slot to a one-based physical
+nozzle; `filament_colour` has one RGB colour per slot. Omit the map for automatic routing. An
+explicit map selects Manual. `flush_multiplier` is per nozzle, `flush_volumes_matrix` has one
+square slot-by-slot matrix per nozzle, and `flush_volumes_vector` has two values per slot per
+nozzle. Discovery reports the required `entries`. Compare the requested and effective values:
+OrcaSlicer applied multipliers of 0.3 and 1 to the two H2D matrices in a shared-nozzle run.
+
+Tower placement is per job. With the tower enabled, `lib/slicer/materials.mjs` tries interior
+positions in the common printable area away from the placed model and known exclusions, or uses
+the supplied `wipe_tower_x` and `wipe_tower_y`. The slicer checks the generated tower and brim.
+The saved recipe retains only the requested settings. Studio gets a native project; OrcaSlicer
+gets inherited preset files in slot order and a native object assignment when needed. Write
+per-slot values to the inherited filament files across their respective nozzle variants:
+the CLI list `250,220` for nozzle temperature produced `250,250` instead of `250,220`.
+
+`analyze.supportInterface` uses the same worker and numbered Review as the other Toolpath checks.
+`slice.interfaceMaterial` compares the requested, effective and extruding slots. Resolve a zero
+assignment from a unique observed model slot. `slice.interfaceLayers` counts distinct extrusion
+heights in a connected stack. `slice.interfaceContact` measures the signed separation between
+facing bead surfaces, using actual bead heights. It intersects swept bead footprints along X
+at 0.025 mm row spacing; `samplingDeltaMm2` is the difference from a 0.05 mm pass. An adjacent
+horizontal mesh face supplies the denominator, excluding a support blocker at the face.
+Region runs measure local paths without a whole-face percentage. A requested count alone
+does not establish demand: with no interface paths, a base meeting a flat face at the configured
+gap supplies evidence of a missing interface. A deliberate gap is compared with its setting.
+
+Reference runs: H2D 0.4 mm, 0.20mm Standard, Generic PETG for model and base, Generic PLA for
+interface, two requested layers per side, zero distances, top spacing 0, Textured PEI Plate,
+nozzles 1 and 2, tower at (85, 205) mm. Each tee job had 90 layers, two tool switches and zero
+reported filament changes. The flat underside at Z 10 mm measures 240 mm².
+
+| Engine | Estimated time | PETG | PLA | Top layers | Overlap | Sampling difference |
+|---|---:|---:|---:|---:|---:|---:|
+| Studio 02.09.02.62 | 1,768.5 s | 2,023.65 mm / 6.1817 g | 90.50 mm / 0.2699 g | 2 | 229.3954 mm² | 0.0828 mm² |
+| OrcaSlicer 2.5.3 | 2,007.7 s | 2,017.05 mm / 6.1615 g | 64.97 mm / 0.1938 g | 1 | 226.9854 mm² | 0.0218 mm² |
+
+Both measured 0 mm, then 0.2 mm with a requested 0.2 mm gap. Blocking an 8 × 10 mm corner
+left a 160 mm² target and 149.1551 / 150.5523 mm² overlap (Studio / OrcaSlicer). A 26 × 16 × 18 mm
+C-clip with a 3 mm spine and jaws has two 23 × 16 mm facing surfaces at Z 3 and 15 mm. With
+0.5 mm bottom spacing the lower overlap was 359.0488 / 168.3993 mm²; the upper overlap was
+364.1979 / 357.2206 mm². These are projected areas, independent of the measured gap.
+
+On these eight jobs the full analysis worker took 383–575 ms per job, including startup.
+Toolpath typed arrays were 468,918–1,086,159 bytes; process peak RSS across the sequence was
+197,184 KiB. Interface work ranged from 365,441 to 1,054,090 move, intersection and scanline
+visits. The checks reuse the worker's existing copy and section-work budgets and the unsupported
+extrusion region budget. Exhaustion keeps partial results, marks the check Interrupted and uses
+the existing Retry path. No separate model-size or elapsed-time limit is applied.
 
 #### Slice profiles and Toolpaths
 
@@ -1669,7 +1725,7 @@ in, nothing is translated from OrcaSlicer, and nothing is read from the user's o
 `job.json` records, per preset, the vendor, `settingId`, the `chain`, the `include` list and the
 sha256 of the expanded preset.
 
-For modifier toolpaths the native 3MF already carries the expanded presets, process compatibility,
+For modifier or multi-filament toolpaths the native 3MF already carries the expanded presets, process compatibility,
 filament mapping and global edits. Pass it alone. Reloading `--load-settings` and `--load-filaments`
 over that project changed the H2D single-filament default `enable_prime_tower` from 1 to 0 in
 the reviewed toolpath and added a process edit. Studio's standalone export kept 1, as did the
@@ -1687,8 +1743,8 @@ estimated time, per-filament grams and per-feature times), on failure too; it is
 listed in `artifacts`. Success needs exit code 0, a G-code file and `return_code` 0 if present; otherwise the
 error is `slice_failed` with Bambu Studio's `error_string`, and the folder keeps `result.json` and
 `bambu.log` (relevant log lines, job paths replaced). A missing or unreadable `result.json` on success
-is a warning and leaves its metrics unavailable. One filament only for now: a `filaments` list does not
-show which nozzle prints which part, so multi-material waits for that to be verified. Tested: Bambu Studio
+is a warning and leaves its metrics unavailable. The G-code header supplies per-slot lengths.
+Tested: Bambu Studio
 02.09.02.62 on macOS (Apple silicon), including a copy at a non-standard path
 (`scripts/check-bambu.mjs`); other versions only with a fake app in unit tests. As with OrcaSlicer,
 only discovery's checks are portable; running is macOS only.
@@ -1914,7 +1970,7 @@ pose before slicing and does not read a verified replacement transform. The tran
   only, Bambu Studio (`result.json` `feature_type_times`). The two are never added together, a zero
   is reported only when the engine lists no such feature and the toolpath has no such extrusion, and
   `total` sums the observed roles only. `volumeCrossCheck` compares the derived volume with the
-  engine's. When the G-code selects more than one tool (an imported file), `byTool` gives tool, material and mass per role.
+  engine's. When multiple tools extrude, `byTool` gives tool, material and mass per role.
   `compare_slices` reports per-role deltas of the same fields (an estimate delta needs the same source on
   both sides) and, from `accounting`, `supportBaseWeightG` and `supportInterfaceWeightG` next to the
   existing `supportWeightG`, which in OrcaSlicer includes interface. The panel shows the observed weight

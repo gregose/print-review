@@ -434,6 +434,32 @@ test("extruder offsets are read per extruder and a tool maps to its extruder thr
     assert.deepEqual(gcodeBedOffset(await gcode(dual, [0, 1])), { offset: [0, 0], differs: true });
 });
 
+test("each move uses its own mapped offset and filament diameter on either side of a tool change", async () => {
+    const buffer = Buffer.from(`${TOOLS_GCODE(1)}
+; CONFIG_BLOCK_START
+; extruder_offset = 2x0,0x3
+; filament_map = 2,1
+; filament_diameter = 1.75,2.85
+; filament_type = PETG;PLA
+; CONFIG_BLOCK_END
+`);
+    const layer = await ToolpathLayer.parse(buffer, { frame: "bed" });
+    const pick = layer.nearest([31, 10, 0.2], 0);
+    near(pick.distanceMm, 0);
+    const move = layer.describeMove(pick.move);
+    assert.deepEqual([move.slot, move.nozzle, move.material], [2, 1, "PLA"]);
+    assert.deepEqual(move.fromBed, [22, 10, 0.2]);
+    assert.deepEqual(move.toBed, [32, 10, 0.2]);
+    assert.deepEqual(move.fromGcode, [20, 10, 0.2]);
+    near(move.volumetricFlowMm3PerS, Math.PI * (2.85 / 2) ** 2 * 1.5 / 0.5);
+    assert.deepEqual(layer.describeMove(pick.move - 1).toBed, [20, 13, 0.2]);
+    const stats = layer.layerStats(0);
+    assert.deepEqual(stats.boundsMm.max.slice(0, 2), [32, 23]);
+    assert.deepEqual(stats.toolChanges.map((e) => e.to), [1, 0]);
+    const packed = layer.pack(0);
+    assert.ok(packed.some((v, i) => !(i % SEGMENT_FLOATS) && v === 22 && packed[i + 3] === 32));
+});
+
 test("G-code written with an extruder offset sits on the bed where the placement put the model", async () => {
     const options = { label: "offset", source: {}, transform: SQUARE_TO_MODEL, frame: "model" };
     const offset = await ToolpathLayer.parse(offsetSquare([0, 2], "; extruder_offset = 0x2"), options);

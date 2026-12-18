@@ -1233,7 +1233,7 @@
                 },
                 {
                     "name": "analyze",
-                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected toolpath, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region or regionId limits unsupportedExtrusion to the extrusion inside it.",
+                    "description": "Return meshIntegrity for a loaded version, and featureSurvival, unsupportedExtrusion and supportInterface for its selected toolpath, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region or regionId limits extrusion and interface checks to that region.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1347,7 +1347,7 @@
                             "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
                             "source": {
                                 "type": "string",
-                                "enum": ["user_or_agent", "user", "agent", "analysis", "mesh_integrity", "feature_survival", "unsupported_extrusion", "modifiers", "reslice"],
+                                "enum": ["user_or_agent", "user", "agent", "analysis", "mesh_integrity", "feature_survival", "unsupported_extrusion", "support_interface", "modifiers", "reslice"],
                                 "description": "Who created the annotation, by createdBy: user, agent, both (user_or_agent) or any automated check (analysis), or one check family by analysis.rule. Edits don't change it."
                             },
                             "includeMeasurements": {
@@ -1918,7 +1918,7 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL (files or version, machine or profileId) on macOS with installed OrcaSlicer (default) or Bambu Studio (engine bambu, one filament) in a sandbox without network or windows. Use compatible presets and typed overrides from list_presets. Inherits the selected placement for the exact version unless placement is given. Returns toolpathKey, profileId, sliceId, placement, layers, max Z, estimates and the session artifact folder with job.json, G-code and engine summary. Use inspect_settings for support and auxiliary material, load_gcode to show paths.",
+                    "description": "Slice one STL (files or version, machine or profileId) with installed OrcaSlicer (default) or Bambu Studio on macOS. Use compatible presets and typed overrides from list_presets. Inherits the selected placement unless placement is given. Returns toolpathKey, profileId, sliceId, placement, layers, max Z, estimates and the session artifact folder. Multi-filament results separate observed tool changes and reported filament changes. Use inspect_settings for material and load_gcode to show paths.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2013,7 +2013,7 @@
                                     "minLength": 1,
                                     "maxLength": 200
                                 },
-                                "description": "Filament preset names, one per extruder used, compatible with the printer and process. Default: the printer's first default filament."
+                                "description": "Ordered filament slots. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
                             },
                             "modifiers": {
                                 "type": "array", "minItems": 1, "maxItems": 1,
@@ -2351,7 +2351,7 @@
                                     "minLength": 1,
                                     "maxLength": 200
                                 },
-                                "description": "Filament preset names, one per extruder used, compatible with the printer and process. Default: the printer's first default filament."
+                                "description": "Ordered filament slots. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
                             },
                             "overrides": {
                                 "type": "object",
@@ -2512,7 +2512,7 @@
                             "filaments": {
                                 "type": "array",
                                 "minItems": 1,
-                                "maxItems": 64,
+                                "maxItems": 16,
                                 "items": { "type": "string", "minLength": 1, "maxLength": 200 },
                                 "description": "With type setting: filament preset names as for slice (default: machine's)."
                             },
@@ -2613,7 +2613,7 @@
                             "filaments": {
                                 "type": "array",
                                 "minItems": 1,
-                                "maxItems": 64,
+                                "maxItems": 16,
                                 "items": { "type": "string", "minLength": 1, "maxLength": 200 },
                                 "description": "With type setting: filament preset names as for slice (default: machine's)."
                             },
@@ -2780,7 +2780,7 @@
                 },
                 {
                     "name": "export_project",
-                    "description": "Export a reviewed Bambu Studio toolpath as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, read checks and differences by stage in export.json. An aligned re-sliced toolpath is listed without opening it. Use list_findings with rule export.extrusion.",
+                    "description": "Export a reviewed Bambu Studio toolpath as an editable .3mf on macOS (one model, ordered filaments, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, read checks and differences by stage in export.json. An aligned re-sliced toolpath is listed without opening it. Use list_findings with rule export.extrusion.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

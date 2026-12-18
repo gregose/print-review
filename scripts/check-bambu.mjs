@@ -10,7 +10,7 @@
 // a 20 mm cube on a Bambu Lab H2D with explicit presets and overrides (process, machine and filament keys)
 // sliced twice: effective values in the G-code CONFIG_BLOCK, placement against the outer wall extents, the
 // artifact hashes, result.json kept raw, and the two runs identical apart from timestamp lines; a cube on a
-// single-extruder printer with its default presets; refusal of an incompatible filament and of two filaments
+// single-extruder printer with its default presets; refusal of an incompatible filament and of an incomplete map
 // before spawning; finally the unified log for sandbox denials of network or WindowServer access.
 // --keep copies the first H2D slice folder out (for a sanitized fixture).
 
@@ -178,7 +178,7 @@ try {
         `${x1c.profiles.process.inherits} / ${x1c.profiles.filaments[0].inherits}, ${x1c.layers} layers, ${x1c.durationMs} ms`);
 
     await refused("incompatible filament refused before spawning", () => slice({ ...job, filaments: ["Bambu PLA Basic @BBL X1C"] }, { workspace, checkout: work }), "incompatible_profile");
-    await refused("two filaments refused (single material for now)", () => slice({ ...job, filaments: [job.filaments[0], job.filaments[0]] }, { workspace, checkout: work }), "invalid_input");
+    await refused("two slots need two map entries", () => slice({ ...job, filaments: [job.filaments[0], job.filaments[0]] }, { workspace, checkout: work }), "invalid_input");
 
     if (opt.keep) {
         cpSync(dir, opt.keep, { recursive: true });

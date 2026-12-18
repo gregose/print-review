@@ -26,7 +26,7 @@ import { MASK } from "./mask-geometry.mjs";
 import { MASK_FILE, positionsSha256 } from "./masks.mjs";
 import { placedBounds } from "./orca/project.mjs";
 import { MODEL_KEY, makeRegion, maskCopy, modelKey, readRegionMask, readRegions, regionTitle, storeRegion, watchRegions } from "./regions.mjs";
-import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
+import { analysisSummary, compareAnalysis, isInterfaceRule, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { isUnsupportedRule } from "./unsupported.mjs";
@@ -1446,6 +1446,7 @@ export class Review {
                 placementId: match.owns ? e.placementId ?? null : null,
                 placementError: match.reason ?? e.placementError,
                 loaded: Boolean(t),
+                ...(t?.overview?.materials && { materials: t.overview.materials, tools: t.overview.tools, filamentChanges: t.overview.filamentChanges }),
                 toolpathId: t?.id ?? null,
                 shown: this.shownSlice === e.key && Boolean(t?.view.visible),
                 layers: t ? t.tp.layers.length : null,
@@ -1456,7 +1457,9 @@ export class Review {
                     hidden: this.modifierChoice(t)?.visible === false,
                 }] }),
                 ...(e.analysis && this.sliceParent(e)?.info.source.sha256 === e.analysis.modelHash && {
-                    featureSurvival: analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => r !== rule && !isUnsupportedRule(r.rule)) }),
+                    featureSurvival: analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => r !== rule && !isUnsupportedRule(r.rule) && !isInterfaceRule(r.rule)) }),
+                    supportInterface: e.analysis.rules.filter((r) => isInterfaceRule(r.rule)).map(({ rule, status, reason, observed, coverage }) =>
+                        ({ rule, status, reason, coverage, observed: boundedData(observed) })),
                     unsupportedExtrusion: analysisSummary({ ...e.analysis, rules: e.analysis.rules.filter((r) => isUnsupportedRule(r.rule)) }),
                 }),
                 preset: e.preset ?? null,
@@ -2796,13 +2799,13 @@ export class Review {
                 return await runWorker(job, "./survival-worker.mjs", new Float32Array(0), options);
             } catch (error) {
                 const reason = error.code === "ERR_WORKER_OUT_OF_MEMORY" ? "Worker memory limit reached" : `Extrusion coverage interrupted: ${error.message}`;
-                for (const r of options.result.rules) if (isUnsupportedRule(r.rule)) unavailable(r, "interrupted", reason);
+                for (const r of options.result.rules) if (isUnsupportedRule(r.rule) || isInterfaceRule(r.rule)) unavailable(r, "interrupted", reason);
                 return options.result;
             }
         });
         job.done = this.workerTail.then((result) => this.run(async () => {
             if (!result || !current()) return null;
-            const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule)) };
+            const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule) || isInterfaceRule(r.rule)) };
             const added = this.doc.recordAnalysis(scoped, this.toolpathName(entry), (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added) await this.saveSession();
@@ -2848,8 +2851,9 @@ export class Review {
         const numbered = ({ presence, unsupportedSlabs, ...analysis }, pick = () => true) => ({ ...analysis,
             rules: analysis.rules.filter(pick).map((rule) => ({ ...rule, findings: rule.findings.map((f) => ({ ...f, no: numbers.get(f.id) ?? null })) })) });
         return { version: target.id, meshIntegrity: numbered(target.analysis),
-            ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis, (r) => !isUnsupportedRule(r.rule)) : null,
-                unsupportedExtrusion: scoped?.rules ? numbered(scoped) : entry.analysis ? numbered(entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
+            ...(key && { featureSurvival: entry.analysis ? numbered(entry.analysis, (r) => !isUnsupportedRule(r.rule) && !isInterfaceRule(r.rule)) : null,
+                supportInterface: entry.analysis ? numbered(scoped ?? entry.analysis, (r) => isInterfaceRule(r.rule)) : null,
+                unsupportedExtrusion: entry.analysis ? numbered(scoped ?? entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
     async saveSession() {
@@ -3491,6 +3495,7 @@ export class Review {
             slice = boundedData({
                 sliceId,
                 createdAt: read.job.createdAt,
+                overrides: job.overrides,
                 engine: read.job.engine ? { name: read.job.engine.name, version: read.job.engine.version } : undefined,
                 placement: read.placementCheck,
                 inputs: inputs.map((entry) => {
@@ -3750,7 +3755,7 @@ export class Review {
         return {
             ...t.describeMove(move),
             distanceMm: distanceMm === undefined ? undefined : round(distanceMm, 4),
-            coordinates: t.shifted
+            coordinates: t.shifted || t.offsetsDiffer
                 ? `${t.frame === "model" ? "from/to in model coordinates; " : ""}fromBed/toBed on the bed (G-code plus the extruder offset); fromGcode/toGcode as written`
                 : t.frame === "model" ? "from/to in model coordinates; fromBed/toBed as written" : "bed coordinates as written",
             notice: TOOLPATH_NOTICE,

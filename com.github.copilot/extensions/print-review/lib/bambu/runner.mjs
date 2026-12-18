@@ -9,7 +9,7 @@
 //  - Overrides are Bambu Studio setting keys from the installed profiles (plus the plate and filament-map project
 //    keys), passed as --key=value for ordinary jobs or stored in the native modifier project.
 //  - Slice only (`--slice 1`), never a project export: that is export_project's own run (./export.mjs).
-//  - One model, one plate and one filament for now.
+//  - Native projects preserve the slot assignments of multi-filament jobs.
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -28,7 +28,7 @@ import { bambuInputProject, overrideSlots } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
 import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetJson } from "./profiles.mjs";
-import { checkFilamentIndexes } from "../typed-settings.mjs";
+import { jobMaterials, validateMaterials } from "../slicer/materials.mjs";
 
 const ACTIONS_ALLOWED = new Set(["--slice"]);
 const ACTIONS_REFUSED = /^--(export-3mf|export-slicedata|load-slicedata|export-settings|export-stls?|export-png|min-save|skip-useless-pick|pipe|help|info|uptodate|load-defaultfila|load-assemble-list|estimate-mode)/;
@@ -81,34 +81,27 @@ async function readResult(file) {
  * Slices one model with Bambu Studio. Same job fields as the OrcaSlicer runner, plus optional `verify(engine)`
  * (default: the codesign identity check) run just before launching.
  */
-const singleMaterial = () => new CanvasError("invalid_input",
-    "Bambu Studio slicing takes exactly one filament; choose the nozzle with overrides.filament_map");
-
-export function resolveBambuPresets(catalog, input) {
-    if (Array.isArray(input.filaments) && input.filaments.length > 1) throw singleMaterial();
-    const presets = resolvePresets(catalog, input);
-    if (presets.filaments.length !== 1) throw singleMaterial();
-    return presets;
-}
-
 export function runBambuSlice(job) {
-    const presets = resolveBambuPresets(job.catalog, job);
+    const presets = resolvePresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
-    checkFilamentIndexes(overrides, presets.filaments.length);
+    validateMaterials(presets, overrides);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
     const ready = { ...job, presets, overrides, placement, bed };
     const modifier = resolveModifier(ready);
-    if (modifier) {
+    const nativeProject = Boolean(modifier || presets.filaments.length > 1);
+    if (nativeProject) {
         try {
             overrideSlots(presets, overrides);
         } catch (error) {
-            throw new CanvasError("invalid_input", `Cannot encode a Bambu modifier project: ${error.message}`);
+            throw new CanvasError("invalid_input", `Cannot encode a Bambu project: ${error.message}`);
         }
     }
-    return checkedLaunch(ready, modifier, () => serialized(() => execute({ ...ready, modifier })));
+    return checkedLaunch(ready, modifier, () => serialized(() => execute({ ...ready, modifier, nativeProject })));
 }
 
-export function modifierProject({ model, placement, presets, overrides, engine, modifier, bed }) {
+export function modifierProject(job) {
+    const { model, placement, presets, engine, modifier, bed } = job;
+    const overrides = jobMaterials(job);
     return bambuInputProject({
         positions: model.positions, modelToBed: placement.modelToBed, name: "model", presets, overrides,
         appVersion: engine.version, presetVersion: presetVersion(engine.version), modifier,
@@ -138,17 +131,17 @@ async function execute(job) {
         const machineFile = path.join(dirs.input, "machine.json");
         const processFile = path.join(dirs.input, "process.json");
         const filamentFiles = presets.filaments.map((_, i) => path.join(dirs.input, `filament-${i + 1}.json`));
-        if (!job.modifier) {
+        if (!job.nativeProject) {
             await writeFile(machineFile, presetJson(presets.machine._config));
             await writeFile(processFile, presetJson(presets.process._config));
             await Promise.all(presets.filaments.map((f, i) => writeFile(filamentFiles[i], presetJson(f._config))));
         }
         const input = path.join(dirs.input, "model.3mf");
-        const project = job.modifier ? modifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        const project = job.nativeProject ? modifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
         await writeFile(input, project);
 
         const argv = buildArgv({ datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out,
-            nativeProject: Boolean(job.modifier) });
+            nativeProject: job.nativeProject });
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
         const run = await runProcess(spawn, SANDBOX_EXEC, sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv),
             { cwd: dirs.out, env, timeoutMs });

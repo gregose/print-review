@@ -78,6 +78,12 @@ const GROUPS = {
     ],
     material: [
         { key: "filament_type", type: "enum", perTool: true },
+        { key: "filament_map", perTool: true },
+        { key: "filament_map_mode", type: "enum" },
+        { key: "filament_colour", perTool: true, type: "text" },
+        { key: "flush_volumes_matrix", unit: "mm³" },
+        { key: "flush_volumes_vector", unit: "mm³" },
+        { key: "flush_multiplier", perTool: true },
         { key: "filament_vendor", type: "text", perTool: true },
         { key: "filament_diameter", unit: "mm", perTool: true },
         { key: "filament_density", unit: "g/cm³", perTool: true },
@@ -211,6 +217,7 @@ export function normalizeValue(key, raw) {
     const text = String(raw ?? "");
     const out = { raw: text };
     const trimmed = text.trim();
+    if (key === "filament_colour") return { ...out, type: "list", itemType: "text", value: trimmed.split(/[;,]/).map((v) => v.trim().toUpperCase()) };
     let parsed;
     if (trimmed.startsWith("\"")) {
         const items = splitQuoted(trimmed);

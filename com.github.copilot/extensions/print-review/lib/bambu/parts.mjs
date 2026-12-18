@@ -225,13 +225,13 @@ function checkRanges(read, { target, overrides }) {
     settings(values, overrides);
 }
 
-function readParts(config, { id, meshes }, subtype, overrides) {
+function readParts(config, { id, meshes }, subtype, overrides, modelFilament) {
     only(config, ["object", "plate", "assemble"]);
     if (all(config, "assemble").length) only(one(config, "assemble"));
     const object = one(config, "object");
     requireMatch(only(object, ["metadata", "part"], ["id"]).id === id, `settings must belong to object ${id}`);
     const info = metadata(object, ["name", "extruder"]);
-    requireMatch(info.extruder === "1", "expected object extruder 1");
+    requireMatch(info.extruder === String(modelFilament), `expected object extruder ${modelFilament}`);
     const plate = one(config, "plate");
     only(plate, ["metadata", "model_instance"]);
     const p = metadata(plate, ["plater_id", "plater_name", "locked", "filament_map_mode", "filament_maps", "filament_volume_maps", "gcode_file",
@@ -388,7 +388,7 @@ export function savedModel(buffer, { positions, modelToBed }) {
 }
 
 /** Compare the Studio-written project against the reviewed STL-frame soups, not the package we sent it. */
-export function verifyParts(buffer, { positions, modelToBed, modifier, maskPositions }) {
+export function verifyParts(buffer, { positions, modelToBed, modifier, maskPositions, modelFilament = 1 }) {
     const checks = [];
     let name = "editable parts";
     try {
@@ -419,7 +419,7 @@ export function verifyParts(buffer, { positions, modelToBed, modifier, maskPosit
             `invalid ${kind} settings`);
         const subtype = band ? null : kind === "settings" ? "modifier_part" : kind;
         const project = readMeshes(entries, read);
-        const parts = readParts(read("Metadata/model_settings.config", "config"), project, subtype, overrides);
+        const parts = readParts(read("Metadata/model_settings.config", "config"), project, subtype, overrides, modelFilament);
         requireMatch(entries.has(RANGES) === band, band ? "missing height range" : "unexpected height range");
         if (band) checkRanges(read, modifier);
         checks.push({ name, ok: true, detail: `plate 1, object ${project.id}, ${modifier.id}: ${subtype ?? `${target.fromMm}–${target.toMm} mm`}, ${JSON.stringify(overrides)}` });

@@ -34,13 +34,14 @@ import { DEFAULT_TIMEOUT_MS, normalizeOverrides, planPlacement, resolvePresets, 
 import { SANDBOX_EXEC, runProcess, sandboxArgs } from "../orca/sandbox.mjs";
 import { defaultTools, presetVersion } from "./app.mjs";
 import { expandedPreset } from "./profiles.mjs";
-import { appLoadReplay, bambuInputProject, differenceSlots, overrideSlots, projectValue, readBambuProject } from "./project.mjs";
+import { appLoadReplay, bambuInputProject, differenceSlots, filamentValues, overrideSlots, projectValue, readBambuProject } from "./project.mjs";
 import { plateThumbnails } from "./thumbnail.mjs";
 import { modifierProject } from "./runner.mjs";
 import { savedModel, verifyParts } from "./parts.mjs";
+import { jobMaterials, validateMaterials } from "../slicer/materials.mjs";
 import { maskPositions, recordedModifier, resolveModifier, withMask } from "../modifiers.mjs";
 import { observeModifier } from "../modifier-paths.mjs";
-import { parseGcode } from "../gcode.mjs";
+import { headerTotals, parseGcode } from "../gcode.mjs";
 import { gcodeFrom3mf } from "../toolpath.mjs";
 import { BUILD } from "../build.mjs";
 import { bodyLines, describeStage, explainStage } from "./differences.mjs";
@@ -218,6 +219,14 @@ export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult
             detail: bodies.same ? `identical outside the header and config blocks${labels ? ` (object label renumbered ${labels})` : ""}` : `first difference at body line ${bodies.first.line}` },
         { check: "estimates", ok: estimatesOk, detail: "result.json plate total and main predictions and per-filament usage" },
     ];
+    if (filaments > 1) {
+        const header = (buffer) => headerTotals(buffer.subarray(0, 64 * 1024).toString("utf8"));
+        const a = header(reviewedGcode), b = header(roundTripGcode);
+        const same = (key) => JSON.stringify(a[key]) === JSON.stringify(b[key]);
+        checks.push({ check: "filament totals", ok: Boolean(a.filamentMmByTool && a.filamentGByTool) &&
+            same("filamentSlots") && same("filamentMmByTool") && same("filamentGByTool"),
+            detail: "Per-slot G-code header lengths and weights" });
+    }
     return {
         checks, changed: unexplained.slice(0, 50), explained, objectLabels: bodies.labels, firstDifferentLine: bodies.first, metrics,
         identical: sha256(reviewedGcode) === sha256(roundTripGcode),
@@ -225,7 +234,7 @@ export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult
 }
 
 /** Checks an exported project against what was reviewed: generator, one plate and object, mesh, placement, preset names. */
-export function checkProject(project, { appVersion, presets, model, modelToBed, overrides, partChecks }) {
+export function checkProject(project, { appVersion, presets, model, modelToBed, overrides, partChecks, config }) {
     const s = project.settings ?? {};
     const near = (p, q) => p.every((v, i) => Math.abs(v - q[i]) <= 1e-3);
     const { min, max } = placedBounds(model.positions, modelToBed);
@@ -254,6 +263,19 @@ export function checkProject(project, { appVersion, presets, model, modelToBed, 
             detail: "plate thumbnail, no-light, top and pick images" },
     ];
     if (wantMap !== null) checks.push({ check: "filament map", ok: plate.filament_maps === wantMap, detail: `plate filament_maps ${plate.filament_maps ?? "missing"}` });
+    if (presets.filaments.length > 1) {
+        const expected = presets.filaments.flatMap((f, i) => f._config.filament_extruder_variant?.map(() => String(i + 1)) ?? []);
+        checks.push({ check: "model filament", ok: project.objects[0]?.filament === (overrides.model_filament ?? "1"),
+            detail: `Slot ${project.objects[0]?.filament ?? "missing"}` });
+        if (expected.length) checks.push({ check: "filament variants", ok: JSON.stringify(s.filament_self_index) === JSON.stringify(expected),
+            detail: `Expected ${expected.join(", ")}` });
+        for (const key of ["filament_map", "filament_map_mode", "filament_ids", "filament_colour", "filament_nozzle_map", "filament_volume_map"]) {
+            const value = config?.get(key);
+            if (value === undefined) continue;
+            const got = key === "filament_map" ? plate.filament_maps?.split(/\s+/) : key === "filament_map_mode" ? [plate.filament_map_mode] : s[key];
+            checks.push({ check: `saved ${key}`, ok: JSON.stringify(got) === JSON.stringify(value.split(/[;,]/)), detail: `Reviewed ${value}` });
+        }
+    }
     checks.push(...checkAppLoad(s, presets, overrides));
     return checks;
 }
@@ -275,7 +297,9 @@ export function checkAppLoad(s, presets, overrides) {
     slots.forEach((keys, i) => {
         for (const k of keys) {
             if (!listed[i].includes(k)) missing.push(`${k} (${names[i]})`);
-            const want = projectValue(expandedPreset(differenceSlots(presets)[i]._config)[k], overrides[k]);
+            const want = presets.filaments.length > 1 && i > 0 && i <= presets.filaments.length
+                ? filamentValues(presets.filaments, k, overrides[k])
+                : projectValue(expandedPreset(differenceSlots(presets)[i]._config)[k], overrides[k]);
             if (JSON.stringify(Array.isArray(s[k]) ? s[k].map(String) : String(s[k])) !== JSON.stringify(Array.isArray(want) ? want.map(String) : String(want))) values.push(`${k} = ${JSON.stringify(s[k] ?? null)}`);
         }
         for (const k of listed[i]) {
@@ -338,8 +362,8 @@ export function exportBambuProject(job) {
             throw new CanvasError("profile_changed", `The installed ${what} preset ${JSON.stringify(p.name)} changed since the toolpath was generated; slice again, review, then export`);
         }
     }
-    if (presets.filaments.length !== 1) throw new CanvasError("invalid_input", "Project export requires a single-material toolpath");
     const overrides = normalizeOverrides(record.overrides ?? {}, job.catalog.keys, "Bambu Studio", presets.machine);
+    validateMaterials(presets, overrides);
     try {
         overrideSlots(presets, overrides);
     } catch (error) {
@@ -364,11 +388,12 @@ export function exportBambuProject(job) {
     return serialized(() => execute(ready));
 }
 
-async function checkRegion(job, project, replay, report, marked) {
+async function checkEmbedded(job, project, replay, report, marked) {
     const { modifier, placement, slice } = job;
     const embedded = gcodeFrom3mf(project, 1);
-    const plate = compareRoundTrip({ reviewedGcode: slice.gcode, roundTripGcode: embedded.buffer, marked });
+    const plate = compareRoundTrip({ reviewedGcode: slice.gcode, roundTripGcode: embedded.buffer, filaments: job.presets.filaments.length, marked });
     report.checks.push(...plate.checks.filter((c) => c.check !== "estimates").map((c) => ({ ...c, check: `embedded ${c.check}` })));
+    if (!modifier) return;
     const observe = async (buffer) => observeModifier(await parseGcode(buffer), placement, modifier);
     const reviewed = await observe(slice.gcode);
     // The body checks cover every command (including widths, feeds and outside travel).
@@ -431,7 +456,8 @@ function explainFailure(job, report, project, exportGcode, exportResult, replay,
 }
 
 async function execute(job) {
-    const { engine, presets, overrides, placement, bed, model } = job;
+    const { engine, presets, placement, bed, model } = job;
+    const overrides = jobMaterials(job);
     const marked = overrideSlots(presets, overrides).slots;
     const timeoutMs = job.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const root = await realpath(await mkdtemp(path.join(job.tempRoot ?? os.tmpdir(), "print-review-export-")));
@@ -471,10 +497,11 @@ async function execute(job) {
         const dirs = { input: path.join(root, "in"), datadir: path.join(root, "datadir"), out: path.join(root, "out") };
         await Promise.all(Object.values(dirs).map((d) => mkdir(d)));
         const inputFile = path.join(dirs.input, "model.3mf");
+        const config = readConfigBlock(job.slice.gcode)?.entries ?? new Map();
         await writeFile(inputFile, bambuInputProject({
             positions: model.positions, modelToBed: placement.modelToBed, name: job.name, presets, overrides, modifier: job.modifier,
             appVersion: engine.version, presetVersion: presetVersion(engine.version), thumbnails: plateThumbnails(model.positions, placement.modelToBed, bed),
-            sliceConfig: readConfigBlock(job.slice.gcode)?.entries ?? new Map(),
+            sliceConfig: config,
         }));
         const exported = await launch(job, dirs, buildExportArgv({ datadir: dirs.datadir, input: inputFile, out: dirs.out }), timeoutMs);
         report.exportDurationMs = exported.durationMs;
@@ -493,16 +520,17 @@ async function execute(job) {
             throw await fail("export_invalid", `Bambu Studio wrote a project print-review can't read: ${error.message}`);
         }
         const parts = job.modifier ? verifyParts(project, { positions: model.positions, modelToBed: placement.modelToBed,
-            modifier: job.modifier, maskPositions: maskPositions(job.modifier) }) : undefined;
+            modifier: job.modifier, modelFilament: overrides.model_filament, maskPositions: maskPositions(job.modifier) }) : undefined;
         const partChecks = parts?.map(({ name, saved, ...c }) => ({ check: name, ...c }));
         report.encoding = { version: PART_ENCODING, saved: parts ? parts.filter((c) => c.saved).map((c) => ({ part: c.name.replace(/ geometry$/, ""), ...c.saved }))
             : [savedModel(project, { positions: model.positions, modelToBed: placement.modelToBed })] };
-        report.checks = checkProject(parsed, { appVersion: engine.version, presets, model, modelToBed: placement.modelToBed, overrides, partChecks });
+        report.checks = checkProject(parsed, { appVersion: engine.version, presets, model, modelToBed: placement.modelToBed, overrides, partChecks, config });
         // The export's own slice: the settings it was given produce the reviewed G-code.
         const exportGcode = await readFile(path.join(dirs.out, "plate_1.gcode")).catch(() => null);
         if (exportGcode) {
             const same = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: exportGcode, reviewedResult: job.slice.result, roundTripResult: exportResult?.data ?? null, filaments: presets.filaments.length, marked });
-            report.checks.push(...same.checks.filter((c) => job.modifier || c.check !== "estimates").map((c) => ({ ...c, check: `export ${c.check}` })));
+            report.checks.push(...same.checks.filter((c) => job.modifier || presets.filaments.length > 1 || c.check !== "estimates")
+                .map((c) => ({ ...c, check: `export ${c.check}` })));
         } else {
             report.checks.push({ check: "export settings", ok: false, detail: "the export wrote no plate_1.gcode to compare with the reviewed toolpath" });
         }
@@ -538,11 +566,11 @@ async function execute(job) {
             durationMs: sliced.durationMs,
             ...comparison,
         };
-        if (job.modifier) {
+        if (job.modifier || presets.filaments.length > 1) {
             try {
-                await checkRegion(job, project, rtGcode, report, marked);
+                await checkEmbedded(job, project, rtGcode, report, marked);
             } catch (error) {
-                report.checks.push({ check: "modifier paths", ok: false, detail: error.message });
+                report.checks.push({ check: job.modifier ? "modifier paths" : "embedded plate", ok: false, detail: error.message });
             }
         }
         report.verified = report.checks.every((c) => c.ok) && comparison.checks.every((c) => c.ok);

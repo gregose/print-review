@@ -101,7 +101,7 @@ function fakeEngine({ exportMode = "ok", roundTrip = {}, body } = {}) {
     return { spawn, calls };
 }
 
-async function sliced(t, overrides = { wall_loops: 3, filament_map: 2, filament_map_mode: "Manual" }, orientation = {}, body) {
+async function sliced(t, overrides = { wall_loops: 3, filament_map: 1, filament_map_mode: "Manual" }, orientation = {}, body) {
     const root = tempDir(t);
     const { engine } = fakeBambuApp(root);
     const workspace = path.join(root, "workspace");
@@ -173,8 +173,8 @@ test("export_project has Bambu Studio export the reviewed slice and verifies it 
     assert.equal(input.settings.inherits, undefined);
     assert.equal(input.settings.wall_loops, "3", "the override is in the project");
     assert.deepEqual(input.settings.different_settings_to_system, ["wall_loops", "", ""], "and listed as an edit of the system process");
-    assert.deepEqual([input.settings.filament_map, input.settings.filament_map_mode], [["2"], "Manual"]);
-    assert.deepEqual([input.plates.length, input.plates[0].filament_maps, input.plates[0].filament_map_mode], [1, "2", "Manual"]);
+    assert.deepEqual([input.settings.filament_map, input.settings.filament_map_mode], [["1"], "Manual"]);
+    assert.deepEqual([input.plates.length, input.plates[0].filament_maps, input.plates[0].filament_map_mode], [1, "1", "Manual"]);
     const entries = readZip(ex.input);
     for (const key of ["thumbnail_file", "thumbnail_no_light_file", "top_file", "pick_file"]) assert.deepEqual(pngSize(entries.get(input.plates[0][key])()), [256, 256]);
     assert.equal(input.triangles, 12);
@@ -534,6 +534,25 @@ test("the app-load check replays Bambu Studio's reset of unlisted keys and requi
     assert.match(extra.find((c) => c.check === "overrides marked as edits").detail, /listed but not requested: printer_model \(machine\)/);
     const drifted = exporter.checkAppLoad({ ...good, printer_model: "X1" }, presets, overrides);
     assert.match(drifted.find((c) => c.check === "app load keeps settings").detail, /1 other setting.*printer_model \(machine\)/);
+});
+
+test("Studio keeps slot-specific variant values, including a repeated preset and missing optional temperature", () => {
+    const petg = { name: "PETG", _config: { filament_extruder_variant: ["a", "b"], nozzle_temperature: ["250", "255"], filament_density: ["1.27"] } };
+    const pla = { name: "PLA", _config: { filament_extruder_variant: ["a"], nozzle_temperature: ["210"], filament_density: ["1.24"],
+        fins_extrude_safe_temp: ["57"] } };
+    const presets = { machine: { name: "M", extruders: 2, _config: {} }, process: { name: "P", _config: {} }, filaments: [petg, pla, petg] };
+    const overrides = { nozzle_temperature: "245,220,260", filament_map: "1,2,1", flush_volumes_matrix: Array(18).fill("0").join(",") };
+    const settings = projectLib.projectSettings(presets, "1", overrides);
+    assert.deepEqual(settings.filament_self_index, ["1", "1", "2", "3", "3"]);
+    assert.deepEqual(settings.nozzle_temperature, ["245", "245", "220", "260", "260"]);
+    assert.deepEqual(settings.fins_extrude_safe_temp, ["0", "57", "0"]);
+    assert.deepEqual(settings.flush_multiplier, ["1", "1"]);
+    assert.deepEqual(settings.different_settings_to_system, ["", "nozzle_temperature", "nozzle_temperature", "nozzle_temperature", ""]);
+    assert.ok(exporter.checkAppLoad(settings, presets, overrides).every((r) => r.ok));
+    settings.filament_density[2] = "1.24";
+    assert.deepEqual(projectLib.appLoadResets(settings, presets).map((r) => [r.key, r.preset]), [["filament_density", "PETG"]]);
+    settings.nozzle_temperature[2] = "245";
+    assert.equal(exporter.checkAppLoad(settings, presets, overrides).find((r) => r.check === "overrides in project").ok, false);
 });
 
 test("the app-load replay compares loaded values, skips keys a later preset sets, and reports keys the app drops", () => {

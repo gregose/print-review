@@ -56,8 +56,8 @@ and check `status` before relying on the current view.
 | `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. |
 | `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
 | `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no` and `subject`, taken from the comparison, measurement, visible toolpath or measured version. |
-| `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified toolpath, `featureSurvival` and `unsupportedExtrusion`. Use `toolpathKey` from `status.toolpaths[].toolpathKey` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) or a `regionId` from `status.regions` with `toolpathKey` to check unsupported extrusion again inside it. Use `deep: false` to read current results immediately. |
-| `list_findings` | Combine `subject`, `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `subject` is what was reviewed, copied from `status` (each version, toolpath and comparison has one) or a returned item: `{"type":"toolpathComparison","a":"<toolpathKey>","b":"<toolpathKey>"}` finds notes on that pair only, not on either side. Other forms: `{"type":"version","sha256"}`, `{"type":"toolpath","key"}`, `{"type":"geometryComparison","a","b"}` and the fallback `{"type":"modelSet","reviewKey"}`. `kind: "measurement"` lists measurements only. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
+| `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified toolpath, `featureSurvival`, `unsupportedExtrusion` and `supportInterface`. Use `toolpathKey` from `status.toolpaths[].toolpathKey` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) or a `regionId` from `status.regions` with `toolpathKey` to check unsupported extrusion and support interfaces inside it. Use `deep: false` to read current results immediately. |
+| `list_findings` | Combine `subject`, `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `subject` is what was reviewed, copied from `status` (each version, toolpath and comparison has one) or a returned item: `{"type":"toolpathComparison","a":"<toolpathKey>","b":"<toolpathKey>"}` finds notes on that pair only, not on either side. Other forms: `{"type":"version","sha256"}`, `{"type":"toolpath","key"}`, `{"type":"geometryComparison","a","b"}` and the fallback `{"type":"modelSet","reviewKey"}`. `kind: "measurement"` lists measurements only. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `support_interface`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes numbered items with their views, model colors and placements into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`). Models and toolpaths stay separate. It never commits. |
 | `load_gcode` | Show a saved toolpath and recall its placement on the matching version. Give one of `toolpathKey`, `slice` (a session job ID), `sliceDir` (a folder with `job.json`) or `file` (`.gcode`, `.gco`, `.g` or `.gcode.3mf`, with optional `plate`). The bed stays level at Z 0. Hiding paths leaves the part in place. Measurements, picks and annotations stay in STL coordinates. Plain files stay in bed coordinates unless you pass `transform`. Returns `toolpathKey`, layers, filament and path per feature role, and `checks` against the G-code header. |
 | `goto_layer` | Show a layer by `layer` (0-based), print `height` (bed Z), model `z` (when placement preserves +Z) or `step`, with `below` (layers shown dimmed underneath), `hidden` roles and `travel`. A linked Z cut tracks a visible placed toolpath at mid-layer; an unlinked one stays where it is. During a toolpath comparison `height` and `step` move the shared print-height rail and `rail` gives its height and any finished side. A `layer` on the shorter side moves the rail to that layer's height, so with different layer schedules the shown layer can differ by one. `measure: true` adds section measurements. |
@@ -346,15 +346,41 @@ filament: the same material as the object). A value the slicer would reject, tru
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
 Line inspector show Support, Support interface and Support transition separately. Many slicer
-presets default to tree supports, so asking for `tree(auto)` may change nothing. A different support
-or interface material (several filaments, a prime tower) is not covered here; Bambu Studio refuses more
-than one filament for now. For example, compare `{"enable_support":false}` with
+presets default to tree supports, so asking for `tree(auto)` may change nothing. For example, compare `{"enable_support":false}` with
 `{"enable_support":true,"support_type":"normal(auto)","support_interface_top_layers":2,"support_interface_bottom_layers":2}`.
 To isolate the interface, keep supports on and set both interface counts to zero on one side.
 Discover `raft_layers`, `skirt_loops` and `skirt_height` for the selected engine.
 `draft_shield` is a preset key, not in the typed list. For engines that provide it, try
 `{"skirt_loops":1,"skirt_height":2,"draft_shield":"enabled"}` against `"disabled"`.
 Check `auxiliary` rather than inferring a shield from a tall skirt.
+
+### Support interface in a second filament
+
+Pass the ordered `filaments` to `list_presets` with `type: "setting"`, then use the same order in
+`save_slice_profile` or `slice`. Slots start at 1. `model_filament` defaults to 1. For example,
+with PETG first and PLA second, use `{"enable_support":true,"support_filament":1,"support_interface_filament":2}`.
+The material choice does not set the contact gap. Set `support_top_z_distance`,
+`support_bottom_z_distance`, interface counts and spacing separately.
+
+`filament_map` gives one physical nozzle per slot, starting at 1. `[1,2]` uses two nozzles;
+`[1,1]` shares one. Omit it for automatic routing. Repeated presets retain separate slots.
+Set `filament_colour` with one `#RRGGBB` per slot. `enable_prime_tower` controls the tower;
+set both `wipe_tower_x` and `wipe_tower_y` in bed mm or leave placement to the job.
+Use the returned `entries` for `flush_volumes_matrix`, `flush_volumes_vector` and `flush_multiplier`.
+Read the effective values with `inspect_settings`; an engine can scale the requested volumes.
+
+Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `lengthMm` and
+`weightG` with their sources. `observed` counts deposited feed and derives mass by role;
+keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
+Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
+
+Read `analyze.supportInterface.rules` for `slice.interfaceMaterial`, `slice.interfaceLayers` and
+`slice.interfaceContact`. Check status and `observed.patches` for actual slots, distinct heights,
+projected overlap, target, sampling difference and measured versus expected gap. Only quote a
+percentage when the target is known. In `list_findings` combine the Toolpath's `subject` with
+`source: "support_interface"` to reach the numbered differences.
+
+### Placement and slicing results
 
 To preview before slicing, `load` the model, then use `place` with
 `{"placement":{"rotateXDeg":30}}` or `{"placement":{"faceNormal":[0,1,0]}}`.
@@ -388,9 +414,8 @@ If the slicer fails, quote the error, which includes the slicer's reason when it
 With `engine: "bambu"`, Bambu Studio slices with its own system presets and machine G-code, as the
 user would get in Bambu Studio, but from the command line. Differences to say plainly:
 
-- One filament only for now (single material). On the H2D, choose the nozzle with `filament_map`.
-- Time and filament weight are Bambu Studio's estimates (`estimated: true`); filament length and
-  per-feature filament are not reported (`null`, not zero), and per-feature values are times only.
+- Time and filament weight are Bambu Studio's estimates (`estimated: true`). Read lengths from
+  the G-code header when present. Studio reports per-feature times, not per-feature weight.
 - The folder normally has `result.json` (Bambu Studio's own summary, kept unchanged and listed
   in `job.json` `artifacts`) instead of `statistics.json`. If unavailable, report the warning;
   export requires this recorded summary and the reviewed plain G-code with its hash.
@@ -460,8 +485,7 @@ Check whether the slicer kept a thin feature, bridged a gap or added support:
    placement from `parent` alone; check `placementId`. Check `checks` against the header
    and `frame` (`model` means a transform was applied). The canvas adds the G-code's
    `extruder_offset` to XY before placement. `load_gcode` reports a nonzero offset as
-   `extruderOffsetMm`. If it reports `extruderOffsetNote`, flag that all moves use the
-   lowest-numbered extruding tool's offset even though the tools have different offsets.
+   `extruderOffsetMm` or differing offsets as `toolOffsetsMm`, applied per move.
 2. `goto_layer` to a print `height` with `syncSection: true, measure: true`. With a visible placed
    toolpath, `syncSection: true` on load or move (or `layerLink: true` on `section`) turns the Z cut on and
    links it to the layer. `syncSection: false` unlinks without enabling a disabled cut.
@@ -528,7 +552,7 @@ fails and says so.
   density) and `estimate` (the engine's own figure) as separate fields. Quote them as such: they are
   never added together, `total` is observed only, a zero is a counted zero, and an unavailable figure
   (for example Bambu Studio reports support time but not support material) names its reason. A
-  support interface is a line type, not a material switch; when imported G-code selects more than one
+  support interface is a line type, not a material switch; when G-code selects more than one
   extruding tool, `byTool` in the inspection identifies them. For example, read
   `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
   on comparison (candidate minus baseline). Comparison observations have `baseline` and
@@ -640,7 +664,7 @@ Limits to state when they matter:
 
 - Slicer discovery, slicing and export require macOS. Model and saved G-code review don't
   require a slicer.
-- Bambu Studio slicing and export: one model, one plate, one filament.
+- Bambu Studio slicing and export: one model and one plate.
 - G-code is only read. `M221`, `M220`, `G10`, `G11` and `M600` are reported as unmodelled, not applied,
   control codes such as `T1000` are not tools, separating raft and draft shield needs effective settings and toolpath evidence, and
   per-tool figures exist only when more than one tool extruded.

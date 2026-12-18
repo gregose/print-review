@@ -2,7 +2,7 @@
 // Opt-in checks of support generation and support-material accounting against the installed OrcaSlicer and Bambu
 // Studio (macOS). Not part of CI: it runs the real slicers on fixtures/overhang-tee.stl.
 //
-//   node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu]
+//   node --import ./test/support/register.mjs scripts/check-supports.mjs [--engine orca|bambu] [--dual]
 //
 // For each engine (X1C 0.4, one filament, default presets): supports off, on with zero interface layers, and on
 // with same-material interface layers; raft with and without supports, ordinary skirt and draft shield.
@@ -17,9 +17,10 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { compareSlices, inspectSettings } from "../com.github.copilot/extensions/print-review/lib/evidence.mjs";
-import { slice } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
+import { Review } from "../com.github.copilot/extensions/print-review/lib/scene.mjs";
+import { slice, exportProject } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
 
-const { values: opt } = parseArgs({ options: { engine: { type: "string" } } });
+const { values: opt } = parseArgs({ options: { engine: { type: "string" }, dual: { type: "boolean" } } });
 const model = fileURLToPath(new URL("../fixtures/overhang-tee.stl", import.meta.url));
 const results = [];
 
@@ -45,6 +46,54 @@ const ctx = { workspace, checkout: work };
 const X1C = "Bambu Lab X1 Carbon 0.4 nozzle";
 const moves = (report, role) => report.roles[role].observed.moves;
 const grams = (report, role) => report.roles[role].observed.weightG.value;
+
+async function dualChecks(engine) {
+    const review = new Review({ workspacePath: workspace, workingDirectory: work });
+    try {
+        await review.load({ files: [model] });
+        const filaments = ["Generic PETG @BBL H2D", "Generic PLA @BBL H2D"];
+        const { profileId } = await review.saveProfile({ engine, machine: "Bambu Lab H2D 0.4 nozzle", process: "0.20mm Standard @BBL H2D",
+            filaments, overrides: { curr_bed_type: "Textured PEI Plate", enable_support: true, support_type: "normal(auto)",
+                support_filament: 1, support_interface_filament: 2, support_interface_top_layers: 2, support_interface_bottom_layers: 2,
+                support_interface_spacing: 0, support_top_z_distance: 0, support_bottom_z_distance: 0, filament_map: [1, 2],
+                enable_prime_tower: true, wipe_tower_x: 85, wipe_tower_y: 205, filament_colour: ["#0072B2", "#E69F00"] } });
+        const { request, ...options } = review.sliceRequest({ profileId, files: [model], placement: { center: [175, 160] } });
+        const { sliceId, toolpathKey, materials } = await slice(request, { ...ctx, ...options });
+        const settings = await inspectSettings({ sliceId }, ctx);
+        await review.refreshCatalogue();
+        await review.showSlice(toolpathKey);
+        const { supportInterface } = await review.analyze({ toolpathKey });
+        const row = review.status().toolpaths.find((t) => t.toolpathKey === toolpathKey);
+        check(`${engine}: ordered profile and slot estimates`, row.profileId === profileId && row.materials.length === 2 &&
+            materials.every((m, i) => m.preset === filaments[i] && m.nozzle === i + 1 && m.weightG > 0 && m.lengthMm > 0 &&
+                m.weightG === settings.materials[i].weightG && m.lengthMm === row.materials[i].lengthMm),
+        materials.map((m) => `${m.preset}: ${m.lengthMm} mm, ${m.weightG} g`).join("; "));
+        check(`${engine}: base and interface use different tools`, materials[0].observed.support?.filamentMm > 0 &&
+            materials[1].observed.support_interface?.filamentMm > 0 && !materials[0].observed.support_interface &&
+            row.tools.changes >= 2 && row.filamentChanges.value === 0, `${row.tools.changes} switches, ${row.filamentChanges.value} filament changes`);
+        const [material, layers, contact] = supportInterface.rules;
+        const [patch] = contact.observed.patches;
+        const move = review.inspectPath({ line: patch.line });
+        const layer = review.layerStats({ layer: patch.layer });
+        check(`${engine}: interface witness and layer agree on the slot and nozzle`, move.role === "support_interface" &&
+            move.slot === 2 && move.nozzle === 2 && layer.materials.some((m) => m.slot === move.slot && m.preset === filaments[1]) &&
+            row.tools.events.every((e) => review.layerStats({ layer: e.layer }).toolChanges.some((change) => change.line === e.line)),
+        `Layer ${patch.layer + 1}, slot ${move.slot}, nozzle ${move.nozzle}`);
+        check(`${engine}: flat face at Z 10`, row.supportInterface.every((r) => r.status === "completed") &&
+            !material.findings.length && !contact.findings.length && patch.surfaceMm === 10 && patch.gapMm === 0 &&
+            patch.targetMm2 === 240 && patch.overlapMm2 > 0 && patch.overlapMm2 <= patch.targetMm2,
+        `${patch.overlapMm2} of ${patch.targetMm2} mm²`);
+        const [count] = layers.observed.patches;
+        const subject = { type: "toolpath", key: toolpathKey };
+        const { annotations } = review.listFindings({ subject, source: "support_interface" });
+        check(`${engine}: measured layer differences belong to this Toolpath`, count.expected === 2 && count.count > 0 &&
+            annotations.length === Number(count.count !== count.expected) && layers.findings.every((f) => f.no && annotations.some((a) => a.id === f.id)),
+        `${count.count} of ${count.expected} top layers, ${annotations.length} findings`);
+        if (engine === "bambu") check("Studio: editable dual-material project replays independently", (await exportProject({ sliceId }, ctx)).verified);
+    } finally {
+        await review.close();
+    }
+}
 
 async function engineChecks(engine) {
     const base = { engine, files: [model], machine: X1C, overrides: { curr_bed_type: "Textured PEI Plate" } };
@@ -106,6 +155,10 @@ async function engineChecks(engine) {
 try {
     const engines = opt.engine ? [opt.engine] : ["orca", "bambu"];
     for (const engine of engines) {
+        if (opt.dual) {
+            await dualChecks(engine);
+            continue;
+        }
         await engineChecks(engine);
         await refused(`${engine}: interface layers out of range are refused before slicing`,
             () => slice({ engine, files: [model], machine: X1C, overrides: { enable_support: true, support_interface_top_layers: -1 } }, ctx), "invalid_input", "support_interface_top_layers");

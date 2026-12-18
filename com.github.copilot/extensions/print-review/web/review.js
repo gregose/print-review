@@ -278,6 +278,7 @@ export const STATUSES = ["open", "resolved", "wontfix"];
 export const attribution = (by) => (by === "maintainer" || by === "you" ? "user" : by);
 
 export const UNSUPPORTED_KEYS = ["unsupportedSpan", "unanchored"];
+export const INTERFACE_KEYS = ["interfaceMaterial", "interfaceLayers", "interfaceContact"];
 
 // A Region reads as its shape and size, after any name: "Lid · Box 20 × 20 × 5 mm". A name never replaces the label.
 export const regionCaption = (r) => (r.name ? `${r.name} · ${r.label}` : r.label);
@@ -294,13 +295,14 @@ export function regionRow(r, versionNames) {
 // Automated check families by rule, in the order Review lists them.
 export const CHECK_FAMILIES = {
     mesh_integrity: "Mesh integrity", feature_survival: "Feature survival", unsupported_extrusion: "Unsupported extrusion",
-    modifiers: "Modifiers", reslice: "Re-slice",
+    support_interface: "Support interface", modifiers: "Modifiers", reslice: "Re-slice",
 };
 export function checkFamily(rule) {
     if (typeof rule !== "string") return null;
     if (rule.startsWith("mesh.")) return "mesh_integrity";
     if (rule === "export.extrusion") return "reslice";
     if (rule === "slice.modifier") return "modifiers";
+    if (INTERFACE_KEYS.some((key) => rule === `slice.${key}`)) return "support_interface";
     if (UNSUPPORTED_KEYS.some((key) => rule === `slice.${key}`)) return "unsupported_extrusion";
     return rule.startsWith("slice.") ? "feature_survival" : null;
 }

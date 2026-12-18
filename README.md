@@ -106,6 +106,12 @@ Each **Toolpath** keeps the version, placement, settings and any local modifier 
 
 In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
+**Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
+
+> Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
+
+On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA layers and OrcaSlicer placed one. Both reached the underside at Z 10 mm. Select the Toolpath as the **Subject** in **Review** and filter by **Support interface** to inspect differences.
+
 **Feature survival** shows which features made it into a placed toolpath. Select the toolpath to see the finding count below **Layers**. In **Review**, filter by the toolpath's **Subject** and choose a numbered row to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
 > Slice `fixtures/wall-ladder.stl` twice, changing only the wall generator from Classic to Arachne. Show the thinnest wall at layer 26 and compare its model and planned widths.
@@ -200,7 +206,7 @@ The plugin checks the installed slicer's identity, command-line capabilities and
 
 | Component | Required | Tested with |
 |---|---|---|
-| Bambu Studio | Signed app, supported CLI options and JSON vendor profiles; slicing and export use one model, one plate and one filament | 02.09.02.62 |
+| Bambu Studio | Signed app, supported CLI options and JSON vendor profiles; slicing and export use one model and one plate | 02.09.02.62 |
 | OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3 |
 | Slicing host | macOS with `sandbox-exec` and `codesign` | macOS on Apple silicon |
 | Model review and toolpaths | Copilot with canvas support | Copilot app and CLI on macOS |

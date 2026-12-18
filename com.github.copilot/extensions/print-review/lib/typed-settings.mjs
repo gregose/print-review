@@ -131,6 +131,16 @@ export const TYPED_SETTINGS = {
     support_base_pattern_spacing: decimal(0, 100),
     support_filament: whole(0, 63, "tool"),
     support_interface_filament: whole(0, 63, "tool"),
+    model_filament: whole(1, 63, "tool"),
+    filament_map: vector(whole(1, 64, "nozzle")),
+    filament_map_mode: choice(["Manual", "Auto For Flush", "Auto For Match"]),
+    filament_colour: vector({ type: "color" }),
+    enable_prime_tower: bool,
+    ...group("wipe_tower_x wipe_tower_y", decimal(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)),
+    ...group("flush_into_support flush_into_infill flush_into_objects", bool),
+    flush_volumes_matrix: vector(decimal(0, Number.MAX_SAFE_INTEGER, "mm³")),
+    flush_volumes_vector: vector(decimal(0, Number.MAX_SAFE_INTEGER, "mm³")),
+    flush_multiplier: vector(decimal(0, Number.MAX_SAFE_INTEGER, "ratio")),
     ...group("support_critical_regions_only support_interface_not_for_body support_remove_small_overhang", bool),
     top_z_overrides_xy_distance: { ...bool, per: { orca: { unsupported: true } } },
     support_angle: decimal(0, 359, "°"),
@@ -172,14 +182,17 @@ export function checkTypedSetting(key, text, engine, engineName = "the slicer", 
     const where = `overrides.${key}`;
     if (spec.unsupported) throw fail(`${where} is not supported by ${engineName}`);
     if (spec.type !== "bool" && (Array.isArray(raw) ? raw : [raw]).some((v) => typeof v === "boolean")) throw fail(`${where} must not be a boolean`);
-    const items = spec.perTool ? text.split(",") : [text];
-    if (items.length > 64) throw fail(`${where} takes at most 64 values`);
+    const items = spec.perTool ? text.split(key === "filament_colour" ? /[,;]/ : ",") : [text];
+    if (items.length > 64 && key !== "flush_volumes_matrix") throw fail(`${where} takes at most 64 values`);
     return items.map((item) => checkedScalar(spec, item, where, engineName)).join(",");
 }
 
 function checkedScalar(spec, text, where, engineName) {
     const value = text.trim();
     switch (spec.type) {
+        case "color":
+            if (!/^#[\da-f]{6}$/i.test(value)) throw fail(`${where} must use #RRGGBB`);
+            return value.toUpperCase();
         case "bool": {
             if (value === "1" || value === "true") return "1";
             if (value === "0" || value === "false") return "0";
@@ -215,7 +228,7 @@ function checkedScalar(spec, text, where, engineName) {
  * job does not load is accepted by the slicers and ignored, so it is refused here instead of looking honoured.
  */
 export function checkFilamentIndexes(overrides, loaded) {
-    for (const key of ["support_filament", "support_interface_filament"]) {
+    for (const key of ["support_filament", "support_interface_filament", "model_filament"]) {
         if (overrides[key] !== undefined && Number(overrides[key]) > loaded) {
             throw fail(`overrides.${key} is ${overrides[key]} but ${loaded === 1 ? "one filament is" : `${loaded} filaments are`} loaded; it is a 1-based filament number (0 means the object's own filament)`);
         }

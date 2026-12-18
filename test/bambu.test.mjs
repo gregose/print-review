@@ -192,7 +192,7 @@ test("Bambu slices refuse bad requests before anything is launched", async (t) =
     const { root, workspace, model, detect, verify } = await setup(t);
     const { spawn, calls } = fakeBambuEngine();
     const run = (input) => slice({ ...A1, files: [model], ...input }, { workspace, checkout: root, detect, spawn, verify });
-    await assert.rejects(run({ filaments: ["Acme PETG @BBL A1 0.4 nozzle", "Acme PETG @BBL A1 0.4 nozzle"] }), (e) => e.code === "invalid_input" && /exactly one filament/.test(e.message));
+    await assert.rejects(run({ filaments: ["Acme PETG @BBL A1 0.4 nozzle", "Acme PETG @BBL A1 0.4 nozzle"], overrides: { filament_map: [1] } }), /filament_map requires 2/);
     await assert.rejects(run({ filaments: ["Acme PLA @BBL B2"] }), { code: "incompatible_profile" });
     await assert.rejects(run({ process: "0.20mm Hidden @BBL A1" }), { code: "unknown_profile" });
     await assert.rejects(run({ overrides: { wall_count: 3 } }), (e) => e.code === "invalid_input" && /unknown Bambu Studio setting: wall_count/.test(e.message));

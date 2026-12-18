@@ -658,6 +658,34 @@ G1 X30 E3
     assert.equal(r.auxiliary.roles.draft_shield.observed.filamentMm.status, "unavailable");
 });
 
+test("slot evidence combines estimates by ID with observed roles and keeps zero, absent and unreported amounts distinct", async (t) => {
+    const { copy } = setup(t);
+    const text = `; total filament length [mm] : 11,4\n${supportGcode({ tools: 2 }).replace("; CONFIG_BLOCK_END",
+        "; filament_map = 1,1\n; filament_settings_id = \"Body\";\"Face\"\n; CONFIG_BLOCK_END")}`;
+    const art = await readSliceArtifact(synthetic(copy, "shared", { text }));
+    art.job.profiles.filaments = [{ name: "Body" }, { name: "Face" }];
+    const stats = { summary: { filament_changes: 0, filaments: [{ id: 2, weight: 0.02, length: 5, flush: { weight: 0 } }, { id: 1, weight: 0.04, length: 12 }] } };
+    const result = { sliced_plates: [{ filaments: [{ id: 1, total_used_g: 0.04 }, { id: 2, total_used_g: 0.02 }] }] };
+    for (const raw of [{ statistics: stats }, { bambuResult: result }, {}]) {
+        const { materials, totals, tools } = metricsOf({ ...art, raw });
+        const [body, face] = materials;
+        assert.deepEqual(materials.map((m) => [m.index, m.preset, m.nozzle]), [[1, "Body", 1], [2, "Face", 1]]);
+        assert.equal(body.observed.support.filamentMm, 6);
+        assert.equal(face.observed.support_interface.weightG, grams(3, 1.27));
+        assert.equal(face.lengthMm, raw.statistics ? 5 : 4);
+        assert.equal(face.weightG, raw.statistics || raw.bambuResult ? 0.02 : null);
+        assert.equal(face.flushWeightG, raw.statistics ? 0 : null);
+        assert.equal(face.purgeWeightG, null);
+        assert.equal(totals.filamentChanges.value, raw.statistics ? 0 : null);
+        assert.deepEqual(tools.events.map((e) => e.to), [1, 0, 1, 0]);
+    }
+    const sparse = await readSliceArtifact(synthetic(copy, "sparse", {
+        text: text.replace("length [mm] : 11,4", "length [mm] : 4\n; filament: 2"),
+    }));
+    const { materials } = metricsOf({ ...sparse, job: art.job, raw: {} });
+    assert.deepEqual(materials.map((m) => m.lengthMm), [null, 4]);
+});
+
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {
     const { copy, ctx } = setup(t);
     const r = await inspectSettings({ sliceDir: synthetic(copy, "two-tools", { tools: 2 }) }, ctx);

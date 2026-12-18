@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Work in the slicer's XY frame. The inverse placement includes the tool offset.
 import { createHash } from "node:crypto";
-import { ruleResult, finding, unavailable } from "./analysis.mjs";
+import { ruleResult, finding, unavailable, isInterfaceRule } from "./analysis.mjs";
+import { checkInterfaces, interfaceRules } from "./interfaces.mjs";
 import { MeshIndex, apply, GRID_MM } from "./mesh.mjs";
 import { sectionCut, sectionLoops, fitCircle2d, isRound, round } from "./measure.mjs";
 import { EXTRUDE, ROLES } from "./gcode.mjs";
-import { parseExtruderOffsets } from "./extruder-offset.mjs";
+import { moveXY, offsetProblem } from "./extruder-offset.mjs";
 import { containsPoint, observeModifier } from "./modifier-paths.mjs";
 import { checkUnsupported, isUnsupportedRule, unsupportedRules } from "./unsupported.mjs";
 
@@ -38,7 +39,11 @@ const UNSUPPORTED_WORK = 4 * 355_866_570, UNSUPPORTED_REGIONS = 4 * 355;
 export function sliceAnalysis(t, modelHash, reason) {
     const { key: sliceKey, inverse, transform, source, tp } = t;
     const modifier = t.slice?.modifiers?.[0];
+    const requested = t.slice?.overrides ?? {};
+    const interfaces = Boolean(tp.totals.roles.support_interface || tp.config.support_interface_filament !== undefined ||
+        requested.support_interface_filament !== undefined);
     const inputHash = hash([sliceKey, modelHash, source.sha256, source.plate, t.bedPlacement, transform, t.gcodeOffset,
+        ...(interfaces ? [requested, t.jobSha256, tp.config.filament_map] : []),
         ...(modifier ? [t.slice.modifierDigest, 1] : [])]);
     const coverage = { checked: 0, total: tp.layers.length, excluded: 0 };
     const rules = Object.keys(names).map((key) => ruleResult({
@@ -47,13 +52,13 @@ export function sliceAnalysis(t, modelHash, reason) {
         tolerance: { gridMm: GRID_MM, spacing: "half a line width" }, coverage: { ...coverage },
     }));
     const result = { inputHash, modelHash, sliceKey, placement: t.bedPlacement, rules };
+    if (interfaces) rules.push(...interfaceRules(inputHash, coverage));
     if (modifier) rules.push(ruleResult({ rule: "slice.modifier", version: 1, inputHash, scope: t.slice.modifierDigest,
         category: "process risk", method: "Extrusion paths in the requested region", tolerance: {}, coverage: { ...coverage } }));
     if (!reason && (!tp.markers.layerMarkers || !tp.markers.dialect || !tp.layers.length)) reason = "Cut heights unavailable";
     if (!reason && !tp.markers.featureMarkers) reason = "Line types unavailable";
     if (!reason && (t.frame !== "model" || (!t.alignedZ && !t.printPlane))) reason = "Placement unavailable";
-    if (!reason && t.offsetsDiffer) reason = "Extruder offsets differ";
-    if (!reason && tp.config.extruder_offset && !parseExtruderOffsets(tp.config.extruder_offset)) reason = "Extruder offset unavailable";
+    reason ||= offsetProblem(tp);
     if (!reason && (tp.config.spiral_mode === "1" || tp.config.spiral_vase === "1")) reason = "Continuous Z extrusion";
     if (!reason && !modelHash) reason = "Model not loaded";
     // Only the mesh sections depend on the slicing mode and closing radius.
@@ -63,19 +68,20 @@ export function sliceAnalysis(t, modelHash, reason) {
     const planned = unsupportedRules({ inputHash, coverage });
     rules.splice(rules.length - (modifier ? 1 : 0), 0, ...planned);
     const { layers, pts, roles, kind, widths, heights, lines, config } = tp;
-    const extra = modifier ? { tools: tp.tools, des: tp.des, ...(t.maskPositions && { maskPositions: t.maskPositions }) } : {};
+    const extra = { tools: tp.tools, ...((modifier || interfaces) && { des: tp.des }), ...(t.maskPositions && { maskPositions: t.maskPositions }) };
     const bytes = [pts, roles, kind, widths, heights, lines, ...Object.values(extra)].reduce((n, v) => n + v.buffer.byteLength, 0);
     if (reason || bytes > COPY_BYTES) {
         for (const r of rules) unavailable(r, reason ? "skipped" : "interrupted", reason ?? "Toolpath memory limit reached");
         return { result, data: null };
     }
     for (const r of rules) {
-        if (sections && !isUnsupportedRule(r.rule) && r.rule !== "slice.modifier") unavailable(r, "skipped", sections);
+        if (sections && !isUnsupportedRule(r.rule) && !isInterfaceRule(r.rule) && r.rule !== "slice.modifier") unavailable(r, "skipped", sections);
         else r.status = "pending";
     }
     const { markers, header, totals, usedTools, toolConfig } = tp;
     return { result, data: { inverse, transform, layers, pts, roles, kind, widths, heights, lines, config,
-        ...(modifier && { ...extra, modifier, placement: t.modifierPlacement, markers, header, totals, usedTools, toolConfig }) } };
+        ...extra, shifts: tp.shifts, requested, toolConfig, hasSupport: Boolean(totals.roles.support),
+        ...(modifier && { modifier, placement: t.modifierPlacement, markers, header, totals, usedTools }) } };
 }
 
 // Intersect a round-ended bead with one scan line. Clip the inclined strip to the
@@ -267,7 +273,7 @@ function spansAt(loops, axis, y, shape = {}) {
 }
 
 function layerMoves(data, layer) {
-    const { pts, kind, widths, roles } = data;
+    const { kind, widths, roles } = data;
     const moves = [];
     let model = false, auxiliary = false;
     for (let i = layer.firstMove; i < layer.endMove; i++) {
@@ -277,8 +283,8 @@ function layerMoves(data, layer) {
         if (role === "sparse_infill") model = true;
         if (!material.has(role)) { auxiliary = true; continue; }
         if (!(widths[i] > 0 && Number.isFinite(widths[i]))) return { reason: "Line width unavailable" };
-        const k = i * 3;
-        moves.push({ i, role, a: [pts[k], pts[k + 1]], b: [pts[k + 3], pts[k + 4]], radius: widths[i] / 2 });
+        const [x, y, u, v] = moveXY(data, i);
+        moves.push({ i, role, a: [x, y], b: [u, v], radius: widths[i] / 2 });
     }
     if (!model && !moves.length && auxiliary) return { excluded: true };
     return { moves };
@@ -524,6 +530,9 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
     const { layers, inverse, config } = data;
     const rules = Object.fromEntries(result.rules.map((r) => [r.rule.slice(6), r]));
     if (rules.modifier) checkModifier(rules.modifier, data);
+    const interfaces = result.rules.filter((r) => isInterfaceRule(r.rule) && r.status === "pending");
+    if (interfaces.length) checkInterfaces(positions, data, interfaces,
+        { region, workLimit, regionLimit: UNSUPPORTED_REGIONS * (retry ? 2 : 1), footprint, union, interior, subtract });
     const planned = result.rules.filter((r) => isUnsupportedRule(r.rule) && r.status === "pending");
     if (planned.length) {
         const found = checkUnsupported(data, planned, { workLimit: UNSUPPORTED_WORK * (retry ? 2 : 1),
@@ -756,7 +765,7 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         record(g, rules[g.key], data, lastChecked);
     }
     for (const rule of result.rules) {
-        if (rule === rules.modifier || isUnsupportedRule(rule.rule)) continue;
+        if (rule === rules.modifier || isUnsupportedRule(rule.rule) || isInterfaceRule(rule.rule)) continue;
         const reasons = EXCLUDED[rule.rule.slice(6)];
         rule.coverage = reasons ? { ...coverage, excludedRegions: Object.fromEntries(reasons.map((reason) =>
             [reason, excludedRegions[rule.rule.slice(6)]?.[reason] ?? 0])) } : { ...coverage };

@@ -110,7 +110,9 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 
 Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. Expand a filament under **Filament estimates** for the slicer's breakdown.
 
-In **Line inspector**, switch between **Role** and **Filament**. Both filters stay active until you choose **Show all**. In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
+In **Line inspector**, **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** shows length and weight per slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**.
+
+In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
 
 > Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
 

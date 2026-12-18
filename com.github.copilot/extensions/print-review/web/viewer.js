@@ -2448,6 +2448,9 @@ function slotColor({ index, colour }) {
     return slotPalette[(index - 1) % slotPalette.length];
 }
 
+const slotNumber = (text) => el("span", { class: "slot-number", text });
+const slotLabel = (number, name) => el("span", { class: "slot-label" }, slotNumber(number), el("span", { text: name }));
+
 function profileSlots(p) {
     const o = p.overrides;
     const model = Number(o.model_filament ?? 1);
@@ -2461,7 +2464,7 @@ function profileSlots(p) {
             if ((Number(o.support_filament) || model) === index && o.support_filament != null) roles.push("Support");
             if ((Number(o.support_interface_filament) || model) === index && o.support_interface_filament != null) roles.push("Support interface");
         }
-        return el("li", { title: name }, swatchOf(slotColor({ index, colour: colours[i] })), el("span", { text: index }),
+        return el("li", { title: name }, swatchOf(slotColor({ index, colour: colours[i] })), slotNumber(index),
             el("span", {}, name.split(" @")[0], roles.length ? el("span", { class: "muted", text: roles.join(", ") }) : ""),
             el("span", { class: "muted", text: nozzle[i] ? `Nozzle ${nozzle[i]}` : "Auto" }));
     }));
@@ -2834,8 +2837,9 @@ function abTable(c, parts) {
 
 // ---------- Toolpath inspector ----------
 
-const slotLabel = (m) => `${m.index} ${m.material ?? m.preset?.split(" @")[0] ?? "Filament"}`;
-const routedSlot = (m) => `${slotLabel(m)}${m.nozzle ? ` · Nozzle ${m.nozzle}` : ""}`;
+const materialName = (m) => m.material ?? m.preset?.split(" @")[0] ?? "Filament";
+const routedName = (m) => `${materialName(m)}${m.nozzle ? ` · Nozzle ${m.nozzle}` : ""}`;
+const routedSlot = (m) => `${m.index} ${routedName(m)}`;
 const precisionText = (value, unit) => `${value.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${unit}`;
 
 // A single-filament job keeps the slicer's original total rather than a separate slot breakdown.
@@ -2883,7 +2887,7 @@ function filamentTable(tp, materials) {
     const expanded = expandedSlots.get(tp.key) ?? new Set(materials.filter((m) => m.observed?.support_interface).map((m) => m.index));
     for (const m of materials) {
         const button = el("button", { type: "button", title: [m.preset, routedSlot(m)].filter(Boolean).join(" · "),
-            "data-inspector-action": `slot-${m.index}` }, swatchOf(slotColor(m)), slotLabel(m));
+            "data-inspector-action": `slot-${m.index}` }, swatchOf(slotColor(m)), slotNumber(m.index), materialName(m));
         table.append(el("tr", {}, el("td", {}, button), amount(m.lengthMm, "mm", m.lengthSource), amount(m.weightG, "g", m.weightSource)));
         const parts = [["Model", m.modelWeightG], ["Support", m.supportWeightG], ["Prime tower", m.primeTowerWeightG],
             ["Flush", m.flushWeightG], ["Purge", m.purgeWeightG]].map(([label, value]) => {
@@ -2916,7 +2920,8 @@ function interfaceFacts(slice, materials) {
     if (!incomplete.length && !assignment.length && !layers.length && !contact.length) return [];
     const rows = [];
     const slots = new Set(assignment.flatMap((p) => p.slots));
-    if (slots.size) rows.push(["Filament", [...slots].map((index) => routedSlot(materials.find((m) => m.index === index) ?? { index })).join(", ")]);
+    if (slots.size) rows.push(["Filament", el("div", {}, ...[...slots].map((index) =>
+        slotLabel(index, routedName(materials.find((m) => m.index === index) ?? { index }))))]);
     const assigned = assignment[0]?.assigned;
     if (assigned && (slots.size !== 1 || !slots.has(assigned))) rows.push(["Expected", `Filament ${assigned}`, { cls: "bad" }]);
     for (const [i, count] of layers.entries()) {
@@ -4066,7 +4071,7 @@ function filamentRows(sides) {
             const label = `${prefix}${routedSlot(m)}`;
             const button = el("button", { type: "button", "data-role": `slot-${prefix}${index}`, "aria-label": label, "aria-pressed": !on && visible.length ? "mixed" : String(on),
                 title: [label, m.preset, `T${index - 1}`].filter(Boolean).join(" · ") },
-            legendSwatch(slotColor(m)), el("span", { text: routedSlot(m) }));
+            legendSwatch(slotColor(m)), slotLabel(index, routedName(m)));
             for (const i of group) {
                 const slot = i ? right : left;
                 const amounts = el("span", { class: "line-figures slot-figures" }, paired ? toolpathMark(sides[i].side.toLowerCase()) : "");
@@ -4120,56 +4125,51 @@ function renderLegend() {
     const timed = filament || sides.some((s) => s.byRole.size || s.extra.size);
     const list = $("legend-list");
     const active = list.contains(document.activeElement) ? document.activeElement.dataset.role : null;
-    const split = list.contains(document.activeElement) && document.activeElement.closest(".line-split")?.dataset.split;
-    const expanded = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.split));
     const scroll = $("legend-body").scrollTop;
     $("legend").classList.toggle("timed", timed);
+    $("legend").classList.toggle("multi", multi);
     $("legend").classList.toggle("paired", timed && Boolean(partner));
+    const lineLabel = (name, numbers = "") => multi ? slotLabel(numbers, name) : el("span", { text: name });
     const figures = (key, kind = "role") => timed ? sides.map((s) => lineFigures(s, key, kind, Boolean(partner))) : [];
     const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
     const rows = filament ? filamentRows(sides) : shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
         const parts = multi ? sides.flatMap(({ tp, side }) => (tp.overview?.materials ?? []).filter((m) => m.observed?.[r.role])
             .map((m) => ({ m, side, amount: m.observed[r.role] }))) : [];
-        const slots = [...new Set(parts.map(({ m }) => m.index))];
-        const name = roleName(r.role) + (slots.length ? `\u00a0·\u00a0${slots.join(",\u00a0")}` : "");
-        const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), title: `${on ? "Hide" : "Show"} ${roleName(r.role)}` },
-            legendSwatch(colorCss(r.color)), el("span", { text: name }), ...figures(r.role));
+        const slots = [...new Set(parts.map(({ m }) => m.index))].sort((a, b) => a - b);
+        const name = roleName(r.role);
+        const detail = parts.map(({ m, side, amount }) => [side, routedSlot(m), filamentText(amount.filamentMm),
+            amount.weightG == null ? "—" : gramsText(amount.weightG)].filter(Boolean).join(" · "));
+        const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), "aria-label": name,
+            title: [`${on ? "Hide" : "Show"} ${name}`, ...detail].join("\n") },
+            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")), ...figures(r.role));
+        if (detail.length) button.setAttribute("aria-description", detail.join("; "));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
             if (on) hidden.add(r.role);
             else hidden.delete(r.role);
             postUi({ kind: "toolpath", hidden: [...hidden] });
         });
-        const row = el("li", {}, button);
-        if (slots.length > 1 || new Set(parts.map(({ m }) => m.preset ?? m.material)).size > 1) {
-            const detail = el("details", { class: "line-split" }, el("summary", { text: "By filament" }));
-            detail.open = expanded.has(r.role);
-            detail.dataset.split = r.role;
-            for (const { m, side, amount } of parts) detail.append(el("div", { title: m.observedSource },
-                swatchOf(slotColor(m)), [side, slotLabel(m), filamentText(amount.filamentMm), amount.weightG == null ? "—" : gramsText(amount.weightG)].filter(Boolean).join(" · ")));
-            row.append(detail);
-        }
-        return row;
+        return el("li", {}, button);
     });
     const travelSwatch = legendSwatch(`#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`, { line: true });
     const travel = el("button", { type: "button", "data-role": "travel", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, el("span", { text: "Travel" }), ...(filament ? [] : figures("travel")));
+        travelSwatch, lineLabel("Travel"), ...(filament ? [] : figures("travel")));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
     rows.push(el("li", {}, travel));
     if (timed) {
         const names = new Set(sides.flatMap((s) => [...s.extra.keys()]));
-        if (!filament) for (const name of names) rows.push(el("li", { class: "time-only" }, el("span", { text: name }), ...figures(name, "extra")));
-        rows.push(el("li", { class: "print-total" }, el("span", { text: "Total" }), ...figures("total", "total")));
+        if (!filament) for (const name of names) rows.push(el("li", { class: "time-only" }, lineLabel(name), ...figures(name, "extra")));
+        rows.push(el("li", { class: "print-total" }, lineLabel("Total"), ...figures("total", "total")));
         for (const row of rows) {
             const button = row.querySelector("button");
             if (button && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", button.children[1].textContent);
-            (button ?? row).setAttribute("aria-description", [...row.querySelectorAll(".line-figures")].map((f) => f.title).join("; "));
+            const descriptions = [...row.querySelectorAll(".line-figures")].map((f) => f.title);
+            (button ?? row).setAttribute("aria-description", [button?.getAttribute("aria-description"), ...descriptions].filter(Boolean).join("; "));
         }
     }
     list.replaceChildren(...rows);
     if (active) [...list.querySelectorAll("button")].find((b) => b.dataset.role === active)?.focus({ preventScroll: true });
-    if (split) [...list.querySelectorAll("details")].find((d) => d.dataset.split === split)?.querySelector("summary").focus({ preventScroll: true });
     $("legend-body").scrollTop = scroll;
     const notes = [];
     const n = slots.main.linesOnlyLayers;

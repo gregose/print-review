@@ -598,6 +598,182 @@ test("slice takes the matching source's placement snapshot unless explicitly ove
         r.placementStatus().placements.find((p) => p.options.rotateXDeg === 30).id);
 });
 
+// Regions: the fake engine has no local probe, so tests supply the evidence a real probe returns.
+async function regionSetup(t) {
+    const setup = await sliceSetup(t);
+    const { workspace, root, model, detect } = setup;
+    const { Review } = await import(`${lib}/scene.mjs`);
+    const open = async (files = [model]) => {
+        const r = new Review({ workspacePath: workspace, workingDirectory: root });
+        t.after(() => r.close());
+        await r.load({ files });
+        return r;
+    };
+    const smaller = path.join(root, "smaller.stl");
+    writeFileSync(smaller, binaryStl(boxTriangles([-5, -5, -2], [5, 5, 6])));
+    const { spawn, calls } = fakeEngine();
+    const checkLocal = async (engine, catalog, presets, m) => Object.fromEntries(Object.keys(m.requested).map((key) => [key, { supported: true }]));
+    const run = async (r, input) => {
+        const { request, ...options } = r.sliceRequest({ machine: "Acme One 0.4 nozzle", ...input });
+        const result = await slice(request, { ...options, workspace, checkout: root, detect, spawn, checkLocal,
+            resolveSource: (m, sha) => r.modifierSource(m, sha), resolveRegion: (m, sha) => r.regionModifier(m, sha) });
+        await r.refreshCatalogue();
+        if (result.regionId) await r.keepRegion(result.regionId);
+        return { ...result, job: JSON.parse(readFileSync(path.join(result.artifact.path, "job.json"))) };
+    };
+    return { ...setup, open, smaller, run, calls };
+}
+
+test("one cylinder Region takes two settings; its volume follows the pose while Print Z stays on the bed", async (t) => {
+    const { open, run, workspace } = await regionSetup(t);
+    const r = await open();
+    // The 10 mm part sits on the bed at Print Z 0 upright; the cylinder is off-centre in +Y.
+    const cylinder = { shape: "cylinder", centerMm: [0, 3, 3], axis: [0, 0, 1], radiusMm: 1.5, lengthMm: 4 };
+    const hole = await r.saveRegion({ target: cylinder });
+    assert.equal(hole.label, "Cylinder Ø3 × 4 mm");
+    assert.equal(hole.frame, "model");
+    assert.deepEqual([hole.span.fromMm, hole.span.toMm], [3, 7]);
+    const band = await r.saveRegion({ target: { shape: "height", fromMm: 2, toMm: 4 } });
+    assert.equal(band.label, "Print Z 2–4 mm");
+    assert.equal(band.frame, "print");
+    const walls = await run(r, { version: r.versions()[0].id, modifiers: [{ id: "walls", kind: "settings", regionId: hole.regionId, overrides: { wall_loops: 4 } }] });
+    const infill = await run(r, { version: r.versions()[0].id, modifiers: [{ id: "thick", kind: "settings", regionId: hole.regionId, overrides: { wall_loops: 6 } }] });
+    assert.deepEqual([walls.regionId, infill.regionId], [hole.regionId, hole.regionId]);
+    assert.deepEqual([walls.job.modifiers[0].target, infill.job.modifiers[0].target], [cylinder, cylinder]);
+    assert.deepEqual([walls.job.modifiers[0].overrides, infill.job.modifiers[0].overrides], [{ wall_loops: "4" }, { wall_loops: "6" }]);
+    let status = r.status();
+    const listed = status.regions.find((x) => x.regionId === hole.regionId);
+    assert.deepEqual(new Set(listed.toolpathKeys), new Set([walls.toolpathKey, infill.toolpathKey]));
+    assert.deepEqual(status.toolpaths.filter((s) => s.regionId === hole.regionId).length, 2);
+    assert.deepEqual(walls.job.modifiers[0].heightRangeMm, [3, 7]);
+
+    // Lying on its side, the +Y cylinder rises with the model; the Print Z band does not move.
+    await r.place({ placement: { rotateXDeg: 90 } });
+    status = r.status();
+    const span = (id) => status.regions.find((x) => x.regionId === id).span;
+    assert.deepEqual([span(hole.regionId).fromMm, span(hole.regionId).toMm], [6.5, 9.5]);
+    assert.deepEqual([span(band.regionId).fromMm, span(band.regionId).toMm], [2, 4]);
+    const turned = await run(r, { version: r.versions()[0].id, modifiers: [{ id: "walls", kind: "settings", regionId: hole.regionId, overrides: { wall_loops: 4 } }] });
+    const level = await run(r, { version: r.versions()[0].id, modifiers: [{ id: "walls", kind: "settings", regionId: band.regionId, overrides: { wall_loops: 4 } }] });
+    assert.deepEqual(turned.job.modifiers[0].heightRangeMm, [6.5, 9.5]);
+    assert.deepEqual(turned.job.modifiers[0].target, cylinder);
+    assert.deepEqual(level.job.modifiers[0].heightRangeMm, [2, 4]);
+    assert.equal(turned.regionId, hole.regionId);
+    // Toolpath names lead with the Region as the Regions group reads it.
+    const named = (key) => r.status().toolpaths.find((s) => s.toolpathKey === key);
+    assert.equal(named(level.toolpathKey).settingsLabel, "Print Z 2–4 mm · Walls 4");
+    assert.equal(named(walls.toolpathKey).settingsLabel, "Cylinder Ø3 × 4 mm · Walls 4");
+    assert.equal(named(turned.toolpathKey).label, "Cylinder Ø3 × 4 mm · Walls 4; rotated X 90°");
+    assert.ok(existsSync(path.join(workspace, "files", "print-review", "regions.json")));
+});
+
+test("one Model Region serves two Versions, keeps its name and outlives the results and Version that defined it", async (t) => {
+    const { open, run, smaller, model } = await regionSetup(t);
+    const r = await open();
+    await r.load({ files: [smaller], version: true });
+    const [original, small] = r.versions();
+    // An inline target, as earlier jobs recorded it, derives the Model's Region without saving it.
+    const target = { shape: "height", fromMm: 2, toMm: 4 };
+    const first = await run(r, { version: small.id, modifiers: [{ id: "band", kind: "settings", target, overrides: { wall_loops: 4 } }] });
+    const [derived] = r.status().regions;
+    assert.equal(r.status().regions.length, 1);
+    assert.equal(derived.saved, false);
+    assert.equal(r.status().toolpaths[0].regionId, derived.regionId);
+    const second = await run(r, { version: original.id, modifiers: [{ id: "band", kind: "settings", regionId: derived.regionId, overrides: { wall_loops: 4 } }] });
+    assert.equal(second.regionId, derived.regionId);
+    let [shared] = r.status().regions;
+    assert.equal(r.status().regions.length, 1);
+    assert.deepEqual(shared.versions, [original.id, small.id]);
+    assert.deepEqual(new Set(shared.toolpathKeys), new Set([first.toolpathKey, second.toolpathKey]));
+    await r.saveRegion({ regionId: shared.regionId, name: "Cavity band" });
+    // The panel row leads with the name and keeps the Print Z span beside it.
+    const { regionCaption, regionRow } = await import(`${lib}/../web/review.js`);
+    [shared] = r.status().regions;
+    const row = regionRow(shared, ["Original", "Smaller"]);
+    assert.equal(row.name, "Cavity band · Print Z 2–4 mm");
+    assert.equal(row.meta, "Used on Original and Smaller");
+    assert.equal(row.title, "Cavity band · Print Z 2–4 mm\nPrint Z, above the bed\nUsed on Original and Smaller");
+    assert.equal(regionCaption(shared), shared.title);
+    assert.equal(regionRow({ ...shared, available: false, reason: "Mask unavailable" }, []).meta, "Mask unavailable");
+    await r.remove({ id: small.id });
+    [shared] = r.status().regions;
+    assert.equal(shared.regionId, derived.regionId);
+    assert.equal(shared.name, "Cavity band");
+    assert.deepEqual(shared.versions, [original.id]);
+    const reopened = await open([model]);
+    assert.deepEqual(reopened.status().regions.map((x) => [x.regionId, x.name, x.label]), [[derived.regionId, "Cavity band", "Print Z 2–4 mm"]]);
+});
+
+test("a Print Z beyond the placement, a missing mask and another Model's Region are refused by name", async (t) => {
+    const { open, run, smaller, root, workspace, calls } = await regionSetup(t);
+    const r = await open();
+    await r.load({ files: [smaller], version: true });
+    const [original, small] = r.versions();
+    const band = await r.saveRegion({ target: { shape: "height", fromMm: 5, toMm: 10 } });
+    const modifier = (regionId, id = "band") => [{ id, kind: "settings", regionId, overrides: { wall_loops: 4 } }];
+    assert.equal((await run(r, { version: original.id, modifiers: modifier(band.regionId) })).job.modifiers[0].heightRangeMm.join(), "5,10");
+    const before = calls.length;
+    await assert.rejects(run(r, { version: small.id, modifiers: modifier(band.regionId) }),
+        { code: "invalid_input", message: "band: Print Z ends at 10 mm; this placement is 8 mm tall." });
+    assert.equal(calls.length, before);
+    r.showVersion(small);
+    assert.equal(r.status().regions.find((x) => x.regionId === band.regionId).spanError, "Print Z ends at 10 mm; this placement is 8 mm tall.");
+
+    const maskFile = path.join(root, "cavity-mask.stl");
+    writeFileSync(maskFile, binaryStl(boxTriangles([-2, -2, 0], [2, 2, 4])));
+    const mask = await r.saveRegion({ target: { shape: "mesh", file: maskFile } });
+    assert.match(mask.label, /^STL mask · cavity-mask · 4 × 4 × 4 mm$/);
+    const pinned = path.join(workspace, "files", "print-review", "masks");
+    rmSync(maskFile);
+    const masked = await run(r, { version: original.id, modifiers: [{ id: "cavity", kind: "settings", regionId: mask.regionId, overrides: { wall_loops: 4 } }] });
+    assert.equal(masked.job.modifiers[0].meshSha256, r.status().regions.find((x) => x.regionId === mask.regionId).meshSha256);
+    for (const f of readdirSync(pinned)) rmSync(path.join(pinned, f));
+    rmSync(masked.artifact.path, { recursive: true });
+    await r.refreshCatalogue();
+    const spawned = calls.length;
+    const missing = r.status().regions.find((x) => x.regionId === mask.regionId);
+    assert.deepEqual([missing.available, missing.reason], [false, "Mask unavailable"]);
+    await assert.rejects(run(r, { version: original.id, modifiers: modifier(mask.regionId) }), { code: "mask_unavailable", message: /^Mask unavailable/ });
+    const shown = r.status().toolpaths.find((s) => s.version === original.id);
+    await assert.rejects(r.analyze({ toolpathKey: shown.toolpathKey, regionId: mask.regionId }), { code: "mask_unavailable" });
+    await assert.rejects(r.analyze({ toolpathKey: shown.toolpathKey, regionId: band.regionId, region: { shape: "height", fromMm: 1, toMm: 2 } }), /region or regionId/);
+
+    const other = path.join(root, "bracket.stl");
+    writeFileSync(other, binaryStl(boxTriangles([0, 0, 0], [20, 20, 20])));
+    const elsewhere = await open([other]);
+    assert.notEqual(elsewhere.status().model.key, r.status().model.key);
+    assert.deepEqual(elsewhere.status().regions, []);
+    await assert.rejects(run(elsewhere, { files: [other], modifiers: modifier(band.regionId) }),
+        { code: "invalid_input", message: "Print Z 5–10 mm belongs to another Model" });
+    await assert.rejects(run(r, { files: [other], modifiers: modifier(band.regionId) }), /not a Version of the Model/);
+    await assert.rejects(run(r, { version: original.id, modifiers: modifier("region:unknown") }), { code: "not_found" });
+    await assert.rejects(run(r, { version: original.id, modifiers: [{ ...modifier(band.regionId)[0], target: { shape: "height", fromMm: 1, toMm: 2 } }] }),
+        /regionId or target/);
+    assert.equal(calls.length, spawned);
+});
+
+test("save_region keeps a section's Print Z for any placement and a normalised axis as stored", async (t) => {
+    const { open, run } = await regionSetup(t);
+    const r = await open();
+    const [version] = r.versions();
+    await r.place({ placement: { rotateXDeg: 90 } });
+    await r.setSection({ axis: "z", height: 3 });
+    const band = await r.saveRegion({ target: { shape: "height", toMm: 6 }, source: { modelHash: version.info.source.sha256, section: "fromMm" } });
+    assert.deepEqual([band.target.fromMm, band.target.toMm], [3, 6]);
+    await r.place({ id: version.poses.upright.id });
+    const upright = await run(r, { version: version.id, modifiers: [{ id: "band", kind: "settings", regionId: band.regionId, overrides: { wall_loops: 4 } }] });
+    assert.deepEqual(upright.job.modifiers[0].heightRangeMm, [3, 6]);
+    // One division leaves this axis 1.5ε from unit length; it must read back as the same Region.
+    const cylinder = { shape: "cylinder", centerMm: [0, 0, 3], axis: [-0.563, -0.177, -0.954], radiusMm: 1, lengthMm: 4 };
+    const hole = await r.saveRegion({ target: cylinder });
+    await r.refreshCatalogue();
+    assert.equal(r.status().regionError, undefined);
+    const used = await run(r, { version: version.id, modifiers: [{ id: "hole", kind: "settings", regionId: hole.regionId, overrides: { wall_loops: 4 } }] });
+    assert.deepEqual(used.job.modifiers[0].target.axis, hole.target.axis);
+    assert.equal(r.status().toolpaths.find((s) => s.toolpathKey === used.toolpathKey).regionId, hole.regionId);
+    assert.equal(r.status().regions.length, 2);
+});
+
 test("slice writes the artifact contract from a fake engine run in the sandbox", async (t) => {
     const { engine, workspace, model, detect, root } = await sliceSetup(t);
     const { spawn, calls } = fakeEngine();

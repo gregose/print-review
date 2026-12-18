@@ -152,6 +152,10 @@ Ask for one height range, box, cylinder, sphere or STL mask per toolpath. A rang
 
 > Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain toolpath.
 
+**Model → Regions** lists where local changes apply, once for the model and shared by all its versions. A box, cylinder, sphere or STL mask follows the model in every placement. A **Print Z** range is measured from the bed, so it stays at the same height whatever the placement. Select a Region to see it in the view, name it, check its Print Z span on the selected placement or open the toolpaths that use it.
+
+> Use the Print Z 5–10 mm Region on both the original and the smaller cavity, with three walls on one and four on the other.
+
 An STL mask uses the model's own coordinates. It can hold several separate closed solids. A mask that is wholly inside out is turned outward, as both slicers do. Open, intersecting or nested masks are refused with the reason. The toolpath keeps a copy of the mask, so later changes to the file don't alter it.
 
 After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test toolpath with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.

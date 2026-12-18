@@ -63,14 +63,22 @@ export function overrideLabel(overrides) {
     return shown.length ? `${shown.join(", ")}${entries.length > 3 ? ` +${entries.length - 3}` : ""}` : null;
 }
 
-function regionLabel(m) {
+const mm = (v) => Number.isFinite(v) ? String(Number(v.toFixed(3))) : "?";
+const dims = (values) => values.map(mm).join(" × ");
+
+/** A Region's label from its shape: "Print Z 5–10 mm", "Box 20 × 12 × 4 mm" or "STL mask · Rib · 18 × 7 × 5 mm". */
+export function regionLabel(m) {
     const t = m?.target;
     if (!t) return null;
-    if (t.shape === "height") return `Print Z ${t.fromMm}–${t.toMm} mm`;
-    if (t.shape === "mesh") return [text(t.file?.label)?.split(/[\\/]/).pop() ?? "STL mask", text(t.file?.sha256)?.slice(0, 7)].filter(Boolean).join(" · ");
-    if (t.shape === "box" && Array.isArray(t.sizeMm)) return `Box ${t.sizeMm.join(" × ")} mm`;
-    if (t.shape === "cylinder") return `Cylinder Ø${2 * t.radiusMm} × ${t.lengthMm} mm`;
-    if (t.shape === "sphere") return `Sphere Ø${2 * t.radiusMm} mm`;
+    if (t.shape === "height") return `Print Z ${mm(t.fromMm)}–${mm(t.toMm)} mm`;
+    if (t.shape === "mesh") {
+        const name = text(t.file?.label)?.split(/[\\/]/).pop().replace(/\.stl$/i, "");
+        const size = Array.isArray(m.mask?.sizeMm) && `${dims(m.mask.sizeMm)} mm`;
+        return ["STL mask", name, size].filter(Boolean).join(" · ");
+    }
+    if (t.shape === "box" && Array.isArray(t.sizeMm)) return `Box ${dims(t.sizeMm)} mm`;
+    if (t.shape === "cylinder") return `Cylinder Ø${mm(2 * t.radiusMm)} × ${mm(t.lengthMm)} mm`;
+    if (t.shape === "sphere") return `Sphere Ø${mm(2 * t.radiusMm)} mm`;
     return null;
 }
 

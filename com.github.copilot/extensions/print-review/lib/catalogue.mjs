@@ -7,7 +7,8 @@ import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { boundedData, readJsonBytes } from "./toolpath.mjs";
 import { printEstimates } from "./evidence.mjs";
-import { isBookkeeping, overrideLabel, poseLabel, settingLabel, sliceInputs, slicePreset } from "./inputs.mjs";
+import { isBookkeeping, overrideLabel, poseLabel, regionLabel, settingLabel, sliceInputs, slicePreset } from "./inputs.mjs";
+import { regionCaption } from "../web/review.js";
 import { specOf } from "./settings.mjs";
 import { headerTotals } from "./gcode.mjs";
 import { profileFromJob } from "./slice-profiles.mjs";
@@ -32,9 +33,11 @@ export function sliceLabel(job, name, includePose = true) {
     return pose ? `${settings}; ${pose}` : settings;
 }
 
-export function modifierLabel({ label, kind, target, requested }) {
-    const subject = label ?? (target.shape === "height" ? `${target.fromMm}–${target.toMm} mm` : target.shape === "mesh" ? target.file?.label ?? "Mask"
-        : target.shape.charAt(0).toUpperCase() + target.shape.slice(1));
+// The local change as its Region ("Print Z 5–10 mm", "Lid · Box 20 × 12 × 4 mm"), then its values.
+export function modifierLabel(m) {
+    const { label, kind, requested } = m;
+    const shape = String(m.target?.shape ?? "region");
+    const subject = regionCaption({ name: label, label: regionLabel(m) ?? shape.charAt(0).toUpperCase() + shape.slice(1) });
     const values = Object.entries(requested ?? {}).map(([k, v]) => `${settingLabel(k)} ${v}${k === "layer_height" ? " mm" : ""}`);
     return `${subject} · ${kind === "settings" ? values.join(", ") : String(kind).replace("_", " ")}`;
 }

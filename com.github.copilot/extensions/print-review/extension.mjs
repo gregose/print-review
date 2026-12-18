@@ -125,15 +125,23 @@ const actionHandlers = {
     remove: async (ctx) => (await review(ctx)).run((r) => r.remove(ctx.input, "agent")),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
     save_slice_profile: async (ctx) => (await review(ctx)).run((r) => r.saveProfile(ctx.input)),
+    save_region: async (ctx) => (await review(ctx)).run((r) => r.saveRegion(ctx.input, workingDirectory(ctx))),
     // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
     slice: async (ctx) => {
         const entry = await review(ctx);
         const { request, ...options } = await entry.run((r) => r.sliceRequest(ctx.input));
         const checkout = await entry.checkout(request.checkout, workingDirectory(ctx));
         const result = await slice(request, { workspace: workspaceOf(ctx), checkout, ...options,
-            resolveSource: (input, sha) => entry.run((r) => r.modifierSource(input, sha)) });
+            resolveSource: (input, sha) => entry.run((r) => r.modifierSource(input, sha)),
+            resolveRegion: (input, sha) => entry.run((r) => r.regionModifier(input, sha)) });
         await entry.run(async (r) => {
             await r.refreshCatalogue();
+            // The reused Region stays on the Model even if this result is removed. The job alone also derives it.
+            if (result.regionId) {
+                await r.keepRegion(result.regionId).catch((error) => {
+                    if (!(error instanceof CanvasError)) throw error;
+                });
+            }
             r.changed();
         });
         return result;

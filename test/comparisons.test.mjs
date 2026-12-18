@@ -1206,6 +1206,21 @@ test("a slice is named by its overrides, else Default, and by its pose; ids with
     assert.equal(sliceLabel({ sliceId: "20261214-071905Z-0a1b2e", profiles, overrides: {}, placement: { rotateZDeg: 0, center: [90, 90] } }), "Default");
 });
 
+test("a local modifier is named by its Region, Print Z for a height range, and a label prefixes the shape without replacing it", async () => {
+    const { sliceLabel, modifierLabel } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
+    const job = (m) => ({ sliceId: "20261214-071906Z-0a1b2f", overrides: {}, modifiers: [m] });
+    const band = { kind: "settings", target: { shape: "height", fromMm: 5, toMm: 10 }, requested: { wall_loops: "4" } };
+    assert.equal(sliceLabel(job(band)), "Print Z 5–10 mm · Walls 4");
+    assert.equal(sliceLabel(job({ ...band, label: "Cavity" })), "Cavity · Print Z 5–10 mm · Walls 4");
+    const box = { kind: "settings", label: "Lid", target: { shape: "box", centerMm: [0, 0, 0], sizeMm: [20, 12, 4] }, requested: { sparse_infill_density: "30%" } };
+    assert.equal(modifierLabel(box), "Lid · Box 20 × 12 × 4 mm · Infill 30%");
+    assert.equal(modifierLabel({ kind: "support_blocker", target: { shape: "sphere", centerMm: [0, 0, 0], radiusMm: 3 } }), "Sphere Ø6 mm · support blocker");
+    assert.equal(modifierLabel({ kind: "settings", target: { shape: "mesh", file: { path: "masks/cavity.stl", label: "cavity.stl" } }, mask: { sizeMm: [10, 10, 5] },
+        requested: { wall_loops: "2" } }), "STL mask · cavity · 10 × 10 × 5 mm · Walls 2");
+    // A recorded job with a partial target still reads as its shape.
+    assert.equal(modifierLabel({ kind: "settings", target: { shape: "box" }, requested: { wall_loops: "2" } }), "Box · Walls 2");
+});
+
 test("listed slices carry print and filament estimates from the G-code footer without parsing the toolpath", async (t) => {
     const { findSlices } = await import("../com.github.copilot/extensions/print-review/lib/catalogue.mjs");
     const workspace = tempDir(t);

@@ -98,6 +98,30 @@ export function comparisonMeta(c) {
     return [differ || (!missing && "Same inputs"), missing].filter(Boolean).join(" · ");
 }
 
+export function replayOutcome(detail) {
+    if (detail?.origin !== "re-slice") return [];
+    const v = detail.verification;
+    const verdict = v?.verified === false ? "Verification failed" : v?.verified === true ? "Verified"
+        : v?.unavailable ?? "Verification unavailable";
+    const rows = [["Export", verdict, { cls: v?.verified === false ? "bad" : "" }]];
+    const result = { unchanged: "Extrusion unchanged", differs: "Extrusion differs", not_established: "Extrusion not established" };
+    for (const [label, status] of [["Standalone", detail.differences?.status], ["Export slice", v?.export], ["Embedded", v?.embedded]]) {
+        if (label !== "Standalone" && (!status || status === "unchanged")) continue;
+        rows.push([label, result[status] ?? "Extrusion unavailable"]);
+    }
+    return rows;
+}
+
+const accelerationLabels = new Map([["machine_max_acceleration_x", "X axis"], ["machine_max_acceleration_y", "Y axis"],
+    ["machine_max_acceleration_z", "Z axis"], ["machine_max_acceleration_e", "Extruder"], ["machine_max_acceleration_travel", "Travel"]]);
+
+// Studio can record separate normal and silent limits. Collapse only identical values.
+function acceleration(value) {
+    if (value == null) return "Not recorded";
+    const values = String(value).split(",");
+    return values.every((v) => v === values[0]) ? values[0] : String(value);
+}
+
 // The comparison's two sides, one part per row: Version, Placement, Slice profile and any Local modifier.
 // A part both sides share has the same value on both. A part that differs is followed by what differs
 // inside it. A value one side didn't record never counts as a difference. Checks that couldn't be
@@ -161,8 +185,17 @@ export function sideParts(c, versions = {}) {
         }
     }
     if (!presetsDiffer) {
+        if (reslice) {
+            for (const [key, label] of accelerationLabels) {
+                const limit = changes.find((ch) => ch.key === key);
+                if (!limit) continue;
+                const a = acceleration(limit.a), b = acceleration(limit.b);
+                add(label, a === b ? limit.a : a, a === b ? limit.b : b, key, "Acceleration limits · mm/s²");
+            }
+        }
         // A requested change is what the jobs asked for where the G-code shows no difference.
         for (const ch of changes) {
+            if (reslice && accelerationLabels.has(ch.key)) continue;
             const display = (v) => v == null ? "Not recorded" : value(settingValue(ch.key, v), ch.unit);
             add(ch.label ?? ch.key, display(ch.a), display(ch.b), ch.key, ch.requested ? "Requested" : "Effective · G-code");
         }

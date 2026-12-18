@@ -203,9 +203,9 @@ If verification fails, the project and `export.json` stay in the session. Your a
 
 When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
 
-![All 72 layers of the upright A1 re-slice. Inspect reports unchanged extrusion, different effective acceleration limits and estimates of 16m 30s for the reviewed job and 16m 25s for the project.](docs/images/export-differences.png)
+![Inspect shows that the A1 export failed verification even though standalone extrusion was unchanged. The two M201 commands differ on X and Y, and the print estimate drops from 16m 30s to 16m 25s.](docs/images/export-differences.png)
 
-**This export failed verification.** Extrusion was unchanged, but Bambu Studio's command line capped X, Y and travel acceleration at 6,000 mm/s². The project kept the A1 limits of 12,000 mm/s² for X and Y and 9,000 mm/s² for travel. The standalone re-slice changed the acceleration command and cut five seconds from the estimate. The project also kept the full filament drying lists.
+**This export failed verification.** Bambu Studio's command line capped X, Y and travel acceleration at 6,000 mm/s². Expand **M201 changed** to see the project's X and Y limits of 12,000 mm/s². The separate travel setting rose to 9,000 mm/s². The standalone re-slice shortened the estimate by five seconds without changing extrusion. **Failed checks** lists the checks that failed, and **Filament drying lists** shows the exact values Studio kept.
 
 ## Working with your agent
 

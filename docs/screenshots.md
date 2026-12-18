@@ -54,7 +54,7 @@ Download and check the [original Copilot STL](#prepare-the-model-and-the-compari
 
 Check `export.json`, starting with the standalone re-slice. This export failed verification. All three stages reported **Extrusion unchanged**, but the reviewed job capped X, Y and travel acceleration at 6000 mm/s². The project kept 12000 for X and Y and 9000 for travel. The `M201` command and the estimate (16m 30s versus 16m 25s) changed. The five `filament_dev_*` drying lists also differ because the project keeps the full lists. If the outcome changes, use the actual result in the capture and caption.
 
-In **Inspect → Catalogue → Comparisons**, open the recorded job against **Re-slice** with **Flip** on B. Use `goto_layer` with `height: 14.4` and `below: 100` to show all 72 layers. Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `54`. Fold **Role** and leave **Inspect** at the top with the standalone result, effective settings and both estimates visible. Capture the whole dark 1240 × 1110 panel as `docs/images/export-differences.png`.
+In **Inspect → Catalogue → Comparisons**, open the recorded job against **Re-slice** with **Flip** on B. Use `goto_layer` with `height: 14.4` and `below: 100` to show all 72 layers. Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `54`. Fold **Role**. Expand **M201 changed** to show both commands. Leave **Failed checks** and **Filament drying lists** folded. Scroll **Inspect** to the top so the export verdict, standalone extrusion result, acceleration limits and both estimates are visible. Capture the whole dark 1110 × 835 panel as `docs/images/export-differences.png`.
 
 ## Prepare the model and the comparison
 

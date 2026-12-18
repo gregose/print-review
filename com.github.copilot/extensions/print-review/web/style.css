@@ -702,6 +702,8 @@ table.sides td.same, table.sides tr.note td { color: var(--muted); }
 #inspector.comparison :is(table.sides, table.delta) { table-layout: fixed; }
 #inspector.comparison :is(table.sides, table.delta) tr:first-child > :first-child { width: calc(var(--label-col) + 10px); box-sizing: border-box; }
 #inspector.comparison :is(table.sides, table.delta) tr:first-child > :nth-child(2) { width: 25%; box-sizing: border-box; }
+#inspector.comparison .replay-details table.delta tr:first-child > th { width: 50%; }
+#inspector.comparison dd.bad { color: color-mix(in srgb, var(--danger) 72%, var(--fg)); font-weight: var(--font-weight-semibold, 600); }
 #inspector.comparison table.delta.numeric td:not(:first-child) { white-space: nowrap; }
 #inspector.comparison table.delta td { overflow-wrap: anywhere; }
 #inspector .modifier-section > h3 { margin: 18px 0 6px; }

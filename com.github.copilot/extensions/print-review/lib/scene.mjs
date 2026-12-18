@@ -14,7 +14,7 @@ import { Placements } from "./placements.mjs";
 import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
-import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bambu/replay.mjs";
+import { replayDetail, replayFindings, replayIdentity, replayRows, restoreVerification } from "./bambu/replay.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, decisionOf, findingList, withSubjects, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
@@ -2759,6 +2759,7 @@ export class Review {
                 });
             this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
             this.pruneComparisons();
+            for (const c of this.comparisons) await restoreVerification(this.workspacePath, c);
             const open = record.compare && this.comparisons.find((c) => c.id === record.compare.id);
             this.compareView = null;
             if (open) {

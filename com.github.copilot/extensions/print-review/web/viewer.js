@@ -10,7 +10,7 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
 import { translucentModel, translucentMask } from "./translucent.js";
 import { PANEL_TABS, collectionOf, collections, pathsByPlacement, pruneSelection, restorePanel, visibleSubject } from "./panel.js";
 import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts,
-    interfaceStops, layerPaths, settingName, settingValue } from "./comparison.js";
+    interfaceStops, layerPaths, replayOutcome, settingName, settingValue } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, gripDirection, railEntry, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -2721,11 +2721,11 @@ function comparisonFigures({ a, b, delta, reason, source }, format, unit) {
     return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
 
-function replayDifferences(c) {
+function replayDifferences(c, lead) {
     const diff = c.detail.differences;
     if (!diff.reasons.length && !Object.values(diff.counts).some(Boolean)) return [];
-    const out = [heading("Differences", "gcode")];
-    for (const reason of diff.reasons) out.push(el("p", { class: "muted", text: reason }));
+    const out = [];
+    for (const reason of diff.reasons) lead.push(el("p", { class: "muted", text: reason }));
     const describe = (move) => {
         if (!move) return "–";
         const layer = move.layer == null ? "" : `Layer ${move.layer + 1} · `;
@@ -2735,7 +2735,8 @@ function replayDifferences(c) {
     };
     for (const [key, label] of [["extrusion", "Extrusion"], ["travel", "Travel and other commands"], ["progress", "Progress"], ["annotations", "Annotations"]]) {
         if (!diff.counts[key]) continue;
-        const details = el("details", { class: "replay-details" }, el("summary", { text: `${label} · ${diff.counts[key]}` }));
+        const command = key === "travel" && c.detail.verification?.command;
+        const details = el("details", { class: "replay-details" }, el("summary", { text: command ? `${command} changed` : `${label} · ${diff.counts[key]}` }));
         const render = async () => {
             if (!details.open || details.childElementCount > 1) return;
             const pending = el("p", { role: "status", text: "Loading…" });
@@ -2757,9 +2758,10 @@ function replayDifferences(c) {
             else expanded.delete(id);
             render();
         });
-        out.push(details);
+        if (command || key === "extrusion") lead.push(details);
+        else out.push(details);
     }
-    return out;
+    return out.length ? [heading("Differences", "gcode"), ...out] : [];
 }
 
 function geometryText(name) {
@@ -2810,10 +2812,20 @@ function comparisonInspector(c) {
     };
     const jobs = c.kind === "toolpath" && !c.detail?.unavailable;
     const namedByProfile = jobs && profile?.changed && ["a", "b"].every((k) => profile[k] === sideName(c, k));
-    const out = [
-        ...(jobs ? [link("a"), link("b")] : []),
-        c.summary ? el("p", { class: "description", text: c.summary }) : "",
-    ];
+    const outcome = replayOutcome(c.detail);
+    const out = [];
+    if (outcome.length) {
+        out.push(facts(outcome));
+        const { project = [], standalone = [] } = c.detail.verification ?? {};
+        if (project.length || standalone.length) {
+            out.push(el("details", { "data-section": "verification" },
+                el("summary", { text: `Failed checks · ${project.length + standalone.length}` }),
+                facts([project.length && ["Project", project.join(", ")], standalone.length && ["Standalone", standalone.join(", ")]])));
+        }
+    }
+    if (jobs) out.push(link("a"), link("b"));
+    if (!outcome.length && c.summary) out.push(el("p", { class: "description", text: c.summary }));
+    const differences = c.detail?.differences ? replayDifferences(c, out) : [];
     if (jobs && c.open && c.layers && state.toolpath && state.partner) {
         const rail = railTp().layers;
         const stops = interfaceStops(sliceById(c.a), sliceById(c.b), rail);
@@ -2834,7 +2846,9 @@ function comparisonInspector(c) {
         if (rows.length) out.push(abTable(c, rows));
         if (c.currentLayer) out.push(layerAmounts(c));
     }
-    out.push(abTable(c, namedByProfile ? parts.filter((p) => p !== profile) : parts));
+    const drying = outcome.length ? new Set(c.detail.verification?.drying) : new Set();
+    const lists = parts.filter((p) => drying.has(p.title));
+    out.push(abTable(c, parts.filter((p) => (!namedByProfile || p !== profile) && !drying.has(p.title))));
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         const common = Object.entries(c.sides.a.overrides ?? {}).filter(([key, v]) =>
@@ -2891,7 +2905,9 @@ function comparisonInspector(c) {
             out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
-        if (d.differences) out.push(...replayDifferences(c));
+        out.push(...differences);
+        if (lists.length) out.push(el("details", { "data-section": "drying" },
+            el("summary", { text: `Filament drying lists · ${lists.length}` }), abTable(c, lists)));
         out.push(...findingsFor(c.id));
         return out;
     }

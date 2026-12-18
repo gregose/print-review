@@ -20,6 +20,7 @@ const { readBambuProject } = projectLib;
 const { readZip } = await import(`${lib}/zip.mjs`);
 const { placedBounds, zipStore } = await import(`${lib}/orca/project.mjs`);
 const { explainStage } = await import(`${lib}/bambu/differences.mjs`);
+const { replayDetail, restoreVerification } = await import(`${lib}/bambu/replay.mjs`);
 const { Review, readCanvasRecord } = await import(`${lib}/scene.mjs`);
 const { sameView } = await import(`${lib}/views.mjs`);
 
@@ -345,6 +346,21 @@ test("unverified placement keeps stage evidence but does not offer a comparison"
     assert.equal(listed, false);
 });
 
+test("a command-only failure keeps the export verdict separate from extrusion and explained lists", async (t) => {
+    const body = (kind, text) => text.replace("G1 X1", `M201 X${kind === "slice" ? 4000 : 8000}\nG1 X1`);
+    const { ctx, sliceId } = await sliced(t, undefined, {}, body);
+    const { spawn } = fakeEngine({ body, roundTrip: { settings: { filament_dev_ams_drying_time: "12,12,6" } } });
+    let report;
+    await assert.rejects(exportProject({ sliceId }, { ...ctx, spawn, onUnverified: (data) => { report = data.report; } }), { code: "export_unverified" });
+    const { verification, differences } = replayDetail(report);
+    assert.equal(verification.verified, false);
+    assert.equal(differences.status, "unchanged");
+    assert.equal(verification.command, "M201");
+    assert.deepEqual(verification.drying, ["filament_dev_ams_drying_time"]);
+    assert.ok(verification.standalone.includes("toolpath"));
+    assert.equal(replayDetail({ ...report, verified: true }).verification.verified, null);
+});
+
 test("unverified export stages a reusable comparison and side-specific findings without moving the review", async (t) => {
     const body = (kind, text) => {
         const replay = kind === "roundtrip";
@@ -386,6 +402,8 @@ test("unverified export stages a reusable comparison and side-specific findings 
     assert.equal(status.comparisons.length, 1);
     assert.equal(status.comparisons[0].open, false);
     assert.equal(status.comparisons[0].detail.differences.counts.extrusion, 3);
+    assert.equal(status.comparisons[0].detail.verification.verified, false);
+    assert.equal(status.comparisons[0].detail.differences.status, "differs");
     assert.equal(status.comparisons[0].sides.b.label, "Re-slice");
     assert.match(status.comparisons[0].changeLabel, /^Re-slice/);
     const request = { kind: "replay_rows", inputHash: status.comparisons[0].detail.inputHash, field: "extrusion" };
@@ -406,7 +424,10 @@ test("unverified export stages a reusable comparison and side-specific findings 
     const closed = scene.sceneRecord();
     await scene.navigate(annotations[1].itemId);
     const restored = await open();
-    await restored.restoreScene(await readCanvasRecord(scene.sceneFile), root);
+    const legacy = await readCanvasRecord(scene.sceneFile);
+    delete legacy.comparisons[0].detail.verification;
+    await restored.restoreScene(legacy, root);
+    assert.deepEqual(restored.status().comparisons[0].detail.verification, status.comparisons[0].detail.verification);
     assert.equal(restored.status().review.selected, annotations[1].itemId);
     assert.equal(restored.status().view.toolpath.layer, 2);
     assert.ok(restored.status().comparisons[0].detail.changes.some((d) => d.key === "different_settings_to_system"));
@@ -426,6 +447,12 @@ test("unverified export stages a reusable comparison and side-specific findings 
     altered.differences.standalone.extrusion = [];
     writeFileSync(file, JSON.stringify(altered));
     await assert.rejects(scene.handleUi(request), { code: "slice_mismatch" });
+    const pair = legacy.comparisons[0];
+    await restoreVerification(workspace, pair);
+    assert.equal(pair.detail.verification.unavailable, "Export report changed");
+    pair.report = "files/print-review/projects/missing/export.json";
+    await restoreVerification(workspace, pair);
+    assert.equal(pair.detail.verification.unavailable, "Export report unavailable");
     evidence.report.aligned = false;
     assert.equal(await restored.registerReplay(evidence), undefined);
 

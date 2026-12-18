@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, layerPaths, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, layerPaths, profileTitles, replayOutcome, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
 
 test("layer paths report each side's extrusion, independent of the direction of the delta", () => {
     const role = (baseline, candidate, change) => ({ change, pathMm: { baseline, candidate } });
@@ -215,6 +215,33 @@ test("a re-slice keeps the reviewed inputs and lists the settings the exported p
         ["Placement", "Upright · X100 Y90 mm (both)"],
         ["Slice profile", "H2D PETG | Exported project"],
         ["  Wipe tower X", "165 | 15"],
+    ]);
+});
+
+test("a standalone extrusion match does not clear a failed export or mask another stage", () => {
+    const detail = { origin: "re-slice", differences: { status: "unchanged" } };
+    assert.equal(replayOutcome(detail)[0][1], "Verification unavailable");
+    detail.verification = { verified: false, embedded: "unavailable", export: "differs" };
+    assert.deepEqual(replayOutcome(detail).map(([k, v]) => [k, v]), [
+        ["Export", "Verification failed"], ["Standalone", "Extrusion unchanged"],
+        ["Export slice", "Extrusion differs"], ["Embedded", "Extrusion unavailable"],
+    ]);
+    assert.deepEqual(replayOutcome({ ...detail, origin: undefined }), []);
+    detail.differences.status = "not_established";
+    assert.equal(replayOutcome(detail)[1][1], "Extrusion not established");
+});
+
+test("re-slice acceleration settings keep distinct limits and the original drying list", () => {
+    const changes = [
+        { key: "filament_dev_ams_drying_time", a: "6", b: "6;6;9" },
+        { key: "machine_max_acceleration_travel", a: "5000,5000", b: "7000,4000" },
+        { key: "machine_max_acceleration_y", a: "4000,4000", b: "8000,8000" },
+    ];
+    const parts = sideParts(toolpath(side(), {}, ["effective settings"], { origin: "re-slice", changes }));
+    assert.deepEqual(parts.filter((p) => p.group).map(({ group, label, a, b }) => [group, label, a, b]), [
+        ["Acceleration limits · mm/s²", "Y axis", "4000", "8000"],
+        ["Acceleration limits · mm/s²", "Travel", "5000", "7000,4000"],
+        ["Effective · G-code", changes[0].key, "6", "6;6;9"],
     ]);
 });
 

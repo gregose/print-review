@@ -668,7 +668,11 @@ button.quiet { border-color: transparent; }
 #tree .slice-scope span:last-child { color: var(--fg); }
 #tree .slice-entry .meta { font-size: inherit; line-height: 18px; white-space: normal; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 #tree .slice-entry:not(.inert) .meta { color: color-mix(in srgb, var(--fg) 78%, var(--bg)); }
-#tree .slice-entry .name, #tree .comparison-entry :is(.name, .meta) { white-space: normal; overflow-wrap: anywhere; }
+#tree .slice-entry .name, #tree :is(.profile-entry, .comparison-entry) :is(.name, .meta) { white-space: normal; overflow-wrap: anywhere; }
+#tree .profile-entry .slot { color: var(--muted); }
+#inspector .profile-name { margin: 6px 0 10px; }
+#inspector .profile-name input { min-width: 0; }
+#inspector .review-link { overflow-wrap: anywhere; }
 #tree .none { padding: 0 4px 2px; }
 .row-item { display: flex; align-items: center; gap: 4px; padding: 1px 2px; border-radius: var(--radius); min-height: 30px; }
 .row-item:hover { background: var(--hover); }

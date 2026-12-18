@@ -153,7 +153,7 @@ test("outlines keep creases and follow the eye's silhouette on curved masks; hov
     }
 });
 
-test("STL masks read like slice files, normalise when wholly inside out and refuse what can't bound one region", async (t) => {
+test("STL masks read like job files, normalise when wholly inside out and refuse what can't bound one region", async (t) => {
     const dir = tempDir(t);
     const flip = (tris) => tris.map(([a, b, c]) => [a, c, b]);
     const files = {
@@ -188,7 +188,7 @@ test("STL masks read like slice files, normalise when wholly inside out and refu
     assert.throws(() => resolve(input("boss.stl")), /mask file was not read/);
 });
 
-test("a pinned mask binds the slice folder: changed or missing bytes and mismatched records are refused", async (t) => {
+test("a pinned mask binds the job folder: changed or missing bytes and mismatched records are refused", async (t) => {
     const dir = tempDir(t);
     writeFileSync(path.join(dir, "boss.stl"), binaryStl(boxTriangles([2, 2, 2], [6, 8, 8]).map(([a, b, c]) => [a, c, b])));
     const m = resolve(await readModifierMask({ id: "boss", kind: "settings", target: { shape: "mesh", file: "boss.stl" }, overrides: { wall_loops: 4 } }, dir));
@@ -206,7 +206,7 @@ test("a pinned mask binds the slice folder: changed or missing bytes and mismatc
     writeFileSync(stl, Buffer.concat([bytes.subarray(0, 80), Buffer.from(bytes.subarray(80)).fill(1, 100, 104)]));
     await assert.rejects(readRecordedModifier(folder, saved), { code: "slice_mismatch" });
     rmSync(stl);
-    await assert.rejects(readRecordedModifier(folder, saved), /missing from the slice folder/);
+    await assert.rejects(readRecordedModifier(folder, saved), /missing from the job folder/);
     writeFileSync(stl, bytes);
     for (const change of [(j) => j.artifacts[0].sha256 = "0".repeat(64), (j) => j.artifacts.push({ ...j.artifacts[0] }),
         (j) => delete j.modifiers[0].mask, (j) => j.modifiers[0].mask.triangles = 2 ** 21, (j) => j.modifiers[0].target.file.kind = "url"]) {

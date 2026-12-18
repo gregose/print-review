@@ -71,24 +71,24 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Slices** list use the slicer's estimates for the whole print.
+Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Toolpaths** list use the slicer's estimates for the whole print.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
-With a matching placed slice visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
+With a matching placed toolpath visible, the layer rail moves the linked Z cut. Press the chain button beside Z to move the cut independently. Press it again to follow the layer. Turning the cut off preserves that choice. X and Y cuts always use the STL axes.
 
 ### Orient
 
 > Keep `copilot.stl` upright and add a second placement tilted −45° about X. Show me which parts touch the bed.
 
-Expand a model under **Versions** and choose **+ Add placement** to rotate it or put a face down. Save several orientations per version without changing the STL. Choose a placement to see its **Slices**. Both slicers use that placement unless you specify another.
+Expand a model under **Versions** and choose **+ Add placement** to rotate it or put a face down. Save several orientations per version without changing the STL. Choose a placement to see its **Toolpaths**. Both slicers use that placement unless you specify another.
 
 <details>
 <summary>Switch or remove a placement</summary>
 
-Expanding a version doesn't switch models. The line below **Slices** names the version and placement. Showing a saved slice recalls its placement; hiding its paths leaves the part in place.
+Expanding a version doesn't switch models. The line below **Toolpaths** names the version and placement. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
 
-Use the trash icon to remove a custom placement after removing its slices from the list. Removing the active placement returns that version to **Upright**. **Undo** restores it. The STL and slice files stay on disk.
+Use the trash icon to remove a custom placement after removing its toolpaths from the list. Removing the active placement returns that version to **Upright**. **Undo** restores it. The STL and toolpath files stay on disk.
 
 </details>
 
@@ -96,11 +96,17 @@ Use the trash icon to remove a custom placement after removing its slices from t
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
+**Model → Slice profiles** lists reusable setups for this session. Select one to name it, see its presets and global overrides, or open a linked toolpath. Selecting a profile leaves the current view in place.
+
+> Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
+
+Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
+
 > Slice both placements in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Show the paths side by side through 12.2 mm.
 
 In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
-**Feature survival** shows which features made it into a placed slice. Select the slice and open the finding count below **Layers**. Choose a numbered row in **Review** to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
+**Feature survival** shows which features made it into a placed toolpath. Select the toolpath and open the finding count below **Layers**. Choose a numbered row in **Review** to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
 > Slice `fixtures/wall-ladder.stl` twice, changing only the wall generator from Classic to Arachne. Show the thinnest wall at layer 26 and compare its model and planned widths.
 
@@ -112,7 +118,7 @@ On the [measured pair](docs/development.md#feature-survival), Classic omitted th
 
 Without supports, OrcaSlicer plans a 28.3 mm overhang wall over air and two 3.7 mm unanchored bridge ends. Normal and tree supports leave none. The [measured jobs](docs/development.md#unsupported-extrusion-measurements) cover a flat beam over an 8.4 mm recess, a corbelled arch that replaces it and a 7× scaled Copilot.
 
-Slices of a revised design compare by print height: a finding is **resolved** when the revision plans beads over its path, and **unverified** when its region is gone.
+Toolpaths of a revised design compare by print height: a finding is **resolved** when the revision plans beads over its path, and **unverified** when its region is gone.
 
 ### Compare
 
@@ -126,7 +132,7 @@ Slices of a revised design compare by print height: a finding is **resolved** wh
 
 For two closed solids, **Overlay** calculates the material in each version from the original STL coordinates, regardless of print placement. In **Volumes**, compare each version's **Total** with the material **Only here**. **Both** is shared material, shown in ice blue. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends.
 
-For slices, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
+For toolpaths, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
 **Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then what changed. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Geometry + global walls 2 → 4**. A local change names its region, such as **Print Z 5–10 mm**.
 
@@ -142,15 +148,15 @@ Check the available settings, units and ranges for the installed presets. An ove
 
 > Keep the rest of the part at two walls. Try five walls from 4 to 8 mm, then try five just around this bolt seat. Compare both with the original at the same print height. Check for an extra internal wall and show the time and filament cost.
 
-Ask for one height range, box, cylinder, sphere or STL mask per slice. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
+Ask for one height range, box, cylinder, sphere or STL mask per toolpath. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
 
-> Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain slice.
+> Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain toolpath.
 
-An STL mask uses the model's own coordinates. It can hold several separate closed solids. A mask that is wholly inside out is turned outward, as both slicers do. Open, intersecting or nested masks are refused with the reason. The slice keeps a copy of the mask, so later changes to the file don't alter it.
+An STL mask uses the model's own coordinates. It can hold several separate closed solids. A mask that is wholly inside out is turned outward, as both slicers do. Open, intersecting or nested masks are refused with the reason. The toolpath keeps a copy of the mask, so later changes to the file don't alter it.
 
-After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test slice with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
+After a slicer update, print-review checks each requested setting or support mask on the installed build with the selected presets. It compares a small test toolpath with a control. If the paths don't demonstrate the local change, the modifier stays **unverified** and the result explains why.
 
-In **Model**, select a slice to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
+In **Model**, select a toolpath to compare its **Modifiers** with the global settings. Hover or focus the row to preview the target. Select it to keep it visible. Its eye hides the volume without closing the details. An explicit hide also suppresses previews until you show the target again.
 
 Boxes, cylinders, spheres and STL masks appear as a glass shell with rings at print layers. The rings above the current layer are fainter. Short dashes mark the current layer's cut through the mask; long dashes trace hidden edges. Hover over the volume or its row to tint the part inside the mask and trace where the two meet. Dense masks show just the rings while you orbit.
 
@@ -162,27 +168,27 @@ The model keeps its own eye, color and **Solid** or **Translucent** setting. Use
 
 ### Export
 
-> Keep the five-wall reinforcement from 4 to 8 mm. Export that slice as an editable Bambu Studio project.
+> Keep the five-wall reinforcement from 4 to 8 mm. Export that toolpath as an editable Bambu Studio project.
 
-Bambu Studio writes an editable `.3mf` and re-slices the project on its own. The plugin automatically checks the settings, placement, toolpaths and estimates against the reviewed slice without moving your view. Settings discovered only by a sample slice work for slicing but can't be saved as project overrides.
+Bambu Studio writes an editable `.3mf` and re-slices the project on its own. The plugin automatically checks the settings, placement, toolpaths and estimates against the reviewed toolpath without moving your view. Settings discovered only by a sample toolpath work for slicing but can't be saved as project overrides.
 
-For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Editable 3MF → Settings supported** means the installed presets passed a sample handoff. The chosen slice still needs its own verified export.
+For a modifier, the checks also cover each part's shape, position, role, local settings and regional toolpaths. **Editable 3MF → Settings supported** means the installed presets passed a sample handoff. The chosen toolpath still needs its own verified export.
 
 If verification fails, the project and `export.json` stay in the session. Your agent reports the failed checks and whether the re-slice changed where or how much material was deposited. A progress estimate or comment can change without changing extrusion. **Extrusion unchanged** doesn't make the project verified.
 
-When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed slice (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
+When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
 
-![Comparisons opens an ordinary upright A1 slice of the Copilot mascot (A) against Bambu Studio's re-slice of its project (B). Extrusion unchanged, 16m 30s against 16m 25s. Settings that differ ends with X, Y and travel acceleration: 6000 on A, 12000, 12000 and 9000 on B.](docs/images/export-differences.png)
+![Comparisons opens an ordinary upright A1 toolpath of the Copilot mascot (A) against Bambu Studio's re-slice of its project (B). Extrusion unchanged, 16m 30s against 16m 25s. Settings that differ ends with X, Y and travel acceleration: 6000 on A, 12000, 12000 and 9000 on B.](docs/images/export-differences.png)
 
-This ordinary A1 slice came from Bambu Studio's command line, which caps acceleration on the A1, A1 mini and A2L. The project keeps the printer's own limits, as the app does, so the re-slice is estimated 5 s faster. Extrusion is unchanged. The drying lists differ because a project keeps each filament's full lists. A modifier slice is sliced from a project, so the five-wall export above verifies.
+This ordinary A1 toolpath came from Bambu Studio's command line, which caps acceleration on the A1, A1 mini and A2L. The project keeps the printer's own limits, as the app does, so the re-slice is estimated 5 s faster. Extrusion is unchanged. The drying lists differ because a project keeps each filament's full lists. A modifier toolpath is sliced from a project, so the five-wall export above verifies.
 
 ## Working with your agent
 
-Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or slices and can include a short summary.
+Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or toolpaths and can include a short summary.
 
-The session saves the scene, comparisons and slices. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and slices stay separate, and you choose when to commit.
+The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
 
-If you open an identical copy of a model, **Slices** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
+If you open an identical copy of a model, **Toolpaths** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
 
 ## Requirements and support
 

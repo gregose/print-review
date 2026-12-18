@@ -124,12 +124,13 @@ const actionHandlers = {
     },
     remove: async (ctx) => (await review(ctx)).run((r) => r.remove(ctx.input, "agent")),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
+    save_slice_profile: async (ctx) => (await review(ctx)).run((r) => r.saveProfile(ctx.input)),
     // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
     slice: async (ctx) => {
         const entry = await review(ctx);
-        const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        const placements = await entry.run((r) => r.slicePlacements());
-        const result = await slice(ctx.input, { workspace: workspaceOf(ctx), checkout, placements,
+        const { request, ...options } = await entry.run((r) => r.sliceRequest(ctx.input));
+        const checkout = await entry.checkout(request.checkout, workingDirectory(ctx));
+        const result = await slice(request, { workspace: workspaceOf(ctx), checkout, ...options,
             resolveSource: (input, sha) => entry.run((r) => r.modifierSource(input, sha)) });
         await entry.run(async (r) => {
             await r.refreshCatalogue();
@@ -137,33 +138,43 @@ const actionHandlers = {
         });
         return result;
     },
-    list_profiles: async (ctx) => listProfiles(ctx.input),
     // Runs Bambu Studio in its own process like slice; the runner serialises it with the slices.
     export_project: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        return exportProject(ctx.input, { workspace: workspaceOf(ctx), checkout, build: entry.build,
+        const input = await entry.run((r) => r.jobReference(ctx.input));
+        return exportProject(input, { workspace: workspaceOf(ctx), checkout, build: entry.build,
             onUnverified: (evidence) => entry.run((r) => r.registerReplay(evidence)) });
     },
     // Read-only over slice artifacts; reports go to the session workspace. Not queued behind the scene.
     inspect_settings: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        return inspectSettings(ctx.input, { workspace: workspaceOf(ctx), checkout });
+        return inspectSettings(await entry.run((r) => r.jobReference(ctx.input)), { workspace: workspaceOf(ctx), checkout });
     },
     compare_slices: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
         const { show, summary, ...input } = ctx.input;
+        await entry.run(async (r) => {
+            input.baseline = await r.jobReference(input.baseline);
+            input.candidate = await r.jobReference(input.candidate);
+        });
         const report = await compareSlices(input, { workspace: workspaceOf(ctx), checkout });
         // Listed as a toolpath comparison in the panel; a listing failure is not the compare's.
         const comparisonId = await entry.run(async (r) => {
             await r.refreshCompares();
             return r.registerSliceCompare(input, report, workingDirectory(ctx), { show, summary });
         }).catch(() => null);
-        return comparisonId ? { ...report, comparisonId, findingChanges: await entry.sliceChanges(comparisonId) } : report;
+        if (!comparisonId) return report;
+        const sides = await entry.run((r) => {
+            const pair = r.comparisons.find((c) => c.id === comparisonId);
+            return pair && r.publicComparison(pair).sides;
+        });
+        return { ...report, sides: sides ?? report.sides, comparisonId, findingChanges: await entry.sliceChanges(comparisonId) };
     },
 };
+const discoverPresets = (ctx) => listProfiles(ctx.input ?? {});
 
 const [declaration] = manifest.canvases;
 
@@ -173,6 +184,7 @@ session = await joinSession({
             createCanvas({
                 ...declaration,
                 actions: declaration.actions.map((action) => {
+                    if (action.name === "list_presets" || action.name === "list_profiles") return { ...action, handler: discoverPresets };
                     const handler = actionHandlers[action.name];
                     return { ...action, handler: (ctx) => handler({ ...ctx, input: ctx.input ?? {} }) };
                 }),

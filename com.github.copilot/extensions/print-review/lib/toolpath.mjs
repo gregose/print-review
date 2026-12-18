@@ -72,14 +72,14 @@ function zPreserving(m) {
     return Math.abs(m[2]) < 1e-9 && Math.abs(m[6]) < 1e-9 && Math.abs(m[8]) < 1e-9 && Math.abs(m[9]) < 1e-9 && Math.abs(m[10] - 1) < 1e-9;
 }
 
-/** Reads a regular (non-symlink) JSON file of the slice folder; returns its value, bytes and sha256. */
+/** Reads a regular (non-symlink) JSON file of the job folder; returns its value, bytes and sha256. */
 export async function readJsonBytes(file, what) {
     let handle;
     try {
         // O_NOFOLLOW and checks on the open handle, so the file can't be swapped for a symlink after a check.
         handle = await open(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
     } catch (error) {
-        if (error.code === "ELOOP") throw new CanvasError("slice_invalid", `${what} is a symlink; slice files must be regular files in the folder`);
+        if (error.code === "ELOOP") throw new CanvasError("slice_invalid", `${what} is a symlink; job files must be regular files in the folder`);
         throw new CanvasError("file_not_found", `${what} not found`);
     }
     let bytes;
@@ -172,26 +172,26 @@ export async function readSliceFolder(dir) {
         const log = typeof job.log === "string" && NAME.test(job.log) ? job.log : null;
         const first = log ? await firstLogLine(path.join(dir, log)) : null;
         const why = first ? `; the slicer log says ${JSON.stringify(first)}` : "";
-        const see = log ? ` See ${log} in the slice folder.` : "";
-        throw new CanvasError("slice_failed", `This slice failed and has no G-code (${exit})${why}.${see}`);
+        const see = log ? ` See ${log} in the job folder.` : "";
+        throw new CanvasError("slice_failed", `Slicing failed and has no G-code (${exit})${why}.${see}`);
     }
     const file = job.gcode?.file;
     if (typeof file !== "string" || !NAME.test(file) || !/\.gcode(\.3mf)?$/i.test(file)) {
-        throw new CanvasError("slice_invalid", "job.json gcode.file must be a plain .gcode or .gcode.3mf file name in the slice folder");
+        throw new CanvasError("slice_invalid", "job.json gcode.file must be a plain .gcode or .gcode.3mf file name in the job folder");
     }
     const full = path.join(dir, file);
     let info;
     try {
         info = await lstat(full);
     } catch {
-        throw new CanvasError("file_not_found", `The slice's G-code (${file}) is missing`);
+        throw new CanvasError("file_not_found", `The toolpath's G-code (${file}) is missing`);
     }
-    if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${file} is a symlink; slice files must be regular files in the folder`);
+    if (info.isSymbolicLink()) throw new CanvasError("slice_invalid", `${file} is a symlink; job files must be regular files in the folder`);
     if (!info.isFile() || info.size > MAX_GCODE_BYTES) throw new CanvasError("slice_invalid", `${file} is not a file under 1 GB`);
     const buffer = await readFile(full);
     const sha256 = createHash("sha256").update(buffer).digest("hex");
     if (typeof job.gcode.sha256 === "string" && job.gcode.sha256 !== sha256) {
-        throw new CanvasError("slice_mismatch", `${file} does not match the sha256 in job.json; the slice folder changed after slicing`);
+        throw new CanvasError("slice_mismatch", `${file} does not match the sha256 in job.json; the job folder changed after slicing`);
     }
     let transform = null;
     let placementCheck = "no placement in job.json; toolpaths are shown in bed coordinates";
@@ -331,7 +331,7 @@ export class ToolpathLayer {
                 }
             }
         }
-        // On the bed, for drawing a placed slice as printed.
+        // On the bed, for drawing a placed toolpath as printed.
         this.bedBounds = { min: bedMin, max: bedMax };
         return { min, max };
     }

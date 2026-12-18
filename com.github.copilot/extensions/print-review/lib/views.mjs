@@ -211,7 +211,7 @@ function overrideView(scene, input, camera) {
 }
 
 // Hydrate and validate before changing the active pose, rail, comparison, camera or history.
-// Resolving a staged view may fill the slice cache, but never shows a slice.
+// Resolving a staged view may fill the toolpath cache, but never shows a slice.
 export async function prepareView(scene, { saved, input, camera } = {}) {
     const view = saved ? structuredClone(saved) : overrideView(scene, input, camera);
     const { compare, section, models } = view;
@@ -235,21 +235,21 @@ export async function prepareView(scene, { saved, input, camera } = {}) {
     const keys = pair ? [key, key === c.a ? c.b : c.a] : key ? [key] : [];
     const slices = [];
     for (const k of keys) {
-        if (!scene.slices.has(k)) missing(`Slice unavailable: ${k}`);
+        if (!scene.slices.has(k)) missing(`Toolpath unavailable: ${k}`);
         const t = await scene.ensureSlice(k, keys);
         const previous = [view.toolpath, view.partner].find((p) => p?.key === k);
         if (saved && (previous?.sha256 !== t.source.sha256 || !isDeepStrictEqual(previous.transform, [...t.transform]))) {
-            missing(`Slice or placement changed: ${t.label}`);
+            missing(`Toolpath or placement changed: ${t.label}`);
         }
         slices.push({ t, view: t.viewFor(previous ?? {}) });
     }
     const [shown, partner] = slices;
-    if (input?.toolpath && !shown) invalid("Select a slice before setting a layer.");
+    if (input?.toolpath && !shown) invalid("Select a toolpath before setting a layer.");
     if (shown) {
         const driver = pair ? slices.find((p) => p.t === scene.comparePair(c).rail) : shown;
         if (input?.toolpath || (pair && input?.compare)) {
             const { layer, below, hidden, travel, visible = true } = input.toolpath ?? {};
-            if (input?.toolpath?.key && input.toolpath.key !== driver.t.key) invalid("Use the comparison rail slice.");
+            if (input?.toolpath?.key && input.toolpath.key !== driver.t.key) invalid("Use the comparison rail toolpath.");
             driver.view = driver.t.viewFor({ layer, below, hidden, travel, visible });
             shown.view.visible = visible;
             const parent = scene.sliceParent(scene.slices.get(shown.t.key));
@@ -269,7 +269,7 @@ export async function prepareView(scene, { saved, input, camera } = {}) {
         } else if (input?.section?.layerLink === true) invalid("This section cannot follow the layer.");
         view.toolpath = paths(shown.t, shown.view);
         view.partner = partner ? paths(partner.t, partner.view) : null;
-    } else if (input?.section?.layerLink === true) invalid("A linked section needs a placed slice.");
+    } else if (input?.section?.layerLink === true) invalid("A linked section needs a placed toolpath.");
     const version = view.placement && lookup(scene, view.placement);
     const item = version?.poses?.items.get(view.placement?.id);
     if (view.placement && !item) missing(`Placement unavailable: ${view.placement.label}`);

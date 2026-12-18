@@ -114,7 +114,7 @@ function identity({ id, label }) {
 
 export function resolveModifier(job) {
     if (job.modifiers === undefined) return null;
-    if (!Array.isArray(job.modifiers) || job.modifiers.length !== 1) invalid("Give one modifier per slice; overlapping or multiple targets are not supported");
+    if (!Array.isArray(job.modifiers) || job.modifiers.length !== 1) invalid("Give one modifier per toolpath; overlapping or multiple targets are not supported");
     const [input] = job.modifiers;
     fields(input, ["id", "label", "kind", "target", "overrides", "source"], "modifier");
     const { id, label, kind, source } = input;
@@ -162,7 +162,7 @@ export async function readModifierMask(input, checkout) {
         fields(file, ["path", "ref", "pinned", "manifest", "label"], `${id} file`);
         if (typeof file.path !== "string") invalid(`${id}: file.path must name the mask STL`);
     }
-    if (!file) invalid(`${id}: file must name the mask STL, as slice files do`);
+    if (!file) invalid(`${id}: file must name the mask STL, as job files do`);
     if (input.source !== undefined) invalid(`${id}: a mesh mask takes no source`);
     return { ...input, [MASK]: await readMask(file, checkout, id) };
 }
@@ -170,7 +170,7 @@ export async function readModifierMask(input, checkout) {
 export { maskMesh, maskPositions, maskRings } from "./mask-geometry.mjs";
 export const withMask = (input, from) => (from?.[MASK] ? { ...input, [MASK]: from[MASK] } : input);
 
-/** Copies a mesh mask's file bytes into the slice folder, bound by job.json artifacts. */
+/** Copies a mesh mask's file bytes into the job folder, bound by job.json artifacts. */
 export async function pinMask(record, modifier, artifactDir) {
     const bytes = modifier?.[MASK]?.bytes;
     if (!bytes) return;
@@ -215,7 +215,7 @@ export function recordedModifier(job) {
     if (!job.engine?.id || !job.gcode?.sha256 || !/^[a-f0-9]{64}$/.test(job.projectSha256) ||
         !Array.isArray(job.modifiers) || job.modifiers.length !== 1 || !job.modifiers[0] ||
         job.modifierBinding !== binding(job) || modifierDigest(job.modifiers[0]) !== job.modifierDigest) {
-        throw new CanvasError("slice_mismatch", "The modifier record does not match the reviewed slice");
+        throw new CanvasError("slice_mismatch", "The modifier record does not match the reviewed toolpath");
     }
     const [m] = job.modifiers;
     identity(m);
@@ -257,10 +257,10 @@ export async function readRecordedModifier(dir, job) {
     try {
         bytes = await readFile(path.join(dir, MASK_FILE));
     } catch {
-        throw new CanvasError("slice_invalid", `${MASK_FILE} is missing from the slice folder`);
+        throw new CanvasError("slice_invalid", `${MASK_FILE} is missing from the job folder`);
     }
     if (sha256(bytes) !== m.target.file.sha256) {
-        throw new CanvasError("slice_mismatch", `${MASK_FILE} does not match its sha256 in job.json; the slice folder changed after slicing`);
+        throw new CanvasError("slice_mismatch", `${MASK_FILE} does not match its sha256 in job.json; the job folder changed after slicing`);
     }
     const positions = pinnedMask(bytes, m.mask.reversed === true, m.id);
     if (positions.length / 9 !== m.mask.triangles || positionsSha256(positions) !== m.meshSha256) {

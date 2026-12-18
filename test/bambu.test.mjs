@@ -166,6 +166,9 @@ test("a Bambu slice passes expanded system presets and overrides, and writes the
     const dir = path.join(workspace, result.artifact.folder);
     assert.deepEqual(readdirSync(dir).sort(), ["job.json", "plate_1.gcode", "result.json"]);
     const job = JSON.parse(readFileSync(path.join(dir, "job.json"), "utf8"));
+    const { profileFromJob } = await import(`${lib}/slice-profiles.mjs`);
+    assert.equal(profileFromJob(job).profileId, result.profileId);
+    assert.equal(profileFromJob({ ...job, profiles: { ...job.profiles, process: {} } }), null);
     assert.deepEqual(Object.keys(job).sort(), ["artifacts", "createdAt", "durationMs", "encoding", "engine", "exitCode", "gcode", "inputs",
         "overrides", "placement", "profiles", "schema", "sliceId"]);
     assert.deepEqual(job.engine, { id: "bambu", name: "Bambu Studio", version: "02.09.02.62", path: engine.path, teamId: "T3UBR9Y3B2" });

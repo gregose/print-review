@@ -896,7 +896,7 @@ let toolpathCacheFloats = 0;
 // drawn side by side share it.
 const WINDOW_BEAD_SEGMENTS = 400e3;
 // A toolpath overlay is a change map of every layer shown, in the geometry diff's colours: paths in
-// both slices neutral, only in B added, only in A removed.
+// both toolpaths neutral, only in B added, only in A removed.
 const CHANGE_COLORS = { [CHANGE_BOTH]: [0.55, 0.57, 0.6], [CHANGE_ONLY_A]: SIDE_RGB.a, [CHANGE_ONLY_B]: SIDE_RGB.b };
 const changeCss = (role) => `rgb(${CHANGE_COLORS[role].map((v) => Math.round(v * 255)).join(", ")})`;
 const CHANGE_CACHE_FLOATS = 16e6;
@@ -904,7 +904,7 @@ const changeCache = new Map(); // layer key -> changeMap result, least recently 
 let changeCacheFloats = 0;
 let localToolpathLayer = null;
 
-// The shown slice (main) and, in an open toolpath comparison, the other side (partner).
+// The shown toolpath (main) and, in an open toolpath comparison, the other side (partner).
 function makeSlot() {
     const group = new THREE.Group();
     group.matrixAutoUpdate = false;
@@ -1319,6 +1319,7 @@ const ICONS = {
     section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
     plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
+    profile: "M2 4h3m3 0h6M2 12h6m3 0h3M5 2v4h3V2zM8 10v4h3v-4z",
     heightRange: "M1.5 4L8 1.5 14.5 4 8 6.5ZM1.5 12L8 9.5 14.5 12 8 14.5Z",
     sphere: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM2.5 8c1.6 2.1 9.4 2.1 11 0",
     mesh: "M2.5 5.5L7.5 1.5l6 3-1 7.5-6.5 2.5-4-4.5zM7.5 1.5L7 8.5l6.5-4M7 8.5l5.5 3.5M7 8.5l-.5 5.5M7 8.5L2.5 5.5M7 8.5l-5 1.5",
@@ -1422,7 +1423,7 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 
 // ---------- Panel state ----------
 
-// "model" (the base model row), a version, other model, slice or comparison id.
+// "model" (the base model row), a version, other model, toolpath or comparison id.
 let selectedId = "model";
 const expandedVersions = new Set();
 let lastOpenCompare = null;
@@ -1459,14 +1460,31 @@ function figure([cls, label, entry, format, unit]) {
     return { class: cls, title: `${label}: ${source}`, text: present ? format(entry.value) : "" };
 }
 
-function sliceNames(slices, paired = false) {
+function distinctNames(items, labelFor, fields, id) {
     const names = new Map();
-    const labelFor = (s) => paired ? sliceSource(s) : s.settingsLabel ?? s.label;
-    for (const [label, group] of Map.groupBy(slices, labelFor)) {
-        const field = ["mask", "engine", "preset"].find((key) => group.every((s) => s[key]) && new Set(group.map((s) => s[key])).size === group.length);
-        group.forEach((s, i) => names.set(s, group.length === 1 ? label : `${label} · ${field ? s[field] : `#${i + 1}`}`));
+    for (const [label, group] of Map.groupBy(items, labelFor)) {
+        const field = [...fields, id].find((get) => group.every(get) && new Set(group.map(get)).size === group.length);
+        for (const item of group) names.set(item, group.length === 1 ? label : `${label} · ${field ? field(item) : item.id ?? item.profileId}`);
     }
     return names;
+}
+
+const profileById = (id) => state.sliceProfiles.find((p) => p.profileId === id);
+const engineName = (p) => p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio";
+const profileCaption = (p) => [p.machine.replace(/ nozzle$/, ""), p.process, ...p.filaments]
+    .map((name) => name.split("@")[0].trim() || name).join(" · ");
+const recipeFields = [(p) => p.machine, (p) => p.process, (p) => p.filaments?.join(", "), engineName];
+const profileNames = () => distinctNames(state.sliceProfiles, (p) => p.label, recipeFields, (p) => p.profileId.slice(8, 15));
+
+function toolpathName(s) {
+    if (!s.profileLabel) return s.settingsLabel === "Default" ? s.inputs?.process ?? "Preset not recorded" : s.settingsLabel ?? s.label;
+    return [s.profileLabel, s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
+}
+
+function sliceNames(slices, paired = false) {
+    return distinctNames(slices, paired ? sliceSource : toolpathName,
+        [(s) => s.inputs?.printer, (s) => s.inputs?.process, (s) => s.inputs?.filaments?.join(", "),
+            (s) => s.engine, (s) => s.inputs?.placement, (s) => s.mask], (s) => s.id.slice(-7));
 }
 
 function facts(rows) {
@@ -1485,7 +1503,7 @@ function facts(rows) {
 
 // A section heading with the one source its facts come from.
 const SOURCES = {
-    stl: ["STL", "Computed from the mesh"], gcode: ["G-code", "Read from the slice's G-code"], estimate: ["Slicer estimate", "Reported by the slicer"],
+    stl: ["STL", "Computed from the mesh"], gcode: ["G-code", "Read from the toolpath's G-code"], estimate: ["Slicer estimate", "Reported by the slicer"],
     source: ["Source", "Where the file was read from"], report: ["Report", "Quoted from the saved report"], diff: ["Diff report", "Quoted verbatim from the diff tool"],
 };
 function heading(text, source) {
@@ -1520,7 +1538,7 @@ function inputName(sl, inputs) {
     if (sl?.origin === "re-slice") return "Re-slice";
     const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
     const name = version ? versionName(version) : inputs?.version ?? inputs?.sha256?.slice(0, 7);
-    return [name ?? sl?.label ?? inputs?.label, inputs?.profile ?? "Profile not recorded"].join(" · ");
+    return [name ?? sl?.label ?? inputs?.label, sl?.profileLabel ?? inputs?.profile ?? "Profile not recorded"].join(" · ");
 }
 
 function sliceSource(sl) {
@@ -1569,7 +1587,7 @@ function sideName(c, side) {
 }
 const comparisonName = (c) => `${sideName(c, "a")} → ${sideName(c, "b")}`;
 
-// Two masks named alike are told apart by their short SHA-256, as in the slice names.
+// Two masks named alike are told apart by their short SHA-256, as in the toolpath names.
 function modifierTitle(c, slice) {
     const m = slice?.modifiers?.[0];
     if (!m) return null;
@@ -1689,7 +1707,8 @@ function selectObject(id) {
 // ---------- Top bar and panels ----------
 
 function knownIds() {
-    return new Set(["model", ...state.layers.map((l) => l.id), ...(state.slices ?? []).map((s) => s.id), ...(state.comparisons ?? []).map((c) => c.id)]);
+    return new Set(["model", ...state.layers.map((l) => l.id), ...state.sliceProfiles.map((p) => p.profileId),
+        ...(state.slices ?? []).map((s) => s.id), ...(state.comparisons ?? []).map((c) => c.id)]);
 }
 
 function renderPanels() {
@@ -2004,7 +2023,7 @@ function versionBranch(v, plan) {
             el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
         button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
         const remove = p.default ? null : { title: `Remove placement ${p.label} from ${name}`, fn: () => removeItem(p.id, p.label),
-            reason: p.removable ? null : "Remove its slices first" };
+            reason: p.removable ? null : "Remove its toolpaths first" };
         choices.append(el("li", { class: "pose-row" }, button, removeControl(remove)));
     }
     choices.append(el("li", { class: "pose-row" }, addControl({ title: `Add placement to ${name}`, label: "Add placement",
@@ -2019,11 +2038,33 @@ function sliceScope(version, placement) {
         el("span", { text: name }), " › ", el("span", { text: placement.label }));
 }
 
+let profilesCollapsed = false;
+
+function profileRows() {
+    const profiles = state.sliceProfiles;
+    if (!profiles.length) return [];
+    const names = profileNames();
+    const rows = profiles.map((p) => {
+        const title = [p.label, engineName(p), p.machine, p.process, ...p.filaments].join("\n");
+        const row = rowItem({ id: p.profileId, swatch: icon("profile"), name: names.get(p), meta: profileCaption(p), title });
+        row.classList.add("profile-entry");
+        row.querySelector(".select").setAttribute("aria-description", title);
+        row.hidden = profilesCollapsed;
+        return row;
+    });
+    const disclosure = iconButton("down", "Slice profiles", () => {
+        profilesCollapsed = !profilesCollapsed;
+        disclosure.setAttribute("aria-expanded", String(!profilesCollapsed));
+        for (const row of rows) row.hidden = profilesCollapsed;
+    }, { class: "icon disclosure", "aria-expanded": String(!profilesCollapsed) });
+    return [el("li", { class: "group-head" }, disclosure, el("span", { text: `Slice profiles (${profiles.length})` })), ...rows];
+}
+
 function renderObjects() {
     const list = $("tree");
     const base = baseModel();
     const slices = state?.slices ?? [];
-    if (!base && !slices.length && !otherModels().length) {
+    if (!base && !slices.length && !otherModels().length && !state.sliceProfiles.length && !state.profileError) {
         list.replaceChildren(el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" })));
         return;
     }
@@ -2040,6 +2081,8 @@ function renderObjects() {
     const versions = versionsOf();
     rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
     for (const v of versions) rows.push(versionBranch(v, plan));
+    if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
+    rows.push(...profileRows());
 
     // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
     const comparing = plan?.kind === "toolpath";
@@ -2047,10 +2090,10 @@ function renderObjects() {
     const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
         : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
     const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
-    rows.push(listHead("Slices"));
+    rows.push(listHead("Toolpaths"));
     if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
     else if (current) rows.push(sliceScope(current, state.placement));
-    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No slices" }));
+    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No toolpaths" }));
     const catalogue = [...listed, ...unassigned];
     const names = sliceNames(catalogue, comparing);
     for (const sl of catalogue) {
@@ -2061,14 +2104,14 @@ function renderObjects() {
         const meta = values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
         const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
         const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
-            lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`slice ${sl.label}`, sl.shown, () => show(!sl.shown)),
+            lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${names.get(sl)}`, sl.shown, () => show(!sl.shown)),
             swatch: sliceSwatch(), name: sl.matchedSource ? `${names.get(sl)} · from ${sl.matchedSource}` : names.get(sl), meta, title,
             onOpen: () => {
                 if (plan || sl.shown) return;
                 show(true);
                 return false;
             },
-            remove: { title: `Remove slice ${sliceSource(sl)}`, fn: () => removeItem(sl.id, sl.label) } });
+            remove: { title: `Remove toolpath ${sliceSource(sl)}`, fn: () => removeItem(sl.id, names.get(sl)) } });
         row.classList.add("slice-entry");
         row.querySelector(".select").setAttribute("aria-description", title);
         rows.push(row);
@@ -2078,7 +2121,7 @@ function renderObjects() {
     const comparisons = state.comparisons ?? [];
     const canCompare = versionsOf().length > 1 || slices.length > 1;
     rows.push(listHead("Comparisons", { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
-        disabledTitle: "Needs two versions or two slices" }));
+        disabledTitle: "Needs two versions or two toolpaths" }));
     if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
@@ -2127,9 +2170,11 @@ function renderInspector() {
     const id = selectedId;
     const layer = id === "model" ? versionsOf().find((v) => v.visible) ?? baseModel() : state.layers.find((l) => l.id === id);
     const slice = sliceById(id);
+    const profile = profileById(id);
     const comparison = comparisonById(id);
     host.classList.toggle("slice-facts", Boolean(slice));
     if (comparison) host.replaceChildren(...comparisonInspector(comparison));
+    else if (profile) host.replaceChildren(...profileInspector(profile));
     else if (slice) host.replaceChildren(...sliceInspector(slice));
     else if (layer) host.replaceChildren(...modelInspector(layer));
     else host.replaceChildren();
@@ -2208,7 +2253,7 @@ function modelInspector(layer) {
     ];
 }
 
-// The slice checks share one row; extrusion coverage adds its own interruptions and retries to it.
+// The toolpath checks share one row; extrusion coverage adds its own interruptions and retries to it.
 function survivalFact(slice) {
     const { featureSurvival: survival, unsupportedExtrusion: coverage } = slice;
     const result = survival && coverage ? { ...survival, incomplete: [...survival.incomplete, ...coverage.incomplete] } : survival;
@@ -2262,7 +2307,7 @@ function modifierFacts(slice, settings) {
     eye.dataset.modifier = `eye-${id}`;
     if (!slice.parent || !slice.placementId || !state.toolpath.toBed) {
         eye.disabled = button.disabled = true;
-        eye.title = button.title = !slice.parent ? "Load the sliced model to show its modifier" : "Slice placement unavailable";
+        eye.title = button.title = !slice.parent ? "Load the sliced model to show its modifier" : "Toolpath placement unavailable";
     }
     button.addEventListener("pointerenter", (event) => {
         if (event.pointerType !== "touch" && !button.disabled && !m.hidden) highlightModifier(true);
@@ -2273,7 +2318,7 @@ function modifierFacts(slice, settings) {
 
     const mask = target.shape === "mesh" && m.mask;
     const shape = {
-        height: ["Print height", regionExtent(m)],
+        height: ["Print Z", regionExtent(m)],
         box: ["Box", `${target.sizeMm?.join(" × ")} mm`],
         cylinder: ["Cylinder", `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm`],
         sphere: ["Sphere", `Ø${fmt(2 * target.radiusMm)} mm`],
@@ -2301,14 +2346,73 @@ function modifierFacts(slice, settings) {
         el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
 }
 
+function inspectorLink(text, open) {
+    const button = el("button", { type: "button", class: "review-link", text: `${text} ›` });
+    button.addEventListener("click", open);
+    return button;
+}
+
+function profileInspector(p) {
+    const field = el("input", { type: "text", value: p.name ?? "", placeholder: p.label, "aria-label": "Slice profile name" });
+    field.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") field.value = p.name ?? "";
+        if (event.key === "Enter" || event.key === "Escape") field.blur();
+    });
+    field.addEventListener("change", () => {
+        if (field.value.trim() !== (p.name ?? "")) {
+            postAction({ kind: "rename_profile", profileId: p.profileId, name: field.value.trim() })
+                .catch((error) => { field.value = p.name ?? ""; showToast(error.message, true); });
+        }
+    });
+    const links = p.toolpathKeys.map(sliceById);
+    const names = distinctNames(links, (s) => {
+        const version = versionsOf().find((v) => v.id === s.parent);
+        return [version ? versionName(version) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement,
+            s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
+    }, [(s) => s.engine], (s) => s.id.slice(-7));
+    const overrides = Object.entries(p.overrides);
+    return [
+        el("h2", { text: "Slice profile" }),
+        el("label", { class: "field profile-name" }, el("span", { text: "Name" }), field),
+        facts([
+            ["Engine", [engineName(p), p.resolution.version].filter(Boolean).join(" ")],
+            ["Printer", p.machine], ["Process", p.process],
+            ...p.filaments.map((name, i) => [`Filament ${i + 1}`, name]),
+            p.resolution.vendor && ["Preset source", [p.resolution.vendor, p.resolution.sourceVersion].filter(Boolean).join(" ")],
+        ]),
+        heading("Global overrides"),
+        overrides.length ? facts(overrides) : el("p", { class: "muted", text: "None" }),
+        heading(`Toolpaths (${p.usageCount})`),
+        ...links.map((s) => el("p", {}, inspectorLink(names.get(s), () =>
+            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))),
+        s.resolutionChanges?.length ? el("span", { class: "muted", text: ` Different ${s.resolutionChanges.join(", ")}` }) : "")),
+    ];
+}
+
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     const note = slice.placementError ? el("p", { class: "muted", text: slice.placementError }) : "";
-    if (tp) return [...toolpathInspector(tp), note];
+    const version = versionsOf().find((v) => v.id === slice.parent);
+    const profile = profileById(slice.profileId);
+    const inputs = slice.inputs;
+    const placement = slicePlacement(slice);
+    const center = placement?.options.center;
+    const pose = center && !inputs?.placement?.includes(" mm") ? placement.label : inputs?.placement ?? placement?.label;
+    const header = [el("h2", { text: toolpathName(slice) }), facts([
+        ["Version", version ? versionName(version) : inputs?.version ?? "Not recorded"],
+        ["Placement", pose ?? "Not recorded"],
+        ["Slice profile", profile ? inspectorLink(profileNames().get(profile), () => {
+            profilesCollapsed = false;
+            selectObject(profile.profileId);
+        }) : inputs ? "Preset not recorded" : "Profile not recorded"],
+        slice.resolutionChanges?.length && ["Different", slice.resolutionChanges.join(", ")],
+        slice.binding.state === "stale" && ["Job", "Changed since listing"],
+        inputs?.operation && ["Local modifier", [inputs.region, inputs.local].filter(Boolean).join(" · ")],
+    ]), note];
+    if (tp) return [...header, ...toolpathInspector(tp)];
     return [
-        el("h2", { text: slice.label }),
-        note,
-        el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Slice" }),
+        ...header,
+        el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Toolpath" }),
         facts([
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
             slice.sliceId ? ["Folder", `slices/${slice.sliceId}`, { cls: "mono" }] : null,
@@ -2635,7 +2739,7 @@ function comparisonFacts(c) {
         const side = c.sides[key], slice = sliceById(c[key]);
         return [key.toUpperCase(), [side.version, slice?.label, slice?.sliceId ?? side.sliceId].filter(Boolean).join(" · ")];
     });
-    out.push(el("details", {}, el("summary", { text: "Slice sources" }), facts(refs)));
+    out.push(el("details", {}, el("summary", { text: "Toolpath sources" }), facts(refs)));
     return out;
 }
 
@@ -2646,22 +2750,20 @@ function toolpathInspector(tp) {
     const slice = sliceById(tp.key);
     const exportEligible = slice?.modifiers?.[0]?.exportEligible;
     const out = [
-        el("h2", { text: tp.label }),
-        el("p", { class: "sub", text: [tp.frame !== "model" ? "Bed coordinates; no placement" : tp.matchesModel === false ? "Sliced model not loaded" : "Placed on the model",
-            tp.parent ? `sliced from ${versionName(state.layers.find((l) => l.id === tp.parent))}` : ""].filter(Boolean).join(", ") }),
+        tp.frame !== "model" ? el("p", { class: "sub", text: "Bed coordinates" }) : "",
     ];
 
-    out.push(heading("Slice", "gcode"));
-    if (ov.error) out.push(el("p", { class: "result error", text: `Slice details unavailable: ${ov.error}` }));
+    out.push(heading("Settings", "gcode"));
+    if (ov.error) out.push(el("p", { class: "result error", text: `Toolpath details unavailable: ${ov.error}` }));
     const engine = ov.engine?.name ? [ov.engine.name, ov.engine.version].filter(Boolean).join(" ") : null;
     const presetText = (p) => (p.used && p.requested && p.used !== p.requested ? `${p.used} (asked for ${p.requested})` : p.used ?? p.requested ?? "Unavailable");
     out.push(facts([
         ["Engine", engine ?? "Unavailable", engine ? {} : { cls: "na", title: "Not recorded with this G-code" }],
-        ...(ov.presets ?? []).map((p) => [p.what, presetText(p), p.status === "mismatch" ? { cls: "bad", title: "The slice used a different preset than requested" } : {}]),
-        ov.sliceId ? ["Slice", ov.sliceId, { cls: "mono" }] : null,
+        ...(ov.presets ?? []).map((p) => [p.what, presetText(p), p.status === "mismatch" ? { cls: "bad", title: "The toolpath used a different preset than requested" } : {}]),
+        ov.sliceId ? ["Job", ov.sliceId, { cls: "mono" }] : null,
         ["Layers", String(tp.layers.length)],
         survivalFact(slice),
-        typeof exportEligible === "boolean" ? ["Editable 3MF", exportEligible ? "Settings supported" : "Slice only",
+        typeof exportEligible === "boolean" ? ["Editable 3MF", exportEligible ? "Settings supported" : "Not supported",
             exportEligible ? { title: "Bambu Studio retained these settings on a test model." } : {}] : null,
     ]));
     if (ov.settings?.length) {
@@ -2775,7 +2877,7 @@ function renderCompareBar() {
     decorate(exit, "close");
     exit.setAttribute("aria-label", "Exit comparison");
     exit.addEventListener("click", () => postUi({ kind: "compare", op: "exit" }));
-    const finished = el("span", { class: "finished-note muted", role: "status", title: "The rail is above this slice's last layer" });
+    const finished = el("span", { class: "finished-note muted", role: "status", title: "The rail is above this toolpath's last layer" });
     bar.replaceChildren(kindIcon(c.kind), modes, onScreen ?? "", finished, exit);
     renderFinished();
     if (split) sides.replaceChildren(el("span", {}, sideLabel(c, "a")), el("span", {}, sideLabel(c, "b")));
@@ -2831,7 +2933,7 @@ function overlayKey(plan) {
     if (plan.kind === "toolpath") return [
         [swatchOf(sideCss("a")), "Only A", `Only in A: ${sideName(c, "a")}`],
         [swatchOf(sideCss("b")), "Only B", `Only in B: ${sideName(c, "b")}`],
-        [swatchOf(changeCss(CHANGE_BOTH)), "Both", "Matching paths in both slices"],
+        [swatchOf(changeCss(CHANGE_BOTH)), "Both", "Matching paths in both toolpaths"],
     ];
     const inputs = overlayInputs(plan);
     return ["a", "b", "both"].map((side, i) => {
@@ -2900,7 +3002,7 @@ function comparePop(d) {
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });
     for (const kind of ["toolpath", "geometry"]) {
         const b = el("button", { type: "button", "aria-pressed": String(d.kind === kind), text: KIND_NAMES[kind], ...(can[kind] ? {} : { disabled: "" }),
-            title: can[kind] ? "" : kind === "toolpath" ? "Needs two slices" : "Needs two versions" });
+            title: can[kind] ? "" : kind === "toolpath" ? "Needs two toolpaths" : "Needs two versions" });
         b.addEventListener("click", () => {
             pop.draft = { kind };
             renderPop();
@@ -3366,7 +3468,7 @@ $("layer-rail").addEventListener("wheel", (event) => {
 }, { passive: false });
 
 // ---------- Section ----------
-// The section cuts the model only. With a placed slice, the layer rail owns Z.
+// The section cuts the model only. With a placed toolpath, the layer rail owns Z.
 
 function sectionRange(axis, plane) {
     if (plane) return plane.range;
@@ -3374,7 +3476,7 @@ function sectionRange(axis, plane) {
     return state?.bounds ? [state.bounds.min[k], state.bounds.max[k]] : [0, 1];
 }
 
-// A Z cut can follow the layer of a visible, placed slice that matches the model.
+// A Z cut can follow the layer of a visible, placed toolpath that matches the model.
 function linkAvailable() {
     return Boolean(state?.layerLink?.available && toolpathOnScreen());
 }
@@ -3718,7 +3820,7 @@ function renderLegend() {
     $("legend-body").hidden = !legendOpen;
     const tp = toolpathOnScreen() ? state.toolpath : null;
     if (!tp) return;
-    // Side by side draws both slices, so a line type that only the other half has is listed too and
+    // Side by side draws both toolpaths, so a line type that only the other half has is listed too and
     // hides on both halves; Flip and Overlay list what the main slice has.
     const plan = comparePlan();
     const partner = plan?.mode === "side" ? state.partner : null;
@@ -4104,7 +4206,7 @@ function drawModifier(items) {
     const parent = m && layers.get(tp.parent);
     const band = m?.target.shape === "height";
     modifierOutline = null;
-    // The mask follows the shown slice, drawn or not, so a hover doesn't wait for it.
+    // The mask follows the shown toolpath, drawn or not, so a hover doesn't wait for it.
     const view = !band && state?.modifierOutline ? volumeMask(state.modifierOutline) : null;
     if (!state?.modifierOutline) disposeMask();
     if (!parent || !(m.selected || (modifierHover && !m.hidden)) || (!band && !view)) return;
@@ -5030,7 +5132,7 @@ function analysisDetails(a, text, grouped) {
     if (sliceKey) {
         const slice = sliceById(sliceKey);
         const [lo, hi] = location.layerRange;
-        if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Slice unavailable");
+        if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Toolpath unavailable");
         values.push(lo === hi ? `Layer ${lo + 1}` : `Layers ${lo + 1}–${hi + 1}`);
         const coverage = isUnsupported(a.analysis.rule);
         if (a.id !== selectedFinding) {

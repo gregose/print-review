@@ -467,6 +467,107 @@ async function sliceSetup(t) {
     return { root, engine, workspace, model, detect: async () => engine };
 }
 
+test("one setup on two Versions keeps each placement and survives rename, preset drift and reopen", async (t) => {
+    const { workspace, model, detect, root, engine } = await sliceSetup(t);
+    const { Review } = await import(`${lib}/scene.mjs`);
+    const open = async () => {
+        const r = new Review({ workspacePath: workspace, workingDirectory: root });
+        t.after(() => r.close());
+        await r.load({ files: [model] });
+        return r;
+    };
+    const r = await open();
+    const second = path.join(root, "second.stl");
+    writeFileSync(second, binaryStl(boxTriangles()));
+    await r.load({ files: [second], version: true });
+    const [a, b] = r.versions();
+    await r.place({ version: b.id, placement: { rotateXDeg: 30 } });
+    const { calls, spawn } = fakeEngine();
+    const run = (scene, input, detector = detect) => {
+        const { request, ...options } = scene.sliceRequest(input);
+        return slice(request, { ...options, workspace, checkout: root, detect: detector, spawn });
+    };
+    const machine = "Acme One 0.4 nozzle";
+    const first = await run(r, { files: [model], machine, overrides: { "wall-loops": 3, layer_height: "0.20" } });
+    const job = path.join(first.artifact.path, "job.json");
+    const legacy = JSON.parse(readFileSync(job));
+    for (const p of [legacy.profiles.machine, legacy.profiles.process, ...legacy.profiles.filaments]) delete p.sha256;
+    writeFileSync(job, JSON.stringify(legacy));
+    const bytes = readFileSync(job);
+    await r.refreshCatalogue();
+    const [profile] = r.status().sliceProfiles;
+    const { profileId } = profile;
+    assert.equal(profileId, first.profileId);
+    assert.equal(profile.machine, machine);
+    assert.equal(profile.process, "0.20mm Acme");
+    assert.deepEqual(profile.toolpathKeys, [first.toolpathKey]);
+    assert.equal(existsSync(path.join(workspace, "files", "print-review", "slice-profiles.json")), false);
+    const saved = await r.saveProfile({ toolpathKey: first.toolpathKey, name: "Original" });
+    assert.equal(saved.profileId, profileId);
+    const inline = await r.saveProfile({ machine, overrides: { layer_height: 0.2, wall_loops: 3 } }, { detect });
+    assert.equal(inline.profileId, profileId);
+    assert.equal(calls.length, 1);
+    const again = await run(r, { version: a.id, profileId, placementId: a.poses.upright.id });
+    const next = await run(r, { version: b.id, profileId });
+    assert.equal(again.profileId, profileId);
+    assert.equal(next.profileId, profileId);
+    assert.equal(again.placement.rotateXDeg, undefined);
+    assert.equal(next.placement.rotateXDeg, 30);
+    assert.notEqual(again.toolpathKey, next.toolpathKey);
+    await r.refreshCatalogue();
+    assert.equal(r.status().sliceProfiles.length, 1);
+    assert.deepEqual(new Set(r.status().toolpaths.map((s) => s.version)), new Set([a.id, b.id]));
+    assert.throws(() => r.sliceRequest({ version: b.id, profileId, placementId: a.poses.upright.id }), /Placement/);
+    await assert.rejects(run(r, { version: a.id, profileId, overrides: {} }), /inline settings/);
+    await r.saveProfile({ profileId, name: "Shared" });
+    const presets = structuredClone(FIXTURE_PROFILES);
+    presets.Acme.process[1].config.wall_loops = "4";
+    writeProfiles(engine.profilesDir, presets);
+    const updated = async () => ({ ...engine, stamp: `${engine.path}:updated` });
+    await assert.rejects(run(r, { version: a.id, profileId }, updated),
+        { code: "profile_changed", message: /preset contents/ });
+    const changed = async () => ({ ...engine, version: "2.6.0" });
+    await assert.rejects(run(r, { version: a.id, profileId }, changed), { code: "profile_changed" });
+    assert.equal(calls.length, 3);
+    await r.saveProfile({ profileId, refresh: true }, { detect: changed });
+    const reopened = await open();
+    const status = reopened.status();
+    assert.equal(status.sliceProfiles[0].label, "Shared");
+    assert.equal(status.sliceProfiles[0].resolution.version, "2.6.0");
+    const old = status.toolpaths.find((s) => s.toolpathKey === first.toolpathKey);
+    assert.equal(old.resolution.version, engine.version);
+    assert.deepEqual(old.resolutionChanges, ["engine version"]);
+    assert.deepEqual(status.toolpaths.find((s) => s.toolpathKey === again.toolpathKey).resolutionChanges,
+        ["engine version", "preset contents"]);
+    assert.equal(old.loaded, false);
+    assert.deepEqual(readFileSync(job), bytes);
+    assert.equal((await run(reopened, { files: [model], profileId }, changed)).profileId, profileId);
+});
+
+test("profile saves preserve filament order, explicit settings and concurrent edits without slicing", async (t) => {
+    const { workspace, detect, root } = await sliceSetup(t);
+    const { Review } = await import(`${lib}/scene.mjs`);
+    const panel = () => new Review({ workspacePath: workspace, workingDirectory: root });
+    const a = panel(), b = panel();
+    const machine = "Acme Two 0.6 nozzle";
+    const filaments = ["Generic PLA @System", "Generic PETG @System"];
+    const [one, two] = await Promise.all([a.saveProfile({ machine, filaments }, { detect }),
+        b.saveProfile({ machine, filaments: filaments.toReversed() }, { detect })]);
+    assert.notEqual(one.profileId, two.profileId);
+    const explicit = await a.saveProfile({ machine, filaments, overrides: { wall_loops: 2 } }, { detect });
+    assert.notEqual(one.profileId, explicit.profileId);
+    const probe = await a.saveProfile({ machine, filaments, overrides: { ironing_speed: 20 } }, { detect });
+    assert.notEqual(one.profileId, probe.profileId);
+    await assert.rejects(a.saveProfile({ machine, filaments, overrides: { ironing_speed: -1 } }, { detect }), /ironing_speed/);
+    await b.refreshCatalogue();
+    assert.equal(b.status().sliceProfiles.length, 4);
+    assert.deepEqual(b.profile(one.profileId).filaments, filaments);
+    const file = path.join(workspace, "files", "print-review", "slice-profiles.json");
+    writeFileSync(file, "{");
+    await assert.rejects(b.saveProfile({ profileId: one.profileId, name: "Changed" }), { code: "profile_catalogue_invalid" });
+    assert.equal(readFileSync(file, "utf8"), "{");
+});
+
 test("slice takes the matching source's placement snapshot unless explicitly overridden", async (t) => {
     const { workspace, model, detect, root } = await sliceSetup(t);
     const { Review } = await import(`${lib}/scene.mjs`);
@@ -538,7 +639,7 @@ test("slice writes the artifact contract from a fake engine run in the sandbox",
         "overrides", "placement", "profiles", "schema", "sliceId"]);
     assert.deepEqual(Object.keys(job.placement).sort(), ["autoCenter", "bedToModel", "center", "modelToBed", "rotateZDeg"]);
     assert.deepEqual([job.placement.rotateZDeg, job.placement.center], [90, [100, 90]]);
-    for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.deepEqual(Object.keys(p).sort(), ["inherits", "name", "vendor"]);
+    for (const p of [job.profiles.machine, job.profiles.process, ...job.profiles.filaments]) assert.match(p.sha256, /^[a-f0-9]{64}$/);
     assert.deepEqual(job.profiles.source, { format: "orca-opc", vendor: "Acme", version: job.profiles.source.version });
     const stats = readFileSync(path.join(dir, "statistics.json"));
     assert.deepEqual(job.artifacts, [{ kind: "orca-statistics", file: "statistics.json", sha256: createHash("sha256").update(stats).digest("hex"), bytes: stats.length }]);

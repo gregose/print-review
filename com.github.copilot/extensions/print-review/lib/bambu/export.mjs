@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Editable Bambu Studio project (.3mf) for a reviewed Bambu slice, written by Bambu Studio's own exporter and
 // checked by slicing it again with nothing but the project.
-//  - Inputs are taken from the reviewed slice's job.json: the same system presets (their files must still hash as
+//  - Inputs are taken from the reviewed toolpath's job.json: the same system presets (their files must still hash as
 //    they did), the same overrides, the same placement (recomputed and required to equal the recorded matrix), and
-//    the model, whose sha256 must match. The installed Bambu Studio must be the version that made the slice and
+//    the model, whose sha256 must match. The installed Bambu Studio must be the version that made the toolpath and
 //    passes its code signature check again just before each launch.
 //  - Export: `--slice 1 --export-3mf` from a Bambu Studio 3MF that already carries the reviewed settings (system
 //    presets plus overrides, each override listed in its preset's different_settings_to_system entry, as the app
@@ -11,12 +11,12 @@
 //    the command line, so the exporter keeps those settings and reuses the images instead of rendering with
 //    OpenGL; it runs in the same sandbox as
 //    slicing (no WindowServer, no network, writes only to the job folder). There is no unsandboxed fallback.
-//    The slice is needed: only the slicing pass stores the nozzle layout (extruder_nozzle_stats) in the project,
+//    The toolpath is needed: only the slicing pass stores the nozzle layout (extruder_nozzle_stats) in the project,
 //    and a project saved without it doesn't slice again. So the project also carries its plate G-code, as one
 //    saved from Bambu Studio after slicing does; the meshes stay in it and it opens as an editable project.
 //  - Round trip: the exported project, alone (no presets, filaments or overrides on the command line), is sliced
 //    in a fresh job folder. The project is reported verified only when that G-code's settings block and toolpath
-//    equal the reviewed slice's, and the project's mesh, placement and preset names are the reviewed ones.
+//    equal the reviewed toolpath's, and the project's mesh, placement and preset names are the reviewed ones.
 //  - App load: the command line applies a project's settings as they are, but the app resets every key of a system
 //    preset that different_settings_to_system doesn't list (PresetCollection::load_external_preset). That rule is
 //    replayed on the exported settings: each override must be listed in its preset's entry, nothing unrequested may
@@ -80,7 +80,7 @@ export function buildExportArgv({ datadir, input, out }) {
 /**
  * Round-trip argv: slice the project alone; no presets, filaments or settings from the command line. It drops each
  * object onto the bed as the app does when it opens a project (`ensure_on_bed(is_project_file)` in `Plater.cpp`), so
- * a lift that the saved nine-digit transform can't hold exactly is applied as in the reviewed slice.
+ * a lift that the saved nine-digit transform can't hold exactly is applied as in the reviewed toolpath.
  */
 export function validateRoundTripArgv(argv) {
     if (!Array.isArray(argv) || argv.some((a) => typeof a !== "string" || a.includes("\0"))) throw new Error("argv must be an array of strings");
@@ -151,7 +151,7 @@ export function stringList(text) {
 }
 
 /**
- * Why a settings difference between the reviewed slice and the project's is Bambu Studio's documented project
+ * Why a settings difference between the reviewed toolpath and the project's is Bambu Studio's documented project
  * handling rather than a changed setting, or null. Each rule checks the exact values.
  */
 export function explainDifference({ key, reviewed, roundTrip }, { filaments, bodiesSame, marked = [] }) {
@@ -159,7 +159,7 @@ export function explainDifference({ key, reviewed, roundTrip }, { filaments, bod
         return "Bambu Studio turns the prime tower off when a project's filaments all map to one loaded filament (BambuStudio.cpp, disable_wipe_tower_after_mapping); with one filament none was printed, and the toolpath is identical";
     }
     if (key === "different_settings_to_system" && filaments === 1 && bodiesSame) {
-        // The reviewed slice ran with the overrides on the command line and lists none; the project lists each
+        // The reviewed toolpath ran with the overrides on the command line and lists none; the project lists each
         // override, and may add the prime tower change. The G-code form can't show which preset lists a key (an entry
         // holding several keys is written unquoted, so its ';' look like entry separators), so the keys are
         // compared as a set here; checkAppLoad checks the per-preset entries in the project itself.
@@ -172,7 +172,7 @@ export function explainDifference({ key, reviewed, roundTrip }, { filaments, bod
         }
     }
     if (filaments === 1 && sameDryingValue(key, reviewed, roundTrip)) {
-        return "a filament device (drying) list: the project keeps the filament preset's whole list, the reviewed slice its first value; not used in the G-code";
+        return "a filament device (drying) list: the project keeps the filament preset's whole list, the reviewed toolpath its first value; not used in the G-code";
     }
     return null;
 }
@@ -193,7 +193,7 @@ export function configDifferences(reviewed, roundTrip) {
 
 const plateResult = (data) => data?.sliced_plates?.[0] ?? null;
 
-/** Compares a slice of the project (the export's own, or the round trip) with the reviewed slice. */
+/** Compares a project toolpath (the export's own, or the round trip) with the reviewed toolpath. */
 export function compareRoundTrip({ reviewedGcode, roundTripGcode, reviewedResult, roundTripResult, filaments = 1, marked = [] }) {
     const bodies = compareBodies(gcodeBody(reviewedGcode), gcodeBody(roundTripGcode));
     const config = configDifferences(reviewedGcode, roundTripGcode);
@@ -319,14 +319,14 @@ async function readJson(file) {
  */
 export function exportBambuProject(job) {
     const record = job.slice.job;
-    if (record.engine?.id !== "bambu") throw new CanvasError("invalid_input", "Only a Bambu Studio slice (engine bambu) can be exported as a Bambu Studio project");
+    if (record.engine?.id !== "bambu") throw new CanvasError("invalid_input", "Only a Bambu Studio toolpath (engine bambu) can be exported as a Bambu Studio project");
     if (record.engine.version !== job.engine.version) {
-        throw new CanvasError("engine_changed", `The slice was made with Bambu Studio ${record.engine.version}; the installed one is ${job.engine.version}. Slice again with it, review, then export`);
+        throw new CanvasError("engine_changed", `The toolpath was made with Bambu Studio ${record.engine.version}; the installed one is ${job.engine.version}. Slice again with it, review, then export`);
     }
     const input = record.inputs?.find((i) => i.role === "model");
-    if (!input || input.sha256 !== job.model.sha256) throw new CanvasError("model_changed", "The model no longer matches the sha256 the slice recorded; slice it again, review, then export");
+    if (!input || input.sha256 !== job.model.sha256) throw new CanvasError("model_changed", "The model no longer matches the sha256 the toolpath recorded; slice it again, review, then export");
     if (record.encoding !== PART_ENCODING) {
-        throw new CanvasError("slice_outdated", "This slice was made by an earlier print-review, which wrote parts that Bambu Studio moves slightly when it saves a project; slice again, review, then export");
+        throw new CanvasError("slice_outdated", "This toolpath was made by an earlier print-review, which wrote parts that Bambu Studio moves slightly when it saves a project; slice again, review, then export");
     }
     const profiles = record.profiles ?? {};
     const presets = resolvePresets(job.catalog, {
@@ -335,15 +335,15 @@ export function exportBambuProject(job) {
     for (const [what, p, was] of [["machine", presets.machine, profiles.machine], ["process", presets.process, profiles.process],
         ...presets.filaments.map((f, i) => ["filament", f, profiles.filaments[i]])]) {
         if (was?.sha256 && p.sha256 !== was.sha256) {
-            throw new CanvasError("profile_changed", `The installed ${what} preset ${JSON.stringify(p.name)} changed since the slice; slice again, review, then export`);
+            throw new CanvasError("profile_changed", `The installed ${what} preset ${JSON.stringify(p.name)} changed since the toolpath was generated; slice again, review, then export`);
         }
     }
-    if (presets.filaments.length !== 1) throw new CanvasError("invalid_input", "Project export takes a single-material slice for now");
+    if (presets.filaments.length !== 1) throw new CanvasError("invalid_input", "Project export requires a single-material toolpath");
     const overrides = normalizeOverrides(record.overrides ?? {}, job.catalog.keys, "Bambu Studio", presets.machine);
     try {
         overrideSlots(presets, overrides);
     } catch (error) {
-        throw new CanvasError("invalid_input", `Can't export this slice as an editable project: ${error.message}`);
+        throw new CanvasError("invalid_input", `Can't export this toolpath as an editable project: ${error.message}`);
     }
     const recorded = record.placement?.modelToBed;
     const flat = Array.isArray(recorded?.[0]) ? recorded.flat() : recorded;
@@ -504,7 +504,7 @@ async function execute(job) {
             const same = compareRoundTrip({ reviewedGcode: job.slice.gcode, roundTripGcode: exportGcode, reviewedResult: job.slice.result, roundTripResult: exportResult?.data ?? null, filaments: presets.filaments.length, marked });
             report.checks.push(...same.checks.filter((c) => job.modifier || c.check !== "estimates").map((c) => ({ ...c, check: `export ${c.check}` })));
         } else {
-            report.checks.push({ check: "export settings", ok: false, detail: "the export wrote no plate_1.gcode to compare with the reviewed slice" });
+            report.checks.push({ check: "export settings", ok: false, detail: "the export wrote no plate_1.gcode to compare with the reviewed toolpath" });
         }
 
         // 2. Round trip: the project alone, fresh folders.

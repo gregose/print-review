@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Runs one OrcaSlicer CLI slice inside guard rails and writes the slice artifact (job.json schema
+// Runs one OrcaSlicer CLI slice inside guard rails and writes the toolpath artifact (job.json schema
 // print-review/slice@1, plate_1.gcode, statistics.json). Guard rails:
 //  - the binary is spawned directly with an argv array (no shell), always under sandbox-exec with a profile that
 //    denies the network and the WindowServer, with a timeout;
@@ -23,6 +23,7 @@ import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } f
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 import { orcaModifierProject } from "../bambu/project.mjs";
 import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
+import { presetHash } from "../slice-profiles.mjs";
 
 export { SANDBOX_PROFILE };
 
@@ -102,15 +103,15 @@ export const overrideArgs = (overrides) => Object.entries(overrides).map(([k, v]
  * defaults. Returns catalog records { machine, process, filaments }.
  */
 export function resolvePresets(catalog, { machine, process, filaments }) {
-    if (typeof machine !== "string" || !machine) throw new CanvasError("invalid_input", "machine (a printer preset name) is required; see list_profiles");
+    if (typeof machine !== "string" || !machine) throw new CanvasError("invalid_input", "machine (a printer preset name) is required; see list_presets");
     const printer = catalog.index.machine.get(machine);
-    if (!printer) throw new CanvasError("unknown_profile", `Unknown printer preset ${JSON.stringify(machine)}; see list_profiles type machine`);
+    if (!printer) throw new CanvasError("unknown_profile", `Unknown printer preset ${JSON.stringify(machine)}; see list_presets type machine`);
     const processName = process ?? printer.defaultProcess;
     if (!processName) throw new CanvasError("invalid_input", `${machine} has no default process; pass process`);
     const print = catalog.index.process.get(processName);
-    if (!print) throw new CanvasError("unknown_profile", `Unknown process preset ${JSON.stringify(processName)}; see list_profiles type process`);
+    if (!print) throw new CanvasError("unknown_profile", `Unknown process preset ${JSON.stringify(processName)}; see list_presets type process`);
     if (!compatibleWithPrinter(print, printer)) {
-        throw new CanvasError("incompatible_profile", `Process ${JSON.stringify(print.name)} is not compatible with ${printer.name}; see list_profiles type process with machine`);
+        throw new CanvasError("incompatible_profile", `Process ${JSON.stringify(print.name)} is not compatible with ${printer.name}; see list_presets type process with machine`);
     }
     const names = filaments ?? printer.defaultFilaments.slice(0, 1);
     if (!Array.isArray(names) || names.length === 0) throw new CanvasError("invalid_input", "filaments must be a non-empty array of filament preset names");
@@ -120,9 +121,9 @@ export function resolvePresets(catalog, { machine, process, filaments }) {
     }
     const resolved = names.map((name) => {
         const f = catalog.index.filament.get(name);
-        if (!f) throw new CanvasError("unknown_profile", `Unknown filament preset ${JSON.stringify(name)}; see list_profiles type filament`);
+        if (!f) throw new CanvasError("unknown_profile", `Unknown filament preset ${JSON.stringify(name)}; see list_presets type filament`);
         if (!compatibleWithPrinter(f, printer)) {
-            throw new CanvasError("incompatible_profile", `Filament ${JSON.stringify(name)} is not compatible with ${printer.name}; see list_profiles type filament with machine`);
+            throw new CanvasError("incompatible_profile", `Filament ${JSON.stringify(name)} is not compatible with ${printer.name}; see list_presets type filament with machine`);
         }
         if (!compatibleWithPrint(f, print)) throw new CanvasError("incompatible_profile", `Filament ${JSON.stringify(name)} is not compatible with process ${print.name}`);
         return f;
@@ -212,7 +213,7 @@ export function checkFits(positions, placement, bed, height) {
 }
 
 let queue = Promise.resolve();
-/** Runs `fn` after every earlier job, whatever the engine: one slice at a time (each can take over a GiB). */
+/** Runs `fn` after every earlier job, whatever the engine: one toolpath at a time (each can take over a GiB). */
 export function serialized(fn) {
     const next = queue.then(fn, fn);
     queue = next.catch(() => {});
@@ -322,9 +323,9 @@ async function execute(job) {
             engine: { id: "orca", name: engine.name, version: engine.version, path: engine.path, teamId: engine.teamId },
             inputs: [{ path: model.path, sha256: model.sha256, label: model.label, role: "model", sourceKey: model.sourceKey }],
             profiles: {
-                machine: { ...profiles.machine, vendor: presets.machine.vendor },
-                process: { ...profiles.process, vendor: presets.process.vendor },
-                filaments: profiles.filaments.map((f, i) => ({ ...f, vendor: presets.filaments[i].vendor })),
+                machine: { ...profiles.machine, vendor: presets.machine.vendor, sha256: presetHash(presets.machine) },
+                process: { ...profiles.process, vendor: presets.process.vendor, sha256: presetHash(presets.process) },
+                filaments: profiles.filaments.map((f, i) => ({ ...f, vendor: presets.filaments[i].vendor, sha256: presetHash(presets.filaments[i]) })),
                 source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
             },
             overrides,

@@ -452,7 +452,7 @@ test("load_gcode reads plain files in bed coordinates and rejects ambiguous or u
     assert.equal(placed.source.plate, 1);
     assert.equal(placed.section.applied, true);
     await assert.rejects(api.act(ctx, "load_gcode", { slice: "square", file: "x.gcode" }), /exactly one/);
-    await assert.rejects(api.act(ctx, "load_gcode", { slice: "../square" }), /slice ID/);
+    await assert.rejects(api.act(ctx, "load_gcode", { slice: "../square" }), /job ID/);
     await assert.rejects(api.act(ctx, "load_gcode", { file: path.join(fixtures, "tube.stl") }), /Only .gcode/);
     await assert.rejects(api.act(ctx, "load_gcode", { slice: "square", transform: [1] }), /transform only applies to file/);
     await assert.rejects(api.act(ctx, "goto_layer", { layer: 5 }), (error) => error.code === "layer_out_of_range");

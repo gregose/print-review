@@ -10,6 +10,7 @@ import { printEstimates } from "./evidence.mjs";
 import { isBookkeeping, overrideLabel, poseLabel, settingLabel, sliceInputs, slicePreset } from "./inputs.mjs";
 import { specOf } from "./settings.mjs";
 import { headerTotals } from "./gcode.mjs";
+import { profileFromJob } from "./slice-profiles.mjs";
 
 export { poseLabel, settingLabel, slicePreset };
 
@@ -128,8 +129,8 @@ export async function jobHeader(dir) {
  * Slice folders under files/print-review/slices whose job.json lists an input with one of `hashes`.
  * Metadata only: the G-code is read when the slice is shown. Unreadable folders are skipped.
  */
-export async function findSlices(workspace, hashes) {
-    if (!workspace || !hashes.size) return [];
+export async function findSlices(workspace, hashes, profiles) {
+    if (!workspace || (!hashes.size && !profiles)) return [];
     const dir = path.join(workspace, "files", "print-review", "slices");
     let names;
     try {
@@ -143,10 +144,12 @@ export async function findSlices(workspace, hashes) {
         const header = await jobHeader(path.join(dir, name));
         if (!header) continue;
         const { job, jobSha256 } = header;
+        const profile = profileFromJob(job);
+        if (profiles && profile && !profiles.has(profile.profileId)) profiles.set(profile.profileId, profile);
         const inputs = Array.isArray(job?.inputs) ? job.inputs : [];
         const parent = inputs.find((i) => typeof i?.sha256 === "string" && hashes.has(i.sha256));
         if (!parent) continue;
-        out.push(boundedData({
+        const entry = boundedData({
             key: `slice:${name}`,
             jobSha256,
             sliceId: name,
@@ -164,7 +167,8 @@ export async function findSlices(workspace, hashes) {
             engine: job.engine ? [job.engine.name, job.engine.version].filter((v) => typeof v === "string").join(" ") : null,
             dir: path.join(dir, name),
             spec: { slice: name },
-        }));
+        });
+        out.push({ ...entry, profile, gcodeSha256: job.gcode?.sha256, localModifier: boundedData(job.modifiers?.[0]) });
     }
     return out;
 }

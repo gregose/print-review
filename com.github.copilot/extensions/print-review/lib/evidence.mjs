@@ -43,18 +43,18 @@ function firstOf(...candidates) {
 // ---------- Reading ----------
 
 /** A slice is named by its ID in the session workspace or by a folder (relative to the checkout). */
-export async function resolveSliceDir(ref, { workspace, checkout }, what = "slice") {
+export async function resolveSliceDir(ref, { workspace, checkout }, what = "toolpath") {
     const spec = typeof ref === "string" ? { sliceId: ref } : ref;
-    if (!isObject(spec)) throw new CanvasError("input_invalid", `${what} must be a slice ID or { sliceId } or { sliceDir }`);
+    if (!isObject(spec)) throw new CanvasError("input_invalid", `${what} must be a job ID or { sliceId } or { sliceDir }`);
     const given = ["sliceId", "sliceDir"].filter((k) => spec[k] !== undefined);
     if (given.length !== 1) throw new CanvasError("input_invalid", `Give exactly one of sliceId or sliceDir for ${what}`);
     if (spec.sliceId !== undefined) {
-        if (typeof spec.sliceId !== "string" || !SLICE_ID.test(spec.sliceId)) throw new CanvasError("input_invalid", `${what}: sliceId must be a slice ID`);
+        if (typeof spec.sliceId !== "string" || !SLICE_ID.test(spec.sliceId)) throw new CanvasError("input_invalid", `${what}: sliceId must be a job ID`);
         if (!workspace) throw new CanvasError("workspace_unavailable", "This session has no workspace folder; pass sliceDir instead");
         return { dir: path.join(workspace, "files", "print-review", "slices", spec.sliceId), shown: `slices/${spec.sliceId}` };
     }
     if (typeof spec.sliceDir !== "string" || !spec.sliceDir) throw new CanvasError("input_invalid", `${what}: sliceDir must be a folder path`);
-    const { full, info } = await resolveFile(spec.sliceDir, checkout, "Slice folder");
+    const { full, info } = await resolveFile(spec.sliceDir, checkout, "Job folder");
     if (!info.isDirectory()) throw new CanvasError("path_invalid", `Not a folder: ${spec.sliceDir}`);
     return { dir: full, shown: spec.sliceDir };
 }
@@ -73,7 +73,7 @@ export async function readArtifacts(dir, job) {
         }
         for (const d of list) {
             if (!isObject(d) || typeof d.kind !== "string" || typeof d.file !== "string" || !NAME.test(d.file) || !HEX64.test(d.sha256 ?? "")) {
-                throw new CanvasError("slice_invalid", "Each job.json artifacts entry needs a kind, a plain file name in the slice folder and a sha256");
+                throw new CanvasError("slice_invalid", "Each job.json artifacts entry needs a kind, a plain file name in the job folder and a sha256");
             }
             if (!ARTIFACT_KINDS.has(d.kind)) {
                 out.artifacts.push({ kind: boundedData(d.kind), file: d.file, sha256: d.sha256, read: false, note: "unknown kind; not read" });
@@ -81,7 +81,7 @@ export async function readArtifacts(dir, job) {
             }
             const read = await readJsonBytes(path.join(dir, d.file), d.file);
             if (read.sha256 !== d.sha256 || (d.bytes !== undefined && d.bytes !== read.bytes.length)) {
-                throw new CanvasError("slice_mismatch", `${d.file} does not match its sha256 in job.json artifacts; the slice folder changed after slicing`);
+                throw new CanvasError("slice_mismatch", `${d.file} does not match its sha256 in job.json artifacts; the job folder changed after slicing`);
             }
             if (d.kind === "orca-statistics") out.statistics = requireStatistics(read.value, d.file);
             else out.bambuResult = requireBambuResult(read.value, d.file);
@@ -110,7 +110,7 @@ function requireBambuResult(value, file) {
     return value;
 }
 
-/** A slice folder with its G-code, config block, raw outputs and parsed toolpath. */
+/** A job folder with its G-code, config block, raw outputs and parsed toolpath. */
 export async function readSliceArtifact(dir, { compareCommands = false } = {}) {
     const read = await readSliceFolder(dir);
     let gcode = read.buffer;
@@ -515,7 +515,7 @@ function overridesOf(job) {
     return isObject(job.overrides) ? job.overrides : {};
 }
 
-const MEASURED_PRINT = unavailable("the slice has no recorded print time from the printer");
+const MEASURED_PRINT = unavailable("the toolpath has no recorded print time from the printer");
 
 function settingsView(art) {
     const overrides = overridesOf(art.job);
@@ -641,9 +641,9 @@ function comparability(a, b, va, vb) {
         check("filament presets", va ? va.presets.filaments.map(presetIdentity) : null, vb ? vb.presets.filaments.map(presetIdentity) : null, undefined, "the presets are not recorded"),
     ];
     const ha = profileHashes(a.job), hb = profileHashes(b.job);
-    if (ha || hb) checks.push(check("preset contents", ha, hb, undefined, "only one slice records expanded preset hashes"));
+    if (ha || hb) checks.push(check("preset contents", ha, hb, undefined, "only one toolpath records expanded preset hashes"));
     if (isObject(a.job.profiles?.source) || isObject(b.job.profiles?.source)) {
-        checks.push(check("profile source", a.job.profiles?.source ?? null, b.job.profiles?.source ?? null, undefined, "only one slice records its profile source"));
+        checks.push(check("profile source", a.job.profiles?.source ?? null, b.job.profiles?.source ?? null, undefined, "only one toolpath records its profile source"));
     }
     checks.push({ name: "G-code hashes", status: a.verified && b.verified ? "verified" : "unverified",
         ...(a.verified && b.verified ? {} : { reason: "job.json lacks a G-code sha256, so the output can't be tied to the job" }) });
@@ -665,7 +665,7 @@ function comparability(a, b, va, vb) {
     else if (verified && inputsSame) kind = "preset comparison";
     else kind = "uncontrolled";
     const meaning = {
-        "identical output": "both slices produced byte-identical G-code",
+        "identical output": "both toolpaths produced byte-identical G-code",
         "controlled settings comparison": "same model, placement, engine and presets; differences come from the settings",
         "preset comparison": "same model, placement and engine, but different presets; many settings may differ together",
         "pose comparison": "the same model was placed differently; deltas are not attributable to settings alone",
@@ -1041,9 +1041,9 @@ function regionChanges(a, b, comp) {
     });
 }
 
-/** compare_slices: settings, comparability checks and output deltas of two slices. */
+/** compare_slices: settings, comparability checks and output deltas of two toolpaths. */
 export async function compareSlices(input, { workspace, checkout }) {
-    if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate slices");
+    if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate toolpaths");
     const ra = await resolveSliceDir(input.baseline, { workspace, checkout }, "baseline");
     const rb = await resolveSliceDir(input.candidate, { workspace, checkout }, "candidate");
     const a = await readSliceArtifact(ra.dir, { compareCommands: true });
@@ -1082,7 +1082,7 @@ export async function compareSlices(input, { workspace, checkout }) {
     const side = (art, id, view) => ({ ...id, engine: engineOf(art.job), mismatches: boundedData(view?.mismatches.slice(0, LIMITS.list) ?? []) });
     const baseline = side(a, identity(a, ra.shown), va);
     const candidate = side(b, identity(b, rb.shown), vb);
-    const time = { note: "estimatedPrintS is the slicer's estimate for each slice", measuredPrintS: MEASURED_PRINT };
+    const time = { note: "estimatedPrintS is the slicer's estimate for each toolpath", measuredPrintS: MEASURED_PRINT };
     const report = await saveReport(workspace, bindingName("compare", a.jobSha256, a.sha256, b.jobSha256, b.sha256), {
         schema: COMPARE_REPORT_SCHEMA, createdAt: new Date().toISOString(), baseline, candidate, comparability: comp,
         settings, totals, accounting, support, auxiliary, materials, features, roles, layers, time, ...(modifiers.length && { modifiers }),
@@ -1197,7 +1197,7 @@ function materialOverview(block) {
         ...(block.total.moves === null ? { reason: block.total.weightG.reason } : {}) };
 }
 
-/** Builds the overview for a slice folder or a plain G-code buffer, without writing anything. */
+/** Builds the overview for a job folder or a plain G-code buffer, without writing anything. */
 export async function readSliceOverview({ dir, job = {}, sha256, gcode, tp }) {
     let raw = { statistics: null, bambuResult: null, artifacts: [] };
     let warning;

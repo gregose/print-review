@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { joined } from "./support/sdk-stub.mjs";
+import { tempDir } from "./support/fixtures.mjs";
+import { fakeApp } from "./support/orca-fixtures.mjs";
 
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
@@ -29,6 +31,21 @@ test("registered canvas equals the manifest entry plus handlers", async () => {
     assert.deepEqual(actions.map(({ handler, ...a }) => a), declaredActions);
     for (const action of actions) assert.equal(typeof action.handler, "function", action.name);
     assert.deepEqual(Object.keys(joined[0]), ["canvases"]);
+});
+
+test("list_presets and list_profiles discover the same compatible installed choices", async (t) => {
+    const { actions } = await registered();
+    const current = actions.find((a) => a.name === "list_presets");
+    const alias = actions.find((a) => a.name === "list_profiles");
+    assert.deepEqual(current.inputSchema, alias.inputSchema);
+    assert.equal(current.handler, alias.handler);
+    const { ENGINES } = await import(new URL("lib/slicing.mjs", base));
+    const { engine } = fakeApp(tempDir(t));
+    t.mock.method(ENGINES.orca, "detect", async () => engine);
+    const input = { type: "process", machine: "Acme One 0.4 nozzle" };
+    const result = await current.handler({ input });
+    assert.deepEqual(result.presets.map((p) => p.name), ["0.20mm Acme"]);
+    assert.deepEqual(await alias.handler({ input }), result);
 });
 
 test("overlapping opens for one instance share a single server", async () => {

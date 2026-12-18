@@ -1295,7 +1295,7 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read annotations, attributed replies and measurements. Target a question by itemId for decision.answer and replies[].choice history. Use needsDecision for unanswered open asks and scope: session to include closed canvases. Give subject from status or a returned item to filter by Version, Toolpath or comparison pair. Filters combine with AND.",
+                    "description": "Read all numbered items, including individual check observations, attributed replies and measurements. Target a question by itemId for decision.answer and replies[].choice history. Use needsDecision for unanswered open questions and scope: session to include closed canvases. Give subject from status or a returned item to filter by Version, Toolpath or comparison pair. Filters combine with AND.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

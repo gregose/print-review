@@ -453,14 +453,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
   versions Exit shows again (kept by content hash, since version ids are made at load), survive a
   restart.
-- **Review tab:** a measurement's chevron folds its description, linked notes, decisions
-  and evidence together. Closed rows count linked items or filter matches. Selecting a
-  linked pin or adding a note opens its group. Back restores the previous groups.
-  Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to
-  change visibility. Every row's eye sits in the
-  same column (third from the right; notes keep the slot of an absent action). Filter and
-  `list_findings` share one predicate (`matchesFinding` in `web/review.js`): Subject, exact
-  status, kind, rule, category and source, and inclusive minimum severity, combined with AND.
+- **Review tab:** the count covers open conversations. Unanswered questions come first, followed by open notes and discussed findings. A selected conversation shows its evidence and composer together. Reply opens it without moving the scene. Linked notes have their own numbers and a link back to the measurement. Opening a measurement shows its details and linked notes. Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to change visibility.
+  **Checks** groups rules and witnesses by family, input hash, Toolpath, Subject and region. Live runs supply status even when no finding was recorded. Saved observations retain their coverage; they cannot establish a clean check. Interrupted checks and undisclosed high-severity findings come first. Retry uses the inspector's existing analysis request for the current input.
+  Widened-wall observations retain their original raw layer ranges, views and numbers. Review summarizes repeated measurements only for matching input, model, Toolpath, transect, widths and roles with complete coverage. The intervening layers must be accounted for by support paths alone. Print Z uses the first and last layer tops, not the bottom of the slab or the section height.
+  **All items** searches numbers and text, including replies and named evidence. Filter and `list_findings` share one predicate (`matchesFinding` in `web/review.js`): Subject, exact status, kind, rule, category and source, and inclusive minimum severity, combined with AND.
   The panel order is Needs decision, Subject, Source, Rule, Kind, Status, Minimum severity.
   Subject is one select grouped by type, listing only types with items; each option is one
   result or ordered pair, and its value is the subject's stable reference, never its label.
@@ -476,8 +472,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Category: Any, User or agent, User, Agent, Automated, then the check families present in the
   review. The API keeps `category` and `inputHash`. Measurements match directly only on
   Subject, Source and Kind (**Measurement**); status, severity, rule and decision exclude them.
-  A measurement shown only for its matching linked notes, and the selected item, read
-  **Outside filter** and aren't counted. Collapsing a feature leaves its markup in place. Number badges
+  Linked notes match independently of their measurements. Collapsing a feature leaves its markup in place. Number badges
   use their own line height and align with the kind icon. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Each viewport badge shows the same number and kind icon. Its text
@@ -487,10 +482,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   toast; measuring progress, errors, duplicate-measurement feedback and unrelated actions retain
   their visible messages.
   Severity is a dot in the pin's colour and a word, not a pill. A note made in a comparison pins only
-  while that comparison is open; its row names the comparison and opens it; notes attached to a measurement sit under it; loose notes and findings follow. Save
-  review to repo writes the default path in the checkout without committing. Clear measurements
-  asks for a second click first. Save and Clear occupy separate full-width rows in both states, so
-  the confirmation's explicit measurement count never displaces the action target.
+  while that comparison is open; its row names the comparison and opens it.
+  The Review menu's Save review to repo writes the default path in the checkout without committing. Clear measurements confirms the full count with a second click. If that count changes before the provider handles the request, the user must confirm again.
 - **Notes:** Choose Note and pick a point or Use current view. Post note needs just text.
   More options holds severity and Needs decision. The pin on a selected measurement's label
   opens the same composer, linking the new item by `measurementId` with its own view.

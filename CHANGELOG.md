@@ -8,6 +8,7 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Review** leads with open conversations and groups checks by subject and input. Expand a check for its coverage and numbered observations, or search **All items** by number or text. The Review menu holds **Save review to repo** and **Clear measurements**.
 - **Review** questions support explicit choices between named Versions or Toolpaths.
   Each choice, change and withdrawal stays in the discussion with its author and optional note.
 - **Review** replies can link to saved views, Versions, comparisons, measurements and findings.

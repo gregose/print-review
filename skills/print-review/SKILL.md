@@ -185,6 +185,8 @@ Every measurement and annotation gets a permanent number, `no`, when it is made 
 share one counter and a number is never reused after a deletion, so "finding 4" stays finding 4.
 Angles in labels and summaries are written with ° (`90.0°`).
 
+Review counts open conversations, not automated records. Use **All items** for a number or text search and **Filter** for exact scope. Reply on the finding or linked note itself. Expand **Checks** for coverage and individual observations. Report interrupted or excluded work separately from completed checks. When widened-wall readings repeat across support-only layers, cite the original numbers and Print Z range; keep each witness available through `list_findings`.
+
 `min_wall` counts signed crossings over all shells, so cavities count as walls and
 overlapping shells don't create false thin spots. Knife edges and sharp corners, where
 the opposite wall is tilted more than `maxOpposingAngleDeg` (default 30°), are counted in

@@ -866,7 +866,6 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .review-main .value { font-variant-numeric: tabular-nums; font-weight: var(--font-weight-semibold, 600); }
 .kind-mark { display: inline-grid; place-items: center; width: 18px; flex: none; color: var(--muted); }
 .review-tools { margin-bottom: 4px; }
-#findings-visible { width: 100%; justify-content: center; }
 .note-line .note-text { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; border: 0; padding: 2px 4px; background: transparent; text-align: left; word-break: break-word; min-height: 0; }
 .note-line .note-text:hover { background: var(--hover); }
 .sev-line { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; color: var(--muted); font-size: 11px; }
@@ -883,8 +882,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .linked { margin: 2px 0 0 18px; display: flex; flex-direction: column; gap: 2px; }
 .note-line { display: flex; gap: 6px; align-items: flex-start; }
 .note-line > .pin-no { align-self: center; }
-#review-actions { display: grid; gap: 6px; margin-top: 10px; }
-#review-actions button { width: 100%; white-space: nowrap; }
+#review-actions { margin: 0; padding: 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+#review-actions button { display: block; width: 100%; text-align: left; border: none; }
+#save-result:empty { display: none; }
 #measure-clear.armed { color: var(--danger); border-color: var(--danger); }
 #save-result { margin-top: 6px; word-break: break-word; }
 
@@ -912,6 +912,13 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
         transition: transform 160ms ease-out, visibility 0s linear 160ms;
     }
     body.drawer-open #side { transform: none; visibility: visible; transition: transform 160ms ease-out; }
+    body.drawer-open #side:has(#panel-review:not([hidden])) {
+        inset: auto 0 0;
+        width: 100%;
+        height: min(52%, 420px);
+        border-left: 0;
+        border-top: 1px solid var(--line);
+    }
     body.drawer-open #pop, body.drawer-open #toast { z-index: 31; }
     .toolbar .btn-label, .exit-comparison .btn-label { display: none; }
     button:has(svg.i) { padding: 0 5px; }

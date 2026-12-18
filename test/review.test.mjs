@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { discussions, matchesLookup, reviewChecks } from "../com.github.copilot/extensions/print-review/web/review.js";
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
 const { Review } = await import("../com.github.copilot/extensions/print-review/lib/scene.mjs");
@@ -63,6 +64,74 @@ test("measure errors surface as canvas errors", async (t) => {
     const review = await open(t, tempDir(t));
     await assert.rejects(review.measure({ kind: "distance", from: [0, 0, 0] }), (e) => typeof e.code === "string" && e.code !== "scene_empty");
     await assert.rejects(new Review({}).measure({ kind: "extents" }), { code: "scene_empty" });
+});
+
+test("Review leads with open discussions and finds original numbers, evidence and earlier choices", () => {
+    const question = { no: 1, status: "open", decision: { options: [{ name: "Taper" }] } };
+    const result = { no: 2, status: "open", analysis: { rule: "slice.wallMissing" } };
+    const discussed = { ...result, no: 3, replies: [{ text: "Inspect again", links: [{ label: "Show rim" }] }] };
+    const linked = { no: 4, status: "open", measurementId: "m1" };
+    const note = { no: 5, status: "open", text: "View note" };
+    const history = { no: 6, status: "resolved", replies: [{ choice: { option: { name: "Blend" } } }, { choice: { withdraw: true } }] };
+    assert.deepEqual(discussions([note, result, linked, history, question, discussed]), [question, note, linked, discussed]);
+    for (const [item, query] of [[history, "#6"], [history, "blend"], [question, "Taper"], [note, "VIEW"],
+        [discussed, "rim"], [discussed, "again"], [result, "Feature survival"], [{ no: 7, summary: "Distance" }, "distance"]]) {
+        assert.ok(matchesLookup(item, query));
+    }
+    assert.ok(!matchesLookup({ no: 16, text: "#6" }, "6"));
+});
+
+test("Review separates interrupted, scoped and earlier inputs and offers only live retries", () => {
+    const subject = { type: "toolpath", key: "job", gcode: "first" };
+    const rule = { rule: "slice.unsupportedSpan", status: "completed", count: 0 };
+    const run = { subject, inputHash: "current", sliceKey: subject.key, retry: { sliceKey: subject.key }, rules: [rule] };
+    const interrupted = { ...run, rules: [{ ...rule, status: "interrupted", reason: "Stopped" }] };
+    const scoped = { ...run, rules: [{ ...rule, coverage: { region: { target: { shape: "height", fromMm: 1, toMm: 2 } } } }] };
+    const issue = { no: 2, subject, status: "open", severity: "high", analysis: { ...rule, sliceKey: subject.key, inputHash: "old" } };
+    const other = { ...issue, no: 3, subject: { ...subject, gcode: "second" }, replies: [{ text: "Inspect" }] };
+    const checks = reviewChecks([scoped, interrupted], [issue, other]);
+    assert.equal(checks.length, 4);
+    assert.equal(checks[0].incomplete.reason, "Stopped");
+    assert.deepEqual(checks[0].retry, run.retry);
+    assert.deepEqual(checks[1].open, [issue]);
+    assert.ok(!checks[1].live);
+    assert.equal(checks.find((c) => c.region).retry, undefined);
+    assert.deepEqual(checks.find((c) => c.items.includes(other)).open, []);
+});
+
+test("an interruption with no findings can retry the exact mesh without leaving its discussion", async (t) => {
+    const r = await open(t, tempDir(t));
+    const note = await r.handleUi({ kind: "annotate", input: { text: "Check this section" } });
+    const layer = r.layers[0];
+    const rule = layer.analysis.rules.find((a) => a.rule === "mesh.intersection");
+    Object.assign(rule, { status: "interrupted", reason: "Intersection limit reached" });
+    const check = () => {
+        const { reviewRuns, annotations } = r.publicState();
+        return reviewChecks(reviewRuns, annotations).find((c) => c.inputHash === layer.info.source.sha256);
+    };
+    const before = check();
+    assert.equal(before.incomplete.rule, rule.rule);
+    assert.deepEqual(before.retry, { version: layer.id });
+    await r.handleUi({ kind: "analyze", ...before.retry });
+    assert.equal(check().incomplete, undefined);
+    assert.equal(r.publicState().navigation.selected, note.id);
+});
+
+test("a linked note returns from its own measurement and a stale bulk count clears nothing", async (t) => {
+    const r = await open(t, tempDir(t));
+    const m = await r.measure({ kind: "extents" });
+    const note = await r.handleUi({ kind: "annotate", input: { measurementId: m.id, text: "Check height" } });
+    const other = await r.measure({ kind: "distance", from: [0, 0, 0], to: [1, 0, 0] });
+    await assert.rejects(r.handleUi({ kind: "select_review_item", itemId: other.itemId, questionId: note.itemId }), { code: "view_unavailable" });
+    await r.handleUi({ kind: "select_review_item", itemId: m.itemId, questionId: note.itemId });
+    assert.equal(r.publicState().navigation.returnTo.no, note.no);
+    await r.handleUi({ kind: "review_back" });
+    assert.equal(r.publicState().navigation.selected, note.id);
+    await assert.rejects(r.handleUi({ kind: "clear_measurements", count: 1 }), { code: "view_changed" });
+    assert.equal(r.doc.measurements.length, 2);
+    await r.handleUi({ kind: "clear_measurements", count: 2 });
+    assert.equal(r.doc.measurements.length, 0);
+    assert.equal(r.reviewItem(note.id).no, note.no);
 });
 
 test("combined Review filters retain measurement context and edits when analysis repeats", async (t) => {

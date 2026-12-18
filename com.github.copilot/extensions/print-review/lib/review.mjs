@@ -375,7 +375,8 @@ export class ReviewDocument {
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
                 if (result.comparisonId) entry.comparisonId = result.comparisonId;
-                if (entry.analysis?.featureKey !== featureKey) added = true;
+                if (entry.analysis?.featureKey !== featureKey || entry.analysis?.observed?.transect !== observed?.transect
+                    || entry.analysis?.status !== rule.status) added = true;
                 entry.analysis = { ...rule, ...source, label, location, observed, ...(featureKey && { featureKey }) };
                 if (!entry.view && viewFor) {
                     entry.view = viewFor(entry.analysis);

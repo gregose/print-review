@@ -53,13 +53,15 @@ Switch from **Solid** to **Translucent** beside **View** to see recesses and pas
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
 
-Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, the measurement's chevron folds its details and linked notes together. The eye controls visibility on the model.
+Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, open the measurement to see its details and linked notes. The eye controls visibility on the model.
 
 If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
 
-Use **Review → Filter** to combine Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+**Review** opens conversations on their original numbers, including notes on measurements and findings with replies. The tab counts open conversations. Under **Checks**, expand a result to see its scope, exclusions and numbered observations. Select a number to inspect its saved view. **Retry** reruns an interrupted check on the same input when available.
 
-Mark a note **Needs decision** to ask a question with named options and related evidence. **Review → Filter → Needs decision** shows unanswered open questions.
+Use **Review → All items** to search by number or text across measurements, notes, findings and resolved discussions. **Filter** combines Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+
+Mark a note **Needs decision** to ask a question with named options and related evidence. **Review → All items → Filter → Needs decision** shows unanswered open questions.
 
 Use **Reply** to discuss the question. To pick a Version or Toolpath, select **Choose…**, pick by name, add an optional condition and select **Post choice**. You can inspect evidence and come back before posting. **Change choice…** lets you change or withdraw your choice; the earlier entries stay in the discussion. Resolving the question changes its status, not your choice.
 
@@ -210,7 +212,7 @@ Choose **Note**, then pick a point or **Use current view**. Write the note and c
 
 Choose **Attach** in a reply to share the current view, a Version, a comparison or a numbered item's saved view. Open a link beneath a reply to inspect it. **Back to #1** returns to that discussion, including your working view and draft. The number matches the discussion. A changed or missing target stays named in the reply.
 
-The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
+The session saves the scene, comparisons and toolpaths. In **Review → …**, **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit. **Clear measurements** asks you to confirm the full count, including hidden and filtered measurements.
 
 If you open an identical copy of a model, **Toolpaths** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
 

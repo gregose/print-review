@@ -42,6 +42,11 @@ const CAMERAS = Object.keys(PRESETS);
 const uiOrigin = new AsyncLocalStorage();
 const reviewPanels = new Set();
 const mm4 = (v) => Math.round(v * 1e4) / 1e4;
+const reviewRun = ({ inputHash, sliceKey, rules }) => ({
+    inputHash, sliceKey,
+    rules: rules.map(({ rule, status, reason, coverage, method, findings }) =>
+        ({ rule, status, reason, coverage, method, count: findings.length })),
+});
 const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
 const ANNOTATION_KINDS = ["note", "finding"];
@@ -271,6 +276,9 @@ export class Review {
         }
         if (message.kind === "clear_measurements") {
             return this.run(async () => {
+                if (message.count !== this.doc.measurements.length) {
+                    throw new CanvasError("view_changed", "Measurements changed. Review the count before clearing.");
+                }
                 this.doc.removeMeasurements("all");
                 this.changed();
                 return this.saveSession();
@@ -1621,7 +1629,9 @@ export class Review {
         const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
         if (questionId && !back) {
             const question = this.doc.annotations.find((a) => a.itemId === questionId);
-            if (!question?.decision?.evidence.includes(itemId)) throw new CanvasError("view_unavailable", "Evidence unavailable");
+            if (!question || !(question.decision?.evidence.includes(itemId) || question.measurementId === entry.id && this.doc.measurements.includes(entry))) {
+                throw new CanvasError("view_unavailable", "Evidence unavailable");
+            }
             previous.thread = { itemId: questionId, no: question.no, evidenceId: itemId };
         }
         let prepared;
@@ -2878,6 +2888,12 @@ export class Review {
         job.done = this.workerTail.then((result) => this.run(async () => {
             if (!result || !current()) return null;
             const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule) || isInterfaceRule(r.rule)) };
+            // Keep the latest region check visible even when it stopped before producing a witness.
+            const target = region.positions ? { shape: "mesh", sha256: positionsSha256(region.positions) } : region.target;
+            for (const rule of scoped.rules) {
+                rule.coverage.region = isUnsupportedRule(rule.rule) ? { ...rule.coverage.region, target } : target;
+            }
+            entry.regionRun = reviewRun(scoped);
             const added = this.doc.recordAnalysis(scoped, this.toolpathName(entry), (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added) await this.saveSession();
@@ -3554,6 +3570,23 @@ export class Review {
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
 
+    reviewRuns() {
+        const runs = [];
+        for (const layer of this.layers) {
+            if (!layer.analysis || layer.group === "diff") continue;
+            const subject = { type: "version", sha256: layer.info.source.sha256 };
+            const retry = this.positions.get(layer.id)?.length / 9 <= MAX_FACES ? { version: layer.id } : undefined;
+            runs.push({ ...reviewRun(layer.analysis), subject, retry });
+        }
+        for (const entry of this.slices.values()) {
+            if (entry.stale || !entry.analysis?.modelHash || this.sliceParent(entry)?.info.source.sha256 !== entry.analysis.modelHash) continue;
+            const subject = toolpathSubject(entry.key, entry.gcodeSha256);
+            runs.push({ ...reviewRun(entry.analysis), subject, retry: { sliceKey: entry.key } });
+            if (entry.regionRun?.inputHash === entry.analysis.inputHash) runs.push({ ...entry.regionRun, subject });
+        }
+        return runs;
+    }
+
     publicState() {
         const bounds = this.sceneBounds();
         return {
@@ -3583,6 +3616,7 @@ export class Review {
             section: this.section,
             view: this.view,
             navigation: { ...this.navigation, canGoBack: this.history.length > 0, returnTo: this.returnStep?.thread },
+            reviewRuns: this.reviewRuns(),
             error: this.error,
             ...(({ measurements, annotations }) => ({
                 measurements: measurements.map(({ id, itemId, no, label, kind, summary, overlay, visible, createdBy, result, view, subject }) => ({

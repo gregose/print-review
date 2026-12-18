@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth, hasAlternatives,
+    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth, hasAlternatives, discussions, matchesLookup, reviewChecks, wallSeries,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
@@ -1192,13 +1192,26 @@ async function applyState(next, local = false) {
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
     selectedFinding = next.navigation.selected;
-    if (navigate) openThread = returning?.itemId ?? next.annotations.find((a) => a.id === selectedFinding)?.itemId;
-    if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
     const panel = navigate && (resume?.panel ?? next.navigation.panel);
+    const incomingCreation = previous && !local && next.navigation.created;
+    if (navigate && !incomingCreation) {
+        if (panel?.review) {
+            reviewDetail = panel.review.detail;
+            browseAll = panel.review.all;
+        } else {
+            if (!reviewDetail && previous) rememberList();
+            reviewDetail = selectedFinding;
+        }
+        openThread = returning?.itemId ?? next.annotations.find((a) => a.id === reviewDetail)?.itemId;
+    }
     if (resume) {
         threadReturns.delete(threadKey(returning));
         for (const key of Object.keys(filters)) delete filters[key];
         Object.assign(filters, resume.filters);
+        $("review-query").value = resume.query;
+        listPosition = resume.listPosition;
+        expandedChecks.clear();
+        for (const key of resume.checks) expandedChecks.add(key);
         showFilters(resume.filterOpen);
         collapsedFeatures.clear();
         for (const key of resume.collapsed) collapsedFeatures.add(key);
@@ -1227,14 +1240,16 @@ async function applyState(next, local = false) {
         const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
         if (parent) expanded.add(parent);
         showTab("review", false);
-        if (narrow.matches) setDrawer(Boolean(returning));
+        if (narrow.matches) setDrawer(Boolean(returning || openThread));
     }
     if (!panel) {
         // An agent's change opens its tab on the object; Review navigation selects it quietly.
         const follow = followScene(previous, next, { local });
         if (follow.scene !== undefined) selected.scene = follow.scene;
         if (follow.compare !== undefined) selected.compare = follow.compare;
-        if (follow.tab) showTab(follow.tab, false);
+        if (follow.tab && !(activeTab === "review" && (hasDraft(replyDrafts.get(openThread)) || $("panel-review").contains(document.activeElement)))) {
+            showTab(follow.tab, false);
+        }
     }
     if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
@@ -1303,15 +1318,16 @@ async function applyState(next, local = false) {
         $(`panel-${activeTab}`).scrollTop = activeTab === panel.tab ? panel.scroll : 0;
         scrollPending = false;
     } else if (navigate && selectedFinding && !next.navigation.created) {
-        document.getElementById(`finding-${selectedFinding}`)?.scrollIntoView({ block: "nearest" });
+        $("panel-review").scrollTop = 0;
+        if (previous && !linked && activeTab === "review") $(`finding-${selectedFinding}`)?.focus({ preventScroll: true });
     }
     if (resume) {
         const field = $(`reply-${returning.itemId}`);
+        ($(resume.focus) ?? field)?.focus({ preventScroll: true });
         if (field && resume.selection) {
             field.setSelectionRange(...resume.selection);
             field.scrollTop = resume.scroll;
         }
-        ($(resume.focus) ?? field)?.focus({ preventScroll: true });
     } else if (linked && previous) $("review-back").focus({ preventScroll: true });
     let fitted = false;
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
@@ -1730,6 +1746,7 @@ function onFlipSide(view) {
 
 function panelPosition() {
     return { tab: activeTab, drawer: document.body.classList.contains("drawer-open"),
+        review: { detail: reviewDetail, all: browseAll },
         scroll: $(`panel-${activeTab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
 }
 
@@ -1738,12 +1755,15 @@ function selectFinding(id) {
     if (!entry) return showToast("This Review item is unavailable.", true);
     const panel = panelPosition();
     // Re-selecting the same pin at the same camera causes no scene update.
-    if (id === selectedFinding && entry.text) {
+    if (id === selectedFinding) {
+        if (!reviewDetail) rememberList();
+        reviewDetail = id;
         openThread = entry.itemId;
         if (entry.measurementId) expanded.add(entry.measurementId);
         showTab("review");
         renderReview();
-        $(`finding-${id}`)?.scrollIntoView({ block: "nearest" });
+        $("panel-review").scrollTop = 0;
+        $(`finding-${id}`)?.focus({ preventScroll: true });
     }
     postAction({ kind: "select_review_item", itemId: entry.itemId, panel }).catch((error) => showToast(error.message, true));
 }
@@ -2329,6 +2349,22 @@ function inspectorFor(id) {
     return { kind: layer.group === "other" ? "Other model" : "Version", render: () => modelInspector(layer) };
 }
 
+function retryCheck(input) {
+    const run = el("button", { type: "button", class: "retry", text: "Retry" });
+    run.addEventListener("click", async () => {
+        run.disabled = true;
+        run.textContent = "Checking…";
+        try {
+            await postAction({ kind: "analyze", ...input });
+        } catch (error) {
+            run.disabled = false;
+            run.textContent = "Retry";
+            showToast(error.message, true);
+        }
+    });
+    return run;
+}
+
 function analysisFact(summary, inputHash, input) {
     if (!summary) return "Not checked";
     const { findings, incomplete, coverage } = summary;
@@ -2343,21 +2379,7 @@ function analysisFact(summary, inputHash, input) {
         slot.append(el("span", { class: "muted", text: `${label} · ${(interrupted ?? incomplete[0]).reason}` }));
         if (coverage?.checked) slot.append(el("span", { class: "muted", text: `${coverage.checked}/${coverage.total} layers checked` }));
     }
-    if (interrupted && !pending) {
-        const run = el("button", { type: "button", text: "Retry" });
-        run.addEventListener("click", async () => {
-            run.disabled = true;
-            run.textContent = "Checking…";
-            try {
-                await postAction({ kind: "analyze", ...input });
-            } catch (error) {
-                run.disabled = false;
-                run.textContent = "Retry";
-                showToast(error.message, true);
-            }
-        });
-        slot.append(run);
-    }
+    if (interrupted && !pending) slot.append(retryCheck(input));
     return slot;
 }
 
@@ -5029,6 +5051,8 @@ async function submit(message, done) {
             // Set, not toggled: the scene update may have drawn it already.
             expanded.add(result.id);
             selectedFinding = result.id;
+            reviewDetail = result.id;
+            openThread = null;
             renderOverlays();
             renderReview();
         }
@@ -5506,6 +5530,7 @@ glCanvas.addEventListener("pointerup", (event) => {
 const typing = (target) => /^(INPUT|SELECT|TEXTAREA)$/.test(target?.tagName ?? "") || target?.isContentEditable;
 window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+        if ($("review-actions").matches(":popover-open")) return;
         if (pop) closePop();
         else if (!$("composer").hidden) closeComposer();
         else if (tool) setTool(null);
@@ -5514,7 +5539,7 @@ window.addEventListener("keydown", (event) => {
     }
     if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "f" || event.key === "F") fitView();
-    else if (event.key === " " && !event.target.closest?.("button") && flipSides()) event.preventDefault();
+    else if (event.key === " " && !event.target.closest?.("button, summary") && flipSides()) event.preventDefault();
     else if (toolpathOnScreen() && (event.key === "PageUp" || event.key === "PageDown") && !event.target.closest?.("[role=slider]")) {
         event.preventDefault();
         railMove("top", shownLayer() + (event.key === "PageUp" ? 1 : -1));
@@ -5574,7 +5599,7 @@ function analysisDetails(a, text, grouped) {
         }
         const coverage = isUnsupported(a.analysis.rule);
         if (a.id !== selectedFinding) {
-            values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+            values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 4)} mm`);
             text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
             return;
         }
@@ -5597,7 +5622,7 @@ function analysisDetails(a, text, grouped) {
         }
         const roles = observed.roles.length ? observed.roles : [observed.expectedRole];
         for (const role of roles) values.push(`${roleName(role)}${findingPath(a) && state.toolpath.view.hidden.includes(role) ? " hidden" : ""}`);
-        values.push(`Model ${fmt(observed.modelWidthMm, 3)} mm`, `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+        values.push(`Model ${fmt(observed.modelWidthMm, 4)} mm`, `Planned ${fmt(observed.plannedWidthMm, 4)} mm`);
         if (observed.expectedPerimeters !== undefined) values.push(`${observed.plannedPerimeters}/${observed.expectedPerimeters} perimeters`);
         if (observed.requiredDepthMm !== undefined) values.push(`Depth ${fmt(observed.plannedDepthMm, 3)}/${fmt(observed.requiredDepthMm, 3)} mm`);
         values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
@@ -5618,6 +5643,24 @@ function analysisDetails(a, text, grouped) {
 }
 
 let openThread;
+let reviewDetail = null;
+let browseAll = false;
+let listPosition;
+const expandedChecks = new Set();
+const expandedMethods = new Set();
+
+function rememberList() {
+    listPosition = { scroll: $("panel-review").scrollTop, focus: document.activeElement.id };
+}
+
+function showDiscussion(a) {
+    if (!reviewDetail) rememberList();
+    reviewDetail = a.id;
+    openThread = a.itemId;
+    renderReview();
+    $("panel-review").scrollTop = 0;
+    $(`reply-${a.itemId}`)?.focus();
+}
 const replyDrafts = new Map();
 const threadReturns = new Map();
 const threadKey = ({ itemId, replyId, linkIndex, evidenceId }) => evidenceId ? `${itemId}-${evidenceId}` : `${itemId}-${replyId}-${linkIndex}`;
@@ -5630,7 +5673,8 @@ function rememberThread(thread) {
     if (!field || activeTab !== "review" || openThread !== thread.itemId) return;
     const focus = hasDraft(replyDrafts.get(thread.itemId)) ? field.id : document.activeElement.id;
     threadReturns.set(threadKey(thread), {
-        panel: panelPosition(), filters: { ...filters }, filterOpen: !$("filter-panel").hidden, collapsed: [...collapsedFeatures],
+        panel: panelPosition(), filters: { ...filters }, filterOpen: $("filter-toggle").getAttribute("aria-expanded") === "true",
+        collapsed: [...collapsedFeatures], query: $("review-query").value, checks: [...expandedChecks], listPosition,
         tool, focus, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection], scroll: field.scrollTop,
     });
 }
@@ -5731,8 +5775,8 @@ function updateReplies({ itemId, replies, decision }) {
     const a = state.annotations.find((item) => item.itemId === itemId);
     if (!a) return;
     a.replies = replies;
-    if (decision) {
-        a.decision = decision;
+    if (decision || !reviewDetail || a.analysis) {
+        if (decision) a.decision = decision;
         renderReview();
         return;
     }
@@ -5791,7 +5835,7 @@ function choiceForm(a, draft, list) {
     const stale = choice.revision !== a.decision?.revision || (choice.previous !== a.decision.lastChoiceId
         && choice.attempt?.replyId !== a.decision.lastChoiceId);
     const error = el("p", { role: "alert", text: stale ? "The question or choice changed. Cancel to review it." : choice.error ?? "" });
-    const cancel = el("button", { type: "button", class: "review-link", text: "Cancel choice" });
+    const cancel = el("button", { type: "button", id: `cancel-choice-${itemId}`, class: "review-link", text: "Cancel choice" });
     const post = el("button", { type: "button", class: "primary", id: `post-choice-${itemId}` });
     const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, group, field, error,
         el("div", { class: "composer-row" }, cancel, el("span", { class: "spacer" }), post));
@@ -5800,8 +5844,8 @@ function choiceForm(a, draft, list) {
         post.disabled = Boolean(draft.pending || stale || !choice.selected);
         post.textContent = draft.pending ? "Posting…" : choice.selected === "withdraw" ? "Withdraw choice" : "Post choice";
     };
-    const radio = (value, name, title) => {
-        const input = el("input", { type: "radio", name: "option", value, id: `option-${itemId}-${value}` });
+    const radio = (value, name, title, role) => {
+        const input = el("input", { type: "radio", name: "option", value, id: `option-${itemId}-${value}`, "aria-description": title });
         input.checked = choice.selected === value;
         input.disabled = Boolean(draft.pending || stale);
         input.addEventListener("change", () => {
@@ -5809,9 +5853,10 @@ function choiceForm(a, draft, list) {
             choice.error = error.textContent = "";
             refresh();
         });
-        group.append(el("label", { class: "check-line", title }, input, name));
+        group.append(el("label", { class: "check-line", title }, input,
+            role ? el("span", { class: "choice-role", text: role }) : "", el("strong", { text: name })));
     };
-    for (const option of choice.options) radio(option.optionId, option.name, optionSource(option));
+    for (const option of choice.options) radio(option.optionId, option.name, optionSource(option), option.role);
     if (choice.canWithdraw) radio("withdraw", "Withdraw my choice", "Keep the choice history");
     field.addEventListener("input", () => { choice.text = field.value; });
     const close = () => {
@@ -5860,11 +5905,7 @@ function conversation(a) {
         const toggle = el("button", { type: "button", id: `thread-${itemId}`, class: "review-link",
             "aria-label": `Reply to item ${no}` }, icon("reply"),
             el("span", { id: `reply-count-${itemId}`, text: replyCount(replies.length) }));
-        toggle.addEventListener("click", () => {
-            openThread = itemId;
-            renderReview();
-            $(`reply-${itemId}`).focus();
-        });
+        toggle.addEventListener("click", () => showDiscussion(a));
         return el("div", { class: "conversation" }, toggle);
     }
 
@@ -5894,7 +5935,7 @@ function conversation(a) {
     });
     const actions = el("div", { class: "composer-row" }, picker, el("span", { class: "spacer" }), send);
     if (hasAlternatives(a.decision)) {
-        const choose = el("button", { type: "button", class: "review-link", text: a.decision.answer ? "Change choice…" : "Choose…" });
+        const choose = el("button", { type: "button", id: `choose-${itemId}`, class: "review-link", text: a.decision.answer ? "Change choice…" : "Choose…" });
         choose.addEventListener("click", () => {
             if (draft.pending || draft.preparing) return;
             const { options, revision, lastChoiceId, answer } = a.decision;
@@ -5927,6 +5968,7 @@ function conversation(a) {
                 refresh(current);
                 select.focus({ preventScroll: true });
             });
+            remove.id = `detach-${itemId}-${i}`;
             remove.disabled = Boolean(draft.pending);
             return el("div", { title: detail }, el("span", { text: label }), remove);
         }));
@@ -5984,7 +6026,7 @@ function noteLine(a, grouped = false) {
     if (a.position) {
         const shown = a.visible !== false;
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
-            submit({ kind: "annotation", id: a.id, visible: !shown })));
+            submit({ kind: "annotation", id: a.id, visible: !shown }), { id: `visible-${a.itemId}` }));
     } else actions.append(el("span", { class: "icon-space" }));
     const open = a.status === "open";
     actions.append(iconButton(open ? "check" : "back", open ? "Resolve" : "Reopen", () =>
@@ -6002,7 +6044,8 @@ function noteLine(a, grouped = false) {
         el("span", { class: "opening", text: a.text }),
         c && !a.decision && !(grouped && a.analysis?.rule === "export.extrusion")
             ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
-    for (const option of a.decision?.options ?? []) {
+    const choosing = openThread === a.itemId && replyDrafts.get(a.itemId)?.choice;
+    for (const option of choosing ? [] : a.decision?.options ?? []) {
         text.append(el("span", { class: "option", title: optionSource(option) },
             `${option.role}: `, el("strong", { text: option.name })));
     }
@@ -6010,20 +6053,23 @@ function noteLine(a, grouped = false) {
         text: `Your choice: ${a.decision.answer.name}` }));
     text.id = `finding-${a.id}`;
     if (a.analysis) analysisDetails(a, text, grouped);
-    if (!matchesFinding(a, filters)) text.prepend(el("span", { class: "review-context", text: "Outside filter" }));
     text.addEventListener("click", () => selectFinding(a.id));
     const line = el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
         annotationMark(a), text, actions);
     const detail = el("div", { class: a.decision ? "decision" : "annotation" }, line);
-    if (a.decision) detail.append(evidenceLinks(a));
+    if (openThread === a.itemId && (a.decision || a.measurementId)) detail.append(evidenceLinks(a));
     detail.append(conversation(a));
     return detail;
 }
 
 function evidenceLinks(a) {
     const links = el("div", { class: "evidence" });
-    for (const id of a.decision.evidence) {
+    const targets = new Set(a.decision?.evidence);
+    const measurement = state.measurements.find((m) => m.id === a.measurementId);
+    if (measurement) targets.add(measurement.itemId);
+    else if (a.measurementId) links.append(el("span", { class: "muted", text: "Measurement unavailable" }));
+    for (const id of targets) {
         const entry = [...state.measurements, ...state.annotations].find((item) => item.itemId === id);
         if (!entry) {
             links.append(el("span", { class: "muted", text: "Evidence unavailable" }));
@@ -6138,6 +6184,29 @@ function showFilters(show) {
     $("filter-toggle").setAttribute("aria-expanded", String(show));
     $("filter-panel").hidden = !show;
 }
+$("review-home").addEventListener("click", () => {
+    const back = reviewDetail && listPosition;
+    if (!reviewDetail) browseAll = false;
+    reviewDetail = openThread = null;
+    renderReview();
+    $("panel-review").scrollTop = back?.scroll ?? 0;
+    ($(back?.focus) ?? (browseAll ? $("review-query") : $("review-all"))).focus({ preventScroll: true });
+});
+$("review-all").addEventListener("click", () => {
+    reviewDetail = openThread = null;
+    browseAll = true;
+    renderReview();
+    $("panel-review").scrollTop = 0;
+    $("review-query").focus();
+});
+$("review-query").addEventListener("input", renderReview);
+$("review-query").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") event.stopPropagation();
+    if (event.key !== "Enter") return;
+    const results = $("review-list").querySelectorAll('[id^="finding-"]');
+    if (results.length === 1) results[0].click();
+    else results[0]?.focus();
+});
 $("filter-toggle").addEventListener("click", () => showFilters($("filter-panel").hidden));
 $("filter-clear").addEventListener("click", () => {
     for (const key of Object.keys(filters)) delete filters[key];
@@ -6178,28 +6247,25 @@ function applyFilters(annotations, measurements) {
         select.value = filters[key] ?? "";
         select.title = key === "source" ? choices.get(select.value) : select.value;
     }
-    const matched = annotations.filter((a) => matchesFinding(a, filters));
-    const direct = new Set(measurements.filter((m) => matchesFinding(m, filters, true)).map((m) => m.id));
+    const query = $("review-query").value;
+    const matched = annotations.filter((a) => matchesFinding(a, filters) && matchesLookup(a, query));
+    const direct = new Set(measurements.filter((m) => matchesFinding(m, filters, true) && matchesLookup(m, query)).map((m) => m.id));
     const count = matched.length + direct.size;
     $("filter-count").hidden = !active;
     $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${count} ${count === 1 ? "match" : "matches"}`;
-    const included = new Set(matched.map((a) => a.id));
-    if (selectedFinding) included.add(selectedFinding);
-    if (hasDraft(replyDrafts.get(openThread))) included.add(annotations.find((a) => a.itemId === openThread)?.id);
-    return { annotations: annotations.filter((a) => included.has(a.id)), direct };
+    return { annotations: matched, direct };
 }
 
-function featureGroup(key, members, shown) {
+function featureGroup(key, members) {
     const open = !collapsedFeatures.has(key);
     const { inputHash, location } = members[0].analysis;
     const label = analysisName(members[0]);
     const [x, y] = location.at;
-    const count = shown.filter((a) => matchesFinding(a, filters)).length;
-    const head = el("button", { type: "button", class: "feature-head", "aria-expanded": String(open) },
+    const head = el("button", { type: "button", id: `feature-${key}`, class: "feature-head", "aria-expanded": String(open) },
         icon(open ? "down" : "right"), el("strong", { text: members[0].analysis.rule === "export.extrusion" ? "Re-slice" : `X ${fmt(x, 2)} · Y ${fmt(y, 2)}` }),
         el("span", { class: "muted source", text: label, title: `${label} · ${inputHash}` }),
-        el("span", { class: "muted", text: count === members.length ? String(count) : `${count}/${members.length}` }));
-    const children = el("ul", {}, ...shown.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));
+        el("span", { class: "muted", text: String(members.length) }));
+    const children = el("ul", {}, ...members.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));
     children.hidden = !open;
     head.addEventListener("click", () => {
         if (children.hidden) collapsedFeatures.delete(key);
@@ -6211,7 +6277,7 @@ function featureGroup(key, members, shown) {
     return el("li", { class: "feature-group" }, head, children);
 }
 
-function measurementRow(m, notes, filtering, direct) {
+function measurementRow(m, notes = []) {
     const no = pinNo(m.id);
     const kind = el("span", { class: "kind" });
     const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
@@ -6220,8 +6286,6 @@ function measurementRow(m, notes, filtering, direct) {
     const details = el("div", { id: `details-${m.id}` },
         notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
         el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }));
-    const count = notes.filter((a) => matchesFinding(a, filters)).length;
-    const summary = filtering ? `${count} ${count === 1 ? "match" : "matches"}` : `${count} linked`;
     const toggle = iconButton("down", "Show details", () => {
         if (expanded.has(m.id)) expanded.delete(m.id);
         else expanded.add(m.id);
@@ -6234,7 +6298,7 @@ function measurementRow(m, notes, filtering, direct) {
         toggle.setAttribute("aria-label", toggle.title);
         toggle.setAttribute("aria-expanded", String(open));
         toggle.replaceChildren(icon(open ? "up" : "down"));
-        kind.textContent = [!open && notes.length && summary, m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ");
+        kind.textContent = [!open && notes.length && `${notes.length} linked`, m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ");
     }
     reflectDetails();
     const actions = el("span", { class: "row-actions" },
@@ -6242,61 +6306,215 @@ function measurementRow(m, notes, filtering, direct) {
         toggle,
         iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
     return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
-        filtering && !direct ? el("span", { class: "review-context", text: "Outside filter" }) : "",
         el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
         details);
 }
 
-function renderReview() {
-    const measurements = state?.measurements ?? [];
-    const annotations = state?.annotations ?? [];
-    const subjects = new Map([...annotations, ...measurements, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
-    nameSubjects([...subjects.values()]);
-    const total = measurements.length + annotations.length;
-    $("review-count").textContent = total ? String(total) : "";
-    const byMeasurement = new Map();
-    const loose = [];
+function allItems(annotations, measurements) {
     const shown = applyFilters(annotations, measurements);
-    for (const a of shown.annotations) {
-        if (a.measurementId && measurements.some((m) => m.id === a.measurementId)) {
-            if (!byMeasurement.has(a.measurementId)) byMeasurement.set(a.measurementId, []);
-            byMeasurement.get(a.measurementId).push(a);
-        } else loose.push(a);
-    }
-    const hasMesh = Boolean(state?.layers.length);
-    $("review-empty").hidden = total > 0;
-    if (!total) {
-        $("review-empty").replaceChildren(
-            el("h2", { text: hasMesh ? "No measurements or notes" : "Nothing to review yet" }),
-            hasMesh ? el("p", { class: "muted", text: "Measure or pin a note from the toolbar." }) : "");
-    }
-    const filtering = Object.keys(filters).length > 0;
-    const rows = measurements.filter((m) => !filtering || shown.direct.has(m.id) || byMeasurement.has(m.id) || m.id === selectedFinding)
-        .map((m) => measurementRow(m, byMeasurement.get(m.id) ?? [], filtering, shown.direct.has(m.id)));
+    const rows = [];
     const features = new Map();
-    for (const a of annotations) {
+    for (const a of shown.annotations) {
         const key = featureOf(a);
-        if (!key || a.measurementId) continue;
+        if (!key) continue;
         if (!features.has(key)) features.set(key, []);
         features.get(key).push(a);
     }
-    for (const a of loose) {
+    const items = [...shown.annotations, ...measurements.filter((m) => shown.direct.has(m.id))].sort((a, b) => a.no - b.no);
+    for (const a of items) {
         const key = featureOf(a);
         const members = features.get(key);
         if (members?.length > 1) {
-            const shown = loose.filter((item) => featureOf(item) === key);
-            if (a === shown[0]) rows.push(featureGroup(key, members, shown));
-        } else rows.push(el("li", { class: "review-row" }, noteLine(a)));
+            if (a === members[0]) rows.push(featureGroup(key, members));
+        } else if (shown.direct.has(a.id)) rows.push(measurementRow(a));
+        else rows.push(el("li", { class: "review-row" }, noteLine(a)));
     }
-    if (filtering && !rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
+    if (!rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
+    return rows;
+}
+
+const checkPurpose = {
+    mesh_integrity: "Open edges, reversed faces and intersecting shells can change the solid the slicer sees.",
+    feature_survival: "Compares model sections with planned lines. Missing or widened material can change the fit.",
+    unsupported_extrusion: "Checks for plastic beneath each line. A free end can start over open space.",
+    support_interface: "Checks contact, layer count and filament against the requested support interface.",
+    modifiers: "Checks whether the requested change reached the target region.",
+    reslice: "Checks whether the editable project reproduces the reviewed extrusion paths.",
+};
+
+function coverageText({ family, rules, incomplete }) {
+    const c = (incomplete ?? rules[0]).coverage;
+    if (c?.triangles !== undefined) return `${c.triangles.toLocaleString()} triangles in scope`;
+    if (!Number.isInteger(c?.checked) || !Number.isInteger(c.total)) return "Coverage not recorded";
+    const excluded = family === "support_interface" ? "without interface paths" : "excluded";
+    return `${c.checked} of ${c.total} layers checked${c.excluded ? ` · ${c.excluded} ${excluded}` : ""}`;
+}
+
+function witness(a, repeated = false) {
+    const range = a.analysis.location?.layerRange;
+    const layer = range && (range[0] === range[1] ? `Layer ${range[0] + 1}` : `Layers ${range[0] + 1}–${range[1] + 1}`);
+    const button = el("button", { type: "button", class: "witness", id: `witness-${a.itemId}` },
+        el("span", { class: "pin-no", text: a.no }),
+        el("span", { text: [!repeated && a.text, layer, a.status !== "open" && statusName(a.status), a.replies?.length && replyCount(a.replies.length)].filter(Boolean).join(" · ") }));
+    button.addEventListener("click", () => selectFinding(a.id));
+    return button;
+}
+
+function checkMethod(check) {
+    const methods = el("details", {}, el("summary", { id: `method-${encodeURIComponent(check.key)}`, text: "Method and scope" }));
+    if (check.inputHash) methods.append(el("p", { text: `Input ${check.inputHash.slice(0, 12)}`, title: check.inputHash }));
+    methods.open = expandedMethods.has(check.key);
+    methods.addEventListener("toggle", () => {
+        if (methods.open) expandedMethods.add(check.key);
+        else expandedMethods.delete(check.key);
+    });
+    const region = check.region;
+    if (region?.centerMm) methods.append(el("p", { text: `Centre ${region.centerMm.join(", ")} mm` }));
+    if (region?.sha256) methods.append(el("p", { text: `Mask ${region.sha256.slice(0, 12)}`, title: region.sha256 }));
+    for (const method of new Set(check.rules.map((r) => r.method).filter(Boolean))) methods.append(el("p", { text: method }));
+    const excluded = new Set();
+    for (const rule of check.rules) {
+        if (rule.status !== "completed") methods.append(el("p", { text: `${rule.rule}: ${rule.reason ?? rule.status}` }));
+        for (const [name, value] of Object.entries(rule.coverage?.excludedRegions ?? {})) {
+            const count = value?.count ?? value;
+            if (count > 0) excluded.add(`${name.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`)}: ${count}`);
+        }
+    }
+    if (excluded.size) methods.append(el("p", { text: `Excluded · ${[...excluded].join(" · ")}` }));
+    return methods;
+}
+
+function checkRow(check) {
+    const { key, family, rules, subject, incomplete, items, live } = check;
+    const shown = expandedChecks.has(key);
+    const label = subjectNaming.get(subjectKey(subject))?.label ?? items[0]?.analysis.label;
+    const region = check.region?.shape === "height" ? `Print Z ${check.region.fromMm}–${check.region.toMm} mm`
+        : check.region?.shape ? `${titleCase(check.region.shape)} region` : check.region && "Region";
+    const copy = el("span", { class: "check-copy" }, el("strong", { text: CHECK_FAMILIES[family] ?? rules[0].rule }),
+        el("span", { class: "muted", text: [label, region, !live && "Saved"].filter(Boolean).join(" · ") }));
+    const toggle = el("button", { type: "button", class: "check-toggle", id: `check-${encodeURIComponent(key)}`, "aria-expanded": String(shown) },
+        icon(shown ? "down" : "right"), copy);
+    const row = el("li", { class: "check-summary" }, toggle);
+    const body = shown && el("div", { class: "check-body" }, el("p", { text: checkPurpose[family] }));
+    if (incomplete) {
+        const status = incomplete.status === "pending" ? "Checking…" : titleCase(incomplete.status);
+        copy.append(el("strong", { class: incomplete.status === "interrupted" ? "problem" : "",
+            text: [status, incomplete.status !== "pending" && incomplete.reason].filter(Boolean).join(" · ") }));
+        if (incomplete.status === "interrupted" && check.retry && !rules.some((r) => r.status === "pending")) {
+            row.append(retryCheck(check.retry));
+        }
+    }
+    const series = incomplete ? [] : wallSeries(items);
+    const repeated = new Set(series.flatMap((s) => s.items));
+    for (const run of series) {
+        const { modelWidthMm, plannedWidthMm } = run.items[0].analysis.observed;
+        const summary = `Wall · ${modelWidthMm} mm planned at ${plannedWidthMm} mm`;
+        const extent = `${run.layers} model layers · Print Z ${run.start}–${run.end} mm`;
+        const parent = run.items.some((a) => check.open.includes(a)) ? copy : body;
+        if (!parent) continue;
+        parent.append(el("strong", { text: summary }), el("span", { text: extent }));
+        if (shown) body.append(el("p", { text: `${run.support} support-only ${run.support === 1 ? "layer separates" : "layers separate"} readings at the same cross-section.` }),
+            ...run.items.map((a) => witness(a, true)));
+    }
+    const issues = new Map();
+    for (const a of check.open) {
+        if (repeated.has(a)) continue;
+        const title = a.text.split(" · ")[0];
+        const group = issues.get(title) ?? [];
+        group.push(a);
+        issues.set(title, group);
+    }
+    for (const [title, group] of issues) {
+        const text = group.length === 1 ? group[0].text : `${title} · ${group.length} observations`;
+        const high = group.some((a) => a.severity === "high");
+        copy.append(el("span", { class: high ? "problem" : "", text: high ? `High · ${text}` : text }));
+    }
+    if (!check.open.length && !incomplete) {
+        const count = rules.reduce((sum, r) => sum + (r.count ?? 0), 0);
+        copy.append(el("span", { text: items.length ? "See discussion or history" : count ? "Findings not listed" : "No findings" }));
+    }
+    copy.append(el("span", { class: "muted", text: coverageText(check) }));
+    if (shown) {
+        for (const a of items) if (!repeated.has(a)) body.append(witness(a));
+        body.append(checkMethod(check));
+        row.append(body);
+    }
+    toggle.addEventListener("click", () => {
+        if (shown) expandedChecks.delete(key);
+        else expandedChecks.add(key);
+        row.replaceWith(checkRow(check));
+        $(toggle.id).focus({ preventScroll: true });
+    });
+    return row;
+}
+
+function reviewOverview(threads, checks) {
+    const rows = [];
+    const heading = el("li", { class: "review-heading" }, el("h3", { text: "Conversations" }));
+    if (threads.length) rows.push(heading);
+    if (threads.length && checks[0]?.priority === 0) {
+        const high = checks.some((c) => c.open.some((a) => a.severity === "high"));
+        const stopped = checks.some((c) => c.incomplete?.status === "interrupted");
+        const jump = el("button", { type: "button", class: "review-link", id: "review-priority",
+            text: [high && "High severity", stopped && "Interrupted"].filter(Boolean).join(" · ") });
+        jump.addEventListener("click", () => $("review-list").querySelector(".check-toggle").focus());
+        heading.append(jump);
+    }
+    for (const a of threads) rows.push(el("li", { class: "review-row" }, noteLine(a)));
+    if (checks.length) rows.push(el("li", {}, el("h3", { text: "Checks" })));
+    for (const check of checks) rows.push(checkRow(check));
+    return rows;
+}
+
+function renderReview() {
+    const { annotations = [], measurements = [], reviewRuns = [] } = state ?? {};
+    const items = [...annotations, ...measurements];
+    const subjects = new Map([...items, ...reviewRuns, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
+    nameSubjects([...subjects.values()]);
+    const threads = discussions(annotations);
+    $("review-count").textContent = threads.length || "";
+    $("tab-review").title = `${threads.length} open ${threads.length === 1 ? "conversation" : "conversations"}`;
+    const current = items.find((a) => a.id === reviewDetail);
+    if (!current) reviewDetail = openThread = null;
+    const searching = browseAll && !current;
+    $("review-search").hidden = !searching;
+    $("review-home").hidden = !current && !browseAll;
+    $("review-home").textContent = current && browseAll ? "← All items" : "← Review";
+    $("review-all").hidden = browseAll;
+    $("filter-panel").hidden = !searching || $("filter-toggle").getAttribute("aria-expanded") !== "true";
+    $("filter-count").hidden = true;
+    let rows;
+    if (current) {
+        if (current.text !== undefined) rows = [el("li", { class: "review-row current-item" }, noteLine(current))];
+        else rows = [measurementRow(current, annotations.filter((a) => a.measurementId === current.id))];
+    } else if (searching) rows = allItems(annotations, measurements);
+    else rows = reviewOverview(threads, reviewChecks(reviewRuns, annotations));
+    const hasMesh = Boolean(state?.layers.length);
+    $("review-empty").hidden = rows.length > 0;
+    if (!rows.length) $("review-empty").replaceChildren(
+        el("h2", { text: hasMesh ? "No open discussions" : "Nothing to review yet" }),
+        hasMesh ? el("p", { text: items.length ? "Find measurements and history in All items." : "Measure or pin a note from the toolbar." }) : "");
     const list = $("review-list");
     const active = document.activeElement;
     const focus = list.contains(active) && active.id;
+    const panel = $("panel-review");
+    const scroll = panel.scrollTop;
+    const top = focus && active.getBoundingClientRect().top;
+    const field = list.querySelector("form.conversation textarea");
+    const fieldScroll = field?.scrollTop;
     list.replaceChildren(...rows);
+    panel.scrollTop = scroll;
     if (focus) {
         const next = $(focus);
         next?.focus({ preventScroll: true });
-        if (next instanceof HTMLTextAreaElement) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+        if (next) panel.scrollTop += next.getBoundingClientRect().top - top;
+    }
+    if (field) {
+        const next = $(field.id);
+        if (next && next.value === field.value) {
+            next.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection);
+            next.scrollTop = fieldScroll;
+        }
     }
     // Hide all / Show all covers every measurement and pinned note.
     const hideable = [...measurements, ...annotations.filter((a) => a.position)];
@@ -6307,14 +6525,24 @@ function renderReview() {
     all.dataset.visible = String(!anyShown);
     $("save-review").disabled = !hasMesh;
     $("measure-clear").hidden = !measurements.length;
+    if (clearCount !== measurements.length) disarmClear();
 }
 
 $("findings-visible").addEventListener("click", () => submit({ kind: "show_findings", visible: $("findings-visible").dataset.visible === "true" }));
 
 // Clearing removes every measurement, so the first click asks and a second click within a few seconds clears.
-let clearTimer;
+let clearTimer, clearCount;
+$("review-actions").addEventListener("beforetoggle", (event) => {
+    if (event.newState === "closed") return disarmClear();
+    const anchor = $("review-menu").getBoundingClientRect();
+    const menu = $("review-actions");
+    menu.style.top = `${anchor.bottom + 4}px`;
+    menu.style.left = "auto";
+    menu.style.right = `${innerWidth - anchor.right}px`;
+});
 function disarmClear() {
     clearTimeout(clearTimer);
+    clearCount = null;
     const button = $("measure-clear");
     button.classList.remove("armed");
     button.textContent = "Clear measurements…";
@@ -6324,15 +6552,19 @@ $("measure-clear").addEventListener("click", () => {
     if (!button.classList.contains("armed")) {
         const n = state?.measurements?.length ?? 0;
         button.classList.add("armed");
+        clearCount = n;
         button.textContent = `Clear all ${n} measurement${n === 1 ? "" : "s"}?`;
         clearTimer = setTimeout(disarmClear, 4000);
         return;
     }
+    const count = clearCount;
     disarmClear();
-    submit({ kind: "clear_measurements" });
+    $("review-actions").hidePopover();
+    submit({ kind: "clear_measurements", count });
 });
 $("measure-clear").addEventListener("blur", disarmClear);
 $("save-review").addEventListener("click", async () => {
+    $("review-actions").hidePopover();
     const out = $("save-result");
     out.classList.remove("error");
     out.textContent = "Saving…";

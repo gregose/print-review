@@ -442,6 +442,106 @@ export function hasAlternatives(decision) {
         && new Set(options.map((o) => o.name.toLowerCase())).size === options.length;
 }
 
+export function discussions(annotations) {
+    return annotations.filter((a) => a.status === "open" && (a.decision || !a.analysis || a.replies?.length))
+        .sort((a, b) => Number(!!b.decision && !b.decision.answer) - Number(!!a.decision && !a.decision.answer) || b.no - a.no);
+}
+
+export function matchesLookup(item, query) {
+    const term = query.trim().toLowerCase();
+    if (!term) return true;
+    if (/^#?\d+$/.test(term)) return item.no === Number(term.replace(/^#/, ""));
+    const options = item.decision?.options ?? [];
+    const replies = item.replies ?? [];
+    return [item.text, item.label, item.summary, item.headline, item.analysis?.label, item.analysis?.rule,
+        CHECK_FAMILIES[checkFamily(item.analysis?.rule)], ...options.map((o) => o.name),
+        ...replies.flatMap((r) => [r.text, r.choice?.option?.name, ...(r.links ?? []).map((l) => l.label)])]
+        .some((value) => typeof value === "string" && value.toLowerCase().includes(term));
+}
+
+// A saved finding identifies a witness, not a complete check. Only a live run
+// can tell us that a family finished without other findings.
+export function reviewChecks(runs, annotations) {
+    const checks = new Map();
+    function get(input, rule, subject) {
+        const family = checkFamily(rule.rule);
+        const region = rule.coverage?.region?.target ?? rule.coverage?.region;
+        const key = JSON.stringify([input.inputHash, input.sliceKey, family, subjectKey(subject), region]);
+        if (!checks.has(key)) checks.set(key, { key, family, subject, inputHash: input.inputHash, region,
+            rules: new Map(), items: [], live: false });
+        return checks.get(key);
+    }
+    for (const run of runs) {
+        for (const rule of run.rules) {
+            const check = get(run, rule, run.subject);
+            check.live = true;
+            if (!check.region) check.retry = run.retry;
+            const previous = check.rules.get(rule.rule);
+            if (!previous || previous.status === "completed" || rule.status === "interrupted") check.rules.set(rule.rule, rule);
+        }
+    }
+    for (const item of annotations) {
+        const a = item.analysis;
+        if (!a) continue;
+        const check = get(a, a, item.subject);
+        if (!check.rules.has(a.rule)) check.rules.set(a.rule, { ...a, status: a.status ?? "unknown" });
+        check.items.push(item);
+    }
+    for (const check of checks.values()) {
+        check.rules = [...check.rules.values()];
+        const failed = (status) => check.rules.find((r) => r.status === status);
+        check.incomplete = failed("interrupted") ?? failed("pending") ?? check.rules.find((r) => r.status !== "completed");
+        if (["Toolpath memory limit reached", "Mesh face limit reached"].includes(check.incomplete?.reason)) delete check.retry;
+        check.open = check.items.filter((a) => a.status === "open" && !a.replies?.length && !a.decision);
+        check.priority = check.incomplete?.status === "interrupted" || check.open.some((a) => a.severity === "high") ? 0
+            : check.open.length ? 1 : check.incomplete ? 2 : 3;
+    }
+    return [...checks.values()].sort((a, b) => a.priority - b.priority);
+}
+
+// A series describes repeated measurements, not a claim about connected solids.
+// Match the actual transect and all intervening planes, never neighboring bounds.
+export function wallSeries(items) {
+    const traces = new Map();
+    for (const item of items) {
+        const { rule, inputHash, sliceKey, modelHash, status, coverage, observed: o, location } = item.analysis ?? {};
+        const [lo, hi] = location?.layerRange ?? [];
+        const end = location?.heightRangeMm?.[1];
+        if (rule !== "slice.wallWidened" || status !== "completed" || !o?.transect || !inputHash || !sliceKey || !modelHash
+            || !Number.isInteger(coverage?.checked) || !Number.isInteger(coverage.excluded) || coverage.region
+            || coverage.checked + coverage.excluded !== coverage.total || o.checkedLayers !== o.totalLayers
+            || !Number.isInteger(lo) || !Number.isInteger(hi) || lo < 0 || hi < lo || hi >= coverage.total
+            || o.totalLayers !== hi - lo + 1 || !Number.isInteger(o.supportOnlyBefore) || o.supportOnlyBefore < 0
+            || !Number.isFinite(o.firstPrintZMm) || !Number.isFinite(end) || end < o.firstPrintZMm
+            || !Number.isFinite(o.modelWidthMm) || !Number.isFinite(o.plannedWidthMm) || !o.roles?.length) continue;
+        const key = JSON.stringify([inputHash, sliceKey, modelHash, o.transect, o.modelWidthMm, o.plannedWidthMm, o.roles,
+            coverage.checked, coverage.excluded]);
+        if (!traces.has(key)) traces.set(key, []);
+        traces.get(key).push(item);
+    }
+    const series = [];
+    for (const trace of traces.values()) {
+        const first = (a) => a.analysis.location.layerRange[0];
+        const last = (a) => a.analysis.location.layerRange[1];
+        trace.sort((a, b) => first(a) - first(b));
+        if (trace.some((a, i) => i && first(a) <= last(trace[i - 1]))) continue;
+        let run;
+        for (const a of trace) {
+            const { supportOnlyBefore, firstPrintZMm, totalLayers } = a.analysis.observed;
+            const end = a.analysis.location.heightRangeMm[1];
+            if (!run || !supportOnlyBefore || last(run.items.at(-1)) + supportOnlyBefore + 1 !== first(a)
+                || !(firstPrintZMm > run.end)) {
+                run = { items: [], start: firstPrintZMm, layers: 0, support: 0 };
+            } else run.support += supportOnlyBefore;
+            run.items.push(a);
+            run.layers += totalLayers;
+            run.end = end;
+            if (run.items.length === 2) series.push(run);
+        }
+    }
+    return series.filter((s) => s.support <= s.items[0].analysis.coverage.excluded && s.layers <= s.items[0].analysis.coverage.checked);
+}
+
 // One predicate for the panel and list_findings. Measurements match directly only on Subject, Source and
 // Kind: they have no status, severity, rule, category or decision.
 export function matchesFinding(a, { itemId, status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {

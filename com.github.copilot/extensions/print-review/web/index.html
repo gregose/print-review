@@ -149,10 +149,21 @@
     <section id="panel-profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden></section>
     <section id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden></section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
-      <div id="review-empty" class="empty"></div>
       <div class="review-tools">
-        <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false" hidden>Filter</button>
+        <button type="button" id="review-home" hidden>Review</button>
+        <button type="button" id="review-all">All items</button>
+        <span class="spacer"></span>
         <button type="button" id="findings-visible" hidden></button>
+        <button type="button" id="review-menu" popovertarget="review-actions" aria-label="Review actions" title="Review actions">…</button>
+      </div>
+      <div id="review-actions" popover>
+        <button type="button" id="save-review" title="Write the review JSON into the repository working tree">Save review to repo</button>
+        <button type="button" id="measure-clear">Clear measurements…</button>
+      </div>
+      <p id="save-result" class="muted" role="status"></p>
+      <div id="review-search" hidden>
+        <input type="search" id="review-query" placeholder="Find by number or text" aria-label="Find by number or text" autocomplete="off">
+        <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false">Filter</button>
       </div>
       <div id="filter-panel" hidden>
         <label class="check-line"><input type="checkbox" id="filter-decisions">Needs decision</label>
@@ -161,12 +172,8 @@
         <span role="status"></span>
         <button type="button" id="filter-clear">Clear</button>
       </div>
-      <ul id="review-list" aria-label="Measurements and notes"></ul>
-      <div id="review-actions">
-        <button type="button" id="save-review" class="primary" title="Write the review JSON into the repository working tree (not committed)">Save review to repo</button>
-        <button type="button" id="measure-clear">Clear measurements…</button>
-      </div>
-      <p id="save-result" class="muted" role="status"></p>
+      <div id="review-empty" class="empty"></div>
+      <ul id="review-list" aria-label="Review"></ul>
     </section>
   </aside>
 </main>

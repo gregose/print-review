@@ -19,9 +19,9 @@ async function provider(t, dir, input) {
     const canvas = joined.at(-1).canvases.definitions[0];
     const actions = Object.fromEntries(canvas.actions.map((a) => [a.name, a.handler]));
     const ctx = { instanceId: "unsupported", input, session: { workspacePath: dir }, workingDirectory: dir };
-    await canvas.open(ctx);
+    const { url } = await canvas.open(ctx);
     t.after(() => canvas.onClose({ instanceId: ctx.instanceId }).catch(() => undefined));
-    return (name, args = {}) => actions[name]({ ...ctx, input: args });
+    return { act: (name, args = {}) => actions[name]({ ...ctx, input: args }), state: async () => (await fetch(`${url}state`)).json() };
 }
 
 // Rims at bed x 100 and 110 rise through layers 1-5; the strands at layer 6 cross the recess between them over air.
@@ -53,7 +53,7 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     const modelSha = createHash("sha256").update(bytes).digest("hex");
     writeSlice(dir, "strands", modelSha, [105, 115]);
     writeSlice(dir, "copy", modelSha, [105, 115]);
-    const act = await provider(t, dir, { files: [file] });
+    const { act, state } = await provider(t, dir, { files: [file] });
     const sliceKey = "slice:strands";
     const { featureSurvival, unsupportedExtrusion } = await act("analyze", { sliceKey });
     const rules = unsupportedExtrusion.rules;
@@ -96,6 +96,11 @@ test("unsupported extrusion is numbered Review rows beside Feature survival, sco
     const after = (await act("status")).slices.find((s) => s.id === sliceKey);
     assert.equal(after.unsupportedExtrusion.findings, 2);
     assert.ok(!("region" in after.unsupportedExtrusion.coverage));
+    const runs = (await state()).reviewRuns.filter((run) => run.sliceKey === sliceKey);
+    const spans = runs.map((run) => run.rules.find((r) => r.rule === "slice.unsupportedSpan"));
+    assert.deepEqual(spans.map((r) => r.count), [2, 1]);
+    assert.deepEqual(spans[1].coverage.region.target, region);
+    assert.equal(runs[1].retry, undefined);
     await act("analyze", { sliceKey: copy, region });
     const unchanged = await changes();
     assert.equal(unchanged.remaining.length, 2);

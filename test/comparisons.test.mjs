@@ -236,6 +236,36 @@ test("raw G-code retains its label and has no inferred profile or settings chang
     assert.deepEqual(pair.unknownInputs, ["comparison inputs"]);
 });
 
+test("unassociated paths retain line inspection and view notes without offering a substitute model", async (t) => {
+    const dir = tempDir(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "path-notes", {});
+    const { url } = await api.open(ctx);
+    const file = path.join(fixtures, "square-prusa.gcode");
+    const { sliceKey } = await api.act(ctx, "load_gcode", { file });
+    const state = await (await fetch(url + "state")).json();
+    const capture = { revision: state.version, camera: { target: [0, 0, 0], direction: [0, 0, 1], distance: 50 } };
+    const fail = await post(url, { kind: "measure_source", key: sliceKey, capture });
+    assert.equal(fail.ok, false);
+    assert.match(await fail.text(), /No matching model/);
+    const pick = { kind: "pick_path", id: state.toolpath.id, layer: 0, segment: 0 };
+    const line = await (await post(url, pick)).json();
+    assert.ok(line.gcodeLine > 0);
+    assert.equal((await post(url, { ...pick, id: "missing" })).ok, false);
+    const note = await (await post(url, { kind: "annotate", input: { text: "Check the first line" }, capture })).json();
+    assert.ok(note.itemId, JSON.stringify(note));
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    const { annotations } = await reopened.act(ctx, "list_findings");
+    assert.equal(annotations[0].itemId, note.itemId);
+    assert.equal(annotations[0].subject.type, "toolpath");
+    await reopened.act(ctx, "goto_layer", { layer: 0 });
+    await reopened.act(ctx, "select_review_item", { itemId: note.itemId });
+    assert.equal((await reopened.act(ctx, "status")).toolpath.view.layer, state.toolpath.view.layer);
+    await reopened.act(ctx, "review_back");
+    assert.equal((await reopened.act(ctx, "status")).toolpath.view.layer, 0);
+});
+
 test("a user chooses an exact job independently of the displayed side and can change or withdraw it", async (t) => {
     const { dir, cube } = cubeWorkspace(t);
     const ctx = ctxFor(dir, "jobs", { files: [cube] });
@@ -770,6 +800,42 @@ test("a slice from a printer with an extruder offset overlays the model it was p
     const hit = await api.act(ctx, "inspect_path", { at: [5, 0, 0.6] });
     assert.deepEqual(hit.fromGcode.slice(0, 2), [95, 93], "the G-code coordinates stay available as written");
     assert.deepEqual(hit.extruderOffsetMm, [0, 2]);
+});
+
+test("a comparison pick uses the named job's pose, rejects changed paths and restores the linked range", async (t) => {
+    const dir = tempDir(t), file = path.join(fixtures, "overhang-tee.stl");
+    const modelSha = createHash("sha256").update(readFileSync(file)).digest("hex");
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "measure-job", { files: [file] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    for (const [name, angle] of [["tilt", 30], ["level", 0]]) {
+        const pose = await act("place", { placement: { rotateXDeg: angle, center: [100, 100] } });
+        writeLayeredSlice(dir, name, { n: 60, h: 0.2, modelSha, modelToBed: pose.toBed });
+        await act("load_gcode", { slice: name });
+    }
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "tilt", b: "level", show: true });
+    await act("goto_layer", { height: 6, below: 4, syncSection: true });
+    const state = async () => (await fetch(url + "state")).json();
+    const before = await state();
+    const pick = async () => post(url, { kind: "measure_source", comparisonId: pair.id, side: "a", key: pair.a,
+        capture: { revision: (await state()).version, camera: { target: [0, 0, 0], direction: [1, 0, 0], distance: 100 } } });
+    const pathA = path.join(dir, "files", "print-review", "slices", "tilt", "plate_1.gcode");
+    const original = readFileSync(pathA);
+    writeFileSync(pathA, "; changed\n");
+    assert.equal((await pick()).ok, false);
+    assert.deepEqual((await state()).compare, before.compare);
+    writeFileSync(pathA, original);
+    const response = await pick();
+    assert.ok(response.ok, await response.text());
+    const model = await state();
+    assert.equal(model.toolpath, null);
+    assert.equal(model.placement.options.rotateXDeg, 30);
+    await act("review_back");
+    const after = await state();
+    assert.deepEqual(after.compare, before.compare);
+    assert.deepEqual(after.rail, before.rail);
+    assert.deepEqual(after.section, before.section);
 });
 
 test("a placed tee recalls historical slices and replaces stale tilted cuts at the same rail height", async (t) => {

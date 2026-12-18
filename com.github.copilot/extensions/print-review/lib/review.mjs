@@ -695,8 +695,9 @@ export class ReviewDocument {
     }
 
     // A shown measurement made from the same request, if any.
-    findSameMeasurement(input, hashes) {
+    findSameMeasurement(input, hashes, placement) {
         return this.measurements.find((m) => m.visible && m.kind === input?.kind && sameMeasurementInput(m.input, input)
+            && (!placement || (m.subject?.type === "version" && sameValue(m.view?.placement, placement)))
             && (!hashes || sameValue(m.result.layers.map((l) => l.inputHash), hashes))) ?? null;
     }
 

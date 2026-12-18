@@ -114,11 +114,11 @@ function comparison(scene, c, { mode, showing, shownBefore }) {
 }
 
 export function captureView(scene, camera) {
-    if (!scene.layers.length) throw new CanvasError("scene_empty", "Load a mesh before saving a view.");
+    if (!scene.layers.length && !scene.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before saving a view.");
     const { enabled, axis, keep, position } = scene.section;
     const c = scene.openComparison(), pair = scene.comparePair();
     return {
-        camera: camera ? cameraPose(camera) : scene.view.camera ?? fit(scene.currentVersion()?.bounds ?? scene.sceneBounds(), scene.view.preset),
+        camera: camera ? cameraPose(camera) : scene.view.camera ?? fit(scene.currentVersion()?.bounds ?? scene.sceneBounds() ?? scene.toolpath.bounds, scene.view.preset),
         translucent: scene.view.translucent,
         section: { enabled, axis, keep, position, layerLink: !scene.layerUnlinked },
         models: scene.layers.map(model),
@@ -300,6 +300,7 @@ export async function prepareView(scene, { saved, input, camera } = {}) {
         scene.planeFor(version, placed ? shown.t.inverse : transform.modelToBed) : null;
     if (section.enabled) {
         const bounds = scene.sceneBounds(), i = AXES[section.axis];
+        if (!bounds) invalid("A section needs a model.");
         const [lo, hi] = plane?.range ?? [bounds.min[i], bounds.max[i]];
         section.position ??= (lo + hi) / 2;
         if ((input?.section?.position !== undefined || !section.layerLink || section.axis !== "z" || !shown?.view.visible) &&

@@ -214,9 +214,7 @@ their Subjects and saved views. Replies belong to the item.
 
 The 3D view is the main surface; everything else is arranged the way slicers and CAD viewers do it.
 
-- **Top bar:** the title, Back after a Review jump, Fit, a View menu with camera presets,
-  Solid / Translucent for models, the pick tools (Distance, Angle, Circle, Thickness) and Note. While
-  Thickness is active, its strip offers Thinnest wall for the model on screen.
+- **Top bar:** Fit frames the part in the space clear of the rail, captions and controls. View holds camera presets, Fit whole plate and Solid / Translucent. Measure opens one palette for Distance, Angle, Circle and Thickness. Thickness offers Thinnest wall. Note is a direct action.
 - **Model colors:** version and Other model swatches open a ten-color picker with Auto beside
   the Custom color well and hex field. Each selection or complete `#RRGGBB` entry saves immediately. The picker stays
   open to try more colors. Esc or a click outside closes it and keeps the last choice.
@@ -227,40 +225,17 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   the original surfaces and section caps. Single toolpaths keep the model eye, swatch and
   rendering control. Opaque path colors draw after the translucent composite but still
   depth-test against Solid and other paths. Screenshots use the same renderer.
-- **Tool options:** while a pick tool is active, a strip at the top left of the view names it, says
-  what to click next and holds Snap. Esc or Exit leaves the tool. Hovering shows what a click would
-  use: the snapped vertex, feature edge or planar face (found in the viewer from the triangle under
-  the pointer, matching the extension's snap rules), for Thickness the ray to the wall behind and
-  its length, and for Circle the circle a click would record, asked of the extension with
-  `preview: true` (nothing is recorded). Hover, pending picks and selected measurements use
-  outlined points and strokes sized in screen pixels. Circle highlights the measured rim;
-  labels move clear of the selected rim in the view and in screenshots.
-  Circle measures the round edge clicked, and the section's
-  loop only when the click lands on the cut face; a loop that isn't round is refused with "Not a
-  circle". Measuring a feature that already has an identical visible measurement selects that one.
-- **Toolpath overlays:** a vertical two-handle layer slider on the right of the view. The top handle
-  is the current layer (number and print Z); the bottom handle is the lowest layer shown. Arrow keys
-  and Page Up/Down step, Home/End jump, and the wheel over the slider steps too. Click the layer
-  number to type a layer or height in mm. During a toolpath comparison the slider is the print-height rail: it steps the
-  taller print's layers, its handle reads print Z in mm, its tooltip gives each side's layer or that
-  it has finished, and typing takes a height. **Line inspector** at the bottom left hides or shows
-  each line type and travel; hiding a type dims its swatch and name, not its figures. In Side by side
-  the palette lists the line types of both halves, so a type only the other toolpath has (Support when A has
-  none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
-  Overlay hides the palette in favour of its Only A / Only B / Both key.
+- **Tool options:** the palette names the active tool, what to click next and the Snap setting. Repeat picks keep the tool and Snap. Esc cancels the innermost editor, confirmation or pending picks before exiting the tool. Hover previews the snapped vertex, edge or face, the ray and length for Thickness or the rim for Circle (`preview: true`). Pending picks and measurements use screen-sized points and strokes. Labels clear the selected rim in the view and in screenshots. Circle measures a section loop only on the cut face and rejects a non-round loop with "Not a circle". An identical visible measurement on the same source and placement is reused.
+- **Toolpath overlays:** the upper grip sets the current layer, the lower the first visible layer. When they coincide, initial upward movement selects the upper grip, downward the lower. Both accept arrow keys, Page Up/Down, Home/End and direct entry: whole numbers are one-based layers, decimals or `mm` are Print Z. The wheel steps the upper grip. In comparisons the rail follows the taller print and shows differing positions or a finished side. `interfaceStops` links emitted stack differences to a shared contact on the same source and placement. **Role** filters line types and Travel. Side by side lists both jobs' roles; Flip lists the visible job. Overlay shows Only A / Only B / Both.
   For multiple filaments, Role lists observed slots; Filament colours and filters the same
   paths by one-based slot. A shared slot row requires the same index, preset and preset hash,
   material, nozzle and display colour. Otherwise each side has its own toggle. Hidden roles and
   hidden slots both exclude extrusions, including from Overlay matching. Travel stays independent.
   Review saves both filters and the colour mode; interface findings reveal the witness layer,
   outline the passes and project the model boundary onto that layer. Back restores the prior view.
-  Line inspector shows whole-print figures per line type, with A and B in Side by side. Travel keeps its time when hidden. Ambiguous times retain their engine names and have no switch. Filament length counts extrusion; mass uses each tool's recorded diameter and density. Metres and grams use two decimal places, `<0.01` for smaller positive amounts and exact values in the title. Missing values stay unavailable.
-  Inspect owns whole-job estimates. Never sum line times: for the Studio right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s. Pane captions, Line inspector and comparison tables share A/B marks and compact times (`13m 16s`, `+24s`).
-- **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line inspector and
-  Section are separate palettes on the bottom row. The Line inspector button folds the list
-  above it without changing filters. Only the list scrolls. The Section button turns orange
-  when the cut is on, with the controls attached to its right. Press it again to turn the cut
-  off. In a narrow viewport, the buttons stack at the left, Line inspector above Section.
+  Clicking a rendered bead, ribbon or line maps the hit to its packed segment, original layer and Toolpath. Overlay groups retain the source layer boundaries. `packedMove` skips the same non-spatial commands as `packLayer`. Toolpath-only sessions use the first G-code hash as the review key input; individual notes retain their own Toolpath bindings.
+  Inspect owns whole-job estimates and **By line type**. Filament length counts extrusion; mass uses each tool's diameter and density. Never sum line times: for the Studio right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s.
+- **Section:** shown when a model is drawn. The key folds without changing path filters. Section keeps axis and kept side together. A linked cut displays **Cut Z** separately from **Print Z** on the rail.
   Select Z/X/Y and the side to keep. In model view the position field and corner handle move
   the plane continuously. With a matching placed toolpath visible, an enabled Z cut follows the layer
   rail by default and a read-only midpoint replaces the field and handle. A chain button beside the Z
@@ -289,7 +264,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Side by side, Flip's A/B switch or Overlay's key, and Exit.
   Both means shared solid material (ice blue) for geometry and matching paths (grey) for
   toolpaths. Toolpath tags and the path change map use teal for A and violet for B.
-  Line inspector hides for geometry comparisons and toolpath overlays.
+  The visibility key hides for geometry comparisons and toolpath overlays.
   Opening a toolpath comparison hides the model so both toolpaths are visible, and Exit shows it
   again. Each toolpath is drawn as printed, through its own placement. When the two placements turn
   the model differently (not only move it), a comparison opened without a mode starts Side by side,
@@ -304,7 +279,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   displayed print Z exceeds the other toolpath's top, even if the current layer started below it,
   that toolpath has finished: its window
   ends at its last layer and is drawn as dimmed history with no current layer or travel, and the
-  rail tooltip, the compare bar, the inspector and the caption say so ("A finished at 18 mm"). A window
+  rail and compare bar say so ("A finished at 18 mm"). A window
   entirely above its top keeps only the top layer. The rail, its height and the finished side are in
   `state.rail` and the open comparison's `rail`, and the rail's toolpath and layer are saved with the
   scene. Height and step requests move the rail; a layer number on the shorter toolpath moves the rail
@@ -323,12 +298,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   nothing (only the taller side). Side by side
   and Overlay split the bead budget between the two sides; Flip and Side by side keep line-type
   colours.
-- **Measuring in a comparison:** while a comparison is open, Distance, Angle, Circle and Thickness
-  are disabled (their tooltip says to close it); Note stays, and a note made then is one of the
-  comparison's findings. Measurements and notes that don't belong to the open comparison are hidden
-  until it closes. The agent's `measure` is unchanged. The open comparison's mode, and which
-  versions Exit shows again (kept by content hash, since version ids are made at load), survive a
-  restart.
+- **Measuring in a comparison:** `measure_source` checks the working revision, ordered pair, named side, source bytes and job placement before opening its Version. The picker uses the source mesh. Unmatched G-code keeps path inspection and view notes. The measurement belongs to the Version; attach it to a reply by item ID. The source checkpoint restores the pair or Toolpath before the ordinary discussion checkpoint, including after cancellation. Note on a pair still belongs to the comparison.
 - **Review tab:** the count covers open conversations. Unanswered questions come first, followed by open notes and discussed findings. A selected conversation shows its evidence and composer together. Reply opens it without moving the scene. Linked notes have their own numbers and a link back to the measurement. Opening a measurement shows its details and linked notes. Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to change visibility.
   **Checks** groups rules and witnesses by family, input hash, Toolpath, Subject and region. Live runs supply status even when no finding was recorded. Saved observations retain their coverage; they cannot establish a clean check. Interrupted checks and undisclosed high-severity findings come first. Retry uses the inspector's existing analysis request for the current input.
   Widened-wall observations retain their original raw layer ranges, views and numbers. Review summarizes repeated measurements only for matching input, model, Toolpath, transect, widths and roles with complete coverage. The intervening layers must be accounted for by support paths alone. Print Z uses the first and last layer tops, not the bottom of the slab or the section height.
@@ -368,12 +338,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   the existing inspector or Review row. Back returns to the discussion's working view and selection.
   Ctrl+Enter or Command+Enter posts from either text field. Resolve and Reopen only change status.
   Deleting an item with replies or a local reply draft requires inline confirmation.
-- **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
-  count on its button; the Review tab has the numbers), the
-  toolbar shows icons only, Line inspector starts folded and the view overlays stay. With a toolpath
-  shown, a single view frames the space left of the layer rail (a camera view offset) and draws on
-  under it; the section grip and labels stay clear of the rail and the view's own
-  controls.
+- **Narrow panels** (720 px and less): the bottom sheet shows the active question when reduced. Expand it to browse or write. The viewport and rail use the remaining height. Both comparison panes use one camera and equal dimensions; projection, markup and picking use the same offsets.
 - **Section:** unlinked cuts have a range slider and an exact mm field. Arrow keys step by
   the length of a screen pixel at the orbit target; Page keys step ten times as far. Shift
   sets the unit to 1 mm. Home and End reach the two limits. At compact widths the controls
@@ -395,7 +360,7 @@ When G-code loads, `sliceOverview` in `lib/evidence.mjs` reads the G-code's own 
 and the job folder's `job.json` and statistics once. The overview's `estimates` contains
 the values and their sources. The toolpath list comes from `lib/catalogue.mjs`, which reads a bounded
 G-code header and footer and available summary without parsing each toolpath. The parsed overview
-replaces those estimates and supplies `featureTimes` and `lineMaterial` to Line inspector. A toolpath
+replaces those estimates and supplies `featureTimes` and `lineMaterial` to Inspect. A toolpath
 comparison of two job folders runs the same computation as `compare_slices` and keeps its
 report path. Folder keys include the job hash so two revisions can share identical G-code.
 `detail` retains the checks, `designControlled`, revision hashes in `models.a` and `models.b`,

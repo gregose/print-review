@@ -27,6 +27,18 @@ export const SEGMENT_FLOATS = 9;
 export const segmentSlot = (code) => (code >> 7) + 1;
 export const segmentKind = (code) => (code >> 5) & 3;
 export const EXTRUDE = 1;
+
+export function railEntry(text, layers) {
+    const match = /^(\d+(?:\.\d*)?|\.\d+)\s*(mm)?$/i.exec(text.trim());
+    if (!match) return null;
+    const n = Number(match[1]);
+    if (!match[2] && !match[1].includes(".")) return n >= 1 && n <= layers.length ? n - 1 : null;
+    return n <= layers.at(-1)[0] ? nearestLayer(layers, n) : null;
+}
+
+export function gripDirection(dy) {
+    return dy < 0 ? "top" : dy > 0 ? "bottom" : null;
+}
 // Turns up to this share one mitred cross-section (its outer corner is at most 2% past the round join).
 export const MITRE_MAX_RAD = Math.PI / 8;
 // A round join adds a cross-section every this many radians of turn.
@@ -221,7 +233,11 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
         }
         return first;
     };
+    // One packed move per ring band (eight triangles), including swept joints and end caps.
+    const bands = new Grow(Uint32Array);
+    let owner;
     const band = (a, b) => {
+        bands.push(owner);
         for (let k = 0; k < RING; k++) {
             const k1 = (k + 1) % RING;
             index.push(a + k, b + k1, b + k, a + k, a + k1, b + k1);
@@ -273,11 +289,13 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
             const after = joint[(k + 1) % m];
             const hasAfter = k + 1 < m || closed;
             endRing[k] = hasAfter && after?.shared ? after.ring : ring(b.p1, b.s, b.s, b.prof, b.c);
+            owner = segs[k];
             band(startRing[k], endRing[k]);
         }
         for (let k = 0; k < m; k++) {
             const j = joint[k];
             if (!j || j.shared) continue;
+            owner = segs[k];
             const a = seg[(k + m - 1) % m], b = seg[k];
             const steps = Math.max(1, Math.ceil(Math.abs(j.turn) / SWEEP_STEP_RAD - 1e-9));
             // The outer side sweeps around the nozzle point; the inner side is pinned to the bead's centre
@@ -298,7 +316,9 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
         if (closed) stats.closedLoops++;
         else {
             const first = seg[0], end = seg[m - 1];
+            owner = segs[0];
             cap(first.p0, first.s.map((v) => -v), first.prof, first.c);
+            owner = segs[m - 1];
             cap(end.p1, end.s, end.prof, end.c);
         }
     }
@@ -308,6 +328,8 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
     const linePosition = new Float32Array(lines * 6);
     const lineColor = new Uint8Array(lines * 6);
     const travelPosition = new Float32Array(travels * 6);
+    const ribbonMoves = new Uint32Array(ribbons), lineMoves = new Uint32Array(lines), travelMoves = new Uint32Array(travels);
+    let ribbon = 0;
     let l = 0, t = 0;
     for (let j = 0; j < count; j++) {
         const kind = draw[j];
@@ -315,11 +337,13 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
         const [x0, y0, z0] = P(j, false);
         const [x1, y1, z1] = P(j, true);
         if (kind === 4) {
+            travelMoves[t] = j;
             travelPosition.set([x0, y0, z0, x1, y1, z1], t++ * 6);
             continue;
         }
         const c = colorFor(j);
         if (kind === 3) {
+            lineMoves[l] = j;
             linePosition.set([x0, y0, z0, x1, y1, z1], l * 6);
             lineColor.set([...c, ...c], l++ * 6);
             continue;
@@ -327,6 +351,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
         const d = normalize([x1 - x0, y1 - y0, z1 - z0]);
         const s = normalize(cross(d, U));
         const w = data[j * SEGMENT_FLOATS + 6] / 2;
+        ribbonMoves[ribbon++] = j;
         const base = vertices;
         vertex([x0 + s[0] * w, y0 + s[1] * w, z0 + s[2] * w], nU, c);
         vertex([x0 - s[0] * w, y0 - s[1] * w, z0 - s[2] * w], nU, c);
@@ -335,8 +360,12 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFil
         index.push(base, base + 2, base + 1, base, base + 3, base + 2);
     }
 
+    const bandMoves = bands.final();
+    const ribbonStart = bandMoves.length * RING * 2;
     return {
         beads, ribbons, lines, ...stats,
+        lineMoves, travelMoves,
+        faceMove: (face) => face < ribbonStart ? bandMoves[Math.floor(face / (RING * 2))] : ribbonMoves[Math.floor((face - ribbonStart) / 2)],
         mesh: { position: position.final(), normal: normal.final(), color: color.final(), index: index.final() },
         line: { position: linePosition, color: lineColor },
         travel: travelPosition,

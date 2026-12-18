@@ -306,6 +306,58 @@ test("Subject choices never read the same: a shared comparison title takes its c
     assert.equal(new Set(labels.slice(1)).size, 3);
 });
 
+test("measuring a named side returns to the ordered pair before the discussion, including after cancellation", async (t) => {
+    const dir = tempDir(t), pin = path.join(dir, "pin.stl");
+    const bytes = readFileSync(path.join(fixtures, "pin.stl"));
+    writeFileSync(pin, bytes);
+    const r = await open(t, dir);
+    await r.load({ files: [pin], version: true });
+    for (const v of r.versions()) await r.analyze({ version: v.id });
+    const [a, b] = r.versions();
+    const q = await r.annotate({ text: "Check the pin", show: false });
+    await r.navigate(q.itemId);
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    await r.handleUi({ kind: "inspect", itemId: q.itemId, capture: { revision: r.version, camera } });
+    const pair = await r.compare({ op: "add", kind: "geometry", a: a.id, b: b.id, show: true, mode: "side" });
+    const panel = { tab: "compare", scroll: 92, expanded: [] };
+    const target = (side, key) => r.handleUi({ kind: "measure_source", comparisonId: pair.id, side, key, panel,
+        capture: { revision: r.version, camera: { ...camera, zoom: 2 } } });
+    await assert.rejects(target(undefined, a.id), { code: "view_changed" });
+    await assert.rejects(target("b", a.id), { code: "view_unavailable" });
+    assert.equal(r.openComparison().id, pair.id);
+    const span = { kind: "distance", from: [0, 0, 0], to: [1, 0, 0] };
+    for (const [side, layer] of [["b", b], ["a", a]]) {
+        await target(side, layer.id);
+        assert.equal(r.currentVersion(), layer);
+        assert.equal(r.openComparison(), null);
+        if (side === "b") {
+            writeFileSync(pin, "changed");
+            await assert.rejects(r.handleUi({ kind: "measure", input: span }), { code: "view_unavailable" });
+            assert.equal(r.doc.measurements.length, 0);
+            writeFileSync(pin, bytes);
+        }
+        const result = await r.handleUi({ kind: "measure", input: span });
+        const m = r.reviewItem(result.id);
+        assert.equal(m.subject.type, "version");
+        assert.equal(m.subject.sha256, layer.info.source.sha256);
+        assert.equal(m.view.compare, null);
+        assert.equal((await r.handleUi({ kind: "measure", input: span })).existing, result.id);
+        await r.navigate(null);
+        assert.equal(r.openComparison().id, pair.id);
+        assert.deepEqual(r.navigation.panel, panel);
+        assert.equal(r.view.camera.zoom, 2);
+    }
+    assert.equal(r.doc.measurements.length, 2);
+    await r.compare({ op: "show", id: pair.id, mode: "overlay" });
+    await target("a", a.id);
+    assert.equal(r.status().review.returnSource, "pair");
+    await r.navigate(null);
+    assert.equal(r.compareView.mode, "overlay");
+    await r.navigate(null);
+    assert.equal(r.view.camera.zoom, 3);
+    assert.equal(r.navigation.thread.itemId, q.itemId);
+});
+
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
     const workspacePath = tempDir(t);
     const panel = () => {

@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, estimateRows, findingRows, layerParts, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+
+test("interface jumps require a shared, unambiguous contact and reachable measured layers", () => {
+    const rail = [[1], [1.15], [1.3]];
+    const patch = (heights) => ({ heights, count: heights.length, surfaceMm: 1.3, face: "top", boundsMm: { min: [1, 2], max: [3, 4] } });
+    const job = (...patches) => ({ parent: "v", placementId: "upright",
+        supportInterface: [{ rule: "slice.interfaceLayers", status: "completed", observed: { patches } }] });
+    const a = job(patch([1.15, 1.3])), b = job(patch([1.3]));
+    assert.deepEqual(interfaceStops(b, a, rail), [[1.15, "Difference"], [1.3, "Contact"]]);
+    assert.deepEqual(interfaceStops(a, b, [[1.3]]), []);
+    assert.deepEqual(interfaceStops(a, { ...b, placementId: "tilted" }, rail), []);
+    assert.deepEqual(interfaceStops(a, job(patch([1.3]), patch([1.3])), rail), []);
+    b.supportInterface[0].status = "interrupted";
+    assert.deepEqual(interfaceStops(a, b, rail), []);
+});
 
 test("catalogue names distinguish requests after common settings without inferring defaults", () => {
     let id = 0;

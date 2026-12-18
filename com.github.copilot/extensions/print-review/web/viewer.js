@@ -10,10 +10,10 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
 import { translucentModel, translucentMask } from "./translucent.js";
 import { PANEL_TABS, collectionOf, collections, pathsByPlacement, pruneSelection, restorePanel, visibleSubject } from "./panel.js";
 import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts,
-    settingName, settingValue } from "./comparison.js";
+    interfaceStops, settingName, settingValue } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
-import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, gripDirection, railEntry, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -49,8 +49,11 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1));
 const controls = new OrbitControls(camera, glCanvas);
 controls.enableDamping = false;
 const denseOrbit = maskOrbit(controls, requestRender);
+let autoFrame = false, orbitStart;
+controls.addEventListener("start", () => { orbitStart = captureCamera(); });
 let lastUsedReport = 0;
 controls.addEventListener("end", () => {
+    if (orbitStart && JSON.stringify(orbitStart) !== JSON.stringify(captureCamera())) autoFrame = false;
     checkpoint();
     const now = Date.now();
     if (now - lastUsedReport < 300) return;
@@ -198,6 +201,7 @@ function checkpoint() {
 }
 
 function restoreCamera(pose) {
+    autoFrame = false;
     controls.target.copy(toWorld(pose.target));
     camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...pose.direction), pose.distance);
     camera.up.fromArray(pose.up);
@@ -335,7 +339,9 @@ function halfWidth(width = glCanvas.clientWidth, inset = splitInset(width)) {
 function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanvas.clientHeight, inset = splitInset(width)) {
     if (!splitView()) return cam;
     const half = cam.clone(false);
-    half.aspect = halfWidth(width, inset) / (height || 1);
+    const w = halfWidth(width, inset);
+    if (cam === camera) half.setViewOffset(w, height, 0, camera.view?.offsetY ?? 0, w, height);
+    else half.aspect = w / (height || 1);
     half.updateProjectionMatrix();
     return half;
 }
@@ -394,7 +400,7 @@ function drawModels(cam, width, height, mask = null) {
 // Side by side is two viewports of one scene with one camera, so orbiting moves both.
 function drawScene(cam, width, height, inset = splitInset(width)) {
     // Visibility can change without a camera event. Include guides and travel in depth, not Fit.
-    const bounds = visibleBounds();
+    const bounds = visibleBounds({ plate: true });
     if (grid) bounds.expandByObject(grid);
     if (planeGroup.visible) bounds.expandByObject(planeGroup);
     if (overlayGroup.visible) bounds.expandByObject(overlayGroup);
@@ -436,6 +442,15 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     setFrame(modelMatrix());
 }
 
+// Keep the projection, label positions and picking rays in the same canvas coordinates.
+function clearFrame() {
+    const rect = glCanvas.getBoundingClientRect();
+    const top = Math.max(0, ...["compare-bar", "side-labels", "tool-strip"].map((id) => $(id).getBoundingClientRect().bottom - rect.top));
+    const bottom = Math.max(0, ...["section-card", "section-body", "legend-toggle", "triad"].map((id) =>
+        $(id).offsetHeight ? rect.bottom - $(id).getBoundingClientRect().top : 0));
+    return { top, bottom, height: Math.max(1, rect.height - top - bottom) };
+}
+
 let viewKey = "";
 function resize() {
     const { clientWidth: w, clientHeight: h } = glCanvas;
@@ -445,16 +460,17 @@ function resize() {
     if (size.x !== w || size.y !== h || renderer.getPixelRatio() !== ratio) renderer.setDrawingBufferSize(w, h, ratio);
     // A single view frames the space left of the layer rail and draws on under it.
     const inset = splitView() ? 0 : splitInset(w);
-    const key = `${w}x${h}-${inset}`;
+    const { top, bottom } = clearFrame();
+    const key = `${w}x${h}-${inset}-${top}-${bottom}`;
     if (key === viewKey) return;
     viewKey = key;
-    camera.aspect = (w - inset) / h;
-    if (inset) camera.setViewOffset(w - inset, h, 0, 0, w, h);
-    else camera.clearViewOffset();
-    camera.updateProjectionMatrix();
+    camera.setViewOffset(w - inset, h, 0, (bottom - top) / 2, w, h);
 }
 
-new ResizeObserver(() => requestRender()).observe($("viewport"));
+new ResizeObserver(() => {
+    if (autoFrame) setView(currentPreset, { refitOnly: true, plate: autoFrame === "plate" });
+    requestRender();
+}).observe($("viewport"));
 
 let triadFailureReported = false;
 
@@ -528,16 +544,20 @@ const toolpathBox = (tp) => {
 };
 
 // What is on screen, in world coordinates. `all` includes hidden models when sizing the grid.
-function visibleBounds({ all = false } = {}) {
+function visibleBounds({ all = false, plate = false } = {}) {
     const box = new THREE.Box3();
     const m = modelMatrix();
-    // A toolpath comparison hides the models, so its framing and grid are the two slices alone.
+    const pair = comparePlan();
     const models = all && comparePlan()?.kind !== "toolpath";
-    for (const entry of layers.values()) if (models || layerShown(entry.layer)) box.union(placedBox(entry, m));
+    for (const entry of layers.values()) {
+        if (models || layerShown(entry.layer) || (pair?.kind === "geometry" && [pair.a, pair.b].includes(entry.layer.id))) box.union(placedBox(entry, m));
+    }
     if (toolpathOnScreen()) {
-        box.union(toolpathBox(state.toolpath));
-        // Both sides of a toolpath comparison, so a flip or a split keeps the same framing.
-        if (comparePlan()?.kind === "toolpath" && state.partner) box.union(toolpathBox(state.partner));
+        for (const tp of [state.toolpath, state.partner].filter(Boolean)) {
+            const slice = sliceById(tp.key);
+            const part = slice?.placementId && layers.get(slice.parent);
+            box.union(!all && !plate && part && tp.toBed ? placedBox(part, placementOf(tp)) : toolpathBox(tp));
+        }
     }
     const fallback = state?.viewBounds ?? state?.bounds;
     if (box.isEmpty() && fallback) box.set(new THREE.Vector3(...fallback.min), new THREE.Vector3(...fallback.max)).applyMatrix4(m);
@@ -593,19 +613,22 @@ function frame(cam, direction, box, aspect) {
     return center;
 }
 
-function setView(preset, { refitOnly = false } = {}) {
+function setView(preset, { refitOnly = false, plate = false } = {}) {
     const direction = refitOnly
         ? camera.position.clone().sub(controls.target)
         : new THREE.Vector3(...PRESETS[preset]);
     if (!refitOnly) currentPreset = preset;
-    frameView(direction, visibleBounds());
+    frameView(direction, visibleBounds({ plate }), plate);
 }
 
-function frameView(direction, box) {
+function frameView(direction, box, plate = false) {
     resize();
+    autoFrame = plate ? "plate" : "part";
     const aspect = camera.aspect || 1;
-    // Side by side frames for one half; the camera keeps the full view's aspect for drawing.
-    const center = frame(camera, direction, box, splitView() ? halfWidth() / (glCanvas.clientHeight || 1) : aspect);
+    const height = clearFrame().height;
+    const width = splitView() ? halfWidth() : glCanvas.clientWidth - splitInset();
+    const center = frame(camera, direction, box, width / height);
+    if (center) camera.position.sub(center).multiplyScalar(glCanvas.clientHeight / height).add(center);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
     if (center) controls.target.copy(center);
@@ -988,6 +1011,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
             polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
         beads.renderOrder = 30;
+        beads.userData.faceMove = built.faceMove;
         group.add(beads);
     }
     if (built.line.position.length) {
@@ -998,6 +1022,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
             vertexColors: true, transparent: true, blending: THREE.NoBlending,
         }));
         lines.renderOrder = 31;
+        lines.userData.moves = built.lineMoves;
         group.add(lines);
     }
     if (built.travel.length) {
@@ -1005,6 +1030,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
         geometry.setAttribute("position", new THREE.BufferAttribute(built.travel, 3));
         const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: TRAVEL_COLOR, transparent: true, opacity: 0.7 }));
         lines.renderOrder = 32;
+        lines.userData.moves = built.travelMoves;
         group.add(lines);
     }
     return group;
@@ -1040,8 +1066,8 @@ function railSides() {
     });
 }
 
-const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 2)} mm`
-    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}`);
+const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 4)} mm`
+    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}, ${fmt(s.z, 4)} mm`);
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
 // `changes` (layer index -> { key, data }) replaces each layer's data with its change map and names it for the cache.
@@ -1093,7 +1119,7 @@ async function applySlot(slot, tp, { layer, below, finished = false, budget = WI
         const group = buildToolpathLayer(datas.get(i), tp, {
             current, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && current && !changes, linesOnly });
         slot.group.add(group);
-        slot.shown.set(i, { key, group });
+        slot.shown.set(i, { key, group, members: changes?.get(i).members });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
 }
@@ -1132,11 +1158,12 @@ async function overlayMaps(rail, other, layer, below) {
                     hiddenA: hiddenOf(a), hiddenB: hiddenOf(b), toBedA: a.toBed, toBedB: b.toBed,
                     slotsA: new Set(a.view.hiddenFilaments), slotsB: new Set(b.view.hiddenFilaments),
                 });
+                map.members = dp.map((d, j) => ({ layer: members[j], count: d.length / SEGMENT_FLOATS }));
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
             railMaps.set(i, { key, data: railIsA ? map.a : map.b });
-            otherMaps.set(i, { key, data: railIsA ? map.b : map.a });
+            otherMaps.set(i, { key, data: railIsA ? map.b : map.a, members: map.members });
         }));
     }
     for (const [k, m] of changeCache) {
@@ -1193,6 +1220,12 @@ async function applyState(next, local = false) {
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
     nameCatalogue();
+    const measuring = previous && navigate && next.navigation.measuring;
+    if (measuring || (navigate && next.navigation.measured)) {
+        setTool(null, { keepComposer: true });
+        if (measuring && pendingMeasure?.version === measuring) setTool(pendingMeasure.name);
+    }
+    if (navigate) pendingMeasure = null;
     selectedFinding = next.navigation.selected;
     const panel = navigate && (resume?.panel ?? next.navigation.panel);
     const incomingCreation = previous && !local && next.navigation.created;
@@ -1226,7 +1259,10 @@ async function applyState(next, local = false) {
         const known = new Set(previous?.annotations.map((a) => a.id));
         for (const a of next.annotations) if (a.measurementId && !known.has(a.id)) expanded.add(a.measurementId);
     }
-    if (panel) {
+    if (measuring || (navigate && next.navigation.measured && panel?.tab === "review" && next.navigation.returnTo)) {
+        inspectVisible(false);
+        if (narrow.matches) setDrawer(false);
+    } else if (panel) {
         expanded.clear();
         for (const id of panel.expanded) expanded.add(id);
         const restored = restorePanel(panel, next);
@@ -1240,7 +1276,7 @@ async function applyState(next, local = false) {
         const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
         if (parent) expanded.add(parent);
         showTab("review", false);
-        if (narrow.matches) setDrawer(Boolean(returning || openThread));
+        if (narrow.matches) setDrawer(Boolean(previous && (returning || openThread)));
     } else if (!previous || (activeTab !== "review" && (local || !visibleSubject(previous)) && selected[activeTab] === visibleSubject(previous)
         && visibleSubject(next) !== visibleSubject(previous) && !incomingCreation)) {
         inspectVisible(false);
@@ -1249,6 +1285,8 @@ async function applyState(next, local = false) {
         expandedVersions.add(next.placement.version);
     }
     const switched = next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id;
+    if (previous && (switched || navigate && !next.navigation.created || JSON.stringify(next.placement?.toBed) !== JSON.stringify(previous.placement?.toBed))
+        && !measuring && measureOpen) setTool(null);
     if (switched || navigate || !next.toolpath?.view.visible || sliceById(next.toolpath.key)?.modifiers?.[0]?.hidden) {
         modifierHover = false;
         glCanvas.style.cursor = "";
@@ -1321,15 +1359,31 @@ async function applyState(next, local = false) {
             field.setSelectionRange(...resume.selection);
             field.scrollTop = resume.scroll;
         }
-    } else if (linked && previous) $("review-back").focus({ preventScroll: true });
+    } else if (measuring || (linked && previous)) $("review-back").focus({ preventScroll: true });
+    else if (navigate && next.navigation.measured) $("measure").focus({ preventScroll: true });
     let fitted = false;
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
         currentPreset = next.view.preset;
         // A move made in this view was applied when it was clicked.
         if (next.view.origin !== viewId || appliedVersion < 0) {
-            if (next.view.camera) restoreCamera(next.view.camera);
-            else {
+            if (measuring) {
+                frameView(new THREE.Vector3(...next.view.camera.direction), visibleBounds());
+                fitted = true;
+            } else if (next.view.camera) {
+                restoreCamera(next.view.camera);
+                // Adapt an initial whole-part overview to the available panes. Never re-fit a
+                // working camera on updates, or an explicit close-up or Back within this viewer.
+                if (!previous && plan && !next.navigation.measuring) {
+                    const box = visibleBounds();
+                    const span = box.getSize(new THREE.Vector3()).length();
+                    const extent = 2 * next.view.camera.distance * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2));
+                    if (extent >= span && box.containsPoint(controls.target)) {
+                        setView(currentPreset, { refitOnly: true });
+                        fitted = true;
+                    }
+                }
+            } else {
                 setView(next.view.preset);
                 fitted = true;
             }
@@ -1428,6 +1482,7 @@ function decorate(button, name) {
 }
 decorate($("fit"), "fit");
 decorate($("view-button"), "view");
+decorate($("measure"), "distance");
 for (const button of document.querySelectorAll(".toolbar [data-tool]")) decorate(button, button.dataset.tool);
 for (const id of ["layer-up", "layer-down"]) $(id).append(icon(id === "layer-up" ? "up" : "down"));
 
@@ -1831,33 +1886,30 @@ function renderPanels() {
     renderPop();
 }
 
-// A comparison is reviewed with notes; measuring waits until it's closed.
 const MEASURE_TOOLS = new Set(["distance", "angle", "circle", "thickness"]);
-const toolBlocked = (name) => MEASURE_TOOLS.has(name) && Boolean(comparePlan());
 
 function renderToolbar() {
-    const hasMesh = Boolean(state?.layers.length);
+    const available = Boolean(state.layers.length || state.toolpath);
     const back = $("review-back");
     back.hidden = !state.navigation.canGoBack;
     const no = state.navigation.returnTo?.no;
-    const label = no ? `Back to #${no}` : "Back";
+    const source = state.navigation.returnSource;
+    const label = source ? `Back to ${source}` : no ? `Back to #${no}` : "Back";
     back.title = label;
     back.setAttribute("aria-label", label);
     back.querySelector(".btn-label").textContent = label;
-    back.querySelector(".back-number").textContent = no ? `#${no}` : "";
+    back.querySelector(".back-number").textContent = source || (no ? `#${no}` : "");
+    $("fit-plate").hidden = !toolpathOnScreen();
     $("render-style").hidden = !modelSurfaces().length;
     for (const [i, button] of [...$("render-style").children].entries()) {
         const checked = i === Number(state.view.translucent);
         button.setAttribute("aria-checked", String(checked));
         button.tabIndex = checked ? 0 : -1;
     }
-    for (const button of document.querySelectorAll(".toolbar [data-tool]")) {
-        const name = TOOL_INFO[button.dataset.tool]?.name ?? button.dataset.tool;
-        const blocked = toolBlocked(button.dataset.tool);
-        button.disabled = !hasMesh || blocked;
-        button.title = blocked ? `${name}: close the comparison to measure` : name;
-    }
-    if (tool && (!hasMesh || toolBlocked(tool))) setTool(null, { keepComposer: hasMesh });
+    $("measure").disabled = !available;
+    document.querySelector('[data-tool="note"]').disabled = !available;
+    if (tool && !available) setTool(null);
+    renderSheet();
     for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.setAttribute("aria-current", String(item.dataset.camera === currentPreset));
 }
 
@@ -2730,6 +2782,7 @@ function geometryVolumes(c) {
     if (totals) rows.push(["Total", volumeAmount(totals.a), volumeAmount(totals.b), signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "–"]);
     if (material) rows.push(["Only here", volumeAmount(material.a?.volumeMm3), volumeAmount(material.b?.volumeMm3), ""]);
     const table = deltaTable(["", sideMark(c, "a"), sideMark(c, "b"), "Δ"], rows);
+    table.classList.add("numeric");
     if (material) table.append(el("tr", {}, el("td", { text: "Both" }), el("td", { colspan: "2", text: volumeAmount(material.both?.volumeMm3) }), el("td")));
     const reasons = ["a", "b"].flatMap((side) => {
         const letter = side.toUpperCase(), reason = totals?.[`reason${letter}`];
@@ -2760,8 +2813,28 @@ function comparisonInspector(c) {
     const out = [
         ...(jobs ? [link("a"), link("b")] : []),
         c.summary ? el("p", { class: "description", text: c.summary }) : "",
-        abTable(c, namedByProfile ? parts.filter((p) => p !== profile) : parts),
     ];
+    if (jobs && c.open && c.layers && state.toolpath && state.partner) {
+        const rail = railTp().layers;
+        const stops = interfaceStops(sliceById(c.a), sliceById(c.b), rail);
+        out.push(heading("Layers", "gcode"));
+        if (stops.length) {
+            const links = el("div", { class: "layer-stops" });
+            for (const [z, label] of stops) {
+                const index = nearestLayer(rail, z);
+                const button = el("button", { type: "button", text: `${label} · ${Number.isInteger(z) ? z.toFixed(1) : z} mm`, "aria-current": String(index === shownLayer()),
+                    "data-inspector-action": `stop-${index}` });
+                button.addEventListener("click", () => railMove("top", index));
+                links.append(button);
+            }
+            out.push(links);
+        }
+        const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
+        const rows = layerParts(c.detail.layers, c.currentLayer);
+        if (ca.text || cb.text) rows.unshift({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
+        if (rows.length) out.push(abTable(c, rows));
+    }
+    out.push(abTable(c, namedByProfile ? parts.filter((p) => p !== profile) : parts));
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         const common = Object.entries(c.sides.a.overrides ?? {}).filter(([key, v]) =>
@@ -2817,18 +2890,6 @@ function comparisonInspector(c) {
         if (d.resets?.length) {
             out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
-        }
-        if (c.layers && state.toolpath && state.partner) {
-            const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
-            const z = (side, tp, i) => {
-                if (!tp || !Number.isInteger(i)) return "–";
-                if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
-                return `${i + 1} · ${fmt(tp.layers[i][0], 4)} mm`;
-            };
-            const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
-            const parts = [...layerParts(d.layers, c.currentLayer), { label: "Current", a: z("a", ta, c.layers.a), b: z("b", tb, c.layers.b) }];
-            if (ca.text || cb.text) parts.push({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
-            out.push(heading("Layers", "gcode"), abTable(c, parts));
         }
         if (d.differences) out.push(...replayDifferences(c));
         out.push(...findingsFor(c.id));
@@ -3008,6 +3069,8 @@ function toolpathInspector(tp) {
             ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]),
         heading("Filament estimates", "estimate"), filamentTable(ov.materials));
     }
+    const amounts = lineAmounts(tp);
+    if (amounts.length) out.push(el("details", { "data-section": "amounts" }, el("summary", { text: "By line type" }), facts(amounts)));
     out.push(...interfaceFacts(slice, displayMaterials(tp)));
     out.push(heading("Job details", "gcode"));
     if (ov.error) out.push(el("p", { class: "result error", text: `Toolpath details unavailable: ${ov.error}` }));
@@ -3339,22 +3402,23 @@ function fitView() {
     checkpoint();
 }
 $("fit").addEventListener("click", fitView);
+$("fit-plate").addEventListener("click", () => {
+    closeViewMenu(true);
+    setView(currentPreset, { refitOnly: true, plate: true });
+    checkpoint();
+});
 decorate($("review-back"), "back");
 $("review-back").append(el("span", { class: "back-number", "aria-hidden": "true" }));
-$("review-back").addEventListener("click", () => postUi({ kind: "review_back" }));
+$("review-back").addEventListener("click", () => {
+    flushRail();
+    postUi({ kind: "review_back" });
+});
 for (const [i, button] of [...$("render-style").children].entries()) {
     button.addEventListener("click", () => {
         if (state.view.translucent !== Boolean(i)) postUi({ kind: "rendering", translucent: Boolean(i) });
+        closeViewMenu(true);
     });
 }
-$("render-style").addEventListener("keydown", (event) => {
-    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const on = event.key === "End" || (event.key !== "Home" && !state.view.translucent);
-    const button = $("render-style").children[Number(on)];
-    button.focus();
-    button.click();
-});
 
 function closeViewMenu(focusButton = false) {
     $("view-menu").hidden = true;
@@ -3371,11 +3435,14 @@ $("view-button").addEventListener("click", (event) => {
     (menu.querySelector("[aria-current=\"true\"]") ?? menu.querySelector("button")).focus();
 });
 $("view-menu").addEventListener("keydown", (event) => {
-    const items = [...$("view-menu").querySelectorAll("button")];
+    const items = [...$("view-menu").querySelectorAll("button")].filter((b) => b.offsetWidth);
     const i = items.indexOf(document.activeElement);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+    } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        items.at(event.key === "Home" ? 0 : -1)?.focus();
     } else if (event.key === "Escape") {
         event.stopPropagation();
         closeViewMenu(true);
@@ -3398,12 +3465,24 @@ for (const button of document.querySelectorAll("#view-menu [data-camera]")) {
 
 const narrow = window.matchMedia("(max-width: 720px)");
 $("drawer-toggle").append(icon("menu"));
+function renderSheet() {
+    const question = state?.annotations.find((a) => a.itemId === (state.navigation.returnTo?.itemId ?? openThread));
+    const sheet = $("sheet");
+    sheet.textContent = question ? `#${question.no} · ${question.text}` : destination(activeTab) === "review" ? "Review" : "Inspect";
+    sheet.title = sheet.textContent;
+}
+$("sheet").addEventListener("click", () => {
+    setDrawer(true);
+    $(`tab-${destination(activeTab)}`).focus();
+});
 function setDrawer(open) {
     if (!open) highlightModifier(false);
     document.body.classList.toggle("drawer-open", open);
     requestRender();
     const toggle = $("drawer-toggle");
     toggle.setAttribute("aria-expanded", String(open));
+    $("sheet").setAttribute("aria-expanded", String(open));
+    if (state) renderSheet();
     toggle.setAttribute("aria-label", open ? "Hide panel" : "Show panel");
     toggle.title = open ? "Hide panel" : "Show panel";
     toggle.replaceChildren(icon(open ? "close" : "menu"));
@@ -3443,6 +3522,7 @@ function showTab(name, render = true) {
     if (changed) rememberScroll(activeTab);
     if (name !== "scene") highlightModifier(false);
     activeTab = name;
+    if (state) renderSheet();
     for (const tab of PANEL_TABS) {
         const on = tab === destination(name);
         $(`tab-${tab}`).setAttribute("aria-selected", String(on));
@@ -3461,7 +3541,7 @@ async function activateTab(name) {
     if (name === "review") return showTab(name);
     const origin = state.navigation.returnTo;
     if (origin && openThread === origin.itemId) rememberThread(origin);
-    if (openThread && !origin) {
+    if (openThread && !origin && !state.navigation.returnSource) {
         const thread = { itemId: openThread, inspect: true };
         rememberThread(thread);
         try {
@@ -3526,12 +3606,22 @@ function renderToolpathOverlays() {
     renderSectionCard();
 }
 
-// A comparison's rail is print height, shared by both sides; a single slice's is its layer and print Z.
 function railLabel(node, index) {
     const tp = railTp();
     const [bedZ] = tp.layers[index];
-    if (comparingToolpaths()) node.replaceChildren(el("strong", { text: fmt(bedZ, 2) }), el("span", { text: "mm" }));
-    else node.replaceChildren(el("strong", { text: String(index + 1) }), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+    const top = node.id === "layer-top";
+    node.replaceChildren(el("span", { text: top ? "Print Z" : "From" }), el("strong", { text: `${fmt(bedZ, 4)} mm` }));
+    const sides = railSides();
+    const where = sides.map((s) => {
+        const i = top ? s.layer : Math.max(0, s.layer - s.below);
+        return `${s.side.toUpperCase()} ${top && s.finished ? "done" : i + 1} · ${fmt(s.tp.layers[i][0], 4)}`;
+    });
+    const separate = sides.some((s) => top ? s.finished || s.layer !== index || s.z !== bedZ : s.layer - s.below !== index || s.tp.layers[s.layer - s.below]?.[0] !== bedZ);
+    for (const text of separate ? where : [`Layer ${index + 1}`]) node.append(el("span", { text }));
+    const positions = separate ? ` ${where.join(", ")} mm.` : "";
+    const label = `${top ? "Current" : "Lowest shown"} layer ${index + 1}, Print Z ${fmt(bedZ, 4)} mm.${positions} Enter a layer or height in mm.`;
+    node.title = label;
+    node.setAttribute("aria-label", label);
 }
 
 // A tilted section's position is in bed Z, not model Z.
@@ -3557,7 +3647,7 @@ function renderRail() {
         bracket.style.top = `${at(end)}%`;
         bracket.style.bottom = `${100 - at(start)}%`;
     }
-    const z = (i) => fmt(tp.layers[i][0], 2);
+    const z = (i) => fmt(tp.layers[i][0], 4);
     const sides = railSides();
     if (sides.length) {
         // Print height on both: each side's own layer there, or that it has finished below it.
@@ -3567,8 +3657,6 @@ function renderRail() {
         top.setAttribute("aria-valuenow", String(layer + 1));
         top.setAttribute("aria-valuetext", `Print Z ${z(layer)} mm: ${where}`);
         top.title = `Print Z ${z(layer)} mm on both: ${where}`;
-        $("layer-top").title = "Print Z on both. Click to type a height in mm.";
-        $("layer-top").setAttribute("aria-label", `Print Z ${z(layer)} mm. Type a height in mm`);
         bottom.setAttribute("aria-valuetext", `Lowest shown print Z ${z(low)} mm`);
         bottom.title = `Lowest shown print Z ${z(low)} mm`;
     } else {
@@ -3577,8 +3665,6 @@ function renderRail() {
         top.setAttribute("aria-valuenow", String(layer + 1));
         top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
         top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
-        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number or height in mm.`;
-        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number or height in mm`);
         bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
         bottom.title = `Lowest shown layer ${low + 1}`;
     }
@@ -3587,7 +3673,6 @@ function renderRail() {
     bottom.setAttribute("aria-valuenow", String(low + 1));
     railLabel($("layer-top"), layer);
     railLabel($("layer-bottom"), low);
-    $("layer-input").setAttribute("aria-label", sides.length ? "Go to print height in mm" : "Go to layer number, or a height in mm");
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
     renderFinished(sides);
@@ -3675,25 +3760,34 @@ function railIndexAt(event) {
     return Math.round(f * (n - 1));
 }
 $("layer-track").addEventListener("pointerdown", (event) => {
-    if (!state?.toolpath) return;
+    if (!state?.toolpath || railDrag || event.button !== 0) return;
     event.preventDefault();
     const index = railIndexAt(event);
     let handle = event.target.id === "layer-handle-bottom" ? "bottom" : event.target.id === "layer-handle-top" ? "top" : null;
+    const grip = Boolean(handle);
     if (!handle) {
         const low = shownLayer() - shownBelow();
         handle = Math.abs(index - low) < Math.abs(index - shownLayer()) && index < shownLayer() ? "bottom" : "top";
     }
-    railDrag = handle;
+    railDrag = { pointer: event.pointerId, y: event.clientY, index, start: handle === "top" ? shownLayer() : shownLayer() - shownBelow(),
+        handle: grip && !shownBelow() ? null : handle, grip };
     $("layer-track").setPointerCapture(event.pointerId);
     $(`layer-handle-${handle}`).focus();
-    railMove(handle, index, { commit: false });
+    if (!grip) railMove(handle, index, { commit: false });
 });
 $("layer-track").addEventListener("pointermove", (event) => {
-    if (railDrag) railMove(railDrag, railIndexAt(event), { commit: false });
+    if (event.pointerId !== railDrag?.pointer) return;
+    if (!railDrag.handle) {
+        railDrag.handle = gripDirection(event.clientY - railDrag.y);
+        if (!railDrag.handle) return;
+        $(`layer-handle-${railDrag.handle}`).focus();
+    }
+    const index = railIndexAt(event);
+    railMove(railDrag.handle, railDrag.grip ? railDrag.start + index - railDrag.index : index, { commit: false });
 });
-for (const type of ["pointerup", "pointercancel"]) {
-    $("layer-track").addEventListener(type, () => {
-        if (!railDrag) return;
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    $("layer-track").addEventListener(type, (event) => {
+        if (event.pointerId !== railDrag?.pointer) return;
         railDrag = null;
         commitRail();
     });
@@ -3775,7 +3869,7 @@ function showSectionPosition(section) {
     const axis = section.axis.toUpperCase();
     const value = fmt(shownPosition(section), 4);
     if (sectionLinked()) {
-        $("section-body").querySelector(".linked-pos").textContent = `${value} mm`;
+        $("section-body").querySelector(".linked-pos").textContent = `Cut Z ${value} mm`;
         return;
     }
     const [lo, hi] = sectionRange(section.axis, section.plane);
@@ -3835,7 +3929,12 @@ function renderSectionCard() {
         });
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
-            else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) {
+            else if (event.key === "Escape") {
+                event.stopPropagation();
+                input.value = fmt(shownPosition(effectiveSection()), 4);
+                input.blur();
+                $("section-toggle").focus();
+            } else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) {
                 stepSection(event);
                 input.value = fmt(shownPosition(effectiveSection()), 4);
             }
@@ -3857,10 +3956,11 @@ function renderSectionCard() {
         icon(linked ? "link" : "unlink"));
         follow.addEventListener("click", () => postUi(sectionMessage({ layerLink: !linked })));
     }
-    const refocus = document.activeElement?.classList?.contains("link-toggle") && follow;
-    $("section-body").replaceChildren(axes, ...(linked ? [] : [slider]), el("span", { class: "z-pos" }, where, follow), keep);
+    const controls = $("section-body");
+    const focusIndex = [...controls.querySelectorAll("button")].indexOf(document.activeElement);
+    controls.replaceChildren(el("div", { class: "cut-side" }, axes, keep), ...(linked ? [] : [slider]), el("span", { class: "z-pos" }, where, follow));
     showSectionPosition(section);
-    if (refocus) follow.focus();
+    if (focusIndex >= 0) controls.querySelectorAll("button")[focusIndex]?.focus({ preventScroll: true });
 }
 
 const gripRay = new THREE.Raycaster();
@@ -3909,7 +4009,7 @@ function visibleCorner() {
 function placePlaneHandle() {
     const section = effectiveSection();
     if (planeDrag && (!section?.enabled || sectionLinked() || planeDrag.axis !== section.axis)) stopPlaneDrag();
-    grip = document.body.classList.contains("drawer-open") ? null : visibleCorner();
+    grip = visibleCorner();
     handle.hidden = !grip;
     if (!grip) {
         delete handle.dataset.corner;
@@ -3989,27 +4089,19 @@ function editValue(button, input, { value, apply, raw = false }) {
     });
     input.addEventListener("blur", close);
 }
-// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2"); a comparison's
-// rail takes print Z only.
-function layerFromText(text) {
-    const tp = railTp();
-    const t = text.trim().toLowerCase();
-    const n = Number.parseFloat(t);
-    if (!tp || !Number.isFinite(n)) return null;
-    if (!comparingToolpaths() && !t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
-    return nearestLayer(tp.layers, n);
-}
-editValue($("layer-top"), $("layer-input"), {
-    value: () => (comparingToolpaths() ? fmt(railTp().layers[shownLayer()][0], 2) : String(shownLayer() + 1)),
+for (const handle of ["top", "bottom"]) editValue($(`layer-${handle}`), $(handle === "top" ? "layer-input" : "layer-low-input"), {
+    value: () => String(shownLayer() + 1 - (handle === "top" ? 0 : shownBelow())),
     apply: (text) => {
-        const i = layerFromText(text);
-        if (i !== null) railMove("top", i);
+        const i = railEntry(text, railTp().layers);
+        if (i === null || (handle === "bottom" && (i > shownLayer() || i < shownLayer() - MAX_BELOW))) {
+            return showToast("Enter a layer or Print Z in the available range.", true);
+        }
+        railMove(handle, i);
     },
     raw: true,
 });
 
-// The legend starts folded where it would cover much of a small view.
-let legendOpen = !window.matchMedia("(max-width: 720px), (max-height: 560px)").matches;
+let legendOpen = false;
 $("legend-toggle").addEventListener("click", () => {
     legendOpen = !legendOpen;
     renderLegend();
@@ -4023,32 +4115,23 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
     return swatch;
 }
 
-function legendTimes(tp, side) {
+function lineAmounts(tp) {
     const times = tp.overview?.featureTimes ?? [];
-    const byRole = new Map(), extra = new Map();
-    for (const f of times) {
-        const present = f.role === "travel" || tp.roles.some((r) => r.role === f.role);
-        // Keep distinct engine categories when they share a single visibility switch.
-        if (present && times.filter((other) => other.role === f.role).length === 1) byRole.set(f.role, f);
-        else extra.set(f.name, f);
+    const rows = new Map();
+    const add = (name, value) => {
+        if (!value.text) return;
+        if (!rows.has(name)) rows.set(name, []);
+        rows.get(name).push(value);
+    };
+    for (const f of times) add(f.name, figure(["duration", "Estimated print time",
+        { value: f.seconds, source: tp.overview.featureTimesSource }, shortDuration, "s"]));
+    for (const [key, m] of Object.entries(tp.overview?.lineMaterial ?? {})) {
+        const features = times.filter((f) => f.role === key);
+        const name = features.length === 1 ? features[0].name : roleName(key);
+        add(name, figure(["filament", "Filament length", m.filamentMm, filamentText, "mm"]));
+        add(name, figure(["mass", "Filament weight", m.weightG, gramsText, "g"]));
     }
-    return { tp, side, byRole, extra };
-}
-
-function lineFigures({ tp, side, byRole, extra }, key, kind, paired) {
-    const feature = (kind === "extra" ? extra : byRole).get(key);
-    const time = feature && { value: feature.seconds, source: tp.overview.featureTimesSource };
-    const metrics = [["duration", "Estimated print time", time, shortDuration, "s"]];
-    if (kind === "role" && key !== "travel" && tp.roles.some((r) => r.role === key)) {
-        const material = tp.overview?.lineMaterial?.[key];
-        metrics.push(["filament", "Filament length", material?.filamentMm, filamentText, "mm"],
-            ["mass", "Filament weight", material?.weightG, gramsText, "g"]);
-    }
-    const cells = metrics.map(figure);
-    const name = feature?.name ?? (kind === "extra" ? key : roleName(key));
-    const description = [side, sliceNames.get(sliceById(tp.key)), name, "Whole print", ...cells.map((c) => c.title)].filter(Boolean).join(" · ");
-    return el("span", { class: "line-figures", title: description }, paired ? toolpathMark(side.toLowerCase()) : "",
-        ...cells.map((cell) => el("span", { ...cell, text: cell.text || "—" })));
+    return [...rows].map(([name, cells]) => [name, cells.map((c) => c.text).join(" · "), { title: cells.map((c) => c.title).join("\n"), describe: true }]);
 }
 
 for (const button of $("line-mode").querySelectorAll("[data-color-by]")) {
@@ -4077,17 +4160,7 @@ function filamentRows(sides) {
             const label = `${prefix}${routedSlot(m)}`;
             const button = el("button", { type: "button", "data-role": `slot-${prefix}${index}`, "aria-label": label, "aria-pressed": !on && visible.length ? "mixed" : String(on),
                 title: [label, m.preset, `T${index - 1}`].filter(Boolean).join(" · ") },
-            legendSwatch(slotColor(m)), slotLabel(index, routedName(m)));
-            for (const i of group) {
-                const slot = i ? right : left;
-                const amounts = el("span", { class: "line-figures slot-figures" }, paired ? toolpathMark(sides[i].side.toLowerCase()) : "");
-                for (const [value, format, unit, source] of [[slot.lengthMm, filamentText, "mm", slot.lengthSource], [slot.weightG, gramsText, "g", slot.weightSource]]) {
-                    amounts.append(el("span", { text: Number.isFinite(value) ? format(value) : "—",
-                        title: Number.isFinite(value) ? [`${value} ${unit}`, source ?? slot.source].filter(Boolean).join(" · ") : "Not reported" }));
-                }
-                amounts.title = [sides[i].side, ...[...amounts.children].map((cell) => cell.title)].filter(Boolean).join(" · ");
-                button.append(amounts);
-            }
+            legendSwatch(slotColor(m)), slotLabel(index, prefix + routedName(m)));
             button.addEventListener("click", () => {
                 const message = { kind: "toolpath", shown: sides[0].tp.key, partner: state.partner?.key };
                 for (const i of group) {
@@ -4113,8 +4186,8 @@ function renderLegend() {
     // hides on both halves; Flip and Overlay list what the main slice has.
     const plan = comparePlan();
     const partner = plan?.mode === "side" ? state.partner : null;
-    const sides = partner ? [legendTimes(tp, "A"), legendTimes(partner, "B")] :
-        [legendTimes(tp, plan?.mode === "flip" ? plan.showing.toUpperCase() : "")];
+    const sides = partner ? [{ tp, side: "A" }, { tp: partner, side: "B" }] :
+        [{ tp, side: plan?.mode === "flip" ? plan.showing.toUpperCase() : "" }];
     const filament = tp.view.colorBy === "filament";
     const multi = filament || sides.some((s) => s.tp.overview?.materials?.length > 1);
     const hidden = sides.map((s) => s.tp.view.hiddenFilaments.length);
@@ -4128,15 +4201,12 @@ function renderLegend() {
     $("line-hidden").textContent = !filament && partner && hidden.some(Boolean) ? `Hidden slots: A ${hidden[0]} · B ${hidden[1]}`
         : count ? `${count} ${filament ? "role" : "slot"}${count === 1 ? "" : "s"} hidden` : "";
     $("line-reset").hidden = !filtered;
-    const timed = filament || sides.some((s) => s.byRole.size || s.extra.size);
+    $("legend-toggle").querySelector("span").textContent = `${filament ? "Filament" : "Role"}${filtered ? " •" : ""}`;
+    $("legend-toggle").setAttribute("aria-label", `${filament ? "Filament" : "Role"} visibility${filtered ? ", filtered" : ""}`);
     const list = $("legend-list");
     const active = list.contains(document.activeElement) ? document.activeElement.dataset.role : null;
     const scroll = $("legend-body").scrollTop;
-    $("legend").classList.toggle("timed", timed);
-    $("legend").classList.toggle("multi", multi);
-    $("legend").classList.toggle("paired", timed && Boolean(partner));
     const lineLabel = (name, numbers = "") => multi ? slotLabel(numbers, name) : el("span", { text: name });
-    const figures = (key, kind = "role") => timed ? sides.map((s) => lineFigures(s, key, kind, Boolean(partner))) : [];
     const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
     const rows = filament ? filamentRows(sides) : shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
@@ -4148,7 +4218,7 @@ function renderLegend() {
             amount.weightG == null ? "—" : gramsText(amount.weightG)].filter(Boolean).join(" · "));
         const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), "aria-label": name,
             title: [`${on ? "Hide" : "Show"} ${name}`, ...detail].join("\n") },
-            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")), ...figures(r.role));
+            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")));
         if (detail.length) button.setAttribute("aria-description", detail.join("; "));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
@@ -4160,19 +4230,9 @@ function renderLegend() {
     });
     const travelSwatch = legendSwatch(`#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`, { line: true });
     const travel = el("button", { type: "button", "data-role": "travel", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, lineLabel("Travel"), ...(filament ? [] : figures("travel")));
+        travelSwatch, lineLabel("Travel"));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
     rows.push(el("li", {}, travel));
-    if (timed) {
-        const names = new Set(sides.flatMap((s) => [...s.extra.keys()]));
-        if (!filament) for (const name of names) rows.push(el("li", { class: "time-only" }, lineLabel(name), ...figures(name, "extra")));
-        for (const row of rows) {
-            const button = row.querySelector("button");
-            if (button && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", button.children[1].textContent);
-            const descriptions = [...row.querySelectorAll(".line-figures")].map((f) => f.title);
-            (button ?? row).setAttribute("aria-description", [button?.getAttribute("aria-description"), ...descriptions].filter(Boolean).join("; "));
-        }
-    }
     list.replaceChildren(...rows);
     if (active) [...list.querySelectorAll("button")].find((b) => b.dataset.role === active)?.focus({ preventScroll: true });
     $("legend-body").scrollTop = scroll;
@@ -4837,9 +4897,7 @@ function placeSnaps(placed, width, height) {
     for (const point of projected) if (point) add("circle", { cx: point[0], cy: point[1], r: 6 });
 }
 
-// First visible surface under the pointer, ignoring material removed by the section cut.
-// In side by side each half picks from what it draws.
-function pickSurface(event) {
+function pointRay(event) {
     const rect = glCanvas.getBoundingClientRect();
     const split = splitView();
     const halfW = halfWidth(rect.width);
@@ -4847,6 +4905,44 @@ function pickSurface(event) {
     const x = event.clientX - rect.left - (half === 1 ? halfW : 0);
     const ndc = new THREE.Vector2((x / halfW) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, viewCamera());
+    return half;
+}
+
+async function pickPath(event) {
+    const half = pointRay(event);
+    const plan = comparePlan(), snapshot = state;
+    const sources = new Map();
+    for (const [i, slot] of [slots.main, slots.partner].entries()) {
+        if (half !== null ? half !== i : i && plan?.mode !== "overlay") continue;
+        for (const [layer, entry] of slot.shown) {
+            for (const child of entry.group.children) sources.set(child, { slot, layer, entry });
+        }
+    }
+    raycaster.params.Line.threshold = 6 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / (camera.zoom * glCanvas.clientHeight);
+    const hit = raycaster.intersectObjects([...sources.keys()], false)[0];
+    if (!hit) return;
+    const { slot, layer, entry } = sources.get(hit.object);
+    const { faceMove, moves } = hit.object.userData;
+    let segment = faceMove ? faceMove(hit.faceIndex) : moves[hit.index / 2];
+    let index = layer;
+    for (const member of entry.members ?? []) {
+        if (segment < member.count) {
+            index = member.layer;
+            break;
+        }
+        segment -= member.count;
+    }
+    const move = await postAction({ kind: "pick_path", id: slot.id, layer: index, segment });
+    if (snapshot !== state || slot.shown.get(layer) !== entry) return;
+    const tp = slot === slots.main ? state.toolpath : state.partner;
+    const side = plan ? `${tp.key === plan.a ? "A" : "B"} · ` : "";
+    const name = move.kind === "extrude" ? roleName(move.role) : titleCase(move.kind);
+    showToast(`${side}${name} · Filament ${move.slot} · Layer ${move.layer + 1} · Line ${move.gcodeLine} · ${move.speedMmPerS} mm/s${move.widthMm ? ` · ${move.widthMm} mm wide` : ""}`);
+}
+
+// First visible model surface under the pointer, ignoring material removed by the section cut.
+function pickSurface(event) {
+    const half = pointRay(event);
     const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half)).map((entry) => entry.mesh);
     for (const hit of raycaster.intersectObjects(targets, false)) {
         const entry = [...layers.values()].find((e) => e.mesh === hit.object);
@@ -4876,10 +4972,17 @@ function pointSpec(pick, snap = $("measure-snap").value) {
 async function postAction(message) {
     const create = message.kind === "measure" && !message.preview ||
         message.kind === "annotate" && !message.input.id && !message.input.remove && !message.input.itemId;
-    if (create || message.kind === "select_review_item" || message.kind === "prepare_reply_link" || message.kind === "inspect") {
+    if (create || message.kind === "select_review_item" || message.kind === "prepare_reply_link" || message.kind === "inspect" || message.kind === "measure_source") {
+        const source = state;
         flushRail();
         await pendingView;
         await chain;
+        if ((message.kind === "measure" || message.kind === "measure_source") && source !== state &&
+            (source.compare?.id !== state.compare?.id || source.toolpath?.id !== state.toolpath?.id ||
+                source.placement?.version !== state.placement?.version || source.placement?.id !== state.placement?.id ||
+                JSON.stringify(source.placement?.toBed) !== JSON.stringify(state.placement?.toBed))) {
+            throw new Error("The view changed. Try again.");
+        }
         message = { ...message, capture: { revision: appliedVersion, camera: captureCamera() } };
     }
     const response = await postJson("ui", { ...message, view: viewId });
@@ -4896,16 +4999,25 @@ const TOOL_INFO = {
     note: { name: "Note", hint: ["Pick a point"], snap: false },
 };
 
+let measureOpen = false, pendingMeasure = null;
 function renderToolStrip() {
     const strip = $("tool-strip");
-    strip.hidden = !tool;
+    strip.hidden = !tool && !measureOpen;
+    $("measure").setAttribute("aria-expanded", String(measureOpen));
+    $("measure-tools").hidden = !measureOpen;
+    $("tool-name").hidden = tool !== "note" && !state?.navigation.returnSource;
+    $("tool-hint").hidden = !tool;
     $("snap-options").hidden = !snapCheck;
-    $("viewport").classList.toggle("tool-active", Boolean(tool));
-    if (!tool) return;
+    $("viewport").classList.toggle("tool-active", !strip.hidden);
+    if (!tool) {
+        $("tool-name").hidden = $("snap-field").hidden = $("thinnest").hidden = $("note-view").hidden = true;
+        return;
+    }
     const info = TOOL_INFO[tool];
-    $("tool-name").textContent = info.name;
+    $("tool-name").textContent = tool === "note" ? info.name : versionName(state.layers.find((l) => l.id === state.placement?.version) ?? baseModel());
     const hint = info.hint[Math.min(picks.length, info.hint.length - 1)];
-    $("tool-hint").textContent = snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
+    $("tool-hint").textContent = tool === "note" && !modelOnScreen() ? "" :
+        snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
     $("snap-field").hidden = !info.snap;
     $("thinnest").hidden = tool !== "thickness";
     $("note-view").hidden = tool !== "note";
@@ -4937,9 +5049,10 @@ $("measure-snap").addEventListener("change", () => {
 });
 
 function setTool(next, { keepComposer = false } = {}) {
-    if (next && toolBlocked(next)) return;
+    $("measure-targets").hidden = true;
     highlightModifier(false);
     tool = tool === next ? null : next;
+    measureOpen = MEASURE_TOOLS.has(tool);
     picks = [];
     clearHover();
     clearSnapCheck();
@@ -4948,7 +5061,58 @@ function setTool(next, { keepComposer = false } = {}) {
     $("viewport").classList.toggle("picking", Boolean(tool));
 }
 
-$("tool-cancel").addEventListener("click", () => setTool(null));
+function cancelTool() {
+    const returning = MEASURE_TOOLS.has(tool) && state.navigation.returnSource;
+    const button = tool === "note" ? document.querySelector('[data-tool="note"]') : $("measure");
+    setTool(null);
+    if (returning) $("review-back").click();
+    else button.focus();
+}
+$("tool-cancel").addEventListener("click", cancelTool);
+$("measure").addEventListener("click", () => {
+    if (measureOpen) return cancelTool();
+    setTool(null);
+    measureOpen = true;
+    renderToolStrip();
+    $("measure-tools").querySelector("button").focus();
+});
+
+async function measureOn(name, key, plan, side) {
+    if (pendingMeasure) return;
+    const itemId = activeTab === "review" ? openThread : null;
+    if (itemId) rememberThread(state.navigation.returnTo?.itemId === itemId ? state.navigation.returnTo : { itemId, inspect: true });
+    pendingMeasure = { name, version: plan?.kind === "geometry" ? key : sliceById(key).parent };
+    try {
+        await postAction({ kind: "measure_source", comparisonId: plan?.id, side, key, panel: panelPosition(), itemId });
+    } catch (error) {
+        pendingMeasure = null;
+        showToast(error.message, true);
+    }
+}
+
+function chooseTool(name) {
+    const plan = comparePlan();
+    if (name === "note" || (!plan && !toolpathOnScreen())) return setTool(name);
+    const targets = $("measure-targets");
+    targets.hidden = false;
+    targets.replaceChildren(el("strong", { text: `${TOOL_INFO[name].name} on` }));
+    for (const side of plan ? ["a", "b"] : [null]) {
+        const key = plan ? plan[side] : state.toolpath.key;
+        const slice = sliceById(key);
+        const available = plan?.kind === "geometry" ? key : slice?.placementId && !slice.origin;
+        const label = plan ? `${side.toUpperCase()} · ${key ? sideName(plan.c, side) : "Diff report"}` : "";
+        if (!available) {
+            targets.append(el("span", { text: `${label ? `${label}: ` : ""}No matching model` }));
+        } else if (!plan) return measureOn(name, key);
+        else {
+            const button = el("button", { type: "button", text: label });
+            button.addEventListener("click", () => measureOn(name, key, plan, side));
+            targets.append(button);
+        }
+    }
+    targets.dataset.toolName = name;
+    targets.querySelector("button")?.focus();
+}
 $("thinnest").addEventListener("click", () => {
     const layer = versionsOf().find((v) => layerShown(v)) ?? baseModel();
     if (!layer) return;
@@ -5469,7 +5633,7 @@ glCanvas.addEventListener("pointerup", (event) => {
             selectObject(slice.id);
             if (narrow.matches) setDrawer(true);
             $("inspector").querySelector(".modifier-section")?.scrollIntoView({ block: "nearest" });
-        }
+        } else if (toolpathOnScreen()) pickPath(event).catch((error) => showToast(error.message, true));
         return;
     }
     const pick = pickSurface(event);
@@ -5489,19 +5653,27 @@ window.addEventListener("keydown", (event) => {
         if (document.querySelector(":popover-open")) return;
         if (pop) closePop();
         else if (!$("composer").hidden) closeComposer();
-        else if (tool) setTool(null);
+        else if (!$("measure-targets").hidden) {
+            $("measure-targets").hidden = true;
+            document.querySelector(`[data-tool="${$("measure-targets").dataset.toolName}"]`)?.focus();
+        } else if (snapCheck) clearSnapCheck();
+        else if (picks.length) {
+            picks = [];
+            clearHover();
+            clearSnapCheck();
+        } else if (tool || measureOpen) cancelTool();
         else if (document.body.classList.contains("drawer-open")) setDrawer(false);
         return;
     }
     if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "f" || event.key === "F") fitView();
-    else if (event.key === " " && !event.target.closest?.("button, summary") && flipSides()) event.preventDefault();
+    else if (event.key === " " && !event.target.closest?.("button, summary, a, [role=slider]") && flipSides()) event.preventDefault();
     else if (toolpathOnScreen() && (event.key === "PageUp" || event.key === "PageDown") && !event.target.closest?.("[role=slider]")) {
         event.preventDefault();
         railMove("top", shownLayer() + (event.key === "PageUp" ? 1 : -1));
     }
 });
-for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => setTool(button.dataset.tool));
+for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => chooseTool(button.dataset.tool));
 
 // ---------- Review list ----------
 
@@ -6422,6 +6594,7 @@ function reviewOverview(threads, checks) {
 }
 
 function renderReview() {
+    renderSheet();
     const { annotations = [], measurements = [], reviewRuns = [] } = state ?? {};
     const items = [...annotations, ...measurements];
     const subjects = new Map([...items, ...reviewRuns, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
@@ -6587,7 +6760,7 @@ async function screenshot(request) {
     if (request.preset && Object.hasOwn(PRESETS, request.preset)) {
         // A preset capture uses its own camera, framed for the screenshot's aspect ratio; the view the
         // user sees is not moved.
-        frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), aspect);
+        frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), splitView() ? aspect / 2 : aspect);
     } else if (aspect < viewAspect) {
         // Keep the horizontal extent the user sees by backing away from the target.
         const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);

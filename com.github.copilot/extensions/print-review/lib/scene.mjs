@@ -208,11 +208,17 @@ export class Review {
         if (message.kind === "select_review_item" || message.kind === "review_back") {
             return this.run(() => this.navigate(message.kind === "review_back" ? null : message.itemId, message));
         }
+        if (message.kind === "pick_path") {
+            const path = [this.toolpath, this.partnerToolpath()].find((t) => t && t.id === message.id);
+            if (!path) throw new CanvasError("view_changed", "Toolpath changed");
+            return path.packedMove(message.layer, message.segment);
+        }
+        if (message.kind === "measure_source") return this.run(() => this.measureSource(message));
         if (message.kind === "inspect") {
             return this.run(async () => {
                 const entry = this.doc.annotations.find((a) => a.itemId === message.itemId);
                 if (!message.itemId || !entry) throw new CanvasError("not_found", "Discussion unavailable.");
-                if (this.returnStep?.thread.itemId === entry.itemId) return;
+                if (this.returnStep?.thread?.itemId === entry.itemId) return;
                 const view = captureView(this, this.captureCamera(message.capture));
                 this.history.push({ view, selected: this.navigation.selected, reveal: this.navigation.reveal, panel: message.panel,
                     thread: { itemId: entry.itemId, no: entry.no, inspect: true } });
@@ -1612,7 +1618,7 @@ export class Review {
     }
 
     async setView(input) {
-        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before setting a view.");
+        if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before setting a view.");
         if (Object.keys(input).length === 1 && input.translucent !== undefined) {
             await this.setRendering(input.translucent);
             return captureView(this);
@@ -1625,7 +1631,38 @@ export class Review {
     }
 
     get returnStep() {
-        return this.history.findLast((step) => step.thread);
+        return this.history.findLast((step) => step.thread || step.measureSource);
+    }
+
+    async measureSource({ comparisonId, side, key, capture, panel, itemId }) {
+        const camera = this.captureCamera(capture);
+        const c = this.openComparison();
+        if (!camera || comparisonId !== c?.id || (c && !["a", "b"].includes(side))) {
+            throw new CanvasError("view_changed", "Choose a model in the current view.");
+        }
+        const geometry = c?.kind === "geometry";
+        const job = geometry ? null : this.slices.get(c ? c[side] : this.shownSlice);
+        const layer = geometry ? this.comparisonVersions(c)[side === "a" ? 0 : 1] : this.sliceParent(job);
+        if (!layer || (geometry ? key !== layer.id : key !== job.key || !job.placementId || !this.toolpath?.view.visible
+            || this.toolpaths.get(key)?.frame !== "model" || job.spec?.replay)) {
+            throw new CanvasError("view_unavailable", "No matching model");
+        }
+        const before = captureView(this, camera);
+        await prepareReplyView(this, { view: before }, this.doc);
+        const target = await prepareView(this, { input: { visible: [layer.id], compare: null, toolpath: null, section: { enabled: false } }, camera });
+        if (job) Object.assign(target.view.placement, { id: job.placementId, center: job.placement.center });
+        const { prepared } = await prepareReplyView(this, { view: target.view }, this.doc);
+        const step = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
+        const question = itemId && this.doc.annotations.find((a) => a.itemId === itemId);
+        if (question && this.returnStep?.thread?.itemId !== itemId) {
+            this.history.push({ ...step, thread: { itemId, no: question.no, inspect: true } });
+        }
+        this.history.push({ ...step, measureSource: c ? "pair" : "toolpath" });
+        applyView(this, prepared);
+        this.navigation = { version: this.navigation.version + 1, selected: null, measuring: layer.id };
+        this.changed();
+        await this.persistScene();
+        return { version: layer.id };
     }
 
     async navigate(itemId, { capture, panel, contextual = false, replyId, linkIndex, questionId } = {}) {
@@ -1701,6 +1738,7 @@ export class Review {
             const camera = target ? { ...before.camera, target, distance: before.camera.distance * 0.25 } : before.camera;
             saved = (await prepareView(this, { input: { compare, camera } })).view;
         }
+        if (back && last.measureSource) ({ prepared } = await prepareReplyView(this, { view: saved }, this.doc));
         prepared ??= await prepareView(this, { saved });
         if (!back && !previous.thread && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
         applyView(this, prepared);
@@ -1708,6 +1746,7 @@ export class Review {
         else this.history.push(previous);
         this.navigation = { version: this.navigation.version + 1, selected: entry?.id ?? null,
             ...(previous.thread && { linked: true }), ...(back && last.thread && { thread: last.thread }),
+            ...(back && last.measureSource && { measured: true }),
             reveal: back ? last.reveal : true, panel: back ? last.panel : undefined, back };
         if (legacy) {
             // The framed view is made now, so it doesn't say what the item reviewed.
@@ -2501,6 +2540,7 @@ export class Review {
             translucent: this.view.translucent,
             navigation: this.navigation,
             history: this.history,
+            pathReview: !this.layers.length ? this.doc.models[0] : undefined,
             layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible,
                 cut: layer.cut, sha256: layer.info.source.sha256, sourceKey: layer.sourceKey, modelColor: layer.modelColor })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
@@ -2616,6 +2656,7 @@ export class Review {
             this.restorePlacements(record.placements);
             // Scenes saved before Regions take the key derived from the base Version on their next write.
             if (this.versions().length && MODEL_KEY.test(record.modelKey ?? "")) this.modelKey = record.modelKey;
+            if (!this.layers.length && record.pathReview?.role === "toolpath") await this.doc.open([record.pathReview]);
             if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
             this.restore.status = "failed";
@@ -3047,7 +3088,8 @@ export class Review {
     sameMeasurement(input) {
         const hashes = input.kind === "extents" && input.layer === undefined
             ? this.layers.filter((l) => l.visible).map((l) => l.info.source.sha256) : undefined;
-        return this.doc.findSameMeasurement(input, hashes);
+        const placement = this.returnStep?.measureSource && captureView(this).placement;
+        return this.doc.findSameMeasurement(input, hashes, placement);
     }
 
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
@@ -3060,6 +3102,9 @@ export class Review {
             return { removed };
         }
         const camera = this.captureCamera(capture);
+        if (createdBy === "user" && this.returnStep?.measureSource) {
+            await prepareReplyView(this, { view: captureView(this, camera) }, this.doc);
+        }
         const same = reuse ? this.sameMeasurement(input) : null;
         if (same) return { id: same.id, itemId: same.itemId, no: same.no, existing: same.id, summary: same.summary, shown: same.visible,
             subject: subjectOf(same, this.subjectContext()), ...same.result };
@@ -3099,7 +3144,7 @@ export class Review {
     }
 
     async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId, choice } = {}) {
-        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
+        if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before annotating");
         if (input.itemId !== undefined || input.replyId !== undefined || input.links !== undefined) {
             if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId", "links"].includes(k))) {
                 throw new CanvasError("input_invalid", "Use itemId, text and optional replyId and links to reply.");
@@ -3535,7 +3580,7 @@ export class Review {
                 key: this.doc.key,
                 selected: this.reviewItem(this.navigation.selected)?.itemId ?? null,
                 canGoBack: this.history.length > 0,
-                returnTo: this.returnStep?.thread,
+                returnTo: this.returnStep?.thread, returnSource: this.returnStep?.measureSource,
                 measurements: this.doc.measurements.length,
                 annotations: this.doc.annotations.length,
                 openFindings: this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length,
@@ -3628,7 +3673,7 @@ export class Review {
             diff: this.diff,
             section: this.section,
             view: this.view,
-            navigation: { ...this.navigation, canGoBack: this.history.length > 0, returnTo: this.returnStep?.thread },
+            navigation: { ...this.navigation, canGoBack: this.history.length > 0, returnTo: this.returnStep?.thread, returnSource: this.returnStep?.measureSource },
             reviewRuns: this.reviewRuns(),
             error: this.error,
             ...(({ measurements, annotations }) => ({
@@ -3814,6 +3859,9 @@ export class Review {
         this.startSurvival(layer);
         this.dismissedSlices.delete(key);
         if (activate) {
+            if (!this.layers.length && !this.doc.key) {
+                await this.doc.open([{ label: layer.label, role: "toolpath", sha256: source.sha256, source: { kind: "gcode" } }]);
+            }
             if (!this.restoring) this.closeCompare();
             this.shownSlice = key;
             this.sceneSpec = { ...this.sceneSpec, gcode: spec };

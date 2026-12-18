@@ -215,6 +215,32 @@ export function findingRows(changes) {
     return rows;
 }
 
+// A stack and its contact must be unambiguous on both jobs, not merely at a similar height.
+export function interfaceStops(a, b, rail) {
+    if (!a?.placementId || a.placementId !== b?.placementId || !a.parent || a.parent !== b.parent) return [];
+    const patches = (s) => s.supportInterface?.find((r) => r.rule === "slice.interfaceLayers" && r.status === "completed")?.observed?.patches;
+    const left = patches(a), right = patches(b);
+    if (!left?.length || !right?.length || [...left, ...right].some((p) => !Array.isArray(p?.heights) || !p.heights.length ||
+        p.count !== p.heights.length || !Number.isFinite(p.surfaceMm) || !["top", "bottom"].includes(p.face))) return [];
+    const available = new Set(rail.map(([z]) => z));
+    const stops = new Map();
+    for (const p of left) {
+        const same = (q) => q.face === p.face && q.surfaceMm === p.surfaceMm;
+        const peers = right.filter(same);
+        if (peers.length !== 1 || left.filter(same).length !== 1) continue;
+        const [q] = peers;
+        if (![0, 1].every((i) => p.boundsMm?.min?.[i] < q.boundsMm?.max?.[i] && q.boundsMm?.min?.[i] < p.boundsMm?.max?.[i])) continue;
+        const contact = (x) => x.face === "top" ? Math.max(...x.heights) : Math.min(...x.heights);
+        const z = contact(p);
+        if (z !== contact(q) || !available.has(z)) continue;
+        const changes = [...p.heights, ...q.heights].filter((v) => p.heights.includes(v) !== q.heights.includes(v) && available.has(v));
+        if (!changes.length) continue;
+        for (const v of changes) stops.set(v, "Difference");
+        stops.set(z, "Contact");
+    }
+    return [...stops].sort(([a], [b]) => a - b);
+}
+
 // The pair's layer facts span both columns; a layer where the schedules part shows each side.
 export function layerParts(layers, current) {
     const mismatch = layers?.firstMismatch;

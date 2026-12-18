@@ -355,6 +355,17 @@ export class ToolpathLayer {
         return out;
     }
 
+    // Match the packed stream, which omits non-spatial commands.
+    packedMove(index, segment) {
+        const layer = this.tp.layers[index];
+        if (Number.isInteger(index) && layer && Number.isInteger(segment) && segment >= 0) {
+            for (let i = layer.firstMove; i < layer.endMove; i++) {
+                if (this.tp.kind[i] <= WIPE && segment-- === 0) return this.describeMove(i);
+            }
+        }
+        throw new CanvasError("not_found", "Path unavailable");
+    }
+
     packLayer(index) {
         const { tp } = this;
         const layer = tp.layers[index];

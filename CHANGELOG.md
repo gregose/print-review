@@ -8,6 +8,7 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Measure** a named side of a comparison on its source Version, then return to the pair and discussion. Fit the part or the whole plate, pick a G-code line, edit either layer bound and jump between measured interface differences and contact. Narrow panels keep the rail above the discussion sheet.
 - **Inspect** opens the evidence in view. Browse the Model, Slice profiles and Comparisons from its catalogue, compare prepared inputs and return to the same Review discussion. Job names highlight distinguishing requests, and comparison tables separate requested settings, effective settings and emitted results.
 - **Review** leads with open conversations and groups checks by subject and input. Expand a check for its coverage and numbered observations, or search **All items** by number or text. The Review menu holds **Save review to repo** and **Clear measurements**.
 - **Review** questions support explicit choices between named Versions or Toolpaths.

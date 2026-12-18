@@ -53,7 +53,9 @@ Open an STL from a file or a Git revision. Measure holes, walls, angles, distanc
 
 Open **Inspect → Catalogue** to browse **Model**, **Slice profiles** and **Comparisons** without moving the view. To pair two prepared versions or toolpaths, choose **New comparison**. Opening an existing pair in the same order reuses it.
 
-Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
+Use **View → Translucent** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
+
+Choose **Measure → Distance**, **Angle**, **Circle** or **Thickness**. Pick again to repeat with the same Snap setting. In a comparison, choose the named side to open its source model. **Back to pair** restores the comparison, then **Back to #** restores the discussion. Use **Attach** in a reply to reference the numbered measurement. On a narrow panel, expand the question at the bottom to write.
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
 
@@ -79,7 +81,9 @@ Use **Reply** to discuss the question. To pick a Version or Toolpath, select **C
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Inspect** shows whole-job estimates for a toolpath or pair.
+**Fit** frames the part. **View → Fit whole plate** includes the prime tower and other paths. Click a path to read its G-code line, role, filament and speed. Use the **Role** or **Filament** key to change visibility, including **Travel**. In **Inspect**, open a toolpath's **By line type** for reported times and material use.
+
+Drag either grip or select its value and enter a layer number starting at 1 or a height such as `10 mm`. When the grips meet, drag up to raise the current layer or down to show more layers below it. In a comparison, **Inspect → Layers** links a measured support interface **Difference** to its shared **Contact** height.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
@@ -111,7 +115,7 @@ Open the toolpath's **Slice profile** to check the slot, preset, nozzle and assi
 
 In a comparison, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates. **Different time sources** keeps both estimates without calculating a time saving.
 
-In **Line inspector**, **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** shows length and weight per slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**.
+**Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** filters paths by slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**. **Inspect** shows estimates per slot.
 
 In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
 
@@ -151,7 +155,7 @@ For toolpaths, different orientations open side by side on level beds; other too
 
 Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 
-Enter the first or next height from **Current layer** on the rail. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
+Enter the first or next height from **Layers** on the rail with `mm`. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 

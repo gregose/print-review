@@ -54,7 +54,7 @@ and check `status` before relying on the current view.
 | `set_view` | Move the shared camera, choose `translucent` (false for Solid), or set the display together. `status.view` reports the saved inputs. |
 | `set_model_color` | Give `object` (version or Other model ID or unique label) and `color`: Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or `#RRGGBB`. `modelColor` returns the choice, assigned Auto color, displayed name and hex. This changes display across placements, not filament. |
 | `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. Add `replyId` and zero-based `linkIndex` to follow one reply link instead. |
-| `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
+| `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. After measuring a source, `status.review.returnSource` identifies the intermediate `pair` or `toolpath` before the discussion. |
 | `annotate` | Post `text` on the current view, optionally with a pin (`at`), `measurementId`, `severity` for a finding, `status`, `show: false` or `comparisonId`. Returns the item with its `no`, `itemId` and `subject`. Reply with `itemId`, `text` and optional `replyId` and `links`. Edit with `id`, delete an annotation or measurement with `remove`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified toolpath, `featureSurvival`, `unsupportedExtrusion` and `supportInterface`. Use `toolpathKey` from `status.toolpaths[].toolpathKey` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) or a `regionId` from `status.regions` with `toolpathKey` to check unsupported extrusion and support interfaces inside it. Use `deep: false` to read current results immediately. |
 | `list_findings` | Combine `subject`, `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `subject` is what was reviewed, copied from `status` (each version, toolpath and comparison has one) or a returned item: `{"type":"toolpathComparison","a":"<toolpathKey>","b":"<toolpathKey>"}` finds notes on that pair only, not on either side. Other forms: `{"type":"version","sha256"}`, `{"type":"toolpath","key"}`, `{"type":"geometryComparison","a","b"}` and the fallback `{"type":"modelSet","reviewKey"}`. `kind: "measurement"` lists measurements only. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `support_interface`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
@@ -347,7 +347,7 @@ the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
 filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
-Line inspector show Support, Support interface and Support transition separately. Many slicer
+Role key show Support, Support interface and Support transition separately. Many slicer
 presets default to tree supports, so asking for `tree(auto)` may change nothing. For example, compare `{"enable_support":false}` with
 `{"enable_support":true,"support_type":"normal(auto)","support_interface_top_layers":2,"support_interface_bottom_layers":2}`.
 To isolate the interface, keep supports on and set both interface counts to zero on one side.
@@ -379,7 +379,7 @@ In the Toolpath inspector, **Tool changes** steps through switch layers. **Filam
 each slot's length and weight and the components reported by the slicer. In the comparison, read
 `detail.filaments` for **Estimates** → **Filament**. Across engines, same-slot weights with matching
 material and preset names can use `materials[].headerWeightG` from both G-code headers even when
-the preset hashes differ. This compares amounts, not preset contents. In **Line inspector**, **Role** shows the slots
+the preset hashes differ. This compares amounts, not preset contents. **Role** shows the slots
 that printed each role; **Filament** colours by slot. For example, `goto_layer` with
 `{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and
 all tower lines. Both filters stay active across colour changes. Clear both arrays to show
@@ -568,13 +568,13 @@ fails and says so.
   extruding tool, `byTool` in the inspection identifies them. For example, read
   `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
   on comparison (candidate minus baseline). Comparison observations have `baseline` and
-  `candidate` fields. **Line inspector** filters paths; the toolpath inspector shows support material.
+  `candidate` fields. **Role** filters paths; the toolpath inspector shows support material.
 - **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
   and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
   before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
   quote it separately. Both slicers may group raft with support and draft shield with skirt in their
   estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
-  keys in `goto_layer.hidden` or toggle the corresponding paths in **Line inspector**.
+  keys in `goto_layer.hidden` or toggle the corresponding paths in **Role**.
 - **Layers.** When `layers.compared`, use `layers.firstChange.zMm` with `goto_layer.height`.
   Read `currentLayer` and `currentLayer.nextZMm` on the open comparison. `roles` gives B minus A
   `pathMm` and `filamentMm` by line type, including `added` and `removed`. Equal amounts don't
@@ -626,12 +626,9 @@ To show a comparison, use `show: true` and a one-line `summary`. Confirm it is o
 - **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
   Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
   reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
-- **Controls:** **Line inspector** filters both halves in Side by side; Flip lists the shown side.
-  Times are slicer estimates for the whole print. Per-line filament length comes from extrusion
-  moves and weight uses each tool's diameter and density. Use **Whole job** or the comparison's **Estimates** for print totals. Line times can overlap. Keep unlike time sources separate.
-  Overlay shows the change key instead. The **Section** palette and its chain button are hidden
-  in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
-  measuring tools are disabled, but Note and the agent's `measure` remain available.
+- **Controls:** **Fit** frames the part and **View → Fit whole plate** includes other paths. **Role** and **Filament** filter both halves in Side by side; Flip lists the shown side. Overlay shows the change key. Click a path for its G-code line. **Inspect → By line type** shows time and material detail. Use **Whole job** or the comparison's **Estimates** for totals. Line times can overlap. Keep unlike time sources separate.
+- **Layers:** either rail value accepts a one-based layer or Print Z with `mm`. Action layer indexes stay zero-based. The rail shows each side's position when schedules differ. **Inspect → Layers** can jump between a measured interface **Difference** and shared **Contact**. A linked **Cut Z** follows the layer midpoint. Toolpath comparisons hide the model and Section controls.
+- **Measure:** choose Distance, Angle, Circle or Thickness and a named comparison side. The picker works on that Version at its placement. **Back to pair** restores the comparison before **Back to #** restores the discussion. Reference the numbered measurement with a reply link. Without a matching model, use **Note → Use current view** or inspect a path.
 
 ## Slicing workflow
 

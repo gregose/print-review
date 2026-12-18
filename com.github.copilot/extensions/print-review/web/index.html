@@ -27,26 +27,21 @@
         <button type="button" role="menuitem" data-camera="back" title="Looking along −Y">Back</button>
         <button type="button" role="menuitem" data-camera="left" title="Looking along +X">Left</button>
         <button type="button" role="menuitem" data-camera="right" title="Looking along −X">Right</button>
+        <button type="button" role="menuitem" id="fit-plate" hidden>Fit whole plate</button>
+        <div id="render-style" role="group" aria-label="Rendering" hidden>
+          <button type="button" role="menuitemradio" aria-label="Solid" title="Solid" aria-checked="true">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.6" fill="currentColor" stroke="none"/><path d="M4.4 7a4 4 0 0 1 3-3" stroke="var(--bg)"/></svg>
+            <span class="btn-label">Solid</span>
+          </button>
+          <button type="button" role="menuitemradio" aria-label="Translucent" title="Translucent" aria-checked="false" tabindex="-1">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="3.1" ry="6.4"/><path d="M2 9Q8 13 14 9"/><path d="M2 9Q8 5 14 9" stroke-dasharray="1 2"/></svg>
+            <span class="btn-label">Translucent</span>
+          </button>
+        </div>
       </div>
     </div>
-    <div class="seg" id="render-style" role="radiogroup" aria-label="Rendering" hidden>
-      <button type="button" role="radio" aria-label="Solid" title="Solid" aria-checked="true">
-        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.6" fill="currentColor" stroke="none"/><path d="M4.4 7a4 4 0 0 1 3-3" stroke="var(--bg)"/></svg>
-        <span class="btn-label">Solid</span>
-      </button>
-      <button type="button" role="radio" aria-label="Translucent" title="Translucent" aria-checked="false" tabindex="-1">
-        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="3.1" ry="6.4"/><path d="M2 9Q8 13 14 9"/><path d="M2 9Q8 5 14 9" stroke-dasharray="1 2"/></svg>
-        <span class="btn-label">Translucent</span>
-      </button>
-    </div>
     <span class="sep" aria-hidden="true"></span>
-    <div class="group" role="group" aria-label="Measure">
-      <button type="button" data-tool="distance" aria-pressed="false" title="Distance">Distance</button>
-      <button type="button" data-tool="angle" aria-pressed="false" title="Angle">Angle</button>
-      <button type="button" data-tool="circle" aria-pressed="false" title="Circle">Circle</button>
-      <button type="button" data-tool="thickness" aria-pressed="false" title="Thickness">Thickness</button>
-    </div>
-    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="measure" aria-expanded="false" aria-controls="tool-strip" title="Measure">Measure</button>
     <button type="button" data-tool="note" aria-pressed="false" title="Note">Note</button>
   </div>
 </header>
@@ -56,6 +51,13 @@
     <svg id="snap-leaders" aria-hidden="true"></svg>
     <div id="labels"></div>
     <div id="tool-strip" class="overlay" hidden>
+      <div id="measure-tools" role="group" aria-label="Measure">
+        <button type="button" data-tool="distance" aria-pressed="false">Distance</button>
+        <button type="button" data-tool="angle" aria-pressed="false">Angle</button>
+        <button type="button" data-tool="circle" aria-pressed="false">Circle</button>
+        <button type="button" data-tool="thickness" aria-pressed="false">Thickness</button>
+      </div>
+      <div id="measure-targets" role="group" aria-label="Model to measure" hidden></div>
       <strong id="tool-name"></strong>
       <span id="tool-hint"></span>
       <span id="snap-options" hidden>
@@ -92,7 +94,7 @@
     <div id="side-labels" aria-hidden="true" hidden></div>
     <div id="view-panels">
       <div id="legend" class="overlay view-panel" hidden>
-        <button type="button" id="legend-toggle" class="panel-toggle" aria-expanded="true" aria-controls="legend-body"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12"/><path d="M2 8h9"/><path d="M2 12.5h11"/></svg>Line inspector</button>
+        <button type="button" id="legend-toggle" class="panel-toggle" aria-expanded="false" aria-controls="legend-body"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12"/><path d="M2 8h9"/><path d="M2 12.5h11"/></svg><span>Role</span></button>
         <div id="legend-body">
           <div id="line-mode" hidden>
             <div class="seg" role="group" aria-label="Colour paths by">
@@ -102,7 +104,7 @@
             <span id="line-hidden" class="muted"></span>
             <button type="button" id="line-reset" class="review-link">Show all</button>
           </div>
-          <ul id="legend-list" aria-label="Line types and whole-print estimates"></ul>
+          <ul id="legend-list" aria-label="Path visibility"></ul>
           <p id="legend-note" class="muted"></p>
         </div>
       </div>
@@ -128,12 +130,14 @@
         <div id="layer-handle-top" class="handle" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Current layer"></div>
         <div id="layer-handle-bottom" class="handle low" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Lowest shown layer"></div>
       </div>
-      <div id="layer-bottom" class="rail-label"></div>
+      <button type="button" id="layer-bottom" class="rail-label value-button"></button>
+      <input type="text" id="layer-low-input" class="value-input" inputmode="decimal" hidden aria-label="Lowest layer number or Print Z in mm">
       <button type="button" id="layer-down" class="icon" aria-label="Layer down" title="Layer down (↓)"></button>
     </div>
     <canvas id="triad" width="88" height="88"></canvas>
     <p id="toast" class="overlay" role="status" hidden></p>
   </div>
+  <button type="button" id="sheet" aria-controls="side" aria-expanded="false"></button>
   <aside id="side" aria-label="Review and inspection">
     <div class="tabs" role="tablist" aria-label="Panel">
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>

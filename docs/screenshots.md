@@ -62,7 +62,7 @@ X, Y and travel acceleration at 6000 mm/s². The project keeps the A1's 12000 an
 five `filament_dev_*` drying lists also differ: a project keeps each filament's full lists. In one
 of six runs Bambu Studio also changed 11 extrusion moves. Export again if extrusion differs.
 
-In **Inspect → Catalogue → Comparisons**, open the original job against **Re-slice** with **Flip** on B and show all 72 layers (0.2–14.4 mm). Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `50`. Collapse **Line inspector** and scroll **Inspect** until **Settings that differ** ends at the bottom of the panel. Capture the whole dark 1280 × 1000 panel as `export-differences.png`.
+In **Inspect → Catalogue → Comparisons**, open the original job against **Re-slice** with **Flip** on B and show all 72 layers (0.2–14.4 mm). Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `50`. Fold the **Role** key and scroll **Inspect** until **Settings that differ** ends at the bottom of the panel. Capture the whole dark 1280 × 1000 panel as `export-differences.png`.
 
 ## Prepare the model and the comparison
 
@@ -165,6 +165,8 @@ Use the actual new figures if profiles, layer schedules or estimates change.
 
 ## Frame the captures
 
+Check the interaction before capturing: start a reply, open **Inspect**, then choose **Measure → Circle** and the named side of a geometry pair. Pick a rim. Use **Back to pair**, then **Back to #** and attach the measurement. At narrow widths, reduce the sheet and confirm the question, both flanges and both layer grips remain accessible in their respective views.
+
 Use a fresh review for each shot with the same slice jobs. Set the viewport before opening the
 view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
 For regular model shots use **Solid** and **Auto** on the version swatch. To show an inner
@@ -179,8 +181,7 @@ orbit, scroll to zoom, then drag with the right button to pan. Wheel values are 
 Capture [assets/preview.png](../assets/preview.png) before adding measurements or notes.
 The gallery reads this file from the pinned revision. Keep `assets/logo.png` as the plugin logo.
 
-1. Set the panel to **1580 × 762**. Load the original and show the upright slice at index 57
-   with `below: 0` and `syncSection: true`. Leave **Line inspector** and **Section** open.
+1. Set the panel to **1650 × 762**. Load the original and show the upright slice at index 57 with `below: 0` and `syncSection: true`. Leave **Role** and **Section** open.
 2. From **Front**, orbit from (645, 365) by (−44, 69), wheel −270, then pan 8 pixels left.
    Check layer 58 at 11.6 mm and the linked 11.5 mm section.
 3. Capture the **1280 × 720** viewport at (0, 42), excluding the toolbar and inspector.
@@ -210,10 +211,10 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    faces, so the supplied mesh shows the extension and the key gives the reason
    classification is unavailable.
 3. **`docs/images/toolpath-comparison.png`** — 1600 × 965, title **Copilot · Print orientation**.
-   Load the original and use `compare_slices` with upright as baseline, tilted as candidate, `show: true` and a one-line summary of the result from `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g less support, 24s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer` to `height: 12.2`, `below: 100` to include all layers up to 61. Open the pair in **Inspect** and expand **Line inspector**. Orbit from (280, 470) by (−52, 78), wheel −65, pan by (0, −238). Scroll **Line inspector** to the bottom. Check that **Overhang wall** through **Travel** show both A and B with no clipped rows.
+   Load the original and use `compare_slices` with upright as baseline, tilted as candidate, `show: true` and a one-line summary of the result from `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g less support, 24s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer` to `height: 12.2`, `below: 100` to include all layers up to 61. Open the pair in **Inspect** and choose **Fit**. Expand **Role** and check the swatches through **Travel**. Fold the key before framing the parts.
    Wait for Feature survival on both slices. Check **A - Upright** and **B - X −45°**, the
    outlined **× Exit**, both slice estimates and both green support bases. Match the A/B marks
-   in **Estimates**, **Support material** and **Current layer** to the panes. Print time should
+   in **Estimates**, **Support material** and **Layers** to the panes. Print time should
    show 13m 16s, 13m 40s and +24s; support should show 0.32 g, 0.44 g and +0.12 g.
 
 4. **`docs/images/modifier-mask.png`** — 1280 × 860, title **Copilot · Denser head**.
@@ -224,7 +225,7 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
    that `inspect_settings` reports the modifier `observed` over layers 41–72. Load the slice.
    Use dark mode and **Solid**. Use `set_view` with camera target `[9.15,3.35,9.7]`,
    direction `[1,-1,0.85]` and distance `37`.
-   Then use `goto_layer` with `modifier: "crown"`, followed by `height: 9`, `below: 0` and `syncSection: true`. Collapse **Line inspector**. Scroll the toolpath in **Inspect** until **Modifiers** ends at the bottom of the panel. Move the pointer off the mask and its row to clear the contact tint.
+   Then use `goto_layer` with `modifier: "crown"`, followed by `height: 9`, `below: 0` and `syncSection: true`. Fold the **Role** key. Scroll the toolpath in **Inspect** until **Modifiers** ends at the bottom of the panel. Move the pointer off the mask and its row to clear the contact tint.
    Check layer 45 at 9 mm, the linked 8.9 mm cut, the blue glass shell and rings below the
    **crown-mask.stl** label, the denser crosshatch inside the short dashed ring, and
    **Infill 15% → 40%**.

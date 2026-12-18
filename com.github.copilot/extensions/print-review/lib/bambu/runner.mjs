@@ -82,12 +82,17 @@ async function readResult(file) {
  * (default: the codesign identity check) run just before launching.
  */
 const singleMaterial = () => new CanvasError("invalid_input",
-    "Bambu Studio slicing takes exactly one filament for now (single material); choose the nozzle with overrides.filament_map");
+    "Bambu Studio slicing takes exactly one filament; choose the nozzle with overrides.filament_map");
+
+export function resolveBambuPresets(catalog, input) {
+    if (Array.isArray(input.filaments) && input.filaments.length > 1) throw singleMaterial();
+    const presets = resolvePresets(catalog, input);
+    if (presets.filaments.length !== 1) throw singleMaterial();
+    return presets;
+}
 
 export function runBambuSlice(job) {
-    if (Array.isArray(job.filaments) && job.filaments.length > 1) throw singleMaterial();
-    const presets = resolvePresets(job.catalog, job);
-    if (presets.filaments.length !== 1) throw singleMaterial();
+    const presets = resolveBambuPresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "Bambu Studio", presets.machine);
     checkFilamentIndexes(overrides, presets.filaments.length);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);

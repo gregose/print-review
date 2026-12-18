@@ -8,9 +8,12 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Slice profiles** share printer, process, ordered filaments and global overrides across versions
+  in the session. Name a setup in Model or with `save_slice_profile`, then reuse its `profileId`
+  with `slice`. Saved toolpaths keep their original settings.
 - Slicing modifiers accept a sphere or a closed STL mask in the model's own coordinates, with the
   same settings and support options as a box or cylinder. Masks are checked by Mesh integrity,
-  turned outward when wholly inside out and pinned in the slice folder. Toolpath evidence and
+  turned outward when wholly inside out and pinned in the job folder. Toolpath evidence and
   export verification use the mask's own triangles.
 - Boxes, cylinders, spheres and STL masks show a glass shell with layer rings. Hover the row or
   volume to see where it meets the part. Dense masks keep only the rings visible during orbit.
@@ -18,20 +21,22 @@ Earlier versions were not tagged.
   settings and estimates. Inspect an aligned re-slice in Comparisons or select a numbered
   pass in Review without losing the previous view.
 - Provider status identifies the installed build and gives recovery steps for an unattached panel.
-- Feature survival compares model sections with extrusion widths in each placed slice, using the
+- Feature survival compares model sections with extrusion widths in each placed toolpath, using the
   slicer's fill rule and closing distance. Openings the slicer closes and slope slivers printed on
   an adjacent layer are counted in coverage. Select a numbered Review finding to see the affected
-  layers. Compare slices by print height to see which findings are resolved, remaining or new.
+  layers. Compare toolpaths by print height to see which findings are resolved, remaining or new.
 - Unsupported extrusion finds model extrusion the toolpath plans over no plastic, with the span's
   length, what each end rests on and the nearest support and interface. Findings are numbered
   Review rows. Normal bridges, support at its planned gap and pattern gaps the lines close are
-  counted in coverage, not listed. `analyze` takes a `region` to check one part of a slice, and
-  slices of a controlled design revision compare by print height.
+  counted in coverage, not listed. `analyze` takes a `region` to check one part of a toolpath, and
+  toolpaths of a controlled design revision compare by print height.
 - Mesh integrity checks topology on load, then intersections and nesting automatically in the background.
   Interrupted checks keep their numbered Review findings and offer Retry. Geometry comparisons track
   resolved, remaining and new findings across versions. The `analyze` action returns exact locations and coverage.
 
 ### Changed
+- **Toolpaths** replaces **Slices** in Model. `status` lists `toolpaths` and `sliceProfiles`.
+  `list_presets` discovers installed presets and settings; `list_profiles` remains an alias.
 - **Comparisons** shows both versions and their settings, including when geometry, placement,
   presets and local settings change together. The inspector groups shared inputs and compares
   differences side by side.

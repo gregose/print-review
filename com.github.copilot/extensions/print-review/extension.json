@@ -326,7 +326,7 @@
                 },
                 {
                     "name": "section",
-                    "description": "Enable or adjust the cut. Z is horizontal in the current placement. With a visible placed slice the Z cut is linked to the layer by default and follows its actual midpoint. Give one of position (bed Z or native X/Y in mm), height (mm above the lowest point) or fraction (0-1); with a linked Z cut this selects the containing layer, and with an unlinked one it moves the cut alone. X/Y and geometry comparisons use STL axes. Returns outline stats and, unless measure is false, loops, area, circle fit and minimum in-plane wall width with location.",
+                    "description": "Enable or adjust the cut. Z is horizontal in the current placement. With a visible placed toolpath the Z cut is linked to the layer by default and follows its actual midpoint. Give one of position (bed Z or native X/Y in mm), height (mm above the lowest point) or fraction (0-1); with a linked Z cut this selects the containing layer, and with an unlinked one it moves the cut alone. X/Y and geometry comparisons use STL axes. Returns outline stats and, unless measure is false, loops, area, circle fit and minimum in-plane wall width with location.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -378,7 +378,7 @@
                             },
                             "layerLink": {
                                 "type": "boolean",
-                                "description": "Link or unlink the Z cut and the layer on a visible placed slice. true makes it a Z cut that follows the layer midpoint at once; false keeps the cut on where it is, so position and layer then move independently and neither relinks the other. The choice is kept until changed. Use enabled to turn the cut on or off."
+                                "description": "Link or unlink the Z cut and the layer on a visible placed toolpath. true makes it a Z cut that follows the layer midpoint at once; false keeps the cut on where it is, so position and layer then move independently and neither relinks the other. The choice is kept until changed. Use enabled to turn the cut on or off."
                             }
                         },
                         "not": {
@@ -1233,17 +1233,19 @@
                 },
                 {
                     "name": "analyze",
-                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected slice, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region limits unsupportedExtrusion to the extrusion inside it.",
+                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected toolpath, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region limits unsupportedExtrusion to the extrusion inside it.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
+                        "not": { "required": ["sliceKey", "toolpathKey"] },
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                             "version": { "type": "string", "description": "Version id from status. Defaults to the current version." },
-                            "sliceKey": { "type": "string", "description": "ID from status.slices. Selects its parent version. Defaults to the matching visible slice." },
+                            "sliceKey": { "type": "string", "description": "Alias of toolpathKey. Defaults to the matching visible toolpath." },
                             "deep": { "type": "boolean" },
                             "region": {
                                 "type": "object", "additionalProperties": false, "required": ["shape"],
-                                "description": "Same forms as slice modifier targets. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. Needs a selected slice.",
+                                "description": "Same forms as slice modifier targets. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. Needs a selected toolpath.",
                                 "properties": {
                                     "shape": { "enum": ["height", "box", "cylinder", "sphere", "mesh"] },
                                     "fromMm": { "type": "number", "minimum": 0 },
@@ -1308,7 +1310,7 @@
                                     "finding"
                                 ]
                             },
-                            "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one slice." },
+                            "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one toolpath." },
                             "rule": { "type": "string", "description": "Analysis rule name, such as mesh.border or slice.wallMissing." },
                             "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
                             "source": {
@@ -1355,7 +1357,7 @@
                                 "properties": { "id": { "type": "string" }, "mode": { "enum": ["flip", "side", "overlay"] }, "showing": { "enum": ["a", "b"] } }
                             },
                             "toolpath": {
-                                "type": ["object", "null"], "additionalProperties": false, "description": "Listed slice and layer window, or null for no slice. In a comparison, use the shared rail.",
+                                "type": ["object", "null"], "additionalProperties": false, "description": "Listed toolpath and layer window, or null for no toolpath. In a comparison, use the shared rail.",
                                 "properties": {
                                     "key": { "type": "string" }, "layer": { "type": "integer", "minimum": 0 },
                                     "below": { "type": "integer", "minimum": 0 }, "visible": { "type": "boolean" },
@@ -1388,7 +1390,7 @@
                 },
                 {
                     "name": "save_review",
-                    "description": "Save the review JSON, including measurements and annotations with their views, model colors and placements. Models and slice artifacts stay separate. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
+                    "description": "Save the review JSON, including measurements and annotations with their views, model colors and placements. Models and toolpath artifacts stay separate. It autosaves to the session workspace. Use to: checkout only on request to write a working-tree copy (default .print-review/<title>-<key>.json); never commits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1417,11 +1419,13 @@
                 },
                 {
                     "name": "load_gcode",
-                    "description": "Show a slice and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of slice (a session slice ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A slice's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Reports extruderOffsetMm for a nonzero XY offset and extruderOffsetNote when extruding tools have different offsets. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
+                    "description": "Show a toolpath and recall its placement on the matching model version. A linked Z cut follows the layer midpoint. Give exactly one of toolpathKey, slice (a session job ID), sliceDir (a folder with job.json) or file (.gcode, .gco, .g, or a Bambu Studio/Orca .gcode.3mf). Reads Bambu/Orca and Prusa-style markers, relative or absolute extrusion. A toolpath's job.json maps paths onto the STL; a plain file stays in bed coordinates unless transform is given. Reports extruderOffsetMm for a nonzero XY offset and extruderOffsetNote when extruding tools have different offsets. Returns layer count, parsed totals (filament, path per feature role) checked against the header, tool changes, commands read but not applied (M221, M220, G10, G11, M600), and the slicer's time estimate.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
+                        "oneOf": [{"required":["file"]},{"required":["slice"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                             "slice": {
                                 "type": "string",
                                 "minLength": 1,
@@ -1432,7 +1436,7 @@
                             "sliceDir": {
                                 "type": "string",
                                 "minLength": 1,
-                                "description": "Checkout-relative or absolute slice folder with job.json and plate G-code. Engine summaries are statistics.json (OrcaSlicer) or result.json (Bambu Studio)."
+                                "description": "Checkout-relative or absolute job folder with job.json and plate G-code. Engine summaries are statistics.json (OrcaSlicer) or result.json (Bambu Studio)."
                             },
                             "file": {
                                 "anyOf": [
@@ -1534,7 +1538,7 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "With a visible matching placed slice, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
+                                "description": "With a visible matching placed toolpath, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
                             }
                         }
                     }
@@ -1545,9 +1549,11 @@
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
+                        "not": { "required": ["sliceKey", "toolpathKey"] },
                         "properties": {
-                            "modifier": { "type": ["string", "null"], "description": "Show a modifier by id on the individual slice, or null to hide its volume. Keeps the layer window." },
-                            "sliceKey": { "type": "string", "description": "With modifier, require this slice to be on screen." },
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                            "modifier": { "type": ["string", "null"], "description": "Show a modifier by id on the individual toolpath, or null to hide its volume. Keeps the layer window." },
+                            "sliceKey": { "type": "string", "description": "With modifier, require this toolpath to be on screen." },
                             "layer": {
                                 "type": "integer",
                                 "minimum": 0
@@ -1607,7 +1613,7 @@
                             },
                             "syncSection": {
                                 "type": "boolean",
-                                "description": "With a visible matching placed slice, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
+                                "description": "With a visible matching placed toolpath, true enables and links the Z cut at the layer midpoint; false unlinks without switching the cut on or off. Omit to preserve the choice."
                             },
                             "measure": {
                                 "type": "boolean",
@@ -1728,7 +1734,7 @@
                 },
                 {
                     "name": "compare",
-                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or slice keys, toolpath ids, slice IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material in STL coordinates: a and b are exclusive to each version in its own color, both is shared material in ice blue. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
+                    "description": "Manage the shared Comparisons list. op add takes a and b: version ids or labels for geometry, or {toolpathKey}, toolpath keys, toolpath ids, job IDs or {sliceDir} for toolpath. Returns id, reusing the ordered pair. op show opens by id. Flip shows one side; Side by side shares a camera. Geometry Overlay returns material in STL coordinates: a and b are exclusive to each version in its own color, both is shared material in ice blue. Toolpath Overlay matches paths in bed coordinates across the displayed window (teal only in A, violet only in B, grey in both); adjust below after opening. The rail follows the taller print, the other follows by nearest print Z until finished. op exit closes it; op remove moves its findings to the model.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1763,7 +1769,9 @@
                                     {
                                         "type": "object",
                                         "additionalProperties": false,
+                                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -1791,7 +1799,9 @@
                                     {
                                         "type": "object",
                                         "additionalProperties": false,
+                                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -1849,7 +1859,7 @@
                 },
                 {
                     "name": "remove",
-                    "description": "Remove an added version, custom placement, other model, slice or comparison by id from status. The base version and default Upright are protected. A placement must have no attached slices, including hidden and unparsed slices. Removing the selected placement returns that version to Upright. Removing a version or slice also removes comparisons using it; their findings move to the model. Never deletes source or slice files. Returns removed ids.",
+                    "description": "Remove an added version, custom placement, other model, toolpath or comparison by id from status. The base version and default Upright are protected. A placement must have no attached toolpaths, including hidden and unparsed toolpaths. Removing the selected placement returns that version to Upright. Removing a version or toolpath also removes comparisons using it; their findings move to the model. Never deletes source or toolpath files. Returns removed ids.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1867,7 +1877,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, slices (parent, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
+                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, session sliceProfiles, toolpaths (toolpathKey, profileId, version, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1876,15 +1886,23 @@
                 },
                 {
                     "name": "slice",
-                    "description": "Slice one STL on macOS with installed OrcaSlicer (default) or Bambu Studio (engine bambu, one filament) in a sandbox without network or windows. Use compatible presets and typed overrides from list_profiles. Inherits the selected placement for the exact version unless placement is given. Returns sliceId, placement, layers, max Z, estimates and the session artifact folder with job.json, G-code and engine summary. Use inspect_settings for support and auxiliary material, load_gcode to show paths.",
+                    "description": "Slice one STL (files or version, machine or profileId) on macOS with installed OrcaSlicer (default) or Bambu Studio (engine bambu, one filament) in a sandbox without network or windows. Use compatible presets and typed overrides from list_presets. Inherits the selected placement for the exact version unless placement is given. Returns toolpathKey, profileId, sliceId, placement, layers, max Z, estimates and the session artifact folder with job.json, G-code and engine summary. Use inspect_settings for support and auxiliary material, load_gcode to show paths.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
-                        "required": [
-                            "files",
-                            "machine"
+                        "allOf": [
+                            { "oneOf": [{ "required": ["files"] }, { "required": ["version"] }] },
+                            { "oneOf": [{ "required": ["machine"] }, { "required": ["profileId"] }] },
+                            { "not": { "required": ["profileId"], "anyOf": [
+                                { "required": ["engine"] }, { "required": ["process"] },
+                                { "required": ["filaments"] }, { "required": ["overrides"] }
+                            ] } },
+                            { "not": { "required": ["placement", "placementId"] } }
                         ],
                         "properties": {
+                            "version": { "type": "string", "minLength": 1, "description": "Loaded Version ID instead of files." },
+                            "profileId": { "type": "string", "minLength": 1, "description": "Session Slice profile instead of inline settings." },
+                            "placementId": { "type": "string", "minLength": 1, "description": "Placement ID on this Version instead of placement." },
                             "files": {
                                 "type": "array",
                                 "minItems": 1,
@@ -1940,13 +1958,13 @@
                                     "orca",
                                     "bambu"
                                 ],
-                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Profiles, compatibility and override keys are that slicer's own."
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Presets, compatibility and override keys are that slicer's own."
                             },
                             "machine": {
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 200,
-                                "description": "Printer preset name, e.g. \"Bambu Lab H2D 0.4 nozzle\" (list_profiles type machine)."
+                                "description": "Printer preset name, e.g. \"Bambu Lab H2D 0.4 nozzle\" (list_presets type machine)."
                             },
                             "process": {
                                 "type": "string",
@@ -1967,7 +1985,7 @@
                             },
                             "modifiers": {
                                 "type": "array", "minItems": 1, "maxItems": 1,
-                                "description": "One local change. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. A mesh is a closed STL mask (file, same forms as files) in the model's own frame, at most 1,048,576 faces; disjoint shells are fine, open, overlapping or nested shells are refused. Discover supported settings with list_profiles scope height or volume. Support masks take no overrides.",
+                                "description": "One local change. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. A mesh is a closed STL mask (file, same forms as files) in the model's own frame, at most 1,048,576 faces; disjoint shells are fine, open, overlapping or nested shells are refused. Discover supported settings with list_presets scope height or volume. Support masks take no overrides.",
                                 "items": {
                                     "type": "object", "additionalProperties": false, "required": ["id", "kind", "target"],
                                     "properties": {
@@ -2113,8 +2131,251 @@
                     }
                 },
                 {
-                    "name": "list_profiles",
-                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed sample slices and cannot be exported as preset edits.",
+                    "name": "save_slice_profile",
+                    "description": "Save a session Slice profile without slicing. Give machine and optional setup fields, or toolpathKey. Give profileId and name to rename, or profileId and refresh: true to accept changed installed presets. An empty name clears the alias. Returns profileId and label.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "oneOf": [
+                            {
+                                "required": [
+                                    "machine"
+                                ],
+                                "not": {
+                                    "anyOf": [
+                                        {
+                                            "required": [
+                                                "toolpathKey"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "profileId"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "refresh"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "required": [
+                                    "toolpathKey"
+                                ],
+                                "not": {
+                                    "anyOf": [
+                                        {
+                                            "required": [
+                                                "engine"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "process"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "filaments"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "overrides"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "machine"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "profileId"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "refresh"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "orcaslicer"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "bambustudio"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            },
+                            {
+                                "required": [
+                                    "profileId"
+                                ],
+                                "anyOf": [
+                                    {
+                                        "required": [
+                                            "name"
+                                        ]
+                                    },
+                                    {
+                                        "required": [
+                                            "refresh"
+                                        ],
+                                        "properties": {
+                                            "refresh": {
+                                                "const": true
+                                            }
+                                        }
+                                    }
+                                ],
+                                "not": {
+                                    "anyOf": [
+                                        {
+                                            "required": [
+                                                "engine"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "process"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "filaments"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "overrides"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "machine"
+                                            ]
+                                        },
+                                        {
+                                            "required": [
+                                                "toolpathKey"
+                                            ]
+                                        }
+                                    ]
+                                }
+                            }
+                        ],
+                        "properties": {
+                            "name": {
+                                "type": "string"
+                            },
+                            "profileId": {
+                                "type": "string",
+                                "minLength": 1
+                            },
+                            "toolpathKey": {
+                                "type": "string",
+                                "minLength": 1,
+                                "description": "Key from status.toolpaths."
+                            },
+                            "refresh": {
+                                "type": "boolean"
+                            },
+                            "engine": {
+                                "type": "string",
+                                "enum": [
+                                    "orca",
+                                    "bambu"
+                                ],
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Presets, compatibility and override keys are that slicer's own."
+                            },
+                            "machine": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "Printer preset name, e.g. \"Bambu Lab H2D 0.4 nozzle\" (list_presets type machine)."
+                            },
+                            "process": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "Process preset name compatible with the printer. Default: the printer's default process."
+                            },
+                            "filaments": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 16,
+                                "items": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 200
+                                },
+                                "description": "Filament preset names, one per extruder used, compatible with the printer and process. Default: the printer's first default filament."
+                            },
+                            "overrides": {
+                                "type": "object",
+                                "maxProperties": 200,
+                                "description": "Settings in snake_case or kebab-case, e.g. {\"layer_height\": 0.16, \"wall_loops\": 3, \"sparse_infill_density\": \"20%\"}. Common tuning keys are type- and range-checked per engine. Arrays are joined with commas. Unknown keys, scripts, G-code templates, profile inputs and filename_format are refused. A setting missing from shipped presets must also pass a sandboxed probe.",
+                                "additionalProperties": {
+                                    "anyOf": [
+                                        {
+                                            "type": "string",
+                                            "maxLength": 8192
+                                        },
+                                        {
+                                            "type": "number"
+                                        },
+                                        {
+                                            "type": "boolean"
+                                        },
+                                        {
+                                            "type": "array",
+                                            "maxItems": 64,
+                                            "items": {
+                                                "anyOf": [
+                                                    {
+                                                        "type": "string",
+                                                        "maxLength": 1024
+                                                    },
+                                                    {
+                                                        "type": "number"
+                                                    },
+                                                    {
+                                                        "type": "boolean"
+                                                    }
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            },
+                            "orcaslicer": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
+                            },
+                            "bambustudio": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "list_presets",
+                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed verification and cannot be exported as preset edits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2141,7 +2402,108 @@
                                     "orca",
                                     "bambu"
                                 ],
-                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Profiles, compatibility and override keys are that slicer's own."
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Presets, compatibility and override keys are that slicer's own."
+                            },
+                            "machine": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "Only presets compatible with this printer preset."
+                            },
+                            "process": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "With type filament: only compatible filaments. With type setting: the selected process (default: machine's)."
+                            },
+                            "filaments": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 64,
+                                "items": { "type": "string", "minLength": 1, "maxLength": 200 },
+                                "description": "With type setting: filament preset names as for slice (default: machine's)."
+                            },
+                            "vendor": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 100,
+                                "description": "Profile vendor, e.g. BBL, Prusa, Voron, OrcaFilamentLibrary (OrcaSlicer only)."
+                            },
+                            "search": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 200,
+                                "description": "Case-insensitive substring of the preset name or setting key."
+                            },
+                            "filamentType": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 40,
+                                "description": "With type filament, e.g. PETG."
+                            },
+                            "nozzle": {
+                                "type": "number",
+                                "exclusiveMinimum": 0,
+                                "maximum": 5,
+                                "description": "With type machine: nozzle diameter in mm."
+                            },
+                            "limit": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 500,
+                                "description": "Default 100."
+                            },
+                            "offset": {
+                                "type": "integer",
+                                "minimum": 0
+                            },
+                            "orcaslicer": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "Absolute path of the OrcaSlicer .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_ORCASLICER environment variable. Only this app is tried; it must be OrcaSlicer's signed app and have the command-line options and profile caches print-review needs."
+                            },
+                            "bambustudio": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 1024,
+                                "pattern": "^/.*\\.app/?$",
+                                "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "list_profiles",
+                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed verification and cannot be exported as preset edits.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                            "type"
+                        ],
+                        "properties": {
+                            "scope": {
+                                "enum": ["global", "object", "height", "volume"],
+                                "description": "For type setting. Global by default. Check supported and exportEligible separately; volume also returns supportMasks."
+                            },
+                            "type": {
+                                "type": "string",
+                                "enum": [
+                                    "machine",
+                                    "process",
+                                    "filament",
+                                    "setting"
+                                ]
+                            },
+                            "engine": {
+                                "type": "string",
+                                "enum": [
+                                    "orca",
+                                    "bambu"
+                                ],
+                                "description": "Slicer: \"orca\" (default) for the installed OrcaSlicer, or \"bambu\" for the installed Bambu Studio. Presets, compatibility and override keys are that slicer's own."
                             },
                             "machine": {
                                 "type": "string",
@@ -2215,19 +2577,21 @@
                 },
                 {
                     "name": "inspect_settings",
-                    "description": "Check requested presets and overrides in job.json against raw and typed settings in the slice's G-code config block. Check mismatches, unavailable fields and effective.warning; keys requests extra fields. An override match does not prove commands changed. support (support, interface, transition) and auxiliary (raft, shared raft or support, draft shield) separate G-code observations from engine estimates. Per-tool counts require multiple extruding tools. Saves the full config in a session report bound to the input hashes.",
+                    "description": "Check requested presets and overrides in job.json against raw and typed settings in the toolpath's G-code config block. Check mismatches, unavailable fields and effective.warning; keys requests extra fields. Use compare_slices for command changes. support (support, interface, transition) and auxiliary (raft, shared raft or support, draft shield) separate G-code observations from engine estimates. Per-tool counts require multiple extruding tools. Saves the full config in a session report bound to the input hashes.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
+                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                             "sliceId": {
                                 "type": "string",
                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                                "description": "Slice ID in the session workspace."
+                                "description": "Job ID in the session workspace."
                             },
                             "sliceDir": {
                                 "type": "string",
-                                "description": "A slice folder instead of sliceId (absolute, or relative to the checkout)."
+                                "description": "A job folder instead of sliceId (absolute, or relative to the checkout)."
                             },
                             "keys": {
                                 "type": "array",
@@ -2246,7 +2610,7 @@
                 },
                 {
                     "name": "compare_slices",
-                    "description": "Compare saved slices without slicing. Read comparability.kind and checks first: identical output, Geometry changed, settings controlled (designControlled), controlled settings comparison, pose comparison, preset comparison or uncontrolled. A changed pose of the same model takes precedence even with identical G-code. Check designControlled separately for identical output. Changed geometry makes settings.effect unavailable. Returns requested and effective changes, estimates, material, feature, role, support and auxiliary deltas. Matching schedules include layer and role deltas and layers.firstChange; otherwise see layers.firstMismatch. With the model loaded, findingChanges compares Feature survival by print height. Keep G-code counts separate from engine estimates; missing is unavailable, not zero. Full report saved in the session workspace. Check comparisonId and status for the listed pair.",
+                    "description": "Compare saved toolpaths without slicing. Read comparability.kind and checks first: identical output, Geometry changed, settings controlled (designControlled), controlled settings comparison, pose comparison, preset comparison or uncontrolled. A changed pose of the same model takes precedence even with identical G-code. Check designControlled separately for identical output. Changed geometry makes settings.effect unavailable. Returns requested and effective changes, estimates, material, feature, role, support and auxiliary deltas. Matching schedules include layer and role deltas and layers.firstChange; otherwise see layers.firstMismatch. With the model loaded, findingChanges compares Feature survival by print height. Keep G-code counts separate from engine estimates; missing is unavailable, not zero. Full report saved in the session workspace. Check comparisonId and status for the listed pair.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2260,19 +2624,21 @@
                                     {
                                         "type": "string",
                                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                                        "description": "Slice ID in the session workspace (files/print-review/slices/<sliceId>/)."
+                                        "description": "Job ID in the session workspace (files/print-review/slices/<sliceId>/)."
                                     },
                                     {
                                         "type": "object",
                                         "additionalProperties": false,
+                                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
                                             },
                                             "sliceDir": {
                                                 "type": "string",
-                                                "description": "A slice folder (absolute, or relative to the checkout)."
+                                                "description": "A job folder (absolute, or relative to the checkout)."
                                             }
                                         }
                                     }
@@ -2283,19 +2649,21 @@
                                     {
                                         "type": "string",
                                         "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                                        "description": "Slice ID in the session workspace (files/print-review/slices/<sliceId>/)."
+                                        "description": "Job ID in the session workspace (files/print-review/slices/<sliceId>/)."
                                     },
                                     {
                                         "type": "object",
                                         "additionalProperties": false,
+                                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
                                             },
                                             "sliceDir": {
                                                 "type": "string",
-                                                "description": "A slice folder (absolute, or relative to the checkout)."
+                                                "description": "A job folder (absolute, or relative to the checkout)."
                                             }
                                         }
                                     }
@@ -2319,19 +2687,21 @@
                 },
                 {
                     "name": "export_project",
-                    "description": "Export a reviewed Bambu Studio slice as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, read checks and differences by stage in export.json. An aligned re-slice is listed without opening it. Use list_findings with rule export.extrusion.",
+                    "description": "Export a reviewed Bambu Studio toolpath as an editable .3mf on macOS (one model, one filament, no probe-only overrides). Requires the same model, presets and engine version. Bambu Studio writes the project with the recorded placement and re-slices it independently. Check verified and explained for settings, toolpath and estimate parity. On export_unverified, read checks and differences by stage in export.json. An aligned re-sliced toolpath is listed without opening it. Use list_findings with rule export.extrusion.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
+                        "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
                             "sliceId": {
                                 "type": "string",
                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
-                                "description": "Slice ID in the session workspace."
+                                "description": "Job ID in the session workspace."
                             },
                             "sliceDir": {
                                 "type": "string",
-                                "description": "A slice folder instead of sliceId (absolute, or relative to the checkout)."
+                                "description": "A job folder instead of sliceId (absolute, or relative to the checkout)."
                             },
                             "file": {
                                 "anyOf": [
@@ -2375,7 +2745,7 @@
                                         }
                                     }
                                 ],
-                                "description": "The model, when not the slice's own recorded input path; its sha256 must match the slice."
+                                "description": "The model, when not the toolpath's own recorded input path; its sha256 must match the toolpath."
                             },
                             "bambustudio": {
                                 "type": "string",

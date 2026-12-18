@@ -64,6 +64,11 @@ async function probe(job, run, specs, plate) {
 // probes, and forget failures so an incompatible preset or transient failure cannot poison the cache.
 const probes = new WeakMap();
 
+// A save validates the request, but must not start a settings probe.
+export async function profileKeys(engine, catalog, printer) {
+    return probes.get(catalog) ?? new Set([...catalog.keys, ...typedSettingsFor(engine.id, printer).map((s) => s.key)]);
+}
+
 async function verifiedKeys(engine, catalog, { machine, process, filaments }, specs, { run, spawn, timeoutMs, verify }) {
     if (engine.id === "bambu" && filaments.length !== 1) throw new CanvasError("invalid_input", "Bambu Studio slicing takes exactly one filament");
     let pending = probes.get(catalog);
@@ -124,7 +129,7 @@ export async function listSettings(engine, catalog, input, tools) {
         scope, ...(scope === "volume" && { supportMasks }),
         profiles: { machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name) },
         total: settings.length, offset, settings: page,
-        note: scope === "object" ? "One model per slice. Use global overrides for the whole object."
+        note: scope === "object" ? "One model per toolpath. Use global overrides for the whole object."
             : "Typed overrides for this engine. Bounds are tuning limits. presetValue is inherited, not effective; null means not specified. Check inspect_settings after slicing.",
     };
 }

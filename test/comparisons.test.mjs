@@ -167,7 +167,7 @@ test("an interrupted containment check retries in place and keeps the extended b
     assert.equal(Math.round(complete.solid.volumeMm3), boxes.length * 1000);
 });
 
-// The 10 mm cube and two of its slices (default, and 4 walls with 30% infill) in the session's slice folder.
+// The 10 mm cube and two of its slices (default, and 4 walls with 30% infill) in the session's job folder.
 function cubeWorkspace(t) {
     const dir = tempDir(t);
     const cube = path.join(dir, "cube-10mm.stl");
@@ -180,12 +180,55 @@ function cubeWorkspace(t) {
     return { dir, cube, ladder: path.join(dir, "wall-ladder.stl"), tube: path.join(dir, "tube.stl") };
 }
 
+test("Toolpath keys resolve the same jobs and cross-panel profile names leave the view and bindings intact", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "profiles", { files: [cube] });
+    const other = ctxFor(dir, "alternate", {});
+    const { url } = await api.open(ctx);
+    await api.open(other);
+    const act = (name, input) => api.act(ctx, name, input);
+    const { toolpaths, slices, sliceProfiles } = await act("status");
+    assert.equal(sliceProfiles.length, 2);
+    assert.deepEqual(toolpaths, slices);
+    const [a, b] = toolpaths;
+    const baseline = { toolpathKey: a.toolpathKey }, candidate = { toolpathKey: b.toolpathKey };
+    const loaded = await act("load_gcode", baseline);
+    assert.equal(loaded.sliceKey, a.id);
+    assert.equal(loaded.profileId, a.profileId);
+    await act("goto_layer", { ...baseline, layer: 3 });
+    const before = await act("status");
+    assert.ok((await post(url, { kind: "rename_profile", profileId: a.profileId, name: "Control" })).ok);
+    assert.equal((await api.act(other, "status")).sliceProfiles.find((p) => p.profileId === a.profileId).label, "Control");
+    assert.deepEqual((await act("status")).toolpath, before.toolpath);
+    assert.equal((await act("analyze", { ...baseline, deep: false })).version, a.version);
+    assert.equal((await act("inspect_settings", candidate)).effective.groups.layers.wall_loops.source, "override");
+    const report = await act("compare_slices", { baseline, candidate });
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: baseline, b: candidate });
+    assert.equal(pair.id, report.comparisonId);
+    assert.equal(pair.sides.a.profile, "Control");
+    assert.deepEqual(pair.sides, report.sides);
+    assert.deepEqual(pair.changedInputs, ["global settings"]);
+    await assert.rejects(act("inspect_settings", { ...baseline, sliceId: b.sliceId }), { code: "input_invalid" });
+    await assert.rejects(act("load_gcode", { toolpathKey: "absent" }), { code: "not_found" });
+    const file = path.join(dir, "files", "print-review", "slices", a.sliceId, "job.json");
+    writeFileSync(file, `${readFileSync(file)}\n`);
+    await assert.rejects(act("save_slice_profile", baseline), { code: "slice_mismatch" });
+    await assert.rejects(act("inspect_settings", baseline), { code: "slice_mismatch" });
+    await assert.rejects(act("analyze", baseline), { code: "slice_mismatch" });
+    const stale = await act("status");
+    assert.equal(stale.toolpaths.find((s) => s.id === a.id).binding.state, "stale");
+    assert.deepEqual(stale.comparisons.find((c) => c.id === pair.id).changedInputs, []);
+});
+
 test("raw G-code retains its label and has no inferred profile or settings changes", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);
     const ctx = ctxFor(ws.dir, "raw-pair", { files: [ws.cube] });
     await api.open(ctx);
     const raw = await api.act(ctx, "load_gcode", { file: path.join(fixtures, "square-prusa.gcode"), label: "Square" });
+    assert.equal(raw.profileId, null);
+    await assert.rejects(api.act(ctx, "save_slice_profile", { toolpathKey: raw.toolpathKey }), /no saved job/);
     const pair = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "slice:base", b: raw.sliceKey });
     assert.equal(pair.sides.b.label, "Square");
     assert.equal(pair.sides.b.profile, undefined);
@@ -207,7 +250,7 @@ test("a restored comparison with a changed job header drops its old changes befo
     const second = await provider(t);
     await second.open(ctx);
     const [restored] = (await second.act(ctx, "status")).comparisons;
-    assert.match(restored.detail.unavailable, /Slice changed/);
+    assert.match(restored.detail.unavailable, /Toolpath changed/);
     assert.deepEqual(restored.changedInputs, []);
     assert.equal(restored.changeLabel, undefined);
     assert.equal(restored.detail.controlled, undefined);
@@ -252,7 +295,7 @@ test("slices made from the model are listed, two compare with both toolpaths, an
     status = await api.act(ctx, "status");
     const open = status.comparisons.find((c) => c.open);
     assert.equal(status.compare.mode, "side");
-    assert.deepEqual(open.layers, { a: 20, b: 20 }, "both slices have the same layer schedule");
+    assert.deepEqual(open.layers, { a: 20, b: 20 }, "both toolpaths have the same layer schedule");
     // The section never follows a toolpath unless linked, and status reports the link.
     assert.equal(status.section.enabled, false);
 
@@ -376,7 +419,7 @@ test("a toolpath overlay opens on every layer up to the shown one, and the lower
     assert.equal(await below(), 12);
 });
 
-// A slice folder of n square layers, h mm each, placed on the model by modelToBed (row-major). The 10 mm square
+// A job folder of n square layers, h mm each, placed on the model by modelToBed (row-major). The 10 mm square
 // starts at `origin` in the G-code; `config` adds slicer config lines (such as an extruder_offset).
 function writeLayeredSlice(dir, name, { n, h, first = h, modelToBed, modelSha, origin = [100, 100], config = [] }) {
     const lines = ["; HEADER_BLOCK_START", "; generated by Synthetic fixture 1.0", `; total layer number: ${n}`, "; HEADER_BLOCK_END",
@@ -893,7 +936,7 @@ test("placement removal checks the whole catalogue, never deletes jobs and respe
     const id = tipped.placementId;
     assert.equal(tipped.loaded, false);
     assert.equal(start.placements.find((p) => p.id === id).removable, false);
-    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its slices first/);
+    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its toolpaths first/);
     await api.act(ctx, "load_gcode", { slice: "tipped" });
     await api.act(ctx, "set_visibility", { objects: ["toolpath"], visible: false });
     assert.equal((await post(url, { kind: "remove", id })).status, 400);
@@ -904,7 +947,7 @@ test("placement removal checks the whole catalogue, never deletes jobs and respe
     assert.equal((await api.act(ctx, "status")).placements.find((p) => p.id === id).removable, true);
     // A newly written folder not yet parsed or shown must also block removal.
     cpSync(path.join(slices, "tipped"), path.join(slices, "another"), { recursive: true });
-    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its slices first/);
+    await assert.rejects(api.act(ctx, "remove", { id }), /Remove its toolpaths first/);
     await api.act(ctx, "remove", { id: "slice:another" });
     const removed = await api.act(ctx, "remove", { id });
     assert.deepEqual(removed.removed, [id]);
@@ -1111,7 +1154,7 @@ test("one model per canvas: other files are listed apart with a warning, version
     assert.deepEqual(status.comparisons, []);
 });
 
-test("section layerLink follows the shown slice's layer and status reports it", async (t) => {
+test("section layerLink follows the shown toolpath's layer and status reports it", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);
     const ctx = ctxFor(ws.dir, "link", { files: [ws.cube] });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// The slice and list_profiles canvas actions: profile catalog of the installed OrcaSlicer (default) or Bambu
+// The slice and list_presets canvas actions: preset catalog of the installed OrcaSlicer (default) or Bambu
 // Studio (`engine: "bambu"`), and one-model slices written to files/print-review/slices/<sliceId>/ in the session
 // workspace (contract in docs/development.md).
 
@@ -8,15 +8,17 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { detectBambu } from "./bambu/app.mjs";
 import { buildBambuCatalog } from "./bambu/profiles.mjs";
 import { exportBambuProject } from "./bambu/export.mjs";
-import { runBambuSlice } from "./bambu/runner.mjs";
+import { resolveBambuPresets, runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
-import { newSliceId, runSlice } from "./orca/runner.mjs";
+import { newSliceId, normalizeOverrides, resolvePresets, runSlice } from "./orca/runner.mjs";
+import { checkFilamentIndexes } from "./typed-settings.mjs";
+import { installedProfile, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
 import { readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { readSliceFolder } from "./toolpath.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
-import { listSettings, tuningCatalog } from "./slicer/tuning.mjs";
+import { listSettings, profileKeys, tuningCatalog } from "./slicer/tuning.mjs";
 import { checkLocal } from "./slicer/local-probe.mjs";
 import { editableModifier, readModifierMask } from "./modifiers.mjs";
 
@@ -127,7 +129,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
 const BAMBU_NOTE = (label) => `Sliced by ${label} from the command line (no GUI).`;
 
 /**
- * The action result for a Bambu Studio slice, from its result.json: time is Bambu's estimate, filament is in grams
+ * The action result for a Bambu Studio toolpath, from its result.json: time is Bambu's estimate, filament is in grams
  * only (result.json has no lengths) and features carry times only. Anything result.json lacks is null.
  */
 export function bambuSummary({ record, artifactDir, gcode, result, warnings }, { workspace }) {
@@ -161,19 +163,40 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
     };
 }
 
-/**
- * Slices one STL. `input`: { files: [source], engine?, machine, process?, filaments?, overrides?, placement?,
- * orcaslicer? | bambustudio? }; a source is anything `load` takes.
- */
-export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements, resolveSource } = {}) {
+export const setupFields = ["engine", "machine", "process", "filaments", "overrides"];
+
+export async function resolveProfile(input, { detect, profile, refresh = false } = {}) {
+    if (profile) {
+        if (setupFields.some((key) => input[key] !== undefined)) throw new CanvasError("invalid_input", "Give profileId or inline settings, not both");
+        input = { ...input, ...Object.fromEntries(setupFields.map((key) => [key, profile[key]])) };
+    }
+    const selected = selectEngine(input);
+    const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
+    const catalog = await catalogFor(engine);
+    const presets = (selected.id === "bambu" ? resolveBambuPresets : resolvePresets)(catalog, input);
+    const keys = await profileKeys(engine, catalog, presets.machine);
+    const overrides = normalizeOverrides(input.overrides, keys, engine.name, presets.machine);
+    checkFilamentIndexes(overrides, presets.filaments.length);
+    const resolved = installedProfile(engine, catalog, presets, overrides);
+    if (profile && !refresh) {
+        const changes = resolutionChanges(profile.resolution, resolved.resolution);
+        if (profile.vendors.some((vendor, i) => vendor !== resolved.vendors[i])) changes.push("preset vendor");
+        if (changes.length) throw new CanvasError("profile_changed", `Changed ${changes.join(", ")}. Use save_slice_profile with refresh: true to accept.`);
+    }
+    return { selected, engine, catalog, input, resolved };
+}
+
+export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements, resolveSource, profile, expectedSource } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
+    if (input.profileId !== undefined && profile?.profileId !== input.profileId) throw new CanvasError("not_found", "Unknown Slice profile");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
-    const selected = selectEngine(input);
-    const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
-    const catalog = await catalogFor(engine);
+    const setup = await resolveProfile(input, { detect, profile });
+    const { selected, engine, catalog, resolved } = setup;
+    input = setup.input;
     const { buffer, label, origin } = await readSource(source, checkout);
     const sourceKey = placementSource(origin, checkout);
+    if (expectedSource && sourceKey !== expectedSource) throw new CanvasError("model_changed", "The STL no longer matches the selected Version or Placement");
     let mesh;
     try {
         mesh = parseStl(buffer);
@@ -186,9 +209,11 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         modifiers = [await resolveSource(modifiers[0], origin.sha256)];
     }
     if (Array.isArray(modifiers) && modifiers.length === 1) modifiers = [await readModifierMask(modifiers[0], checkout)];
+    const verifiedCatalog = await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
+    if (profile) await storeProfile(workspace, resolved);
     const result = await selected.run({
         engine,
-        catalog: await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify }),
+        catalog: verifiedCatalog,
         model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256, sourceKey },
         machine: input.machine,
         process: input.process,
@@ -204,7 +229,8 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     });
     const summary = selected.id === "bambu" ? bambuSummary(result, { workspace })
         : sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
-    return { ...summary, slicer: engineInfo(engine), ...(result.record.modifiers && {
+    shareJobProfile(workspace, resolved);
+    return { ...summary, toolpathKey: `slice:${summary.sliceId}`, profileId: resolved.profileId, slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };
@@ -217,22 +243,22 @@ export function projectName(label) {
 }
 
 /**
- * Exports a reviewed Bambu Studio slice as an editable Bambu Studio project and verifies it by slicing it again on
- * its own. `input`: { sliceId | sliceDir, file?, bambustudio?, checkout? }; the model defaults to the slice's own
+ * Exports a reviewed Bambu Studio toolpath as an editable Bambu Studio project and verifies it by slicing it again on
+ * its own. `input`: { sliceId | sliceDir, file?, bambustudio?, checkout? }; the model defaults to the toolpath's own
  * input path. Writes files/print-review/projects/<exportId>/ in the session workspace.
  */
 export async function exportProject(input, { workspace, checkout, detect, spawn, timeoutMs, verify, build, onUnverified } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Project export writes into the session workspace, which is not available");
     const { dir } = await resolveSliceDir(input.sliceDir !== undefined ? { sliceDir: input.sliceDir } : { sliceId: input.sliceId }, { workspace, checkout });
     const art = await readSliceFolder(dir);
-    if (/\.3mf$/i.test(art.file)) throw new CanvasError("slice_invalid", "Project export starts from a slice with plain G-code (plate_1.gcode)");
+    if (/\.3mf$/i.test(art.file)) throw new CanvasError("slice_invalid", "Project export starts from a toolpath with plain G-code (plate_1.gcode)");
     if (typeof art.job.gcode?.sha256 !== "string") throw new CanvasError("slice_invalid", "job.json has no G-code sha256, so the reviewed G-code can't be bound to the export");
     art.raw = await readArtifacts(dir, art.job);
-    if (art.job.engine?.id !== "bambu") throw new CanvasError("invalid_input", "Only a Bambu Studio slice (engine bambu) can be exported as a Bambu Studio project");
-    if (!art.raw.bambuResult) throw new CanvasError("slice_invalid", "The slice has no Bambu Studio result.json bound in job.json, so its estimates can't be checked");
+    if (art.job.engine?.id !== "bambu") throw new CanvasError("invalid_input", "Only a Bambu Studio toolpath (engine bambu) can be exported as a Bambu Studio project");
+    if (!art.raw.bambuResult) throw new CanvasError("slice_invalid", "The toolpath has no Bambu Studio result.json bound in job.json, so its estimates can't be checked");
     const model = art.job.inputs?.find((i) => i.role === "model");
     const source = input.file ?? model?.path;
-    if (!source) throw new CanvasError("invalid_input", "The slice records no model path; pass file");
+    if (!source) throw new CanvasError("invalid_input", "The toolpath records no model path; pass file");
     const engine = await (detect ?? ENGINES.bambu.detect)({ location: input.bambustudio });
     const catalog = await catalogFor(engine);
     const { buffer, label, origin } = await readSource(source, checkout);

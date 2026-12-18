@@ -56,12 +56,37 @@ test("a design comparison verifies requests and the complete effective config in
         const result = await compareSlices({ baseline: { sliceDir }, candidate: { sliceDir: candidate } }, ctx);
         assert.equal(result.comparability.kind, "Geometry changed, settings controlled", result.comparability.reasons.join("; "));
         assert.equal(result.comparability.designControlled, true);
+        assert.deepEqual(result.changedInputs, ["geometry"]);
+        assert.equal(result.changeLabel, "Geometry changed, settings controlled");
+        assert.deepEqual(result.unknownInputs, []);
+        const names = sliceDir === BASE
+            ? ["Prusa MK4S 0.4 nozzle", "0.20mm SPEED @MK4S 0.4", "Generic PETG @Prusa MK4S"]
+            : ["Bambu Lab H2D 0.4 nozzle", "0.20mm Standard @BBL H2D", "Bambu PETG HF @BBL H2D 0.4 nozzle"];
+        const { printer, process, filaments } = result.sides.a;
+        assert.deepEqual([printer, process, ...filaments], names);
+        const art = await readSliceArtifact(candidate);
+        assert.deepEqual(sliceOverview(art).presets.map((p) => p.used), names);
+        const missing = sliceOverview({ ...art, config: null });
+        assert.deepEqual(missing.presets.map((p) => p.requested), names);
+        assert.ok(missing.presets.every((p) => !p.used));
         assert.equal(result.comparability.controlled, false);
         assert.equal(result.settings.effect.status, "unavailable");
         const saved = JSON.parse(readFileSync(path.join(workspace, result.report.path)));
         assert.deepEqual(saved.comparability, result.comparability);
         assert.notEqual(saved.baseline.models[0].sha256, saved.candidate.models[0].sha256);
     }
+});
+
+test("preset captions preserve custom names and filament slot order without inventing missing parents", async () => {
+    const { sliceInputs } = await import("../com.github.copilot/extensions/print-review/lib/inputs.mjs");
+    const inputs = sliceInputs({ profiles: {
+        machine: { name: "print-review machine" },
+        process: { name: "Slow first layer", inherits: "Standard" },
+        filaments: [{ name: "print-review filament 1", inherits: "PETG" }, { name: "print-review filament 2", inherits: "PLA" }],
+    } });
+    assert.equal(inputs.printer, null);
+    assert.equal(inputs.process, "Slow first layer");
+    assert.deepEqual(inputs.filaments, ["PETG", "PLA"]);
 });
 
 test("different models with mixed, missing or contradictory inputs identify the failing check", async (t) => {
@@ -110,6 +135,14 @@ test("local design controls compare verified targets and requests, not modifier 
     const baseline = band("original", 4, walls);
     const matched = await compareSlices({ baseline, candidate: band("renamed", 4, walls) }, ctx);
     assert.equal(matched.comparability.designControlled, true);
+    assert.deepEqual(matched.changedInputs, ["geometry"]);
+    const local = await compareSlices({ baseline: band("original-three", 5, { wall_loops: "3" }),
+        candidate: band("four", 5, { wall_loops: "4" }) }, ctx);
+    assert.deepEqual(local.changedInputs, ["geometry", "local settings"]);
+    assert.equal(local.changeLabel, "Geometry + Print Z 5–8 mm · Local walls 3 → 4");
+    assert.equal(local.sides.a.profile, local.sides.b.profile);
+    const moved = await compareSlices({ baseline, candidate: band("shifted", 5, walls) }, ctx);
+    assert.deepEqual(moved.changedInputs, ["geometry", "region"]);
     for (const candidate of [band("moved", 5, walls), band("changed", 4, { wall_loops: "3" }),
         band("explicit", 4, { ...walls, layer_height: "0.2" }), band("missing", 4, walls, false), { sliceDir: copy(BASE, "removed", revision) }]) {
         const result = await compareSlices({ baseline, candidate }, ctx);
@@ -190,6 +223,26 @@ test("inspect_settings reports requested values the G-code does not carry", asyn
         ["wall_loops", "6", "4"],
     ]);
     assert.ok(r.unavailable.some((u) => u.kind === "override" && u.key === "made_up_key"));
+    const process = sliceOverview(await readSliceArtifact(dir)).presets[1];
+    assert.deepEqual([process.requested, process.used, process.status], ["0.12mm DETAIL @MK4S 0.4", "0.20mm SPEED @MK4S 0.4", "mismatch"]);
+    assert.equal(process.usedId, "print-review process");
+});
+
+test("a global wall change keeps both version names and the independent geometry change", async (t) => {
+    const { copy, ctx } = setup(t);
+    const baseline = copy(BASE, "original", (job) => {
+        job.inputs[0].label = "Original";
+        job.overrides.wall_loops = "2";
+    });
+    const candidate = copy(BASE, "smaller", (job, dir) => {
+        job.inputs[0].label = "Smaller cavity";
+        job.overrides.wall_loops = "4";
+        revision(job, dir, (s) => s.replace("; wall_loops = 2", "; wall_loops = 4"));
+    });
+    const r = await compareSlices({ baseline: { sliceDir: baseline }, candidate: { sliceDir: candidate } }, ctx);
+    assert.deepEqual(Object.values(r.sides).map((s) => [s.version, s.profile]), [["Original", "Walls 2"], ["Smaller cavity", "Walls 4"]]);
+    assert.deepEqual(r.changedInputs, ["geometry", "global settings"]);
+    assert.equal(r.changeLabel, "Geometry + global walls 2 → 4");
 });
 
 test("compare_slices of a slice with itself is identical output with zero deltas", async (t) => {
@@ -260,6 +313,7 @@ test("compare_slices shows a wall and infill change as setting and output deltas
     const { ctx, workspace } = setup(t);
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: WALLS } }, ctx);
     assert.equal(r.comparability.kind, "controlled settings comparison");
+    assert.deepEqual(r.changedInputs, ["global settings"]);
     assert.deepEqual(r.comparability.reasons, []);
     assert.equal(r.settings.effect.status, "commands changed");
     const change = (key) => r.settings.changes.find((c) => c.key === key);
@@ -342,6 +396,7 @@ test("the first thickness or length mismatch suppresses pairing independently of
 test("compare_slices does not call a different placement or unknown model a controlled comparison", async (t) => {
     const { copy, ctx } = setup(t);
     const moved = copy(WALLS, "moved", (job) => {
+        job.profiles.process.inherits = "0.12mm DETAIL @MK4S 0.4";
         // 5 mm further along bed X; the inverse moves by the rotated offset.
         const m = job.placement.modelToBed;
         m[3] += 5;
@@ -349,6 +404,8 @@ test("compare_slices does not call a different placement or unknown model a cont
     });
     const r = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: moved } }, ctx);
     assert.equal(r.comparability.kind, "pose comparison");
+    assert.deepEqual(r.changedInputs, ["placement", "process", "global settings"]);
+    assert.equal(r.changeLabel, "Bed position + process + global settings");
     assert.match(r.comparability.reasons.join(), /position on the bed differs/);
     assert.equal(r.settings.effect.status, "unavailable");
     assert.equal(r.comparability.controlled, false);
@@ -366,11 +423,14 @@ test("compare_slices does not call a different placement or unknown model a cont
     const identical = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: otherModel } }, ctx);
     assert.equal(identical.comparability.kind, "identical output");
     assert.equal(identical.comparability.designControlled, true);
+    assert.deepEqual(identical.changedInputs, ["geometry"]);
     assert.equal(identical.comparability.controlled, false, "identical paths do not prove that the geometry was held constant");
 
     const anonymous = copy(WALLS, "anonymous", (job) => { delete job.inputs[0].sha256; });
     const u = await compareSlices({ baseline: { sliceDir: BASE }, candidate: { sliceDir: anonymous } }, ctx);
     assert.equal(u.comparability.kind, "uncontrolled");
+    assert.ok(u.unknownInputs.includes("geometry"));
+    assert.ok(!u.changedInputs.includes("geometry"));
     assert.ok(u.comparability.reasons.some((x) => x.startsWith("model: unavailable")));
 
     const unverified = copy(WALLS, "unverified", (job) => { delete job.gcode.sha256; });

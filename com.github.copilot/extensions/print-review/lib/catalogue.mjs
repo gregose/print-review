@@ -5,26 +5,16 @@
 
 import { lstat, open, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import { boundedData } from "./toolpath.mjs";
-import { KEY_SETTINGS, printEstimates } from "./evidence.mjs";
+import { boundedData, readJsonBytes } from "./toolpath.mjs";
+import { printEstimates } from "./evidence.mjs";
+import { isBookkeeping, overrideLabel, poseLabel, settingLabel, sliceInputs, slicePreset } from "./inputs.mjs";
 import { specOf } from "./settings.mjs";
 import { headerTotals } from "./gcode.mjs";
 
-const SETTING_LABELS = new Map(KEY_SETTINGS);
-// Preset names and the slicer's own record of which settings differ from the system preset: they
-// change whenever a setting does, so they say nothing on their own.
-const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inherits_group", "print_settings_id",
-    "printer_settings_id", "filament_settings_id", "compatible_printers", "compatible_prints", "setting_id", "name", "version"]);
+export { poseLabel, settingLabel, slicePreset };
 
 // Slice ids the canvas generates (time and a hash) aren't readable; those slices are named by what was asked for.
 const GENERATED_ID = /^\d{8}-\d{6}Z-[0-9a-f]{6}$/;
-
-/** The process preset a slice was made with, without its printer suffix, or null. */
-export function slicePreset(job) {
-    const proc = job?.profiles?.process;
-    const preset = [proc?.inherits, proc?.name].find((v) => typeof v === "string" && v.trim());
-    return preset ? preset.replace(/@.*$/, "").trim() || preset : null;
-}
 
 /**
  * A slice's name in the panel says what differs from its preset: the overrides, or "Default" when the
@@ -35,10 +25,8 @@ export function sliceLabel(job, name, includePose = true) {
     const id = typeof job?.sliceId === "string" ? job.sliceId : name;
     const recorded = job?.overrides && typeof job.overrides === "object" && !Array.isArray(job.overrides);
     if (!recorded && !GENERATED_ID.test(id)) return id;
-    const overrides = recorded ? Object.entries(job.overrides) : [];
-    const shown = overrides.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
     const m = job?.modifiers?.[0];
-    const settings = m?.target ? modifierLabel(m) : overrides.length ? `${shown.join(", ")}${overrides.length > 3 ? ` +${overrides.length - 3}` : ""}` : "Default";
+    const settings = m?.target ? modifierLabel(m) : (recorded && overrideLabel(job.overrides)) || "Default";
     const pose = includePose && poseLabel(job?.placement);
     return pose ? `${settings}; ${pose}` : settings;
 }
@@ -48,20 +36,6 @@ export function modifierLabel({ label, kind, target, requested }) {
         : target.shape.charAt(0).toUpperCase() + target.shape.slice(1));
     const values = Object.entries(requested ?? {}).map(([k, v]) => `${settingLabel(k)} ${v}${k === "layer_height" ? " mm" : ""}`);
     return `${subject} · ${kind === "settings" ? values.join(", ") : String(kind).replace("_", " ")}`;
-}
-
-/** How a slice's placement turned the model, for its name: "rotated X 30°", "face (0, 1, 0) down", or null. */
-export function poseLabel(placement) {
-    if (!placement || typeof placement !== "object") return null;
-    const n = (v) => Number(Number(v).toFixed(3));
-    const parts = [];
-    if (Array.isArray(placement.faceNormal) && placement.faceNormal.length === 3 && placement.faceNormal.every(Number.isFinite)) {
-        parts.push(`face (${placement.faceNormal.map(n).join(", ")}) down`);
-    }
-    const turns = [["X", placement.rotateXDeg], ["Y", placement.rotateYDeg], ["Z", placement.rotateZDeg]]
-        .filter(([, v]) => Number.isFinite(v) && n(v) !== 0).map(([axis, v]) => `${axis} ${n(v)}°`);
-    if (turns.length) parts.push(`${parts.length ? "turned" : "rotated"} ${turns.join(", ")}`);
-    return parts.length ? parts.join(", ") : null;
 }
 
 const GCODE_FILE = /^[A-Za-z0-9][A-Za-z0-9._ -]{0,200}\.gcode$/i;
@@ -120,17 +94,8 @@ async function readEstimates(dir, job) {
     return printEstimates(h, stats);
 }
 
-/** A readable name for a slicer setting key: the overview's label, else the key in words. */
-export function settingLabel(key) {
-    if (SETTING_LABELS.has(key)) return SETTING_LABELS.get(key);
-    const words = String(key).replace(/_/g, " ").trim();
-    return words.charAt(0).toUpperCase() + words.slice(1);
-}
-
 // Units that read as noise after a value ("2 count").
 const UNITLESS = new Set(["count", "ratio", "tool"]);
-
-const isBookkeeping = (key) => BOOKKEEPING.has(key) || specOf(key)?.group === "presets";
 
 /** The settings that differ, readable and without bookkeeping keys. Safe to run on an already tidied list. */
 export function tidyChanges(changes) {
@@ -144,6 +109,20 @@ export function tidyChanges(changes) {
 const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FOLDERS = 200;
 const MAX_JOB_BYTES = 1 << 20;
+
+// Read just the header, including for a saved comparison whose folder is outside the catalogue.
+export async function jobHeader(dir) {
+    const file = path.join(dir, "job.json");
+    try {
+        const info = await lstat(file);
+        if (!info.isFile() || info.size > MAX_JOB_BYTES) return null;
+        const { value: job, sha256: jobSha256 } = await readJsonBytes(file, "job.json");
+        return { job, jobSha256 };
+    } catch {
+        // The catalogue skips missing or unreadable jobs. Opening one reports the read error.
+        return null;
+    }
+}
 
 /**
  * Slice folders under files/print-review/slices whose job.json lists an input with one of `hashes`.
@@ -161,23 +140,19 @@ export async function findSlices(workspace, hashes) {
     }
     const out = [];
     for (const name of names) {
-        const file = path.join(dir, name, "job.json");
-        let job;
-        try {
-            const info = await lstat(file);
-            if (!info.isFile() || info.size > MAX_JOB_BYTES) continue;
-            job = JSON.parse(await readFile(file, "utf8"));
-        } catch {
-            continue;
-        }
+        const header = await jobHeader(path.join(dir, name));
+        if (!header) continue;
+        const { job, jobSha256 } = header;
         const inputs = Array.isArray(job?.inputs) ? job.inputs : [];
         const parent = inputs.find((i) => typeof i?.sha256 === "string" && hashes.has(i.sha256));
         if (!parent) continue;
         out.push(boundedData({
             key: `slice:${name}`,
+            jobSha256,
             sliceId: name,
             label: sliceLabel(job, name),
             settingsLabel: sliceLabel(job, name, false),
+            inputs: sliceInputs(job),
             preset: slicePreset(job),
             maskSha256: typeof job.modifiers?.[0]?.target?.file?.sha256 === "string" ? job.modifiers[0].target.file.sha256 : undefined,
             estimates: await sliceEstimates(path.join(dir, name), job),

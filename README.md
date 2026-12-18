@@ -128,7 +128,9 @@ For two closed solids, **Overlay** calculates the material in each version from 
 
 For slices, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
-Compare saved slices of two versions in **Comparisons**. **Geometry changed, settings controlled** means placement, slicer version, presets, overrides, local settings and effective settings matched. Hover over the result for the checks or a version for its full model hash.
+**Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then what changed. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Geometry + global walls 2 → 4**. A local change names its region, such as **Print Z 5–10 mm**.
+
+Open the row to see differing inputs side by side and shared inputs once, including the full printer, process and filament preset names. **Geometry changed, settings controlled** means placement, slicer version, presets, overrides, local settings and effective settings matched. Hover over the result for the checks or a version for its full model hash.
 
 Enter the first or next height from **Current layer** on the rail. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 

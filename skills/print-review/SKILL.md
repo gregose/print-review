@@ -447,6 +447,11 @@ fails and says so.
 `inspect_settings` and `compare_slices` read slice artifacts without re-slicing.
 `compare_slices` also registers a comparison and can open it with `show: true`.
 
+- **Name both sides.** Read `sides.a` and `sides.b` on `compare_slices`, `compare` or
+  `status.comparisons`. Give the version and global settings or process for each toolpath. Include
+  every `changedInputs` dimension and identify `unknownInputs` separately. `changeLabel` describes
+  the change; `summary` is the supplied note. Distinguish global walls from local walls in a
+  **Print Z** range. Use the inherited printer, process and filament names for OrcaSlicer wrappers.
 - **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
   for). `effective` comes from the G-code config block. Use `settings.effect` to check the commands.
   `source: "override"` means the key was requested, not that it matched. Check `overrides` and

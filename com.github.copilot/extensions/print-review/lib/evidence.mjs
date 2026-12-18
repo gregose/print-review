@@ -10,6 +10,7 @@ import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseGcode, roleOf } from "./gcode.mjs";
+import { KEY_SETTINGS, comparisonInputs, presetRows, sliceInputs } from "./inputs.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
@@ -1090,6 +1091,8 @@ export async function compareSlices(input, { workspace, checkout }) {
     return {
         baseline,
         candidate,
+        ...comparisonInputs({ a: sliceInputs(a.job, va?.presets), b: sliceInputs(b.job, vb?.presets) },
+            comp.checks, settings, modifiers, comp.designControlled),
         comparability: { ...comp, reasons: boundedData(comp.reasons), checks: boundedData(comp.checks) },
         ...(modifiers.length && { modifiers }),
         settings: { ...settings, changes: boundedData(settings.changes.slice(0, LIMITS.settings)), requestedChanges: boundedData(settings.requestedChanges.slice(0, LIMITS.list)),
@@ -1109,13 +1112,7 @@ export async function compareSlices(input, { workspace, checkout }) {
 
 // ---------- Panel overview ----------
 
-// The settings a reviewer looks at first, in the order the toolpath inspector lists them.
-export const KEY_SETTINGS = [
-    ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
-    ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
-    ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],
-    ["curr_bed_type", "Plate"], ["enable_support", "Supports"], ["filament_type", "Material"],
-];
+export { KEY_SETTINGS };
 const OVERVIEW_COMPARES = 4;
 const COMPARE_FILE = /^compare-[0-9a-f]{16}\.json$/;
 
@@ -1139,9 +1136,7 @@ export function sliceOverview(art) {
     const settings = entries ? KEY_SETTINGS.filter(([key]) => entries.has(key)).map(([key, label]) => ({
         key, label, value: plain(key), unit: typed(key).unit ?? null, source: Object.hasOwn(overrides, key) ? "override" : "preset",
     })) : [];
-    const presetRow = (what, p) => ({ what, requested: p.requested?.name ?? null, used: p.observed.settingsId, status: p.status });
-    const presets = view ? [presetRow("Printer", view.presets.machine), presetRow("Process", view.presets.process),
-        ...view.presets.filaments.map((p, i) => presetRow(view.presets.filaments.length > 1 ? `Filament ${i + 1}` : "Filament", p))] : [];
+    const presets = presetRows(art.job, view?.presets);
     const metrics = metricsOf(art, { includeLayers: false });
     const featureTimes = Object.entries(metrics.features)
         .filter(([, f]) => num(f?.timeS) !== null && f.timeS > 0)
@@ -1164,8 +1159,8 @@ export function sliceOverview(art) {
         engine: engineOf(art.job),
         sliceId: typeof art.job.sliceId === "string" ? art.job.sliceId : null,
         verified: Boolean(art.verified),
-        printer: plain("printer_settings_id") ?? plain("printer_model"),
-        filament: plain("filament_settings_id"),
+        printer: presets[0]?.used ?? presets[0]?.requested ?? plain("printer_model"),
+        filament: presets.slice(2).map((p) => p.used ?? p.requested).join(", ") || null,
         presets,
         overrides: view ? view.overrideChecks.slice(0, 20) : [],
         mismatches: view ? view.mismatches.length : 0,

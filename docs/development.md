@@ -57,6 +57,7 @@ com.github.copilot/extensions/print-review/
   lib/typed-settings.mjs                    # typed override ranges, units and enums by engine
   lib/slicer/tuning.mjs                     # verified setting discovery and inherited values
   lib/evidence.mjs                          # inspect_settings and compare_slices, metrics, reports
+  lib/inputs.mjs                            # preset names, slice inputs and comparison summaries
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
   lib/orca/catalog.mjs                      # profile catalog: inherits, compatibility, queries
@@ -282,11 +283,10 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     summary time, else the G-code footer's estimated time, and the footer's filament grams, else
     statistics.json's weight.
   - **Comparisons** (+ New comparison) stay global. Either picker can choose any listed slice, labelled
-    with version and placement, or any version for geometry. Browsing never removes a slice.
-    Each row
-    has a kind icon (zigzag for toolpath, overlapping squares for geometry) in the swatch column, a
-    name that says what differs (the first settings that differ, or "A vs B"), its kind and who made
-    it (Agent or User), and remove. Selecting one opens it and Exit closes it, so its leading slot stays empty. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
+    with version, global settings or process, local modifier, placement and engine, or any version for
+    geometry. Browsing never removes a slice. Rows show both sides in order, the kind and all changed
+    inputs. The inspector names the author and shows shared and differing inputs before the deltas.
+    Selecting a row opens it and Exit closes it, so its leading slot stays empty. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
     `status`.
   - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
   What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
@@ -419,6 +419,18 @@ report path. Folder keys include the job hash so two revisions can share identic
 and a bounded schedule summary. The open pair derives `currentLayer` from the loaded toolpaths,
 not the largest changes. A plain G-code file has no slice folder; the comparison is visual only and
 `detail.unavailable` explains why.
+
+`compare_slices`, `compare` and `status.comparisons` expose ordered `sides.a` and `sides.b`,
+`changedInputs` and `unknownInputs`. For saved jobs, `changeLabel` describes the changes independently
+of the user's `summary`. `lib/inputs.mjs` uses the comparison checks, typed requests, effective
+differences and local evidence before the settings list is shortened. A modifier request is local,
+not a global override. Only `designControlled` earns **Geometry changed, settings controlled**.
+These summaries are derived in memory. Reopening a scene uses bounded job headers and saved checks;
+changed job or G-code bindings invalidate the old comparison evidence.
+
+For OrcaSlicer's generated preset IDs the inspector shows the inherited names, preserving filament
+order. Named presets keep their own names. The overview retains `requestedId`, `usedId` and the
+original comparison status; `inspect_settings` keeps the requested and observed inheritance records.
 
 Measurements and annotations carry a permanent integer `no` from one counter, `nextNo` in the review
 file, so a number is never reused after a deletion. A review saved before numbering is numbered on

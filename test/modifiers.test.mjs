@@ -266,7 +266,8 @@ test("source selection freezes a fitted circle or a section endpoint, never dept
     const section = from({ shape: "height", toMm: 5 }, { section: "fromMm" });
     view.section.position = 4;
     assert.deepEqual(resolve(section).heightRangeMm, [2, 5]);
-    assert.throws(() => resolve({ ...section, source: { ...section.source, normal: [0, 0, 1] } }), /orientation/);
+    // A captured endpoint is Print Z, so the same range applies in another orientation.
+    assert.deepEqual(resolve({ ...section, source: { ...section.source, normal: [0, 0, 1] } }).heightRangeMm, [2, 5]);
 });
 
 function probeCatalog() {

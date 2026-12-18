@@ -397,6 +397,7 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
         if (ringsOnly) {
             for (const line of [mask.creases, mask.hidden, ...mask.sides]) line.visible = false;
         } else if (overlayGroup.visible) updateSilhouette(toModel(cam.position));
+        if (overlayGroup.visible && regionOutline) updateSilhouette(toModel(cam.position), regionOutline);
         renderer.setScissorTest(false);
         renderer.setViewport(0, 0, width, height);
         drawModels(cam, width, height, ringsOnly ? null : mask);
@@ -1470,6 +1471,10 @@ function distinctNames(items, labelFor, fields, id) {
 }
 
 const profileById = (id) => state.sliceProfiles.find((p) => p.profileId === id);
+const regionsOf = () => state?.regions ?? [];
+const regionById = (id) => regionsOf().find((r) => r.regionId === id) ?? null;
+const regionCaption = (r) => r.name ? `${r.name} · ${r.label}` : r.label;
+const andList = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 const engineName = (p) => p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio";
 const profileCaption = (p) => [p.machine.replace(/ nozzle$/, ""), p.process, ...p.filaments]
     .map((name) => name.split("@")[0].trim() || name).join(" · ");
@@ -1698,16 +1703,18 @@ function selectFinding(id) {
 }
 
 function selectObject(id) {
+    const region = regionById(id) ?? regionById(selectedId);
     selectedId = id;
     renderObjects();
     renderInspector();
     renderSectionCard();
+    if (region) renderOverlays();
 }
 
 // ---------- Top bar and panels ----------
 
 function knownIds() {
-    return new Set(["model", ...state.layers.map((l) => l.id), ...state.sliceProfiles.map((p) => p.profileId),
+    return new Set(["model", ...state.layers.map((l) => l.id), ...state.sliceProfiles.map((p) => p.profileId), ...regionsOf().map((r) => r.regionId),
         ...(state.slices ?? []).map((s) => s.id), ...(state.comparisons ?? []).map((c) => c.id)]);
 }
 
@@ -2039,6 +2046,32 @@ function sliceScope(version, placement) {
 }
 
 let profilesCollapsed = false;
+let regionsCollapsed = false;
+
+function regionUse(r) {
+    if (!r.available) return r.reason;
+    const names = r.versions.map((id) => versionsOf().find((v) => v.id === id)).filter(Boolean).map(versionName);
+    return names.length ? `Used on ${andList(names)}` : "No toolpaths";
+}
+
+function regionRows() {
+    const regions = regionsOf();
+    if (!regions.length) return [];
+    const rows = regions.map((r) => {
+        const title = [regionCaption(r), r.frame === "print" ? "Print Z, above the bed" : "Model coordinates", regionUse(r)].join("\n");
+        const row = rowItem({ id: r.regionId, swatch: icon(SHAPE_ICONS[r.target.shape]), name: r.name ?? r.label, meta: regionUse(r), title });
+        row.classList.add("region-entry");
+        row.querySelector(".select").setAttribute("aria-description", title);
+        row.hidden = regionsCollapsed;
+        return row;
+    });
+    const disclosure = iconButton("down", "Regions", () => {
+        regionsCollapsed = !regionsCollapsed;
+        disclosure.setAttribute("aria-expanded", String(!regionsCollapsed));
+        for (const row of rows) row.hidden = regionsCollapsed;
+    }, { class: "icon disclosure", "aria-expanded": String(!regionsCollapsed) });
+    return [el("li", { class: "group-head" }, disclosure, el("span", { text: `Regions (${regions.length})` })), ...rows];
+}
 
 function profileRows() {
     const profiles = state.sliceProfiles;
@@ -2064,7 +2097,7 @@ function renderObjects() {
     const list = $("tree");
     const base = baseModel();
     const slices = state?.slices ?? [];
-    if (!base && !slices.length && !otherModels().length && !state.sliceProfiles.length && !state.profileError) {
+    if (!base && !slices.length && !otherModels().length && !state.sliceProfiles.length && !state.profileError && !regionsOf().length && !state.regionError) {
         list.replaceChildren(el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" })));
         return;
     }
@@ -2081,6 +2114,8 @@ function renderObjects() {
     const versions = versionsOf();
     rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
     for (const v of versions) rows.push(versionBranch(v, plan));
+    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
+    rows.push(...regionRows());
     if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
     rows.push(...profileRows());
 
@@ -2171,10 +2206,12 @@ function renderInspector() {
     const layer = id === "model" ? versionsOf().find((v) => v.visible) ?? baseModel() : state.layers.find((l) => l.id === id);
     const slice = sliceById(id);
     const profile = profileById(id);
+    const region = regionById(id);
     const comparison = comparisonById(id);
     host.classList.toggle("slice-facts", Boolean(slice));
     if (comparison) host.replaceChildren(...comparisonInspector(comparison));
     else if (profile) host.replaceChildren(...profileInspector(profile));
+    else if (region) host.replaceChildren(...regionInspector(region));
     else if (slice) host.replaceChildren(...sliceInspector(slice));
     else if (layer) host.replaceChildren(...modelInspector(layer));
     else host.replaceChildren();
@@ -2260,9 +2297,10 @@ function survivalFact(slice) {
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
-const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Height range" : m.target.shape === "mesh" ? m.target.file?.label ?? "Mask" : titleCase(m.target.shape));
+const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Print Z" : m.target.shape === "mesh" ? m.target.file?.label ?? "Mask" : titleCase(m.target.shape));
 const SHAPE_ICONS = { height: "heightRange", box: "view", cylinder: "circle", sphere: "sphere", mesh: "mesh" };
-const regionExtent = (m) => `Z ${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
+const regionExtent = (m) => `${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
+const modifierCaption = (m) => m.target.shape === "height" && !m.label ? `Print Z ${regionExtent(m)}` : `${regionName(m)} · Print Z ${regionExtent(m)}`;
 
 function chooseRegion(slice, m, toggle = false) {
     highlightModifier(false);
@@ -2295,7 +2333,7 @@ function modifierFacts(slice, settings) {
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
     const row = rowItem({
         id, lead: eye, swatch: icon(SHAPE_ICONS[target.shape]),
-        name: `${name} · ${regionExtent(m)}`, meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
+        name: modifierCaption(m), meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
         onOpen: () => { chooseRegion(slice, m); return false; },
     });
     // A single target always owns the detail area. Its eye controls only the 3D overlay.
@@ -2389,6 +2427,62 @@ function profileInspector(p) {
     ];
 }
 
+// Where a Region is, in its own frame, and where it meets the selected Version and Placement in Print Z.
+function regionFacts(r) {
+    const { target } = r;
+    const mask = target.shape === "mesh" && r.mask;
+    const range = (a, b) => `${fmt(a)}–${fmt(b)} mm`;
+    return [
+        ["Frame", r.frame === "print" ? "Print Z, above the bed" : "Model coordinates"],
+        {
+            height: ["Print Z", range(target.fromMm, target.toMm)],
+            box: ["Box", `${target.sizeMm?.map((v) => fmt(v)).join(" × ")} mm`],
+            cylinder: ["Cylinder", `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm`],
+            sphere: ["Sphere", `Ø${fmt(2 * target.radiusMm)} mm`],
+            mesh: ["STL mask", target.file?.label ?? "Mask", { title: maskSource(target.file), describe: true }],
+        }[target.shape],
+        mask && ["Size", `${mask.sizeMm.map((v) => fmt(v)).join(" × ")} mm`],
+        (mask?.centerMm ?? target.centerMm) && ["Centre (STL)", `${(mask?.centerMm ?? target.centerMm).map((v) => fmt(v)).join(", ")} mm`],
+        target.axis && ["Axis", target.axis.map((v) => fmt(v)).join(", ")],
+        mask && ["Triangles", `${mask.triangles.toLocaleString("en-US")}${mask.shells > 1 ? ` · ${mask.shells} parts` : ""}`],
+        r.source?.section && ["Captured from", "Z section"],
+        !r.available && ["Mask", r.reason, { cls: "na" }],
+    ];
+}
+
+function regionInspector(r) {
+    const field = el("input", { type: "text", value: r.name ?? "", placeholder: r.label, "aria-label": "Region name" });
+    field.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") field.value = r.name ?? "";
+        if (event.key === "Enter" || event.key === "Escape") field.blur();
+    });
+    field.addEventListener("change", () => {
+        if (field.value.trim() !== (r.name ?? "")) {
+            postAction({ kind: "rename_region", regionId: r.regionId, name: field.value.trim() })
+                .catch((error) => { field.value = r.name ?? ""; showToast(error.message, true); });
+        }
+    });
+    const version = versionsOf().find((v) => v.id === state.placement?.version);
+    const scope = version && `${versionName(version)} › ${state.placement.label}`;
+    const links = r.toolpathKeys.map(sliceById).filter(Boolean);
+    const names = distinctNames(links, (s) => {
+        const v = versionsOf().find((x) => x.id === s.parent);
+        return [v ? versionName(v) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement, s.profileLabel, s.inputs?.local].filter(Boolean).join(" · ");
+    }, [(s) => s.engine], (s) => s.id.slice(-7));
+    return [
+        el("h2", { text: "Region" }),
+        el("p", { class: "sub", text: r.label }),
+        el("label", { class: "field profile-name" }, el("span", { text: "Name" }), field),
+        facts(regionFacts(r)),
+        scope && heading(scope),
+        scope && (r.span ? facts([["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]])
+            : el("p", { class: "result error", text: r.spanError ?? "Print Z unavailable" })),
+        heading(`Toolpaths (${r.usageCount})`),
+        ...links.map((s) => el("p", {}, inspectorLink(names.get(s), () =>
+            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))))),
+    ].filter(Boolean);
+}
+
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     const note = slice.placementError ? el("p", { class: "muted", text: slice.placementError }) : "";
@@ -2407,7 +2501,12 @@ function sliceInspector(slice) {
         }) : inputs ? "Preset not recorded" : "Profile not recorded"],
         slice.resolutionChanges?.length && ["Different", slice.resolutionChanges.join(", ")],
         slice.binding.state === "stale" && ["Job", "Changed since listing"],
-        inputs?.operation && ["Local modifier", [inputs.region, inputs.local].filter(Boolean).join(" · ")],
+        inputs?.operation && ["Local modifier", regionById(slice.regionId)
+            ? el("span", {}, inspectorLink(regionCaption(regionById(slice.regionId)), () => {
+                regionsCollapsed = false;
+                selectObject(slice.regionId);
+            }), inputs.local ? ` · ${inputs.local}` : "")
+            : [inputs.region, inputs.local].filter(Boolean).join(" · ")],
     ]), note];
     if (tp) return [...header, ...toolpathInspector(tp)];
     return [
@@ -2721,8 +2820,9 @@ function comparisonFacts(c) {
     field("Process", (s) => s.process);
     field("Filament", (s) => s.filaments?.join(", "));
     field("Region", (s) => {
-        if (a.region !== b.region || !c.changedInputs.includes("region")) return s.region;
-        return [s.region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
+        const region = s.regionName && s.region ? `${s.regionName} · ${s.region}` : s.region;
+        if (a.region !== b.region || !c.changedInputs.includes("region")) return region;
+        return [region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
     });
     field("Local", (s) => s.local);
     const out = [el("p", { class: "status", text: comparisonMeta(c) })];
@@ -4111,8 +4211,7 @@ function disposeMask() {
 }
 
 // Redraw the silhouette only when the eye moves.
-function updateSilhouette(eye) {
-    const o = modifierOutline;
+function updateSilhouette(eye, o = modifierOutline) {
     if (!o?.edges.smooth.points.length || o.eye?.equals(eye)) return;
     o.eye = eye.clone();
     disposeLines(o.sides);
@@ -4235,7 +4334,7 @@ function drawModifier(items) {
     for (const side of o.sides) if (side.material !== hiddenStroke) side.material.copy(o.creases.material);
     overlayGroup.add(o.creases, o.hidden, ...o.sides);
     modifierOutline = o;
-    const text = band ? `${regionName(m)} · ${regionExtent(m)}` : regionName(m);
+    const text = band ? modifierCaption(m) : regionName(m);
     items.push({ text, cls: "label region", regionPoints: () => outlinePoints(o) });
 
     const current = windowOf(tp).layer;
@@ -4253,10 +4352,72 @@ function drawModifier(items) {
     overlayGroup.add(lines);
 }
 
+// The selected Region, outside comparisons: a volume in STL coordinates follows the shown placement;
+// a Print Z range is a slab above the bed across the shown model.
+let regionOutline = null;
+let regionView = null;
+
+function regionVolume(mesh) {
+    const key = `${mesh.url}#${mesh.digest}`;
+    if (regionView?.key === key) return regionView.outline ?? null;
+    disposeRegion();
+    const view = regionView = { key };
+    fetchGeometry(mesh.url, "region").then((geometry) => {
+        if (regionView !== view) return geometry.dispose();
+        view.geometry = geometry;
+        view.outline = outlineOf(geometry.attributes.position.array, true);
+        renderOverlays();
+    }, (e) => { if (regionView === view) showToast(e.message, true); });
+    return null;
+}
+
+function disposeRegion() {
+    if (regionView?.outline) {
+        regionView.geometry.dispose();
+        disposeLines([regionView.outline.creases, regionView.outline.hidden, ...regionView.outline.sides]);
+    }
+    regionView = null;
+}
+
+function drawRegion(items) {
+    regionOutline = null;
+    const r = regionById(selectedId);
+    if (!r?.mesh) disposeRegion();
+    const parent = layers.get(toolpathOnScreen() ? state.toolpath.parent : state?.placement?.version);
+    if (!r || !r.available || state.compare || !parent) return;
+    const light = document.documentElement.dataset.reviewColorMode === "light";
+    let o;
+    if (r.frame === "print") {
+        const m = modelMatrix();
+        if (m === IDENTITY) return;
+        const box = placedBox(parent, m);
+        const { fromMm: lo, toMm: hi } = r.target;
+        const center = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+        const slab = new THREE.BoxGeometry(size.x, size.y, hi - lo).translate(center.x, center.y, (lo + hi) / 2).applyMatrix4(m.clone().invert()).toNonIndexed();
+        slab.computeVertexNormals();
+        o = outlineOf(slab.attributes.position.array, false);
+        const mesh = new THREE.Mesh(slab, new THREE.MeshLambertMaterial({
+            color: SELECTED_COLOR, emissive: 0x002b68, transparent: true, side: THREE.FrontSide, depthWrite: false, depthTest: false, opacity: 0.085,
+        }));
+        mesh.renderOrder = 901;
+        overlayGroup.add(mesh);
+    } else {
+        o = r.mesh && regionVolume(r.mesh);
+        if (!o) return;
+    }
+    o.creases.material.color.setHex(light ? 0x0959b5 : 0x58a6ff);
+    o.creases.material.opacity = 0.86;
+    for (const side of o.sides) if (side.material !== hiddenStroke) side.material.copy(o.creases.material);
+    overlayGroup.add(o.creases, o.hidden, ...o.sides);
+    regionOutline = o;
+    items.push({ text: regionCaption(r), cls: "label region", regionPoints: () => outlinePoints(o) });
+}
+
 function renderOverlays() {
     clearGroup(overlayGroup);
     const items = [];
     drawModifier(items);
+    drawRegion(items);
     const linked = state?.annotations.find((a) => a.id === selectedFinding)?.measurementId;
     for (const m of state?.measurements ?? []) {
         const related = linked === m.id && state.navigation.reveal;

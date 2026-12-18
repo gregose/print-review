@@ -33,6 +33,7 @@ com.github.copilot/extensions/print-review/
   lib/survival.mjs, lib/survival-worker.mjs # placed toolpath sections and nominal bead coverage
   lib/modifiers.mjs, lib/modifier-paths.mjs # frozen targets, geometry, identity and path observations
   lib/masks.mjs, lib/mask-geometry.mjs      # STL mask reading, validation and pinning; SDK-free mask meshes
+  lib/regions.mjs                           # Model key, Region identity, catalogue and pinned mask copies
   lib/slicer/local-probe.mjs                # scoped control, sentinel and independent editable replay
   lib/bambu/parts.mjs                       # editable part ownership, geometry and range verification
   lib/review.mjs                            # measure dispatcher and the review file
@@ -269,6 +270,14 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     The current version expands by default. Disclosure doesn't
     switch versions. A check marks the active placement; **+ Add placement** is the last child
     even with just Upright. Selecting a placement shows that model without paths.
+  - **Regions:** one collapsible list with a count, shared by every version of the model. A row
+    shows the name or label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
+    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**) over the versions its
+    toolpaths come from, **No toolpaths** or **Mask unavailable**. Selecting one highlights it in the
+    view: a volume outline in model coordinates, or a Print Z slab across the shown placement. The
+    inspector has a single name field, the frame and dimensions, the Print Z span on the selected
+    version and placement (or the span error) and links to matching toolpaths across versions.
+    A toolpath's **Local modifier** links back to its Region.
   - **Slice profiles:** one collapsible session list with a count. Selecting a recipe changes
     only the inspector. A single name field edits the alias. Links open its toolpaths across versions.
   - **Toolpaths:** a version and placement label above a flat, full-width list for that selection,
@@ -894,7 +903,9 @@ row adds an interrupted extrusion check and its Retry to the incomplete list; it
 the survival findings.
 
 `analyze` takes `region` with a `toolpathKey`: any modifier target (height, box, cylinder, sphere
-or STL mask) in model millimetres. A bead is in the region where its footprint meets it, cut at
+or STL mask) in model millimetres, with height in Print Z. `regionId` names a Region from
+`status.regions` instead and resolves to the same target and pinned triangles; its span is checked
+against the toolpath's own placement first. A bead is in the region where its footprint meets it, cut at
 the bead's mid-height as slicers cut a modifier; a bead that only clips the edge counts, found
 in steps of one line width. Chains with a bead in the region are checked again and a span is kept
 when any part of it meets the region, reported whole so its anchors outside stay intact.
@@ -1074,7 +1085,8 @@ reloads it after the models and returns to the same layer.
 Scene state is in memory, per panel, and each panel also keeps a scene record
 (`print-review/canvas@1`) at `files/print-review/canvases/<panel>.json` in the session workspace. It
 holds the title, checkout, the open input, the latest `load` (including appended loads) or `diff`,
-the section, camera, rendering mode, Review selection and Back history, layer visibility, selected version and its placement choices. The review
+the section, camera, rendering mode, Review selection and Back history, layer visibility, selected version and its placement choices,
+and the model key that owns its Regions. The review
 file keyed by the models holds numbered items with their views, model colors and reusable placements. Additional choices from another
 panel are merged without changing this panel's selection. Removed placement ids are recorded
 so older panel records cannot reintroduce them. Undo or explicitly adding the same placement
@@ -1297,6 +1309,56 @@ grant write access. The result is cached per detected app, binary and profile st
 No probe files enter the session. A Bambu project still needs a preset slot to record each edit:
 probe-only keys are for slicing, not project export.
 
+#### Regions
+
+A Region is where a local change applies, never the change itself. Each model has one Regions list,
+shared by all its versions. A **volume** (box, cylinder, sphere or STL mask) is in the model's STL
+coordinates and follows the model through every placement. A **Print Z range** is millimetres above
+the bed and stays there whatever the placement. A **Local modifier** is a Region plus an operation
+(settings, support enforcer or support blocker) and its values, recorded on the toolpath.
+
+`status.model.key` is `model:` and 16 hex digits of SHA-256 over `print-review/model@1` and the base
+version's resolved location. It is set by the first versioned load, kept across added or removed
+versions and saved in the scene record. `regionId` hashes `print-review/region@1`, the model key, the
+frame (`model` or `print`), the canonical target and, for an STL mask, `meshSha256`. A mask's path,
+label, name, source anchor and the span on any placement are not identity. Equal targets on two
+versions of the same model are one Region. A cylinder axis whose length is within 2ε
+(`Number.EPSILON`) of 1 is kept as given; any other is divided by its length once. Across 3,000,000
+random axes (3-decimal, wide-range and integer components) one division left the length within
+1.5ε of 1, so a stored axis reads back unchanged and keeps its `regionId`. With a 1ε tolerance,
+764 of them changed in the last bit when checked again.
+
+`status.regions[]` lists saved Regions, then those derived from jobs of the model's versions
+(listed or removed results alike) in job order, one per `regionId`. Each has `label`, optional
+`name`, `kind` (`volume` or `printZ`), `frame`, `target`, `saved`, `available`, `toolpathKeys`,
+`versions` and `span` (`version`, `placementId`, `fromMm`, `toMm`) on the selected placement, or
+`spanError`. `status.toolpaths[].regionId` links a result to its Region. Derived entries are not
+written on read. `save_region` writes them, as do naming, reuse in `slice` and removing the last
+version whose results define one. Removing a result or a version never removes a Region.
+
+The catalogue is `files/print-review/regions.json` (`print-review/regions@1`). Writers queue per
+workspace, merge by ID and replace the file atomically; panels see each other's changes. An
+unreadable catalogue reports `regionError` and blocks writes. An STL mask's bytes are copied to
+`files/print-review/masks/<file sha256>.stl` and read back against `meshSha256`; a derived mask uses
+the pinned `mask.stl` of a job that used it. With neither, the Region stays listed as
+**Mask unavailable** and `slice` and `analyze` refuse it (`mask_unavailable`). A changed source file
+is never substituted.
+
+`save_region` takes `target` (optionally with the `source` forms of slice modifiers, resolved once
+against the selected version), a `toolpathKey` whose job has a local modifier, or `regionId` with
+`name`. An empty name clears it. `slice` accepts `regionId` in a modifier instead of `target` and
+`source`, with the same `id`, `kind` and `overrides` rules; the result returns `regionId`. The
+Region's target is checked against each placement as it is used:
+
+- a volume or Print Z range that misses the placed model reports the existing span error;
+- a Print Z range above the placed model reports, for example, **Print Z ends at 10 mm; this
+  placement is 8 mm tall.**;
+- a Region of another model reports **<label> belongs to another Model**, and an STL that is not a
+  version of the Region's model is refused before slicing.
+
+A Print Z endpoint captured from an active Z section stores its millimetres. The captured plane is
+kept as provenance, not an orientation lock, so the same range can be reused in any placement.
+
 #### Slicing modifiers
 
 An omitted `modifiers` keeps the minimal single-mesh path. A modified job carries one target on
@@ -1320,7 +1382,7 @@ proven. A failed Studio handoff leaves proven slicing available with `exportElig
 and `exportReason`. A successful probe does not verify the user's project.
 
 `job.json` retains a versioned target, source, requested and resolved settings, capability evidence,
-print-height span, mesh hash, semantic `modifierDigest`, native `projectSha256` and `modifierBinding`
+Print Z span, mesh hash, semantic `modifierDigest`, native `projectSha256` and `modifierBinding`
 over the job inputs and G-code hash. Names and Review references don't change semantic identity.
 The writer stores `Metadata/layer_config_ranges.xml` with the required inherited or requested layer
 height, or one `normal_part` and one `modifier_part`, `support_blocker` or `support_enforcer` in

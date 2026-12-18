@@ -186,7 +186,8 @@ export async function resolveProfile(input, { detect, profile, refresh = false }
     return { selected, engine, catalog, input, resolved };
 }
 
-export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements, resolveSource, profile, expectedSource } = {}) {
+export async function slice(input, { workspace, checkout, detect, spawn, timeoutMs, verify, placements, resolveSource, resolveRegion, profile, expectedSource,
+    checkLocal: probe = checkLocal } = {}) {
     if (!workspace) throw new CanvasError("workspace_unavailable", "Slicing writes into the session workspace, which is not available");
     if (input.profileId !== undefined && profile?.profileId !== input.profileId) throw new CanvasError("not_found", "Unknown Slice profile");
     const [source] = input.files ?? [];
@@ -204,7 +205,11 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         throw new CanvasError("stl_invalid", `${label}: ${error.message}`);
     }
     let modifiers = input.modifiers;
-    if (modifiers?.[0]?.source !== undefined && modifiers[0].target?.shape !== "mesh") {
+    const regionId = Array.isArray(modifiers) ? modifiers[0]?.regionId : undefined;
+    if (regionId !== undefined) {
+        if (!resolveRegion || modifiers.length !== 1) throw new CanvasError("invalid_input", "A regionId requires the loaded review and a single modifier");
+        modifiers = [await resolveRegion(modifiers[0], origin.sha256)];
+    } else if (modifiers?.[0]?.source !== undefined && modifiers[0].target?.shape !== "mesh") {
         if (!resolveSource || !Array.isArray(modifiers) || modifiers.length !== 1) throw new CanvasError("invalid_input", "A single source target requires the loaded review");
         modifiers = [await resolveSource(modifiers[0], origin.sha256)];
     }
@@ -220,7 +225,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         filaments: input.filaments,
         overrides: input.overrides,
         modifiers,
-        checkLocal: (presets, modifier) => checkLocal(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
+        checkLocal: (presets, modifier) => probe(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
         placement: input.placement === undefined ? placements?.get(sourceKey) : input.placement,
         artifactRoot: path.join(workspace, "files", "print-review", "slices"),
         spawn,
@@ -230,7 +235,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     const summary = selected.id === "bambu" ? bambuSummary(result, { workspace })
         : sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
     shareJobProfile(workspace, resolved);
-    return { ...summary, toolpathKey: `slice:${summary.sliceId}`, profileId: resolved.profileId, slicer: engineInfo(engine), ...(result.record.modifiers && {
+    return { ...summary, toolpathKey: `slice:${summary.sliceId}`, profileId: resolved.profileId, ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };

@@ -1233,19 +1233,20 @@
                 },
                 {
                     "name": "analyze",
-                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected toolpath, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region limits unsupportedExtrusion to the extrusion inside it.",
+                    "description": "Return meshIntegrity for a loaded version, and featureSurvival and unsupportedExtrusion for its selected toolpath, with numbered findings, coverage and locations in STL coordinates. Use deep: false to read current results without waiting. A region or regionId limits unsupportedExtrusion to the extrusion inside it.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
-                        "not": { "required": ["sliceKey", "toolpathKey"] },
+                        "allOf": [{ "not": { "required": ["sliceKey", "toolpathKey"] } }, { "not": { "required": ["region", "regionId"] } }],
                         "properties": {
                             "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                            "regionId": { "type": "string", "minLength": 1, "description": "A Region from status.regions instead of region. Needs a selected toolpath." },
                             "version": { "type": "string", "description": "Version id from status. Defaults to the current version." },
                             "sliceKey": { "type": "string", "description": "Alias of toolpathKey. Defaults to the matching visible toolpath." },
                             "deep": { "type": "boolean" },
                             "region": {
                                 "type": "object", "additionalProperties": false, "required": ["shape"],
-                                "description": "Same forms as slice modifier targets. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. Needs a selected toolpath.",
+                                "description": "Same forms as slice modifier targets. Height is Print Z, in mm above the bed; box, cylinder, sphere and mesh in original STL coordinates. Needs a selected toolpath.",
                                 "properties": {
                                     "shape": { "enum": ["height", "box", "cylinder", "sphere", "mesh"] },
                                     "fromMm": { "type": "number", "minimum": 0 },
@@ -1877,7 +1878,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, session sliceProfiles, toolpaths (toolpathKey, profileId, version, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
+                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, the model key, its regions (regionId, label, volume or Print Z, span on the selected placement, availability and toolpathKeys), session sliceProfiles, toolpaths (toolpathKey, profileId, regionId, version, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1985,11 +1986,13 @@
                             },
                             "modifiers": {
                                 "type": "array", "minItems": 1, "maxItems": 1,
-                                "description": "One local change. Height in print mm; box, cylinder, sphere and mesh in original STL coordinates. A mesh is a closed STL mask (file, same forms as files) in the model's own frame, at most 1,048,576 faces; disjoint shells are fine, open, overlapping or nested shells are refused. Discover supported settings with list_presets scope height or volume. Support masks take no overrides.",
+                                "description": "One local change: a Region (regionId from status.regions, or an inline target) with an operation. Height is Print Z, in mm above the bed; box, cylinder, sphere and mesh are in original STL coordinates and follow the placement. A mesh is a closed STL mask (file, same forms as files) in the model's own frame, at most 1,048,576 faces; disjoint shells are fine, open, overlapping or nested shells are refused. Discover supported settings with list_presets scope height or volume. Support masks take no overrides.",
                                 "items": {
-                                    "type": "object", "additionalProperties": false, "required": ["id", "kind", "target"],
+                                    "type": "object", "additionalProperties": false, "required": ["id", "kind"],
+                                    "oneOf": [{ "required": ["target"] }, { "required": ["regionId"], "not": { "required": ["source"] } }],
                                     "properties": {
                                         "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]*$" },
+                                        "regionId": { "type": "string", "minLength": 1, "description": "A Region of this Version's Model from status.regions, instead of target." },
                                         "label": { "type": "string", "minLength": 1, "maxLength": 120 },
                                         "kind": { "enum": ["settings", "support_enforcer", "support_blocker"] },
                                         "target": {
@@ -2369,6 +2372,65 @@
                                 "maxLength": 1024,
                                 "pattern": "^/.*\\.app/?$",
                                 "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
+                            }
+                        }
+                    }
+                },
+                {
+                    "name": "save_region",
+                    "description": "Save a Region on the loaded Model, shared by all its Versions, without slicing. Give target (optionally with source, as for slice modifiers), or toolpathKey to keep a result's Region. Give regionId and name to rename; an empty name clears it. Returns regionId, label and the span on the selected placement.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "oneOf": [
+                            { "required": ["target"], "not": { "anyOf": [{ "required": ["toolpathKey"] }, { "required": ["regionId"] }] } },
+                            { "required": ["toolpathKey"], "not": { "anyOf": [{ "required": ["source"] }, { "required": ["regionId"] }, { "required": ["checkout"] }] } },
+                            { "required": ["regionId", "name"], "not": { "anyOf": [{ "required": ["source"] }, { "required": ["checkout"] }] } }
+                        ],
+                        "properties": {
+                            "model": { "type": "string", "minLength": 1, "description": "status.model.key. Defaults to the loaded Model." },
+                            "name": { "type": "string" },
+                            "regionId": { "type": "string", "minLength": 1 },
+                            "toolpathKey": { "type": "string", "minLength": 1, "description": "Key from status.toolpaths with a local modifier." },
+                            "checkout": { "type": "string", "minLength": 1, "description": "Absolute git checkout path for a mesh file." },
+                            "target": {
+                                "type": "object", "additionalProperties": false, "required": ["shape"],
+                                "description": "Height is Print Z, in mm above the bed. Box, cylinder, sphere and mesh are in original STL coordinates and follow each placement.",
+                                "properties": {
+                                    "shape": { "enum": ["height", "box", "cylinder", "sphere", "mesh"] },
+                                    "fromMm": { "type": "number", "minimum": 0 },
+                                    "toMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "centerMm": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                    "sizeMm": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 3, "maxItems": 3 },
+                                    "axis": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                    "radiusMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "lengthMm": { "type": "number", "exclusiveMinimum": 0 },
+                                    "file": {
+                                        "description": "Mesh mask STL: a checkout-relative or absolute path, or { path, ref } or { path, pinned, manifest }, with an optional label. A copy is pinned with the Region.",
+                                        "anyOf": [
+                                            { "type": "string", "minLength": 1 },
+                                            {
+                                                "type": "object", "additionalProperties": false, "required": ["path"],
+                                                "properties": {
+                                                    "path": { "type": "string", "minLength": 1 },
+                                                    "ref": { "type": "string", "minLength": 1 },
+                                                    "pinned": { "type": "boolean" },
+                                                    "manifest": { "type": "string", "minLength": 1, "pattern": "\\.json$" },
+                                                    "label": { "type": "string", "minLength": 1, "maxLength": 120 }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            },
+                            "source": {
+                                "type": "object", "additionalProperties": false, "required": ["modelHash"],
+                                "description": "Capture from the selected Version: its SHA-256 and one of findingId + inputHash, measurementId or section. A section endpoint stores the Print Z of the active Z section.",
+                                "properties": {
+                                    "modelHash": { "type": "string" }, "inputHash": { "type": "string" },
+                                    "findingId": { "type": "string" }, "measurementId": { "type": "string" },
+                                    "section": { "enum": ["fromMm", "toMm"] }
+                                }
                             }
                         }
                     }

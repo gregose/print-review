@@ -59,15 +59,42 @@ function geometry(target, id) {
     fields(target, ["shape", "centerMm", "axis", "radiusMm", "lengthMm"], id);
     const n = vector(axis) && Math.hypot(...axis);
     if (!positive(n) || !positive(radiusMm) || !positive(lengthMm)) invalid(`${id}: expected a nonzero axis, positive radiusMm and lengthMm`);
-    return { shape, centerMm, axis: Math.abs(n - 1) <= Number.EPSILON ? axis : axis.map((v) => v / n), radiusMm, lengthMm };
+    // One division leaves the length within 1.5ε of 1 (docs/development.md), so a stored axis reads back unchanged.
+    return { shape, centerMm, axis: Math.abs(n - 1) <= 2 * Number.EPSILON ? axis : axis.map((v) => v / n), radiusMm, lengthMm };
 }
 
-/** A region for `analyze` takes the modifier target forms; a mesh is read from its file, others pass through. */
-export async function resolveRegion(region, checkout) {
+/** Validates a modifier or Region target and returns its canonical form (a cylinder axis is normalized). */
+export const checkTarget = (target, id = "region") => geometry(target, id);
+
+/** A region for `analyze` takes the modifier target forms; a mesh is read from its file, or given already pinned. */
+export async function resolveRegion(region, checkout, pinned) {
     const target = geometry(region, "region");
     if (target.shape !== "mesh") return { target, positions: null };
+    if (pinned) return { target, positions: pinned.positions };
     const read = await readModifierMask({ id: "region", target }, checkout);
     return { target, positions: maskPositions(read) };
+}
+
+const mm = (v) => Number(v.toFixed(3));
+
+/**
+ * The Print Z span where a target meets a placed model (`body`, its bounds on the bed). A volume is placed with the
+ * model through modelToBed; a Print Z range is millimetres above the bed. Neither is clipped or moved.
+ */
+export function regionSpan(target, mask, body, m, prefix = "") {
+    if (mask) {
+        const bounds = placedBounds(mask, m);
+        if (mask.some((v) => !Number.isFinite(Math.fround(v))) || bounds.min.some((v, i) => v >= body.max[i] || bounds.max[i] <= body.min[i] ||
+            Math.fround(v) === Math.fround(bounds.max[i]))) invalid(`${prefix}volume is degenerate or misses the placed model`);
+        if (bounds.min.some((v, i) => Math.max(Math.abs(v), Math.abs(bounds.max[i])) * 1e6 >= 2 ** 31)) {
+            invalid(`${prefix}volume exceeds the slicer's scaled coordinate range`);
+        }
+        return [Math.max(0, bounds.min[2]), Math.min(body.max[2], bounds.max[2])];
+    }
+    if (target.toMm > Math.fround(body.max[2]) && target.toMm > body.max[2]) {
+        invalid(`${prefix}Print Z ends at ${mm(target.toMm)} mm; this placement is ${mm(body.max[2])} mm tall.`);
+    }
+    return [target.fromMm, target.toMm];
 }
 
 function options(input, scope, { engine, catalog, presets, overrides }) {
@@ -129,24 +156,13 @@ export function resolveModifier(job) {
     const scope = target.shape === "height" ? "height" : "volume";
     const values = options(input, scope, job);
     const m = job.placement.modelToBed;
-    if (source && (source.modelHash !== job.model.sha256 || (source.section && (!vector(source.normal) || source.normal.some((v, i) => Math.abs(v - m[8 + i]) > 1e-9))))) {
-        invalid(`${id}: source model or section orientation changed`);
+    // A section supplies Print Z once; the captured plane is provenance, not a lock on the orientation.
+    if (source && (source.modelHash !== job.model.sha256 || (source.section && !vector(source.normal)))) {
+        invalid(`${id}: source model changed`);
     }
     const body = placedBounds(job.model.positions, m);
     const mask = read ? read.positions : maskMesh(target);
-    let heights;
-    if (mask) {
-        const bounds = placedBounds(mask, m);
-        if (mask.some((v) => !Number.isFinite(Math.fround(v))) || bounds.min.some((v, i) => v >= body.max[i] || bounds.max[i] <= body.min[i] ||
-            Math.fround(v) === Math.fround(bounds.max[i]))) invalid(`${id}: volume is degenerate or misses the placed model`);
-        if (bounds.min.some((v, i) => Math.max(Math.abs(v), Math.abs(bounds.max[i])) * 1e6 >= 2 ** 31)) {
-            invalid(`${id}: volume exceeds the slicer's scaled coordinate range`);
-        }
-        heights = [Math.max(0, bounds.min[2]), Math.min(body.max[2], bounds.max[2])];
-    } else {
-        if (target.toMm > Math.fround(body.max[2]) && target.toMm > body.max[2]) invalid(`${id}: height exceeds the placed model (${body.max[2]} mm)`);
-        heights = [target.fromMm, target.toMm];
-    }
+    const heights = regionSpan(target, mask, body, m, `${id}: `);
     const out = { version: 1, id, ...(label && { label }), kind, target, ...values, ...(source && { source }), heightRangeMm: heights,
         frame: mask ? "model" : "print", meshSha256: mask ? (read ? positionsSha256(mask) : hash(mask)) : null, ...(read && { mask: read.summary }) };
     if (read) out[MASK] = read;
@@ -155,7 +171,7 @@ export function resolveModifier(job) {
 
 /** Reads a mesh target's file before slicing; other targets pass through unchanged. */
 export async function readModifierMask(input, checkout) {
-    if (input?.target?.shape !== "mesh") return input;
+    if (input?.target?.shape !== "mesh" || input[MASK]) return input;
     identity(input);
     const { id, target: { file } } = input;
     if (typeof file !== "string") {

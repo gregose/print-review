@@ -2,7 +2,7 @@
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // External diff report format: docs/development.md.
 
-import { readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { lstat, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
@@ -17,10 +17,14 @@ import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
 import { ReviewDocument, REVIEW_SCHEMA, findingList, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
 import { findSlices, jobHeader, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
-import { restoredInputs, sliceInputs } from "./inputs.mjs";
+import { regionLabel, restoredInputs, sliceInputs } from "./inputs.mjs";
 import { profileFromJob, profileLabel, readProfiles, resolutionChanges, storeProfile, watchProfiles } from "./slice-profiles.mjs";
 import { resolveProfile, setupFields } from "./slicing.mjs";
-import { editableModifier, maskPositions, resolveRegion } from "./modifiers.mjs";
+import { checkTarget, editableModifier, maskMesh, maskPositions, readModifierMask, readRecordedModifier, regionSpan, resolveRegion } from "./modifiers.mjs";
+import { MASK } from "./mask-geometry.mjs";
+import { MASK_FILE, positionsSha256 } from "./masks.mjs";
+import { placedBounds } from "./orca/project.mjs";
+import { MODEL_KEY, makeRegion, maskCopy, modelKey, readRegionMask, readRegions, regionTitle, storeRegion, watchRegions } from "./regions.mjs";
 import { analysisSummary, compareAnalysis, unavailable } from "./analysis.mjs";
 import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
@@ -30,6 +34,7 @@ import { PRESETS, SIDE_RGB, rgb } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
+const mm4 = (v) => Math.round(v * 1e4) / 1e4;
 const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
 const ANNOTATION_KINDS = ["note", "finding"];
@@ -122,6 +127,16 @@ export class Review {
         this.slices = new Map();
         this.jobProfiles = new Map();
         this.savedProfiles = new Map();
+        // The Model owns one Regions list for all its Versions. Saved Regions of every Model in the workspace are
+        // kept so a reference to another Model's Region fails explicitly; jobs found for loaded Versions derive more.
+        this.modelKey = null;
+        this.savedRegions = new Map();
+        this.regionError = null;
+        this.foundJobs = [];
+        this.maskCache = new Map();
+        this.regionMeshes = new Map();
+        this.spanCache = new Map();
+        this.placedBody = null;
         this.toolpaths = new Map();
         this.shownSlice = null;
         this.placedVersion = null;
@@ -307,6 +322,9 @@ export class Review {
         if (message.kind === "rename_profile") {
             return this.run(() => this.saveProfile({ profileId: message.profileId, name: message.name }));
         }
+        if (message.kind === "rename_region") {
+            return this.run(() => this.saveRegion({ regionId: message.regionId, name: message.name }));
+        }
         if (message.kind === "show_slice") {
             return this.run(async () => {
                 if (typeof message.id !== "string" || typeof message.visible !== "boolean") throw new Error("bad toolpath update");
@@ -355,12 +373,14 @@ export class Review {
         await this.refreshCatalogue();
         await this.server.start();
         this.stopWatchingProfiles = watchProfiles(this);
+        this.stopWatchingRegions = watchRegions(this);
         return this;
     }
 
     async close() {
         this.closed = true;
         this.stopWatchingProfiles?.();
+        this.stopWatchingRegions?.();
         this.dropOverlay();
         for (const e of this.slices.values()) e.check?.worker?.terminate();
         for (const layer of this.checks.keys()) this.cancelCheck(layer);
@@ -442,6 +462,7 @@ export class Review {
             this.lastRemoved = null;
             this.sceneSpec.gcode = null;
             this.layers = [];
+            this.modelKey = null;
         }
         for (const layer of layers) {
             const { mesh, ...rest } = layer;
@@ -451,6 +472,7 @@ export class Review {
             if (rest.group === "version") {
                 rest.poses = new Placements(rest.sourceKey, rest.bounds, mesh);
                 this.placedVersion ??= rest.id;
+                this.modelKey ??= modelKey(path.resolve(rest.root ?? ".", rest.info.source.path ?? rest.label));
             }
             this.positions.set(rest.id, mesh);
             this.layers.push(rest);
@@ -1082,7 +1104,7 @@ export class Review {
 
     catalogueStatus(renderer = false) {
         const profiles = this.profiles();
-        const slices = this.sliceStatus(profiles);
+        const slices = this.sliceStatus(profiles, this.regionIndex().byKey);
         const sliceProfiles = [...profiles.values()].map((p) => {
             const toolpathKeys = slices.filter((s) => s.profileId === p.profileId).map((s) => s.id);
             return { ...p, label: profileLabel(p), toolpathKeys, usageCount: toolpathKeys.length };
@@ -1096,12 +1118,20 @@ export class Review {
         const profiles = new Map();
         const found = await findSlices(this.workspacePath, hashes, profiles);
         this.jobProfiles = profiles;
+        this.foundJobs = found;
         try {
             const saved = await readProfiles(this.workspacePath);
             this.savedProfiles = new Map(saved.profiles.map((p) => [p.profileId, p]));
             this.profileError = null;
         } catch (error) {
             this.profileError = error;
+        }
+        try {
+            const saved = await readRegions(this.workspacePath);
+            this.savedRegions = new Map(saved.regions.map((r) => [r.regionId, r]));
+            this.regionError = null;
+        } catch (error) {
+            this.regionError = error;
         }
         const keys = new Set(found.map((f) => f.key));
         for (const [key, entry] of this.slices) {
@@ -1117,10 +1147,258 @@ export class Review {
             this.associatePlacement(entry);
             this.slices.set(f.key, entry);
         }
+        await this.refreshMasks();
+    }
+
+    // ---------- Regions ----------
+
+    // The Model's Regions: saved ones, then those derived from jobs of its Versions (listed or removed results
+    // alike), one per identity. byKey maps each Toolpath with a local modifier to its Region.
+    regionIndex() {
+        const key = this.modelKey;
+        const list = new Map(), byKey = new Map();
+        if (!key) return { list: [], byKey };
+        for (const r of this.savedRegions.values()) if (r.model === key) list.set(r.regionId, { ...r, saved: true, jobs: [] });
+        for (const e of [...this.foundJobs, ...[...this.slices.values()].filter((s) => !s.found)]) {
+            const m = e.localModifier;
+            if (!m?.target || byKey.has(e.key) || !this.sliceMatch(e).layer) continue;
+            let r;
+            try {
+                r = makeRegion(key, m.target, m);
+            } catch (error) {
+                if (error instanceof CanvasError) continue;
+                throw error;
+            }
+            if (!list.has(r.regionId)) list.set(r.regionId, { ...r, saved: false, jobs: [] });
+            list.get(r.regionId).jobs.push(e);
+            byKey.set(e.key, r.regionId);
+        }
+        return { list: [...list.values()], byKey };
+    }
+
+    region(id) {
+        if (typeof id !== "string" || !id) throw new CanvasError("invalid_input", "regionId must name a Region from status.regions");
+        const r = this.regionIndex().list.find((x) => x.regionId === id);
+        if (r) return r;
+        const other = this.savedRegions.get(id);
+        if (other) throw new CanvasError("invalid_input", `${regionTitle(other)} belongs to another Model`);
+        if (this.regionError) throw this.regionError;
+        throw new CanvasError("not_found", "Unknown Region");
+    }
+
+    // A mesh Region's triangles, from its pinned copy or a job that used it; both are checked against meshSha256.
+    async regionMask(r) {
+        if (r.target.shape !== "mesh") return null;
+        let reason = "no pinned copy";
+        if (r.saved) {
+            try {
+                const read = await readRegionMask(this.workspacePath, r);
+                return { ...read, from: maskCopy(this.workspacePath, r.target.file.sha256) };
+            } catch (error) {
+                if (error.code !== "mask_unavailable") throw error;
+                reason = error.message.replace(/^Mask unavailable: /, "");
+            }
+        }
+        for (const e of r.jobs) {
+            if (!e.dir) continue;
+            try {
+                const header = await jobHeader(e.dir);
+                const m = header && await readRecordedModifier(e.dir, header.job);
+                if (m?.meshSha256 === r.meshSha256) return { ...m[MASK], record: m, from: path.join(e.dir, MASK_FILE) };
+            } catch (error) {
+                if (!(error instanceof CanvasError)) throw error;
+                reason = error.message;
+            }
+        }
+        throw new CanvasError("mask_unavailable", `Mask unavailable: ${reason}`);
+    }
+
+    // Listed mesh Regions keep their checked triangles while the file they came from is unchanged.
+    async refreshMasks() {
+        const live = new Set();
+        for (const r of this.regionIndex().list) {
+            if (r.target.shape !== "mesh") continue;
+            live.add(r.meshSha256);
+            const cached = this.maskCache.get(r.meshSha256);
+            if (cached?.positions) {
+                const info = await lstat(cached.from).catch(() => null);
+                if (info?.size === cached.size && info.mtimeMs === cached.mtimeMs) continue;
+            }
+            try {
+                const read = await this.regionMask(r);
+                const info = await lstat(read.from);
+                this.maskCache.set(r.meshSha256, { positions: read.positions, from: read.from, size: info.size, mtimeMs: info.mtimeMs });
+            } catch (error) {
+                if (error.code !== "mask_unavailable" && error.code !== "ENOENT") throw error;
+                this.maskCache.set(r.meshSha256, { reason: "Mask unavailable" });
+            }
+        }
+        for (const sha of this.maskCache.keys()) if (!live.has(sha)) this.maskCache.delete(sha);
+    }
+
+    // The bed-space bounds of a Version in one pose, computed once per pose.
+    bodyOf(version, m) {
+        const key = `${version.id}|${version.info.source.sha256}|${m.join(",")}`;
+        if (this.placedBody?.key !== key) this.placedBody = { key, body: placedBounds(this.positions.get(version.id), m) };
+        return this.placedBody.body;
+    }
+
+    // Where a Region meets the selected Version and Placement, in Print Z. Never stored as the Region; kept per pose.
+    regionSpanOn(r, version = this.currentVersion()) {
+        if (!version) return {};
+        const m = version.poses.transform.modelToBed;
+        const pinned = r.target.shape === "mesh" ? this.maskCache.get(r.meshSha256)?.positions : null;
+        if (r.target.shape === "mesh" && !pinned) return { spanError: "Mask unavailable" };
+        const key = `${version.id}|${version.info.source.sha256}|${version.poses.active.id}|${m.join(",")}`;
+        const cached = this.spanCache.get(r.regionId);
+        if (cached?.key === key) return cached.value;
+        let value;
+        try {
+            const [fromMm, toMm] = regionSpan(r.target, pinned ?? maskMesh(r.target), this.bodyOf(version, m), m);
+            value = { span: { version: version.id, placementId: version.poses.active.id, fromMm: mm4(fromMm), toMm: mm4(toMm) } };
+        } catch (error) {
+            if (!(error instanceof CanvasError)) throw error;
+            value = { spanError: error.message.charAt(0).toUpperCase() + error.message.slice(1) };
+        }
+        this.spanCache.set(r.regionId, { key, value });
+        return value;
+    }
+
+    // A volume's triangles are served once per Region for the view's highlight.
+    regionMesh(r) {
+        if (r.frame !== "model") return null;
+        let entry = this.regionMeshes.get(r.regionId);
+        if (!entry) {
+            const raw = r.target.shape === "mesh" ? this.maskCache.get(r.meshSha256)?.positions : maskMesh(r.target);
+            if (!raw) return null;
+            const positions = raw instanceof Float32Array ? raw : Float32Array.from(raw);
+            entry = { meshId: this.server.registerMesh(positions), triangles: positions.length / 9 };
+            this.regionMeshes.set(r.regionId, entry);
+        }
+        return { url: `mesh/${entry.meshId}`, digest: r.regionId.slice(7, 23), triangles: entry.triangles };
+    }
+
+    regionStatus(renderer = false) {
+        const { list } = this.regionIndex();
+        const versions = this.versions();
+        const regions = list.map((r) => {
+            const listed = r.jobs.filter((e) => this.slices.has(e.key));
+            const cached = r.target.shape === "mesh" ? this.maskCache.get(r.meshSha256) : null;
+            const mesh = renderer && this.regionMesh(r);
+            return {
+                regionId: r.regionId, model: r.model, label: regionLabel(r), title: regionTitle(r), ...(r.name && { name: r.name }),
+                kind: r.frame === "print" ? "printZ" : "volume", frame: r.frame, target: r.target,
+                ...(r.meshSha256 && { meshSha256: r.meshSha256, mask: r.mask }), ...(r.source && { source: r.source }),
+                saved: r.saved, available: !cached?.reason, ...(cached?.reason && { reason: cached.reason }),
+                ...this.regionSpanOn(r),
+                toolpathKeys: listed.map((e) => e.key), usageCount: listed.length,
+                versions: versions.filter((v) => listed.some((e) => this.sliceMatch(e).layer === v)).map((v) => v.id),
+                ...(mesh && { mesh }),
+            };
+        });
+        if (renderer) {
+            for (const [id, { meshId }] of this.regionMeshes) {
+                if (list.some((r) => r.regionId === id)) continue;
+                this.server.unregisterMesh(meshId);
+                this.regionMeshes.delete(id);
+            }
+        }
+        const base = versions[0];
+        return { model: this.modelKey && base ? { key: this.modelKey, label: base.label } : null, regions, regionError: this.regionError?.message };
+    }
+
+    // A slice modifier given as { regionId }: the Region's target and pinned triangles, on a Version of its Model.
+    async regionModifier(input, sha) {
+        const { regionId: id, ...rest } = input;
+        if (rest.target !== undefined || rest.source !== undefined) throw new CanvasError("invalid_input", `${rest.id}: give regionId or target, not both`);
+        const r = this.region(id);
+        if (!this.versions().some((v) => v.info.source.sha256 === sha)) {
+            throw new CanvasError("invalid_input", `${rest.id}: the STL is not a Version of the Model that owns ${regionTitle(r)}`);
+        }
+        const read = await this.regionMask(r);
+        return { ...rest, target: structuredClone(read?.record?.target ?? r.target), ...(read && { [MASK]: read }) };
+    }
+
+    // Reused or named Regions are kept on the Model independently of the jobs they came from.
+    async keepRegion(id, name) {
+        const r = this.region(id);
+        if (r.saved && name === undefined) return r;
+        let read = null;
+        if (!r.saved && r.target.shape === "mesh") {
+            read = await this.regionMask(r).catch((error) => {
+                if (error.code === "mask_unavailable") return null;
+                throw error;
+            });
+        }
+        const record = read?.record ? { ...r, target: read.record.target } : r;
+        const stored = await storeRegion(this.workspacePath, record, { name, bytes: read?.bytes });
+        this.savedRegions.set(stored.regionId, stored);
+        return stored;
+    }
+
+    async saveRegion(input, workingDirectory) {
+        const { model, target, source, toolpathKey, regionId: id, name, checkout } = input;
+        if ([target, toolpathKey, id].filter((v) => v !== undefined).length !== 1 || (id !== undefined && name === undefined) ||
+            (source !== undefined && target === undefined) || (checkout !== undefined && target?.shape !== "mesh")) {
+            throw new CanvasError("invalid_input", "Give target (with optional source), toolpathKey, or regionId with name");
+        }
+        if (name !== undefined && typeof name !== "string") throw new CanvasError("invalid_input", "Expected a Region name");
+        if (!this.modelKey) throw new CanvasError("scene_empty", "Load a model before saving a Region");
+        if (model !== undefined && model !== this.modelKey) throw new CanvasError("not_found", "Unknown Model; use status.model.key");
+        if (this.regionError) throw this.regionError;
+        let stored;
+        if (id !== undefined) {
+            stored = await this.keepRegion(id, name);
+        } else {
+            let record, bytes;
+            if (toolpathKey !== undefined) {
+                const entry = await this.boundToolpath(toolpathKey, true);
+                if (!this.sliceMatch(entry).layer) throw new CanvasError("invalid_input", "The Toolpath is not from a Version of this Model");
+                const header = await jobHeader(entry.dir);
+                const m = header && await readRecordedModifier(entry.dir, header.job);
+                if (!m) throw new CanvasError("invalid_input", "The Toolpath has no local modifier");
+                record = makeRegion(this.modelKey, m.target, m);
+                bytes = m[MASK]?.bytes;
+            } else if (target?.shape === "mesh") {
+                const root = await this.checkout(checkout, workingDirectory);
+                const read = (await readModifierMask({ id: "region", target }, root))[MASK];
+                record = makeRegion(this.modelKey, { shape: "mesh", file: read.file }, { meshSha256: positionsSha256(read.positions), mask: read.summary });
+                bytes = read.bytes;
+            } else {
+                const version = this.currentVersion();
+                let captured = { id: "region", target, source };
+                if (source !== undefined) {
+                    captured = this.modifierSource(captured, version?.info.source.sha256);
+                    // A source is checked once, on the Version and Placement it was captured from.
+                    const mask = maskMesh(checkTarget(captured.target));
+                    const m = version.poses.transform.modelToBed;
+                    regionSpan(captured.target, mask, this.bodyOf(version, m), m, "region: ");
+                }
+                record = makeRegion(this.modelKey, captured.target, { source: captured.source });
+            }
+            stored = await storeRegion(this.workspacePath, record, { name, bytes });
+            this.savedRegions.set(stored.regionId, stored);
+        }
+        await this.refreshMasks();
+        this.changed();
+        const r = this.regionStatus().regions.find((x) => x.regionId === stored.regionId);
+        return { regionId: r.regionId, model: r.model, frame: r.frame, kind: r.kind, label: r.label, ...(r.name && { name: r.name }),
+            target: r.target, ...(r.span && { span: r.span }), ...(r.spanError && { spanError: r.spanError }) };
+    }
+
+    // analyze { regionId }: the Region's target and pinned triangles, checked against the Toolpath's own placement.
+    async toolpathRegion(id, entry) {
+        const r = this.region(id);
+        const parent = this.sliceParent(entry);
+        if (!parent || !entry.placement?.modelToBed) throw new CanvasError("input_invalid", "The Toolpath has no placement on a Version of this Model");
+        const read = await this.regionMask(r);
+        const m = parseMatrix(entry.placement.modelToBed, "placement.modelToBed");
+        regionSpan(r.target, read?.positions ?? maskMesh(r.target), placedBounds(this.positions.get(parent.id), m), m, `${regionTitle(r)}: `);
+        return resolveRegion(r.target, this.defaultCheckout, read);
     }
 
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
-    sliceStatus(profiles = this.profiles()) {
+    sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey) {
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates ?? e.estimates;
@@ -1137,6 +1415,7 @@ export class Review {
                 resolution: e.profile?.resolution,
                 resolutionChanges: profile && resolutionChanges(e.profile.resolution, profile.resolution),
                 localModifier: e.localModifier,
+                ...(regionIds.has(e.key) && { regionId: regionIds.get(e.key) }),
                 binding: { job: e.jobSha256 ?? null, gcode: e.gcodeSha256 ?? null,
                     state: e.stale ? "stale" : e.jobSha256 && e.gcodeSha256 ? "bound" : "unverified" },
                 label: e.label,
@@ -1582,10 +1861,14 @@ export class Review {
                 Object.assign(out, { sides, changedInputs: [], unknownInputs: ["comparison inputs"] });
             }
             if (out.sides && !stale) {
+                const regionIds = this.regionIndex().byKey;
                 const named = (side, entry) => {
                     const profileId = entry?.profile?.profileId;
                     const name = this.savedProfiles.get(profileId)?.name;
-                    return profileId ? { ...side, profileId, ...(name && { profile: name }) } : side;
+                    const regionId = entry && regionIds.get(entry.key);
+                    const regionName = regionId && this.savedRegions.get(regionId)?.name;
+                    return { ...side, ...(profileId && { profileId, ...(name && { profile: name }) }),
+                        ...(regionId && { regionId, ...(regionName && { regionName }) }) };
                 };
                 out.sides = { a: named(out.sides.a, x), b: named(out.sides.b, y) };
             }
@@ -1917,6 +2200,10 @@ export class Review {
             if (layer === this.versions()[0]) {
                 throw new CanvasError("input_invalid", "The base version cannot be removed; load another model to replace it");
             }
+            // Regions belong to the Model: keep those only this Version's results define before it goes.
+            for (const r of this.regionIndex().list) {
+                if (!r.saved && r.jobs.every((e) => this.sliceMatch(e).layer === layer)) await this.keepRegion(r.regionId);
+            }
             undo.layers.push(this.takeLayer(layer));
             this.dropSpec(layer);
             removed.push(layer.id);
@@ -2105,6 +2392,7 @@ export class Review {
             // Version ids are made at load, so the versions to show again on exit are kept by content.
             compare: this.compareView ? { ...this.compareView, shownBefore: undefined, shownBeforeSha: this.shasOf(this.compareView.shownBefore), rail: this.railRecord() } : null,
             reviewKey: this.doc.key ?? undefined,
+            modelKey: this.modelKey ?? undefined,
             updatedAt: new Date().toISOString(),
         };
     }
@@ -2198,6 +2486,8 @@ export class Review {
                 }
             }
             this.restorePlacements(record.placements);
+            // Scenes saved before Regions take the key derived from the base Version on their next write.
+            if (this.versions().length && MODEL_KEY.test(record.modelKey ?? "")) this.modelKey = record.modelKey;
             if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
             this.restore.status = "failed";
@@ -2490,11 +2780,12 @@ export class Review {
         return job;
     }
 
-    async analyze({ version, sliceKey, toolpathKey, deep = true, region } = {}, panel = false) {
+    async analyze({ version, sliceKey, toolpathKey, deep = true, region, regionId } = {}, panel = false) {
         if (toolpathKey !== undefined) {
             if (sliceKey !== undefined) throw new CanvasError("input_invalid", "Give toolpathKey or sliceKey");
             sliceKey = toolpathKey;
         }
+        if (region !== undefined && regionId !== undefined) throw new CanvasError("input_invalid", "Give region or regionId");
         const { target, job, key, check } = await this.run(async () => {
             const selected = this.slices.get(sliceKey);
             if (sliceKey !== undefined && !selected) throw new CanvasError("not_found", "Select a listed toolpath");
@@ -2506,8 +2797,9 @@ export class Review {
             const shown = !panel && this.toolpath?.view.visible && this.sliceParent(this.slices.get(this.shownSlice)) === target;
             const key = sliceKey ?? (shown ? this.shownSlice : null);
             if (!deep) return { target, key };
-            if (region !== undefined && !key) throw new CanvasError("input_invalid", "A region needs a selected toolpath");
-            const scope = region === undefined ? null : await resolveRegion(region, this.defaultCheckout);
+            if ((region !== undefined || regionId !== undefined) && !key) throw new CanvasError("input_invalid", "A region needs a selected toolpath");
+            const scope = regionId !== undefined ? await this.toolpathRegion(regionId, this.slices.get(key))
+                : region === undefined ? null : await resolveRegion(region, this.defaultCheckout);
             // Legacy sliceKey analysis reads the current job header on first parse.
             const t = key && await this.ensureSlice(key, [key], { legacyAnalysis: toolpathKey === undefined });
             if (t && scope) this.startSurvival(t);
@@ -2895,6 +3187,7 @@ export class Review {
             ...this.placementStatus(),
             otherModels: this.layers.filter((l) => l.group === "other").map((l) => ({ id: l.id, label: l.label, shown: l.visible, sha256: l.info.source.sha256, modelColor: l.modelColor })),
             ...this.catalogueStatus(),
+            ...this.regionStatus(),
             comparisons: this.comparisons.map((c) => this.publicComparison(c)),
             compare: this.compareView,
             warnings: this.warnings.length ? this.warnings : undefined,
@@ -2990,6 +3283,7 @@ export class Review {
             rail: this.railStatus(),
             ...this.placementStatus(),
             ...this.catalogueStatus(true),
+            ...this.regionStatus(true),
             comparisons: this.comparisons.map((c) => this.publicComparison(c, true)),
             compare: this.compareView,
             warnings: this.warnings,

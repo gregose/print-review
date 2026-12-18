@@ -354,7 +354,7 @@ test("a toolpath, its current layer and the synced section are restored after a 
     assert.equal(loaded.layers, 5);
     assert.equal(loaded.checks.layers.match, true);
     assert.equal(loaded.checks.filamentMm.match, true);
-    const moved = await first.act(base, "goto_layer", { layer: 3, below: 1, hidden: ["sparse_infill"] });
+    const moved = await first.act(base, "goto_layer", { layer: 3, below: 1, hidden: ["sparse_infill"], colorBy: "filament", hiddenFilaments: [1] });
     assert.equal(moved.section.sync.applied, true);
     assert.equal(moved.section.positionMm, 0.7, "the section is at layer 3's mid-layer slicing plane");
 
@@ -368,6 +368,8 @@ test("a toolpath, its current layer and the synced section are restored after a 
     assert.equal(status.toolpath.view.layer, 3);
     assert.equal(status.toolpath.view.below, 1);
     assert.deepEqual(status.toolpath.view.hidden, ["sparse_infill"]);
+    assert.equal(status.toolpath.view.colorBy, "filament");
+    assert.deepEqual(status.toolpath.view.hiddenFilaments, [1]);
     assert.equal(status.section.positionMm, 0.7);
     const stats = await second.act(restored, "layer_stats");
     assert.equal(stats.layer, 3);

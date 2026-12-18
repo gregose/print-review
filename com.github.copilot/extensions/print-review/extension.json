@@ -1393,7 +1393,9 @@
                                 "properties": {
                                     "key": { "type": "string" }, "layer": { "type": "integer", "minimum": 0 },
                                     "below": { "type": "integer", "minimum": 0 }, "visible": { "type": "boolean" },
-                                    "hidden": { "type": "array", "items": { "type": "string" } }, "travel": { "type": "boolean" }
+                                    "hidden": { "type": "array", "items": { "type": "string" } }, "travel": { "type": "boolean" },
+                                    "colorBy": { "enum": ["role", "filament"] },
+                                    "hiddenFilaments": { "type": "array", "maxItems": 64, "items": { "type": "integer", "minimum": 1, "maximum": 64 } }
                                 }
                             }
                         }
@@ -1577,7 +1579,7 @@
                 },
                 {
                     "name": "goto_layer",
-                    "description": "Show a toolpath layer by layer (0-based), height (bed Z in mm), model z (placement preserves +Z) or step. In a comparison use height or step to move the taller print's rail; rail.finished identifies a finished side. Set below, hidden roles and travel to adjust the view. A linked Z cut follows the layer midpoint. Returns layer statistics and, with a model, section data (measure true adds measurements).",
+                    "description": "Show a toolpath layer by layer (0-based), height (bed Z in mm), model z (placement preserves +Z) or step. In a comparison use height or step to move the taller print's rail; rail.finished identifies a finished side. Set below, colorBy, hidden roles, hiddenFilaments and travel to adjust the view. A linked Z cut follows the layer midpoint. Returns layer statistics and, with a model, section data (measure true adds measurements).",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1639,6 +1641,9 @@
                                 },
                                 "description": "Feature roles to hide. Roles are shared across slicers (Bambu 'Outer wall' and Prusa 'External perimeter' are both outer_wall)."
                             },
+                            "colorBy": { "enum": ["role", "filament"], "description": "Colour extrusion by role (default) or filament slot. Overlay keeps change colours." },
+                            "hiddenFilaments": { "type": "array", "maxItems": 64, "items": { "type": "integer", "minimum": 1, "maximum": 64 },
+                                "description": "One-based slots to hide in addition to hidden roles. Use [] to show all slots." },
                             "travel": {
                                 "type": "boolean",
                                 "description": "Show travel moves for the current layer. Omit to keep the existing choice."
@@ -1683,7 +1688,7 @@
                 },
                 {
                     "name": "inspect_path",
-                    "description": "Inspect one move by at (nearest extrusion in the path's frame: STL when placed, bed otherwise), line (1-based G-code line) or move index. Returns role, kind, width, height, feedrate, speed, length, filament, volumetric flow (mm3/s) and flow ratio relative to a nominal bead. from/to use the path's frame; fromBed/toBed give bed coordinates. With a nonzero extruder_offset, extruderOffsetMm gives the applied XY offset and fromGcode/toGcode give the coordinates as written.",
+                    "description": "Inspect one move by at (nearest extrusion in the path's frame: STL when placed, bed otherwise), line (1-based G-code line) or move index. Returns role, kind, tool (zero-based), filament slot (one-based), preset, material, nozzle, width, height, feedrate, speed, length, filament, volumetric flow (mm3/s) and flow ratio relative to a nominal bead. from/to use the path's frame; fromBed/toBed give bed coordinates. With a nonzero extruder_offset, extruderOffsetMm gives the applied XY offset and fromGcode/toGcode give the coordinates as written.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

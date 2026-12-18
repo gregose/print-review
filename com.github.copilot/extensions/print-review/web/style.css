@@ -344,6 +344,12 @@ main {
 #legend-toggle path:nth-child(2) { stroke: var(--kind-geometry); }
 #legend-toggle path:last-child { stroke: var(--true-color-green, #2da44e); }
 #legend-body { overflow-y: auto; overscroll-behavior: contain; padding: 4px; border-bottom: 1px solid var(--line); }
+#line-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 6px 6px; }
+#line-mode .seg { margin-right: auto; }
+#line-mode .seg button { padding: 2px 8px; }
+.line-split { padding: 0 6px 3px 24px; color: var(--muted); }
+.line-split summary, #inspector summary { cursor: pointer; }
+.line-split div { display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 #section-card { --active-fill: 12%; }
 #section-card:has(#section-toggle:hover) { --active-fill: 20%; }
 #section-toggle[aria-pressed="true"] {
@@ -566,6 +572,8 @@ button.quiet { border-color: transparent; }
     white-space: nowrap;
 }
 #legend.paired .line-figures { grid-template-columns: 18px 4.6em 4.3em 4.45em; align-items: center; }
+#legend .slot-figures { grid-template-columns: 4.3em 4.45em; }
+#legend.paired .slot-figures { grid-template-columns: 18px 4.3em 4.45em; }
 #legend.paired :is(button, .time-only, .print-total) > :not(.line-figures) { grid-row: 1 / 3; }
 @container panels (width < 25.5em) {
     #legend.timed #legend-list :is(button, .time-only, .print-total) { grid-template-columns: 12px minmax(0, 1fr); }
@@ -751,6 +759,30 @@ table.sides td.same, table.sides tr.note td { color: var(--muted); }
 #inspector :is(.mono, table.delta th, .row-item .meta) { font: inherit; }
 #inspector .row-item .body { line-height: inherit; }
 #inspector .facts + .facts { margin-top: 3px; }
+.profile-slots { padding: 0; margin: 0; }
+.profile-slots li { display: grid; grid-template-columns: 12px auto minmax(0, 1fr) auto; gap: 8px; margin-bottom: 6px; }
+.profile-slots .swatch { margin-top: 3px; }
+.profile-slots li > :nth-child(3) { overflow-wrap: anywhere; }
+.profile-slots span span { display: block; }
+#inspector details[data-section] { margin-top: 6px; }
+#inspector details[data-section] summary { color: var(--muted); }
+table.filament-table :is(th, td):not(:first-child) { text-align: right; white-space: nowrap; }
+table.filament-table :is(th, td):last-child { padding-right: 0; }
+.filament-table button {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    text-align: left;
+    border: 0;
+    padding: 0;
+    min-height: 18px;
+    background: transparent;
+    overflow-wrap: anywhere;
+}
+.filament-table button:hover { color: var(--accent); }
+.filament-table button::after { content: "›"; color: var(--muted); }
+.filament-table button[aria-expanded="true"]::after { transform: rotate(90deg); }
+table.filament-table .slot-part td:first-child { color: var(--muted); padding-left: 16px; }
 .region-group {
     margin-inline: 4px;
     border: 1px solid var(--line);

@@ -287,11 +287,17 @@ export class Review {
         if (message.kind === "toolpath") {
             return this.run(async () => {
                 if (!this.toolpath) throw new Error("no toolpath");
-                const { layer, below, hidden, travel, syncSection, visible } = message;
+                const { layer, below, hidden, colorBy, hiddenFilaments, travel, syncSection, visible } = message;
                 // The panel's layer rail names the toolpath it runs through (in a comparison, the taller one).
                 const pair = this.comparePair();
                 if (message.slice !== undefined && message.slice !== (pair?.rail ?? this.toolpath).key) throw new Error("That layer rail is no longer shown");
-                this.applyToolpathView({ layer, below, hidden, travel, syncSection, visible }, message.slice === undefined ? null : pair?.rail);
+                const other = this.partnerToolpath();
+                if (message.shown !== undefined && (message.shown !== this.shownSlice || message.partner !== other?.key)) {
+                    throw new Error("Those toolpaths are no longer shown");
+                }
+                const partner = message.partnerFilaments !== undefined && other?.viewFor({ hiddenFilaments: message.partnerFilaments });
+                this.applyToolpathView({ layer, below, hidden, colorBy, hiddenFilaments, travel, syncSection, visible }, message.slice === undefined ? null : pair?.rail);
+                if (partner) other.view.hiddenFilaments = partner.hiddenFilaments;
                 this.changed();
                 await this.persistScene();
                 return undefined;
@@ -1602,7 +1608,9 @@ export class Review {
                 const { mode } = this.compareView;
                 const layer = pair.rail.layerAt({ height: t.layerZ(saved.toolpath.layer).bedZ });
                 const compare = { id: pair.c.id, mode, showing: e.key === pair.c.a ? "a" : "b" };
-                saved = (await prepareView(this, { input: { camera: saved.camera, compare, toolpath: { layer, below: 0 } } })).view;
+                const toolpath = { layer, below: 0 };
+                if (isInterfaceRule(entry.analysis.rule)) Object.assign(toolpath, { colorBy: "filament", hidden: [], hiddenFilaments: [] });
+                saved = (await prepareView(this, { input: { camera: saved.camera, compare, toolpath } })).view;
             } else if (saved && contextual && this.shownSlice === t.key && entry.analysis.rule !== "slice.modifier") {
                 const [lo, hi] = entry.analysis.location.layerRange;
                 saved = { ...saved, toolpath: { ...saved.toolpath, layer: Math.max(lo, Math.min(hi, t.view.layer)) } };
@@ -1644,7 +1652,7 @@ export class Review {
     // or a second toolpath stays at the same print height.
     followHeight(from, to) {
         const { layer, below } = followRail(from.railLayers(), from.view.layer, from.view.below, to.railLayers(), MAX_WINDOW_LAYERS);
-        to.setView({ layer, below, hidden: from.view.hidden, travel: from.view.travel });
+        to.setView({ layer, below, hidden: from.view.hidden, colorBy: from.view.colorBy, travel: from.view.travel });
     }
 
     // An open toolpath comparison's two toolpaths: the one the print-height rail runs through (the taller
@@ -1665,7 +1673,7 @@ export class Review {
         const pair = this.comparePair();
         if (!pair) return;
         const { rail, other } = pair;
-        for (const t of [rail, other]) if (source && t !== source) t.setView({ hidden: source.view.hidden, travel: source.view.travel });
+        for (const t of [rail, other]) if (source && t !== source) t.setView({ hidden: source.view.hidden, colorBy: source.view.colorBy, travel: source.view.travel });
         if (moved && source === other) this.followHeight(other, rail);
         if (this.compareView.mode === "overlay" && other.tp.layers.length > MAX_WINDOW_LAYERS + 1) {
             const groups = overlayWindow(rail.railLayers(), rail.view.layer, rail.view.below, other.railLayers(), MAX_WINDOW_LAYERS);
@@ -2348,10 +2356,12 @@ export class Review {
         if (reopen?.kind === "toolpath") {
             // Either side may have left the parsed cache, not just the one that was showing.
             await this.openCompare(reopen, undo.compareView);
-            const rail = this.comparePair().rail;
+            const { rail, other } = this.comparePair();
             if (rail.key === undo.rail?.key) {
-                rail.setView({ layer: undo.rail.layer, below: undo.rail.below });
-                this.syncPartner(null);
+                this.toolpath.setView(undo.toolpathView);
+                rail.setView({ layer: undo.rail.layer, below: undo.rail.below, hiddenFilaments: undo.rail.hiddenFilaments });
+                other.setView({ hiddenFilaments: undo.rail.otherHiddenFilaments });
+                this.syncPartner();
             }
         } else if (undo.shownSlice && (!this.shownSlice || this.shownSlice === undo.shownSlice)) {
             const t = await this.ensureSlice(undo.shownSlice);
@@ -2433,8 +2443,11 @@ export class Review {
 
     // The rail's position, which the shown side can't hold once it has finished printing below it.
     railRecord() {
-        const rail = this.comparePair()?.rail;
-        return rail ? { key: rail.key, layer: rail.view.layer, below: rail.view.below } : undefined;
+        const pair = this.comparePair();
+        if (!pair) return;
+        const { rail, other } = pair;
+        return { key: rail.key, layer: rail.view.layer, below: rail.view.below,
+            hiddenFilaments: rail.view.hiddenFilaments, otherHiddenFilaments: other.view.hiddenFilaments };
     }
 
     // The record's scene: the loads and diff that rebuild the models, and the shown toolpath's G-code.
@@ -2553,9 +2566,9 @@ export class Review {
         }
         if (CAMERAS.includes(record.camera)) this.view = { preset: record.camera, version: this.view.version + 1, translucent: record.translucent === true };
         if (this.toolpath && record.toolpath && typeof record.toolpath === "object") {
-            const { layer, below, hidden, travel, visible } = record.toolpath;
+            const { layer, below, hidden, colorBy, hiddenFilaments, travel, visible } = record.toolpath;
             try {
-                this.toolpath.setView({ layer, below, hidden, travel, visible });
+                this.toolpath.setView({ layer, below, hidden, colorBy, hiddenFilaments, travel, visible });
             } catch {
                 // A view the restored G-code can't show (fewer layers now) keeps the defaults.
             }
@@ -2583,7 +2596,8 @@ export class Review {
                     const rail = this.comparePair()?.rail;
                     if (rail && saved?.key === rail.key) {
                         try {
-                            rail.setView({ layer: saved.layer, below: saved.below });
+                            rail.setView({ layer: saved.layer, below: saved.below, hiddenFilaments: saved.hiddenFilaments });
+                            this.comparePair().other.setView({ hiddenFilaments: saved.otherHiddenFilaments });
                         } catch {
                             // A rail position the toolpath can't show any more keeps the one the comparison opened at.
                         }
@@ -3684,7 +3698,8 @@ export class Review {
             if (!this.toolpathParent()) throw new CanvasError("not_found", "Load the sliced model to show its modifier");
             if (t.frame !== "model") throw new CanvasError("input_invalid", "Toolpath placement unavailable");
         }
-        const view = { below: input.below, hidden: input.hidden, travel: input.travel, syncSection: input.syncSection };
+        const view = { below: input.below, hidden: input.hidden, colorBy: input.colorBy, hiddenFilaments: input.hiddenFilaments,
+            travel: input.travel, syncSection: input.syncSection };
         // In a toolpath comparison a print height or a step moves the shared rail, which runs through the
         // taller print, so heights above the shorter one's top are reachable whichever side is shown.
         const pair = this.comparePair();
@@ -3699,6 +3714,7 @@ export class Review {
             view.layer = Math.max(0, Math.min(target.tp.layers.length - 1, target.view.layer + input.step));
         }
         this.applyToolpathView(view, target === t ? null : target);
+        if (pair && input.hiddenFilaments) (target === pair.rail ? pair.other : pair.rail).setView({ hiddenFilaments: input.hiddenFilaments });
         if (input.modifier !== undefined) {
             this.slices.get(t.key).modifierChoice = { id: t.slice.modifiers[0].id, digest: t.slice.modifierDigest,
                 sha256: t.source.sha256, visible: input.modifier !== null };
@@ -3801,6 +3817,11 @@ export class Review {
         if (rail.below) parts.push(`${rail.below} layer${rail.below === 1 ? "" : "s"} below shown`);
         const view = this.toolpath.view;
         if (view.hidden.length) parts.push(`hidden: ${view.hidden.join(", ")}`);
+        if (view.colorBy === "filament" && this.compareView.mode !== "overlay") parts.push("by filament");
+        for (const side of ["a", "b"]) {
+            const hidden = this.toolpaths.get(c[side]).view.hiddenFilaments;
+            if (hidden.length) parts.push(`${side.toUpperCase()} hidden slots: ${hidden.join(", ")}`);
+        }
         if (view.travel) parts.push("travel shown");
         return parts.join(", ");
     }
@@ -3814,6 +3835,8 @@ export class Review {
         if (t.frame === "bed") parts.push("bed coordinates");
         if (t.view.below) parts.push(`${t.view.below} layer${t.view.below === 1 ? "" : "s"} below shown`);
         if (t.view.hidden.length) parts.push(`hidden: ${t.view.hidden.join(", ")}`);
+        if (t.view.colorBy === "filament") parts.push("by filament");
+        if (t.view.hiddenFilaments.length) parts.push(`hidden slots: ${t.view.hiddenFilaments.join(", ")}`);
         if (t.view.travel) parts.push("travel shown");
         return parts.join(", ");
     }

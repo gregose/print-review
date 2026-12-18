@@ -108,6 +108,10 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 
 **Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
 
+Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. Expand a filament under **Filament estimates** for the slicer's breakdown.
+
+In **Line inspector**, switch between **Role** and **Filament**. Both filters stay active until you choose **Show all**. In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
+
 > Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
 
 On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA layers and OrcaSlicer placed one. Both reached the underside at Z 10 mm. Select the Toolpath as the **Subject** in **Review** and filter by **Support interface** to inspect differences.

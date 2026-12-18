@@ -3,6 +3,7 @@
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { isDeepStrictEqual } from "node:util";
 import { MODEL_COLORS, PRESETS } from "../web/review.js";
+import { isInterfaceRule } from "./analysis.mjs";
 import { AXES } from "./stl.mjs";
 import { MAX_WINDOW_LAYERS } from "./toolpath.mjs";
 
@@ -90,7 +91,7 @@ export function bindDecision(scene, decision, view, editing) {
 }
 
 const paths = (t, view = t.view) => ({ key: t.key, sha256: t.source.sha256, transform: [...t.transform], layer: view.layer, below: view.below,
-    visible: view.visible, travel: view.travel, hidden: view.hidden });
+    visible: view.visible, travel: view.travel, hidden: view.hidden, colorBy: view.colorBy ?? "role", hiddenFilaments: view.hiddenFilaments ?? [] });
 
 function comparison(scene, c, { mode, showing, shownBefore }) {
     const before = scene.versions().filter((l) => shownBefore ? shownBefore.includes(l.id) : l.visible);
@@ -127,7 +128,7 @@ export function replayView(scene, c, a, b, { location }) {
     return view;
 }
 
-export function analysisView(scene, layer, { location }, t) {
+export function analysisView(scene, layer, { location, rule }, t) {
     const { boundsMm, at } = location;
     const bounds = boundsMm ?? layer.bounds;
     const slice = t && scene.slices.get(t.key);
@@ -144,7 +145,8 @@ export function analysisView(scene, layer, { location }, t) {
         placement: pose ? { ...ref(layer), id: pose.id, center: slice.placement.center ?? pose.options.center }
             : layer.poses ? { ...ref(layer), id: layer.poses.upright.id, center: [0, 0] } : null,
         section: { enabled: Boolean(t), axis: "z", position: t ? z.bedZ - z.heightMm / 2 : null, keep: "below", layerLink: true },
-        toolpath: t ? paths(t, { layer: index, below: Math.min(location.below ?? 0, MAX_WINDOW_LAYERS), hidden: [], travel: false, visible: true }) : null,
+        toolpath: t ? paths(t, { layer: index, below: Math.min(location.below ?? 0, MAX_WINDOW_LAYERS), hidden: [], travel: false, visible: true,
+            colorBy: isInterfaceRule(rule) && t.overview?.materials?.length > 1 ? "filament" : "role" }) : null,
         compare: null, partner: null,
     };
 }
@@ -159,7 +161,7 @@ function overrideView(scene, input, camera) {
     for (const [key, fields] of Object.entries({
         section: ["axis", "enabled", "keep", "position", "layerLink", "objects"],
         camera: ["target", "direction", "up", "distance", "zoom"], compare: ["id", "mode", "showing"],
-        toolpath: ["key", "layer", "below", "hidden", "travel", "visible"],
+        toolpath: ["key", "layer", "below", "hidden", "colorBy", "hiddenFilaments", "travel", "visible"],
     })) {
         const value = input[key];
         if (value === undefined || (value === null && ["compare", "toolpath"].includes(key))) continue;
@@ -241,16 +243,17 @@ export async function prepareView(scene, { saved, input, camera } = {}) {
         if (saved && (previous?.sha256 !== t.source.sha256 || !isDeepStrictEqual(previous.transform, [...t.transform]))) {
             missing(`Toolpath or placement changed: ${t.label}`);
         }
-        slices.push({ t, view: t.viewFor(previous ?? {}) });
+        slices.push({ t, view: t.viewFor(previous ? { colorBy: "role", hiddenFilaments: [], ...previous } : {}) });
     }
     const [shown, partner] = slices;
     if (input?.toolpath && !shown) invalid("Select a toolpath before setting a layer.");
     if (shown) {
         const driver = pair ? slices.find((p) => p.t === scene.comparePair(c).rail) : shown;
         if (input?.toolpath || (pair && input?.compare)) {
-            const { layer, below, hidden, travel, visible = true } = input.toolpath ?? {};
+            const { layer, below, hidden, colorBy, hiddenFilaments, travel, visible = true } = input.toolpath ?? {};
             if (input?.toolpath?.key && input.toolpath.key !== driver.t.key) invalid("Use the comparison rail toolpath.");
-            driver.view = driver.t.viewFor({ layer, below, hidden, travel, visible });
+            driver.view = driver.t.viewFor({ layer, below, hidden, colorBy, hiddenFilaments, travel, visible });
+            if (pair && hiddenFilaments) for (const side of slices) side.view.hiddenFilaments = driver.view.hiddenFilaments;
             shown.view.visible = visible;
             const parent = scene.sliceParent(scene.slices.get(shown.t.key));
             if (!pair && parent && visible) {

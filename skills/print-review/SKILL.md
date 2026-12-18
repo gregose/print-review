@@ -373,6 +373,13 @@ Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `
 `weightG` with their sources. `observed` counts deposited feed and derives mass by role;
 keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
 Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
+In the Toolpath inspector, **Tool changes** steps through switch layers. Expand a filament under
+**Filament estimates** to read its breakdown. In **Line inspector**, **Role** shows the slots
+that printed each role; **Filament** colours by slot. For example, `goto_layer` with
+`{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and
+all tower lines. Both filters stay active across colour changes. Clear both arrays to show
+all extrusion. Travel is independent. In comparisons, action filters apply to both sides;
+Overlay retains its spatial colours. Read `status.toolpath.view` for the shown side.
 
 Read `analyze.supportInterface.rules` for `slice.interfaceMaterial`, `slice.interfaceLayers` and
 `slice.interfaceContact`. Check status and `observed.patches` for actual slots, distinct heights,
@@ -682,7 +689,7 @@ number and view. Editing an entry keeps its view. Choosing a color in **Model** 
 For example, `view: {"camera":{"target":[0,1,5],"direction":[1,-0.06,0.05],"distance":19,"zoom":1},"section":{"axis":"x","position":0},"translucent":true}`
 frames an X cut. Target is in model mm, direction points toward the eye in displayed axes
 with Z up. `visible` lists model IDs, `placement` names a placement ID, `toolpath` takes
-`key`, zero-based `layer`, `below`, `hidden` and `travel`, and `compare` takes `id`,
+`key`, zero-based `layer`, `below`, `hidden`, `colorBy`, `hiddenFilaments` and `travel`, and `compare` takes `id`,
 `mode` and `showing`. Use `null` to clear `toolpath` or `compare`. For linked Z select
 the layer and use `section: {"axis":"z","layerLink":true}`. Use `set_view` with these
 same fields only when moving the shared view is the goal.

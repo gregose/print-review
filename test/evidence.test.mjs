@@ -684,6 +684,10 @@ test("slot evidence combines estimates by ID with observed roles and keeps zero,
     }));
     const { materials } = metricsOf({ ...sparse, job: art.job, raw: {} });
     assert.deepEqual(materials.map((m) => m.lengthMm), [null, 4]);
+    const imported = await readSliceArtifact(synthetic(copy, "high-tool", { text: supportGcode({ tools: 2 }).replaceAll("T1 H-1", "T63 H-1") }));
+    const high = metricsOf({ ...imported, raw: {} }).materials.at(-1);
+    assert.equal(high.index, 64);
+    assert.equal(high.observed.support_interface.filamentMm, 3);
 });
 
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {

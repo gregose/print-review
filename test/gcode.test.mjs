@@ -12,6 +12,7 @@ import { generate, squareExpected, SQUARE, E_PER_MM, PURGE_E } from "../fixtures
 await import("./support/register.mjs");
 const { parseGcode, roleOf, ROLES, GcodeParser, summarizeHeader } = await import("../com.github.copilot/extensions/print-review/lib/gcode.mjs");
 const { ToolpathLayer, readSliceFolder, gcodeFrom3mf, parseMatrix, SEGMENT_FLOATS } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
+const { segmentKind, EXTRUDE } = await import("../com.github.copilot/extensions/print-review/web/beads.js");
 const { parseExtruderOffsets, gcodeBedOffset } = await import("../com.github.copilot/extensions/print-review/lib/extruder-offset.mjs");
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "fixtures");
@@ -140,7 +141,7 @@ test("a slice folder applies its placement: toolpaths land in model coordinates"
     const packed = layer.pack(0);
     assert.equal(packed.length % SEGMENT_FLOATS, 0);
     for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
-        if (Math.floor(packed[o + 8] / 32) !== 1) continue;
+        if (segmentKind(packed[o + 8]) !== EXTRUDE) continue;
         for (const k of [0, 1, 3, 4]) assert.ok(packed[o + k] >= -1e-4 && packed[o + k] <= SQUARE.size + 1e-4, "extrusion outside the model square");
     }
     const z = layer.layerZ(0);
@@ -236,7 +237,7 @@ test("a real OrcaSlicer slice (10 mm cube on an MK4S, rotated 30°) matches its 
     for (let i = 0; i < s.layers; i++) {
         const packed = layer.pack(i);
         for (let o = 0; o < packed.length; o += SEGMENT_FLOATS) {
-            if (Math.floor(packed[o + 8] / 32) !== 1) continue;
+            if (segmentKind(packed[o + 8]) !== EXTRUDE) continue;
             for (const k of [0, 1, 3, 4]) {
                 const axis = k % 3;
                 assert.ok(packed[o + k] >= cube.min[axis] + half - 1e-3 && packed[o + k] <= cube.max[axis] - half + 1e-3,
@@ -456,6 +457,12 @@ test("each move uses its own mapped offset and filament diameter on either side 
     const stats = layer.layerStats(0);
     assert.deepEqual(stats.boundsMm.max.slice(0, 2), [32, 23]);
     assert.deepEqual(stats.toolChanges.map((e) => e.to), [1, 0]);
+    layer.setView({ colorBy: "filament", hiddenFilaments: [1, 1], hidden: ["support"] });
+    assert.throws(() => layer.setView({ hiddenFilaments: [0] }), /filament slots/);
+    assert.throws(() => layer.setView({ colorBy: "tool" }), /colorBy/);
+    layer.setView({ colorBy: "role" });
+    assert.deepEqual(layer.view.hiddenFilaments, [1]);
+    assert.deepEqual(layer.view.hidden, ["support"]);
     const packed = layer.pack(0);
     assert.ok(packed.some((v, i) => !(i % SEGMENT_FLOATS) && v === 22 && packed[i + 3] === 32));
 });

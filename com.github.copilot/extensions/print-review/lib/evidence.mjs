@@ -9,7 +9,7 @@ import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { MODEL_ROLES, headerAmount, parseGcode, roleOf, toolSummary } from "./gcode.mjs";
+import { MAX_TOOL, MODEL_ROLES, headerAmount, parseGcode, roleOf, toolSummary } from "./gcode.mjs";
 import { KEY_SETTINGS, comparisonInputs, presetRows, sliceInputs } from "./inputs.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
@@ -24,7 +24,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ARTIFACT_KINDS = new Set(["orca-statistics", "bambu-result"]);
 const MAX_ARTIFACTS = 16;
-const LIMITS = { settings: 50, features: 40, materials: 16, layers: 20, list: 50, keys: 50 };
+const LIMITS = { settings: 50, features: 40, materials: MAX_TOOL, layers: 20, list: 50, keys: 50 };
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const round = (v, d = 4) => (num(v) === null ? null : Math.round(v * 10 ** d) / 10 ** d);

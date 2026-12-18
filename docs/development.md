@@ -241,6 +241,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   the palette lists the line types of both halves, so a type only the other toolpath has (Support when A has
   none) still has a toggle, and hiding it applies to both halves; Flip lists the side on screen, and
   Overlay hides the palette in favour of its Only A / Only B / Both key.
+  For multiple filaments, Role lists observed slots; Filament colours and filters the same
+  paths by one-based slot. A shared slot row requires the same index, preset and preset hash,
+  material, nozzle and display colour. Otherwise each side has its own toggle. Hidden roles and
+  hidden slots both exclude extrusions, including from Overlay matching. Travel stays independent.
+  Review saves both filters and the colour mode; interface findings reveal the witness layer,
+  outline the passes and project the model boundary onto that layer. Back restores the prior view.
   When line times are available the palette shows whole-print estimates, with separate A and B
   figures in Side by side. Pane captions, the Line inspector and comparison tables share the same
   A/B marks. Print times and differences use the same compact format (`13m 16s`, `+24s`). Toolpath rows
@@ -1132,9 +1138,10 @@ change the result but are not modelled (`M221` flow, `M220` speed, `G10`/`G11` f
 feature labels keep the slicer's name and draw under a generic role. G-code is only read, never run.
 
 The page fetches one layer at a time from `toolpath/<id>/<layer>` (9 floats per segment: two
-endpoints, width, height and a role/kind code) and builds GPU geometry only for the visible window (the
+endpoints, width, height and `role + 32 * kind + 128 * tool`) and builds GPU geometry only for the visible window (the
 current layer plus up to 200 below), with a bounded cache. Travel moves are drawn for the current
-layer only.
+layer only. The tool is zero-based. Beads on different tools never join. Overlay changes just
+the role bits: a change of filament alone does not count as a change of position.
 
 Extrusions are drawn as nominal beads, the way Bambu Studio's and PrusaSlicer's G-code previews draw
 them (`web/beads.js`, which is pure and unit-tested; our own implementation of that approach). Each

@@ -7,7 +7,7 @@ import { readFile, lstat, open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
+import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, MAX_TOOL, summarizeHeader } from "./gcode.mjs";
 import { readZip } from "./zip.mjs";
 import { gcodeBedOffset, moveXY, translationXY } from "./extruder-offset.mjs";
 import { apply } from "./mesh.mjs";
@@ -20,7 +20,7 @@ const MAX_GCODE_BYTES = 1024 * 1024 * 1024;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const MAX_WINDOW_LAYERS = 200;
 const MAX_BEAD_HEIGHT = 2;
-// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, height, role + 32 * kind.
+// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, height, role + 32 * kind + 128 * tool.
 // Width and height are the slicer's nominal bead size in mm; 0 means the G-code doesn't state it.
 export const SEGMENT_FLOATS = 9;
 
@@ -247,7 +247,7 @@ export class ToolpathLayer {
             ? { normal: this.up, offset: this.inverse[11] } : null;
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
-        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: false, visible: true };
+        this.view = { layer: 0, below: 0, hidden: [], colorBy: "role", hiddenFilaments: [], travel: false, syncSection: false, visible: true };
         // Read-only slice summary and matching compare reports for the inspector (set by the scene).
         this.overview = null;
         this.compares = [];
@@ -379,7 +379,7 @@ export class ToolpathLayer {
             const w = tp.widths[i];
             out[o++] = w > 0 && Number.isFinite(w) ? w : 0;
             out[o++] = this.moveHeight(i, layer);
-            out[o++] = tp.roles[i] + 32 * kind;
+            out[o++] = tp.roles[i] + 32 * kind + 128 * tp.tools[i];
         }
         return out;
     }
@@ -408,6 +408,16 @@ export class ToolpathLayer {
                 throw new CanvasError("input_invalid", `hidden must list roles from: ${ROLES.join(", ")}`);
             }
             view.hidden = [...new Set(input.hidden)];
+        }
+        if (input.colorBy !== undefined) {
+            if (!["role", "filament"].includes(input.colorBy)) throw new CanvasError("input_invalid", "colorBy must be role or filament");
+            view.colorBy = input.colorBy;
+        }
+        if (input.hiddenFilaments !== undefined) {
+            if (!Array.isArray(input.hiddenFilaments) || !input.hiddenFilaments.every((s) => Number.isInteger(s) && s >= 1 && s <= MAX_TOOL)) {
+                throw new CanvasError("input_invalid", `hiddenFilaments must list filament slots from 1 to ${MAX_TOOL}`);
+            }
+            view.hiddenFilaments = [...new Set(input.hiddenFilaments)];
         }
         if (input.travel !== undefined) {
             if (typeof input.travel !== "boolean") throw new CanvasError("input_invalid", "travel must be true or false");

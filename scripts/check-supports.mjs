@@ -89,6 +89,16 @@ async function dualChecks(engine) {
         check(`${engine}: measured layer differences belong to this Toolpath`, count.expected === 2 && count.count > 0 &&
             annotations.length === Number(count.count !== count.expected) && layers.findings.every((f) => f.no && annotations.some((a) => a.id === f.id)),
         `${count.count} of ${count.expected} top layers, ${annotations.length} findings`);
+        if (annotations.length) {
+            await review.gotoLayer({ layer: 1, below: 1, colorBy: "role", hidden: ["support_interface"], hiddenFilaments: [2] });
+            await review.navigate(annotations[0].itemId);
+            const focused = review.status().toolpath.view;
+            await review.navigate(null);
+            const back = review.status().toolpath.view;
+            check(`${engine}: Review reveals interface passes and Back restores both filters`, focused.layer === patch.layer &&
+                focused.colorBy === "filament" && !focused.hidden.length && !focused.hiddenFilaments.length &&
+                back.layer === 1 && back.below === 1 && back.colorBy === "role" && back.hidden.includes("support_interface") && back.hiddenFilaments.includes(2));
+        }
         if (engine === "bambu") check("Studio: editable dual-material project replays independently", (await exportProject({ sliceId }, ctx)).verified);
     } finally {
         await review.close();

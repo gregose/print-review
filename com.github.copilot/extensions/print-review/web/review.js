@@ -10,6 +10,19 @@ export const PRESETS = {
     right: [1, 0, 0],
 };
 
+// The orbit target can be outside the part. In camera space the eye looks down -Z.
+export function updateCameraDepth(cam, bounds) {
+    if (bounds.isEmpty()) return;
+    cam.updateMatrixWorld();
+    const { min, max } = bounds.clone().applyMatrix4(cam.matrixWorldInverse);
+    // Toolpath bounds follow bead centres. Leave room for their width and for rounding at long distances.
+    const margin = Math.max(1, -min.z * 1e-5);
+    cam.far = Math.max(margin, -min.z + margin);
+    // Inside the box, retain 13 bits of relative precision at the far plane with a 24-bit depth buffer.
+    cam.near = Math.max(cam.far / 2048, -max.z - margin);
+    cam.updateProjectionMatrix();
+}
+
 export const MODEL_COLORS = {
     Teal: "#1FE0B8", Violet: "#AE77FF", Sky: "#4BBEFF", Coral: "#FF7967", Leaf: "#8EDB64",
     Indigo: "#748BFF", Gold: "#F4C452", Rose: "#F671AC", Slate: "#7592A8", Silver: "#B8BFCC",

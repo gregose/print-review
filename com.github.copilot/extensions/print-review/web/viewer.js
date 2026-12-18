@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels,
+    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
@@ -392,6 +392,15 @@ function drawModels(cam, width, height, mask = null) {
 
 // Side by side is two viewports of one scene with one camera, so orbiting moves both.
 function drawScene(cam, width, height, inset = splitInset(width)) {
+    // Visibility can change without a camera event. Include guides and travel in depth, not Fit.
+    const bounds = visibleBounds();
+    if (grid) bounds.expandByObject(grid);
+    if (planeGroup.visible) bounds.expandByObject(planeGroup);
+    if (overlayGroup.visible) bounds.expandByObject(overlayGroup);
+    if (state?.toolpath?.view.travel) {
+        for (const { group } of Object.values(slots)) if (group.visible) bounds.expandByObject(group);
+    }
+    updateCameraDepth(cam, bounds);
     if (!splitView()) {
         applyVisibility();
         setFrame(modelMatrix());
@@ -576,10 +585,7 @@ function frame(cam, direction, box, aspect) {
         distance = Math.max(distance, depth + Math.abs(corner.dot(right)) / tanH, depth + Math.abs(corner.dot(up)) / tanV);
     }
     distance *= 1.08;
-    const radius = box.getSize(new THREE.Vector3()).length() / 2;
     cam.position.copy(center).addScaledVector(d, distance);
-    cam.near = Math.max(distance - radius * 2, radius / 500, 0.01);
-    cam.far = distance + radius * 4;
     cam.aspect = aspect;
     cam.lookAt(center);
     cam.updateProjectionMatrix();
@@ -605,14 +611,6 @@ function frameView(direction, box) {
     controls.update();
     requestRender();
 }
-
-controls.addEventListener("change", () => {
-    const radius = visibleBounds().getSize(new THREE.Vector3()).length() / 2 || 100;
-    const distance = camera.position.distanceTo(controls.target);
-    camera.near = Math.max(distance - radius * 2, radius / 500, 0.01);
-    camera.far = distance + radius * 4;
-    camera.updateProjectionMatrix();
-});
 
 // ---------- Layers ----------
 
@@ -5957,7 +5955,6 @@ async function screenshot(request) {
         const factor = (tanV * viewAspect) / (tanV * aspect);
         const offset = shotCamera.position.clone().sub(controls.target).multiplyScalar(factor);
         shotCamera.position.copy(controls.target).add(offset);
-        shotCamera.far = camera.far + offset.length();
     }
     shotCamera.updateProjectionMatrix();
 

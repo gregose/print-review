@@ -188,9 +188,11 @@ project-scoped extension shadows the installed one.
   use the original STL frame. Replace matrices rather than multiplying them on each change.
   Picks are converted back to STL coordinates
   before they are stored or sent; the picking plane is derived from the model-space section plane
-  for each render. Entering or leaving toolpath view refits the camera in its current direction; the
-  grid lies under everything loaded, as drawn. Plain G-code stays in bed coordinates (G-code plus
-  the extruder offset) unless given a transform; without placement it cannot drive a model cut.
+  for each render. The grid lies under everything loaded, as drawn. Each draw sets the near and
+  far planes from the visible bounds in camera space, including the grid, section guide, markup
+  and travel. Hiding paths in the same placement keeps the camera and orbit target in place.
+  Plain G-code stays in bed coordinates (G-code plus the extruder offset) unless given a transform;
+  without placement it cannot drive a model cut.
 - **Measurement:** distance with snapping and ΔX/ΔY/ΔZ, point-to-plane, clearance, angles,
   hole/boss circles, extents/volume/area/mass, wall thickness at a point and minimum wall over the
   model. Sections report loops, perimeters, hole fits and the minimum in-plane wall width. Clicks on

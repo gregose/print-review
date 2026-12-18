@@ -475,9 +475,6 @@ button.quiet { border-color: transparent; }
 .tag-ab { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 4px; font-weight: 700; font-size: 11px; color: #ffffff; flex: none; padding: 0; min-height: 0; border: 0; }
 .tag-ab.a { background: var(--side-a); }
 .tag-ab.b { background: var(--side-b); color: #1f2328; }
-.sub.sides { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.sub.sides .ab { max-width: 100%; }
-.sub.sides .nm { max-width: none; overflow-wrap: anywhere; }
 #compare-bar .key { gap: 4px 10px; flex-wrap: wrap; }
 .key-item { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .swatch.faded { opacity: 0.35; }
@@ -708,21 +705,16 @@ button.quiet { border-color: transparent; }
 #tree .rm, #tree .rm-space { flex: 0 0 24px; width: 24px; min-height: 24px; color: var(--muted); }
 #tree .rm[aria-disabled="true"] { opacity: 0.45; cursor: default; background: transparent; border-color: transparent; }
 #tree .rm:not([aria-disabled]):is(:hover, :focus-visible) { color: var(--danger); }
-.sec-head { display: flex; align-items: baseline; gap: 6px; margin: 14px 0 6px; }
+.sec-head { display: flex; align-items: baseline; gap: 6px; margin: 18px 0 6px; }
 .sec-head h3 { margin: 0 !important; }
-.src { margin-left: auto; font-size: 10px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 0 6px; white-space: nowrap; }
-.summary { margin: 4px 0 8px; }
+/* A section's source: plain text at the right of its heading. */
+.src { margin-left: auto; color: var(--muted); white-space: nowrap; }
 .status { margin-top: 8px; }
 .status.warn { color: var(--danger); }
 .small { font-size: 11px; word-break: break-all; }
 table.delta { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 table.delta th { text-align: left; color: var(--muted); font-weight: normal; font-size: 11px; padding: 0 4px 2px 0; }
 table.delta td { padding: 2px 4px 2px 0; vertical-align: top; overflow-wrap: break-word; }
-table.inputs { table-layout: fixed; }
-table.inputs td { overflow-wrap: anywhere; }
-table.inputs td:first-child { color: var(--muted); }
-table.delta .up { color: var(--danger); }
-table.delta .down { color: var(--true-color-green, #1a7f37); }
 .replay-details summary { cursor: pointer; padding: 4px 0; }
 .replay-details table { table-layout: fixed; }
 .replay-details table.delta td { overflow-wrap: anywhere; }
@@ -731,26 +723,36 @@ table.delta .down { color: var(--true-color-green, #1a7f37); }
 .drawer-wrap { position: relative; display: none; }
 #toast button { min-height: 22px; padding: 0 6px; margin-left: 6px; color: var(--accent); font-weight: var(--font-weight-semibold, 600); }
 
-#inspector { border-top: 1px solid var(--line); padding-top: 8px; }
-.integrity { display: grid; justify-items: start; gap: 4px; }
-#inspector.slice-facts {
+/* Every inspector: sentence-case section headings with the source as plain text, and facts in one style. */
+#inspector {
+    border-top: 1px solid var(--line);
+    padding-top: 8px;
     --muted: color-mix(in srgb, var(--fg) 78%, var(--bg));
     font-variant-numeric: tabular-nums;
 }
-#inspector.slice-facts :is(h2, h3) {
-    font: inherit;
-    font-weight: var(--font-weight-semibold, 600);
-    color: var(--fg);
-    text-transform: none;
-    letter-spacing: normal;
-}
+.integrity { display: grid; justify-items: start; gap: 4px; }
 /* The selected object's kind, under its pinned row. */
-#inspector h2.kind-line { font: inherit; font-weight: normal; color: var(--muted); margin: 0 0 6px; }
-.slice-facts .sec-head, #inspector.slice-facts .modifier-section > h3 { margin: 18px 0 6px; }
-.slice-facts .src { font: inherit; border: 0; padding: 0; }
-.slice-facts .mono, .slice-facts table.delta th, .slice-facts .row-item .meta { font: inherit; }
-.slice-facts .row-item .body { line-height: inherit; }
-.slice-facts .facts + .facts { margin-top: 3px; }
+#inspector h2.kind-line { display: flex; align-items: center; gap: 8px; font-size: var(--text-body-medium, 14px); font-weight: var(--font-weight-semibold, 600); color: var(--fg); margin: 0 0 8px; }
+/* Who made a comparison. Sources stay plain text at the right of a section heading. */
+#inspector .pill { font-size: 11px; font-weight: normal; line-height: 16px; padding: 0 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); }
+#inspector .description { margin: -2px 0 10px; }
+/* A comparison's two sides: a part both share spans A and B; a part that differs shows each, then what differs inside it. */
+table.sides { width: 100%; border-collapse: collapse; table-layout: fixed; }
+table.sides :is(th, td) { text-align: left; vertical-align: top; padding: 2px 6px 2px 0; overflow-wrap: anywhere; font-weight: normal; }
+table.sides tr:first-child th { padding-bottom: 4px; }
+table.sides th[scope="row"] { color: var(--muted); }
+table.sides tr.sub th { padding-left: 12px; }
+table.sides td.same, table.sides tr.note td { color: var(--muted); }
+/* The comparison inspector's tables and facts share one label column, so A and B line up in every section. */
+#inspector.comparison { --label-col: 7.75em; }
+#inspector.comparison dl.facts { grid-template-columns: var(--label-col) minmax(0, 1fr); }
+#inspector.comparison :is(table.sides, table.delta) { table-layout: fixed; }
+#inspector.comparison :is(table.sides, table.delta) tr:first-child > :first-child { width: calc(var(--label-col) + 10px); box-sizing: border-box; }
+#inspector.comparison table.delta td { overflow-wrap: anywhere; }
+#inspector .modifier-section > h3 { margin: 18px 0 6px; }
+#inspector :is(.mono, table.delta th, .row-item .meta) { font: inherit; }
+#inspector .row-item .body { line-height: inherit; }
+#inspector .facts + .facts { margin-top: 3px; }
 .region-group {
     margin-inline: 4px;
     border: 1px solid var(--line);
@@ -785,17 +787,14 @@ button.review-link:hover { text-decoration: underline; }
     word-break: break-word;
 }
 #inspector h3 {
-    font-size: 11px;
+    font: inherit;
     font-weight: var(--font-weight-semibold, 600);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    color: var(--muted);
+    color: var(--fg);
     margin: 14px 0 6px;
 }
 .sub { color: var(--muted); margin-bottom: 6px; word-break: break-word; }
 
 dl.facts { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 3px 10px; margin: 0; }
-dl.facts.comparison-layers { grid-template-columns: auto minmax(0, 1fr); }
 dl.facts dt { color: var(--muted); }
 dl.facts dd { margin: 0; font-variant-numeric: tabular-nums; word-break: break-word; }
 dl.facts dd.bad { color: var(--danger); }

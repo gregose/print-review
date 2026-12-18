@@ -89,24 +89,6 @@
     #compare-bar.geometry-bar :is(.key, .showing) { grid-row: 2; grid-column: 1 / -1; justify-self: start; max-width: 100%; }
 }
 
-.volume-unit { text-transform: none; letter-spacing: normal; }
-.volumes { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
-.volumes :is(th, td) { font-weight: normal; text-align: right; padding: 1px 0 1px 10px; vertical-align: baseline; }
-.volumes th { color: var(--muted); }
-.volumes thead th { font-size: 11px; padding-top: 0; white-space: nowrap; }
-.volumes th:first-child { width: 100%; padding-left: 0; text-align: left; overflow-wrap: anywhere; }
-.volumes td { white-space: nowrap; }
-.volume-version { display: flex; gap: 3px; }
-.volume-version > :first-child { white-space: nowrap; flex: none; }
-.volume-version .nm { min-width: 0; }
-dl.volume-summary {
-    border-top: 1px solid var(--line);
-    margin-top: 5px;
-    padding-top: 5px;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: 3px 16px;
-}
-
 .review-tools, #filter-count, #filter-panel label { display: flex; align-items: center; gap: 6px; }
 .review-tools > button { flex: 1; justify-content: center; }
 #filter-panel label { justify-content: space-between; margin: 6px 1px; }

@@ -134,9 +134,9 @@ For two closed solids, **Overlay** calculates the material in each version from 
 
 For toolpaths, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
-**Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then what changed. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Geometry + global walls 2 → 4**. A local change names its region, such as **Print Z 5–10 mm**.
+**Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then which parts differ. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Version and Slice profile differ**. A local change names its region, such as **Print Z 5–10 mm**.
 
-Open the row to see differing inputs side by side and shared inputs once, including the full printer, process and filament preset names. **Geometry changed, settings controlled** means placement, slicer version, presets, overrides, local settings and effective settings matched. Hover over the result for the checks or a version for its full model hash.
+Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 
 Enter the first or next height from **Current layer** on the rail. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 

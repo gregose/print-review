@@ -9,6 +9,7 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
+import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -1566,13 +1567,6 @@ function sliceSource(sl) {
     return [inputName(sl, i), i?.region, local, slicePlacement(sl)?.label ?? i?.placement, i?.engine ?? sl.engine].filter(Boolean).join(" · ");
 }
 
-function shortHash(side, other) {
-    const hash = side.sha256;
-    if (!hash) return null;
-    const length = Math.max(7, 1 + [...hash].findIndex((ch, i) => ch !== other.sha256?.[i]));
-    return hash.slice(0, length);
-}
-
 function geometryVersion(c, side) {
     const layer = layers.get(c[side])?.layer;
     return layer ? versionName(layer) : c.labels?.[side] ?? "?";
@@ -1613,14 +1607,7 @@ function modifierTitle(c, slice) {
     const other = sliceById(slice.id === c.a ? c.b : c.a);
     return other?.modifiers?.[0]?.title === m.title && slice.mask && other.mask && other.mask !== slice.mask ? `${m.title} · ${slice.mask}` : m.title;
 }
-// A setting value with its unit, unless the slicer already wrote one ("15%").
-const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
-function comparisonMeta(c) {
-    if (c.kind === "geometry") return c.b ? "Geometry · Two versions" : "Geometry · Diff report";
-    const missing = c.unknownInputs.length ? `Unverified: ${c.unknownInputs.join(", ")}` : "";
-    return ["Toolpath", c.changeLabel || (!missing && "No input changes"), missing].filter(Boolean).join(" · ");
-}
-const comparisonTitle = (c) => `${comparisonName(c)} · ${comparisonMeta(c)}`;
+const comparisonTitle = (c) => `${comparisonName(c)} · ${KIND_NAMES[c.kind]} · ${comparisonMeta(c)}`;
 
 // Measurements and notes keep the number they were given when made, in the list and on screen.
 function pinNo(id) {
@@ -2271,7 +2258,7 @@ function renderInspector() {
     const profile = profileById(id);
     const region = regionById(id);
     const comparison = comparisonById(id);
-    host.classList.toggle("slice-facts", Boolean(slice));
+    host.classList.toggle("comparison", Boolean(comparison));
     if (comparison) host.replaceChildren(...comparisonInspector(comparison));
     else if (profile) host.replaceChildren(...profileInspector(profile));
     else if (region) host.replaceChildren(...regionInspector(region));
@@ -2373,13 +2360,12 @@ function modifierFacts(slice, settings) {
     const { target, observed, requested } = m;
     const name = regionName(m);
     const changes = [], summary = [];
-    for (const [key, label, unit] of [["wall_loops", "Walls", ""], ["sparse_infill_density", "Infill", "%"], ["layer_height", "Layer height", " mm"]]) {
+    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
         const value = requested[key];
         if (value == null) continue;
         const base = settings?.find((s) => s.key === key)?.value;
-        const display = (v) => String(v).endsWith(unit) ? String(v) : `${v}${unit}`;
-        changes.push([label, base == null ? "–" : display(base), display(value)]);
-        summary.push(`${display(value)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
+        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
+        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
     }
     const id = `${slice.id}:modifier:${m.id}`;
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
@@ -2434,7 +2420,7 @@ function modifierFacts(slice, settings) {
 }
 
 // The selected object's kind, above its facts. The pinned row above it carries the name.
-const kindLine = (text) => el("h2", { class: "kind-line", text });
+const kindLine = (text, pill) => el("h2", { class: "kind-line" }, el("span", { text }), pill ? el("span", { class: "pill", text: pill }) : "");
 
 // Opens a related object in the tab that lists it.
 function inspectorLink(text, open) {
@@ -2543,27 +2529,14 @@ function sliceInspector(slice) {
     ];
 }
 
-const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
 const isUnsupported = (rule) => checkFamily(rule) === "unsupported_extrusion";
-const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
 
 function findingsFor(id) {
     const items = (state.annotations ?? []).filter((a) => a.comparisonId === id);
     const changes = comparisonById(id)?.findingChanges;
-    const out = [];
-    if (changes) {
-        const labels = CHANGE_TYPES.filter((k) => k !== "unverified" || changes[k].length).map((k) => `${changes[k].length} ${k}`);
-        out.push(el("p", { text: labels.join(" · ") }));
-        if (changes.incomplete.length) {
-            const checks = [...new Set(changes.incomplete.map(checkName))];
-            out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
-        }
-        const reasons = [...new Set(changes.unverified.flatMap(({ reason }) => reason ? [reason[0].toUpperCase() + reason.slice(1)] : []))];
-        if (reasons.length) out.push(el("p", { class: "muted", text: reasons.join(" · ") }));
-    }
-    if (!changes && items.length) out.push(el("p", { text: `${items.length} Review item${items.length === 1 ? "" : "s"}` }));
-    if (!out.length) return [];
-    return [heading("Findings"), ...out];
+    const rows = changes ? findingRows(changes).map(([label, value, title]) => [label, value, title ? { title, describe: true } : {}])
+        : items.length ? [["Review items", String(items.length)]] : [];
+    return rows.length ? [heading("Findings"), facts(rows)] : [];
 }
 
 function deltaTable(columns, rows) {
@@ -2581,8 +2554,7 @@ function signed(delta, format) {
 function comparisonFigures({ a, b, delta, reason }, format, unit) {
     const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: `${v} ${unit}` }) : "–";
     const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
-    return [value(a), value(b), el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "",
-        text: text || "Unavailable", title: text ? `${delta} ${unit}` : reason ?? "" })];
+    return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
 
 function replayDifferences(c) {
@@ -2641,66 +2613,38 @@ function geometryVolumes(c) {
     const totals = c.volumesMm3;
     const material = c.material?.status === "completed" ? c.material : null;
     if (!totals && !material) return [];
-    const head = heading("Volumes", "stl");
-    head.querySelector("h3").append(el("span", { class: "volume-unit", text: " (mm³)" }));
-    const columns = ["Version"];
-    if (totals) columns.push("Total");
-    if (material) columns.push("Only here");
-    const body = el("tbody");
-    const table = el("table", { class: "volumes", "aria-label": "Volumes in cubic millimeters" },
-        el("thead", {}, el("tr", {}, ...columns.map((text) => el("th", { scope: "col", text })))), body);
-    const reasons = [];
-    for (const side of ["a", "b"]) {
-        const letter = side.toUpperCase();
-        const label = el("span", { class: "volume-version" }, el("span", { text: `${letter} - ` }), geometryText(geometryVersion(c, side)));
-        const row = el("tr", {}, el("th", { scope: "row" }, label));
-        if (totals) {
-            row.append(el("td", { text: volumeAmount(totals[side]) }));
-            const reason = totals[`reason${letter}`];
-            if (!Number.isFinite(totals[side]) && reason) reasons.push(el("p", { class: "muted", text: `${letter}: ${reason}` }));
-        }
-        if (material) row.append(el("td", { text: volumeAmount(material[side]?.volumeMm3) }));
-        body.append(row);
-    }
-    const results = [];
-    if (material) results.push(["Both", volumeAmount(material.both?.volumeMm3)]);
-    if (totals) results.push(["Difference (B − A)", signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "Unavailable"]);
-    const summary = facts(results);
-    summary.classList.add("volume-summary");
-    return [head, table, summary, ...reasons];
+    const head = heading("Volumes (mm³)", "stl");
+    const rows = [];
+    if (totals) rows.push(["Total", volumeAmount(totals.a), volumeAmount(totals.b), signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "–"]);
+    if (material) rows.push(["Only here", volumeAmount(material.a?.volumeMm3), volumeAmount(material.b?.volumeMm3), ""]);
+    const table = deltaTable(["", sideMark(c, "a"), sideMark(c, "b"), "Δ"], rows);
+    if (material) table.append(el("tr", {}, el("td", { text: "Both" }), el("td", { colspan: "2", text: volumeAmount(material.both?.volumeMm3) }), el("td")));
+    const reasons = ["a", "b"].flatMap((side) => {
+        const letter = side.toUpperCase(), reason = totals?.[`reason${letter}`];
+        return totals && !Number.isFinite(totals[side]) && reason ? [[`${letter} volume`, reason]] : [];
+    });
+    return [head, table, ...(reasons.length ? [facts(reasons)] : [])];
 }
 
 function comparisonInspector(c) {
-    const byline = el("p", { class: "sub sides" }, el("span", { text: c.by === "agent" ? "By the agent" : "By the user" }));
-    if (c.kind === "toolpath") byline.append(sideLabel(c, "a"), sideLabel(c, "b"));
     const out = [
-        kindLine(`${KIND_NAMES[c.kind]} comparison`),
-        byline,
-        ...comparisonFacts(c),
-        c.summary ? el("p", { class: "summary", text: c.summary }) : "",
+        kindLine(`${KIND_NAMES[c.kind]} comparison`, c.by === "agent" ? "Agent" : "User"),
+        c.summary ? el("p", { class: "description", text: c.summary }) : "",
+        abTable(c, sideParts(c, { a: geometryVersion(c, "a"), b: c.b && geometryVersion(c, "b") })),
         ...findingsFor(c.id),
     ];
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         const sideColumns = () => [toolpathMark("a"), toolpathMark("b")];
-        if (d.origin === "re-slice") out.push(el("p", { class: "status", text: "Bambu Studio re-sliced the exported project at the reviewed placement." }));
-        if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
-        if (d.comparability) {
-            const title = d.checks?.map(({ name, status, reason }) => `${titleCase(name)}: ${status}${reason ? ` (${reason})` : ""}`).join("\n")
-                || d.meaning || d.comparability;
-            out.push(el("p", { class: "status", title, "aria-description": title, text: d.meaning || d.comparability }));
-        }
-        if (d.modifiers?.length) {
-            out.push(heading("Modifiers", "gcode"));
-            for (const r of d.modifiers) {
+        const measured = (d.modifiers ?? []).filter((r) => r.inside);
+        if (measured.length) {
+            out.push(heading("Local modifier", "gcode"));
+            for (const r of measured) {
                 const key = r.change === "removed" ? c.a : c.b;
                 const slice = sliceById(key);
                 const before = r.change === "changed" && sliceById(c.a);
                 const titles = [before && modifierTitle(c, before), modifierTitle(c, slice) ?? slice?.settingsLabel ?? r.id];
-                out.push(el("span", { text: titles.filter(Boolean).join(" → ") }));
-                const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
-                out.push(el("p", { class: "sub", text: [side, titleCase(r.change), !d.models && (r.reason ?? r.status)].filter(Boolean).join(" · ") }));
-                if (!r.inside) continue;
+                if (measured.length > 1) out.push(el("p", { text: titles.filter(Boolean).join(" → ") }));
                 const rows = [];
                 const add = (name, a, b, format = fmt) => {
                     const text = (v) => Number.isFinite(v) ? format(v) : "–";
@@ -2733,11 +2677,8 @@ function comparisonInspector(c) {
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
-        if (d.changes?.length || d.resets?.length) {
-            out.push(heading("Settings that differ", d.resets?.length || d.changes?.some((r) => r.requested) ? "report" : "gcode"));
-            if (d.changes.length) out.push(deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [
-                el("span", { title: ch.key, text: `${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}` }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
-            if (d.resets?.length) out.push(deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
+        if (d.resets?.length) {
+            out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
         if (c.layers && state.toolpath && state.partner) {
@@ -2747,22 +2688,19 @@ function comparisonInspector(c) {
                 if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
                 return `${i + 1} · ${fmt(tp.layers[i][0], 4)} mm`;
             };
-            const rows = facts([["a", ta], ["b", tb]].map(([side, tp]) => {
-                const { text, title } = layerChange(c.currentLayer, side);
-                return [toolpathMark(side), [z(side, tp, c.layers[side]), text].filter(Boolean).join(" · "), { title, describe: Boolean(title) }];
-            }));
-            rows.classList.add("comparison-layers");
-            out.push(heading(layerHeading(d.layers, c.currentLayer), "gcode"), rows);
+            const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
+            const parts = [...layerParts(d.layers, c.currentLayer), { label: "Current", a: z("a", ta, c.layers.a), b: z("b", tb, c.layers.b) }];
+            if (ca.text || cb.text) parts.push({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
+            out.push(heading("Layers", "gcode"), abTable(c, parts));
         }
         if (d.differences) out.push(...replayDifferences(c));
-        if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
     }
     out.push(...geometryVolumes(c));
     const diff = c.diffReport;
     if (diff?.mode === "report") {
         const report = diff.report;
-        const rows = [];
+        const rows = [["Status", report.status ?? "Missing"]];
         if (report.reason !== undefined) rows.push(["Reason", String(report.reason)]);
         for (const key of ["net_boolean_volume_delta_mm3", "surface_area_delta_mm2", "tolerance_mm3", "byte_identical"]) {
             if (report[key] !== undefined) rows.push([key, typeof report[key] === "number" ? fmt(report[key], 4) : String(report[key])]);
@@ -2772,29 +2710,9 @@ function comparisonInspector(c) {
             const hash = diff.inputHashCheck[role];
             if (hash !== "match") rows.push([`${titleCase(role)} hash`, hash, hash === "MISMATCH" ? { cls: "bad" } : {}]);
         }
-        out.push(heading("Diff report", "diff"), el("p", { class: "status warn", text: `Status: ${report.status ?? "(missing)"}` }), facts(rows));
-        if (c.report) out.push(el("p", { class: "mono small", text: c.report }));
+        out.push(heading("Result", "diff"), facts(rows));
     }
     return out;
-}
-
-function layerHeading(layers, current) {
-    const mismatch = layers?.firstMismatch;
-    if (mismatch) {
-        const { index, baseline, candidate } = mismatch;
-        const thickness = baseline && candidate && baseline.zMm === candidate.zMm;
-        const at = (l) => {
-            if (!l) return "finished";
-            const mm = thickness ? l.heightMm : l.zMm;
-            return Number.isFinite(mm) ? `${fmt(mm, 4)} mm` : "unknown";
-        };
-        return `${thickness ? "Thickness differs" : "Schedules differ"} at layer ${index + 1}: A ${at(baseline)}, B ${at(candidate)}`;
-    }
-    if (!current) return "Current layer";
-    const count = layers.changedAmounts;
-    const first = current.index < layers.firstChange?.index;
-    const next = current.nextZMm === null ? "" : ` · ${first ? "first" : "next"} ${fmt(current.nextZMm, 4)} mm`;
-    return `Current layer · ${count ? `${count} changed` : "Path and filament totals match"}${next}`;
 }
 
 function layerChange(current, side) {
@@ -2812,47 +2730,35 @@ function layerChange(current, side) {
     return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
 }
 
-function comparisonFacts(c) {
-    if (c.kind !== "toolpath" || !c.detail?.comparability) return [];
-    const { a, b } = c.sides;
-    const shared = [], different = [];
-    const field = (label, value) => {
-        const left = value(a), right = value(b);
-        if (left && left === right) shared.push([label, left]);
-        else if (left || right) different.push([label, left || "–", right || "–"]);
-    };
-    field("Version", (s) => shortHash(s, s === a ? b : a));
-    if (a.placement !== b.placement || !c.changedInputs.includes("placement")) field("Placement", (s) => s.placement);
-    else if (a.modelToBed && b.modelToBed) {
-        const origin = (s) => [3, 7, 11].map((i) => fmt(s.modelToBed[i], 3)).join(", ") + " mm";
-        if (origin(a) !== origin(b)) field("Model origin", origin);
+function sideTitle(c, side) {
+    if (c.kind === "geometry") {
+        const layer = layers.get(c[side])?.layer;
+        return [geometryVersion(c, side), layer?.info.source.sha256].filter(Boolean).join("\n");
     }
-    field("Engine", (s) => s.engine);
-    field("Printer", (s) => s.printer);
-    field("Process", (s) => s.process);
-    field("Filament", (s) => s.filaments?.join(", "));
-    field("Region", (s) => {
-        const region = s.region && regionCaption({ name: s.regionName, label: s.region });
-        if (a.region !== b.region || !c.changedInputs.includes("region")) return region;
-        return [region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
-    });
-    field("Local", (s) => s.local);
-    const out = [el("p", { class: "status", text: comparisonMeta(c) })];
-    for (const check of c.detail.checks ?? []) {
-        if (check.status === "unverified" && check.reason) out.push(el("p", { class: "muted", text: `${check.name}: ${check.reason}` }));
+    const slice = sliceById(c[side]);
+    return slice ? [sliceSource(slice), slice.preset, c.sides[side].sha256, slice.sliceId].filter(Boolean).join("\n") : sideName(c, side);
+}
+
+function sideMark(c, side) {
+    const mark = toolpathMark(side);
+    mark.title = sideTitle(c, side);
+    return mark;
+}
+
+// One table for anything shown per side: a value both sides share spans both columns, muted.
+function abTable(c, parts) {
+    const table = el("table", { class: "sides" }, el("tr", {}, el("th", {}), el("th", { scope: "col" }, sideMark(c, "a")), el("th", { scope: "col" }, sideMark(c, "b"))));
+    for (const p of parts) {
+        const changed = p.changed ?? p.a !== p.b;
+        const row = el("tr", { class: [p.sub && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
+            el("th", { scope: "row", text: p.label }));
+        // A value only one side recorded splits the row without counting as a change.
+        const muted = changed ? "" : "same";
+        if (p.span || (!changed && p.a === p.b)) row.append(el("td", { colspan: "2", class: muted, text: p.span ?? p.a }));
+        else row.append(el("td", { class: muted, text: p.a }), el("td", { class: muted, text: p.b }));
+        table.append(row);
     }
-    if (different.length) {
-        const table = deltaTable(["", toolpathMark("a"), toolpathMark("b")], different);
-        table.classList.add("inputs");
-        out.push(table);
-    }
-    if (shared.length) out.push(heading("Shared"), facts(shared));
-    const refs = ["a", "b"].map((key) => {
-        const side = c.sides[key], slice = sliceById(c[key]);
-        return [key.toUpperCase(), [side.version, slice?.label, slice?.sliceId ?? side.sliceId].filter(Boolean).join(" · ")];
-    });
-    out.push(el("details", {}, el("summary", { text: "Toolpath sources" }), facts(refs)));
-    return out;
+    return table;
 }
 
 // ---------- Toolpath inspector ----------

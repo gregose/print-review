@@ -40,6 +40,7 @@ com.github.copilot/extensions/print-review/
   lib/views.mjs                             # capture, prepare and restore Review views
   web/review.js                             # view presets, colors, Review filters, mask contours and orbit
   web/panel.js                              # side panel tabs, per-tab selection and what a new scene selects
+  web/comparison.js                         # comparison sides by part, list meta, finding and layer rows
   web/translucent.js                        # model walls and modifier glass
   web/overlay.js                            # material regions, shared lighting and mask contact
   web/grip.js                               # Section chevron direction and projected drag motion
@@ -335,9 +336,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   panel shows them.
 - **Compare tab:** **Comparisons** (+ New comparison). Either picker can choose any listed toolpath,
   labelled with version, global settings or process, local modifier, placement and engine, or any
-  version for geometry. Browsing never removes a toolpath. Rows show both sides in order, the kind and
-  all changed inputs. The inspector names the author and shows shared and differing inputs before the
-  deltas. Selecting a row opens it and pins it; Exit closes it and the inspector stays, so its leading
+  version for geometry. Browsing never removes a toolpath. Rows show both sides in order, then which
+  parts differ (**Version and Slice profile differ**) and any unverified inputs; the icon gives the kind.
+  Selecting a row opens it and pins it; Exit closes it and the inspector stays, so its leading
   slot stays empty. **‹** goes back to the list without closing the comparison. Removing asks nothing
   and offers Undo in the toast; the agent sees the removal in `status`.
 - **Lists and inspectors:**
@@ -353,11 +354,30 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   The inspector shows the selection: a Version's STL geometry (size, lowest point, volume,
   triangles, integrity with its finding count) and source; a toolpath's read-only overview (engine,
   presets used against requested, key settings, overrides, modifiers and support material by line
-  type; unavailable values say so); or a comparison with its summary, finding changes (counts of
-  resolved, remaining, new and unverified), estimates A/B/Δ, support material A/B/Δ and settings that
-  differ (toolpath) or volumes and the diff report quoted as reported (geometry). Settings that differ
-  use the overview's readable labels (the slicer key in the tooltip) and leave out bookkeeping such as
-  preset names and `different_settings_to_system`.
+  type; unavailable values say so); or a comparison (below). Every inspector is a kind line, then
+  sections: a semibold heading with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
+  in muted text, over label and value rows.
+- **Comparison inspector:** the kind (**Toolpath comparison** or **Geometry comparison**) with an
+  **Agent** or **User** pill, and the agent's `summary` under it. One table gives A and B for each part
+  of a Toolpath: **Version**, **Placement**, **Slice profile** and, when either side has one, **Local
+  modifier**. A part both sides share shows its value once across both columns. A part that differs is
+  followed by what differs inside it: engine, printer, process, filament and preset source, then
+  settings. With the same presets every differing setting is listed, marking one the jobs requested
+  without a G-code difference **(requested)**. When the printer, process or filament presets or their
+  source differ, only the overrides are listed, because most preset values differ. A re-slice keeps the
+  reviewed side's inputs; its Slice profile is **Exported project**, followed by the settings the
+  re-slice changed. A value only one side recorded reads **Not recorded** and isn't a change. A Region that kept its name but moved shows where
+  each side's is. An **Unverified** row closes the table, naming the checks that couldn't be verified
+  (reasons in its tooltip). A geometry comparison's table has its two Versions. Then **Findings**
+  (nonzero resolved, remaining, new and unverified counts, or **Changes · None**, and **Not compared**
+  checks), **Estimates** and **Support material** as A, B and a neutral Δ (– when unavailable), and
+  **Layers**: changed layers and the next change, or the first layer where the schedules differ with
+  each side's height. Geometry comparisons show **Volumes (mm³)** or the diff report's **Result**.
+  Setting rows use the overview's readable labels with the slicer key in the tooltip, and leave out
+  bookkeeping such as preset names and `different_settings_to_system` (a re-slice lists it as **Preset
+  edit marker**). Hashes, job IDs and the input
+  checks are in each side's tag tooltip and in `status.comparisons[].detail`. The rules are in
+  `web/comparison.js`; the label column is shared by every section so values line up.
 - **Geometry comparisons:** A and B indicate order. Each version keeps its own color,
   including for removed material (A) and added material (B). Reversing the pair swaps
   the letters, not the colors. Only the letter ink adjusts for contrast. The letter and

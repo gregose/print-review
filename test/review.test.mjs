@@ -196,8 +196,8 @@ test("Subject choices never read the same: a shared comparison title takes its c
         { subject: { type: "toolpath", key: "slice:836c3c" } }];
     const title = "Original · Walls 2 → Smaller cavity · Walls 2";
     const names = {
-        "slice:836c3c": { label: title, detail: `${title} · Toolpath · Geometry changed, settings controlled`, ref: "836c3c → 72cf98" },
-        "slice:8df28a": { label: title, detail: `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4`, ref: "8df28a → 45ba50" },
+        "slice:836c3c": { label: title, detail: `${title} · Toolpath · Version differs`, ref: "836c3c → 72cf98" },
+        "slice:8df28a": { label: title, detail: `${title} · Toolpath · Version and Local modifier differ`, ref: "8df28a → 45ba50" },
     };
     const name = (s) => s.type === "toolpath" ? { label: title, ref: "836c3c" }
         : s.b === "slice:76bc8b" ? { ...names["slice:8df28a"], ref: "8df28a → 76bc8b" } : names[s.a];
@@ -205,9 +205,9 @@ test("Subject choices never read the same: a shared comparison title takes its c
     const labels = [...subjectLabels(subjects, name).values()];
     assert.deepEqual(labels, [
         title,
-        `${title} · Toolpath · Geometry changed, settings controlled`,
-        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 45ba50`,
-        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 76bc8b`,
+        `${title} · Toolpath · Version differs`,
+        `${title} · Toolpath · Version and Local modifier differ · 8df28a → 45ba50`,
+        `${title} · Toolpath · Version and Local modifier differ · 8df28a → 76bc8b`,
     ]);
     assert.equal(new Set(labels.slice(1)).size, 3);
 });

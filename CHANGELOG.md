@@ -44,8 +44,7 @@ Earlier versions were not tagged.
 - **Toolpaths** replaces **Slices** in Model. `status` lists `toolpaths` and `sliceProfiles`.
   `list_presets` discovers installed presets and settings; `list_profiles` remains an alias.
 - **Comparisons** shows both versions and their settings, including when geometry, placement,
-  presets and local settings change together. The inspector groups shared inputs and compares
-  differences side by side.
+  presets and local settings change together.
 - The modifier detail and toolpath names say **Print Z** for height ranges, as in
   **Print Z 5–10 mm · Walls 4**. A range above the placed model reports
   **Print Z ends at 10 mm; this placement is 8 mm tall.** A Print Z endpoint taken from a section
@@ -71,6 +70,15 @@ Earlier versions were not tagged.
   agent shows opens in its tab. Inspectors no longer link to Review items; use Review's Subject
   filter. Slice profile and Region names are set by the agent.
 - Review groups indent nested items to the group's label, and the guide ends at the last one.
+- A comparison's inspector leads with its kind, an **Agent** or **User** pill and the `summary`. One
+  table gives A and B for each part (Version, Placement, Slice profile and any Local modifier): a part
+  both sides share shows once, and a changed part lists what changed inside it. When the presets
+  differ, only the overrides are listed. An **Unverified** row names checks that couldn't be
+  verified. Findings, Estimates, Support material and Layers follow with a neutral Δ. Compare rows say
+  which parts differ, as in **Version and Slice profile differ**. Hashes, job IDs and the input checks
+  stay in `status`.
+- Every inspector uses the same section headings, with the source (G-code, Slicer estimate, STL) on
+  the right.
 
 ### Fixed
 - OrcaSlicer slices show the selected printer, process and filament preset names instead of

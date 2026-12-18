@@ -607,6 +607,35 @@ test("overlapping replies keep both authors and the linked note through a stale 
     assert.equal(annotations[0].measurementId, m.id);
 });
 
+test("draft snapshots belong to their renderer and discussion, not the latest attachments", async (t) => {
+    const panel = await open(t, tempDir(t));
+    const { itemId } = await panel.annotate({ text: "Check the base." });
+    const other = await panel.annotate({ text: "Check the top." });
+    const attach = async (itemId, label) => {
+        const { draft } = await panel.handleUi({ view: "editor", kind: "prepare_reply_link", itemId, link: { label, view: {} } });
+        return { draft };
+    };
+    const first = await attach(itemId, "Before the cut");
+    await panel.setView({ section: { axis: "z", position: 1 } });
+    for (let i = 0; i < 201; i++) await attach(other.itemId, "Discard");
+    const links = [first];
+    for (let i = 0; i < 8; i++) links.push(await attach(itemId, `Cut ${i}`));
+    const send = (view, input) => panel.handleUi({ kind: "annotate", view, input });
+    const input = { itemId, replyId: "retry", text: "See these views.", links };
+    await assert.rejects(send("another", input), { code: "view_unavailable" });
+    await assert.rejects(send("editor", { ...input, itemId: other.itemId }), { code: "view_unavailable" });
+    const altered = structuredClone(input);
+    altered.links[0].draft.link.label = "Different";
+    await assert.rejects(send("editor", altered), { code: "view_unavailable" });
+    await send("editor", input);
+    await panel.setView({ section: { enabled: false } });
+    assert.equal((await send("editor", input)).replyId, input.replyId);
+    const { replies } = panel.listFindings({ itemId }).annotations[0];
+    assert.equal(replies.length, 1);
+    assert.deepEqual(replies[0].links.map((l) => l.view.section.enabled), [false, ...Array(8).fill(true)]);
+    assert.ok(!readFileSync(panel.doc.sessionFile, "utf8").includes(first.draft.signature));
+});
+
 test("a stale panel cannot reopen or restore a deleted measurement through a reply", async (t) => {
     const workspace = tempDir(t);
     const panel = await open(t, workspace);

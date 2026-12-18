@@ -5691,13 +5691,13 @@ function appendReplies(list, itemId, replies) {
         if (!reply.links) continue;
         const links = el("div", { class: "reply-links" });
         row.append(links);
-        reply.links.forEach(({ label, detail, issue }, linkIndex) => {
+        reply.links.forEach(({ label, detail, issue, retryable }, linkIndex) => {
             const target = { itemId, replyId: reply.replyId, linkIndex };
             const link = el("button", { type: "button", class: "review-link", text: label, title: detail,
                 id: `link-${threadKey(target)}`, "aria-description": detail });
             const error = el("span", { role: "alert", class: "muted" });
             if (issue) {
-                link.disabled = true;
+                link.disabled = !retryable;
                 error.textContent = ` · ${issue}`;
             }
             link.addEventListener("click", async () => {
@@ -5789,7 +5789,7 @@ function conversation(a) {
         $(`delete-question-${itemId}`)?.remove();
         refresh();
         try {
-            draft.links.push(await postAction({ kind: "prepare_reply_link", link }));
+            draft.links.push(await postAction({ kind: "prepare_reply_link", itemId, link }));
         } catch (failure) {
             draft.error = failure.message;
         } finally {
@@ -5807,7 +5807,7 @@ function conversation(a) {
         submit.textContent = draft.pending ? "Posting…" : "Reply";
         submit.setAttribute("aria-disabled", String(Boolean(draft.pending || draft.preparing) || !draft.text.trim()));
         const select = current.querySelector("select");
-        select.disabled = Boolean(draft.pending || draft.preparing || draft.links.length >= 8);
+        select.disabled = Boolean(draft.pending || draft.preparing);
         select.options[0].textContent = draft.preparing ? "Attaching…" : "Attach…";
         current.querySelector(".draft-links").replaceChildren(...draft.links.map(({ label, detail }, i) => {
             const remove = iconButton("close", `Remove ${label}`, () => {
@@ -5840,14 +5840,16 @@ function conversation(a) {
         if (!text || draft.pending || draft.preparing) return;
         $(`delete-question-${itemId}`)?.remove();
         const links = draft.links.map(({ draft }) => ({ draft }));
-        if (draft.attempt?.text !== text || JSON.stringify(draft.attempt.links ?? []) !== JSON.stringify(links)) {
-            draft.attempt = { itemId, text, replyId: crypto.randomUUID(), ...(links.length && { links }) };
+        const signatures = links.map(({ draft }) => draft.signature).join(".");
+        if (draft.attempt?.text !== text || draft.attempt.signatures !== signatures) {
+            draft.attempt = { text, signatures, replyId: crypto.randomUUID() };
         }
         draft.pending = true;
         draft.error = "";
         refresh();
         try {
-            const receipt = await postAction({ kind: "annotate", input: draft.attempt });
+            const input = { itemId, text, replyId: draft.attempt.replyId, ...(links.length && { links }) };
+            const receipt = await postAction({ kind: "annotate", input });
             if (receipt?.replyId !== draft.attempt.replyId) throw new Error("Could not confirm the reply. Try again.");
             if (draft.text.trim() === text) draft.text = "";
             draft.links = [];

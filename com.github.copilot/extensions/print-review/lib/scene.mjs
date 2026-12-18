@@ -34,7 +34,7 @@ import { isUnsupportedRule } from "./unsupported.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
 import { PRESETS, SIDE_RGB, SUBJECT_REFS, comparisonSubject, rgb, sameSubject, subjectKey, subjectOf, toolpathSubject } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
-import { bindReplyLink, describeReplies, linkIssue, prepareReplyView } from "./reply-links.mjs";
+import { bindReplyLink, describeReplies, draftLink, linkIssue, prepareReplyView, readDraftLink } from "./reply-links.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
 // The view whose own control made a change. State broadcasts carry it as `origin`, so that view keeps its
@@ -125,7 +125,7 @@ export class Review {
         this.layerUnlinked = false;
         this.view = { preset: "iso", version: 0, translucent: false };
         this.history = [];
-        this.draftLinks = new Map();
+        this.draftKey = newId(32);
         this.linkFailures = new WeakMap();
         this.navigation = { version: 0, selected: null };
         this.error = null;
@@ -204,10 +204,11 @@ export class Review {
         }
         if (message.kind === "prepare_reply_link") {
             return this.run(async () => {
+                if (!message.view || !message.itemId || !this.doc.annotations.some((a) => a.itemId === message.itemId)) {
+                    throw new CanvasError("input_invalid", "Choose a discussion for the link.");
+                }
                 const link = await bindReplyLink(this, message.link, this.captureCamera(message.capture), this.doc);
-                const draft = newId();
-                if (this.draftLinks.size >= 200) this.draftLinks.delete(this.draftLinks.keys().next().value);
-                this.draftLinks.set(draft, link);
+                const draft = draftLink(this.draftKey, message.view, message.itemId, link);
                 return { draft, label: link.label, detail: link.detail };
             });
         }
@@ -480,7 +481,6 @@ export class Review {
             for (const e of this.slices.values()) e.check?.worker?.terminate();
             this.slices.clear();
             this.history = [];
-            this.draftLinks.clear();
             this.navigation = { version: this.navigation.version + 1, selected: null };
             this.shownSlice = null;
             this.placedVersion = null;
@@ -3066,12 +3066,11 @@ export class Review {
             let result;
             try {
                 result = await this.doc.reply(input, createdBy, async (links, doc) => {
-                    if (!Array.isArray(links) || !links.length || links.length > 8) throw new CanvasError("input_invalid", "Attach 1 to 8 links.");
+                    if (!Array.isArray(links) || !links.length) throw new CanvasError("input_invalid", "Give at least one link.");
                     const bound = [];
                     for (const spec of links) {
                         if (createdBy === "user" && spec?.draft && Object.keys(spec).length === 1) {
-                            const link = this.draftLinks.get(spec.draft);
-                            if (!link) throw new CanvasError("view_unavailable", "Link expired. Attach it again.");
+                            const link = readDraftLink(this.draftKey, uiOrigin.getStore(), input.itemId, spec.draft);
                             await prepareReplyView(this, link, doc);
                             bound.push(link);
                         } else {
@@ -3085,7 +3084,6 @@ export class Review {
                 if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
                 throw new CanvasError("save_failed", "Could not save the reply.");
             }
-            for (const spec of input.links ?? []) this.draftLinks.delete(spec.draft);
             const { replies, ...receipt } = result;
             // Patch only the conversation. A full scene refresh would reset live
             // controls, including a layer drag or text selection in another panel.

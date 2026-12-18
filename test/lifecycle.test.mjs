@@ -68,14 +68,14 @@ test("reply links keep one discussion, its original evidence and a single return
     const f = await act("annotate", { text: "Edge", severity: "low", comparisonId: pair.id });
     const camera = { direction: [1, 0, 0], target: [1, 1, 2], distance: 40 };
     const { version } = await (await fetch(`${url}state`)).json();
-    const { draft } = await ui({ kind: "prepare_reply_link", link: { label: "Here", view: {} }, capture: { revision: version, camera } });
+    const { draft } = await ui({ kind: "prepare_reply_link", view: "editor", itemId, link: { label: "Here", view: {} }, capture: { revision: version, camera } });
     await act("set_view", { section: { axis: "x", position: 1 } });
     const before = await act("status");
     const input = { itemId, text: "Compare the rims.", replyId: "pair", links: [
         { label: "Rims", view: { compare: { id: pair.id, mode: "side" }, camera } },
         { label: "Revision", version: b.id }, { label: "Span", itemId: m.itemId }, { label: "Edge", itemId: f.itemId },
     ] };
-    const user = { kind: "annotate", input: { itemId, text: "From here.", replyId: "point", links: [{ draft }] } };
+    const user = { kind: "annotate", view: "editor", input: { itemId, text: "From here.", replyId: "point", links: [{ draft }] } };
     await Promise.all([act("annotate", input), ui(user)]);
     assert.equal((await ui(user)).replyId, "point");
     assert.deepEqual((await act("status")).view, before.view);
@@ -95,7 +95,7 @@ test("reply links keep one discussion, its original evidence and a single return
     const session = await api.act(directory, "list_findings", { scope: "session", itemId });
     assert.equal(session.annotations[0].canvas.instanceId, ctx.instanceId);
     assert.deepEqual(session.annotations[0].replies, replies);
-    await api.open(ctxFor(ws.dir, "revisions", {}));
+    const reopened = await api.open(ctxFor(ws.dir, "revisions", {}));
     assert.deepEqual((await read()).replies, replies);
     const follow = (linkIndex) => act("select_review_item", { itemId, replyId: "pair", linkIndex });
     await follow(0);
@@ -117,14 +117,22 @@ test("reply links keep one discussion, its original evidence and a single return
     assert.deepEqual((await read()).replies.find((r) => r.replyId === "pair").links.slice(2).map((l) => l.issue),
         ["Item unavailable", "Item changed"]);
     for (const i of [2, 3]) await assert.rejects(follow(i), { code: "view_unavailable" });
+    const original = readFileSync(ws.tube);
     copyFileSync(ws.ladder, ws.tube);
     await assert.rejects(follow(1), /Version changed/);
     assert.equal((await read()).replies.find((r) => r.replyId === "pair").links[1].issue, "Version changed");
     rmSync(ws.tube);
     await assert.rejects(follow(0), /Version unavailable/);
+    const failed = (await (await fetch(`${reopened.url}state`)).json()).annotations.find((a) => a.itemId === itemId);
+    assert.equal(failed.replies.find((r) => r.replyId === "pair").links[0].retryable, true);
     assert.deepEqual((await act("status")).view, before.view);
     assert.equal((await act("status")).review.canGoBack, false);
     assert.equal((await act("annotate", input)).replyId, "pair");
+    writeFileSync(ws.tube, original);
+    await follow(0);
+    assert.equal((await act("status")).compare.mode, "side");
+    assert.equal((await read()).replies.find((r) => r.replyId === "pair").links[0].issue, undefined);
+    await act("review_back");
     await assert.rejects(act("annotate", { ...input, links: input.links.slice(1) }), { code: "input_invalid" });
     await assert.rejects(act("annotate", { ...input, replyId: "invalid", links: [{ label: "Both", version: a.id, view: {} }] }), { code: "input_invalid" });
     assert.equal((await read()).replies.length, 2);

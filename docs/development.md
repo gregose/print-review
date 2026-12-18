@@ -567,8 +567,10 @@ Panel messages posted to `/ui` (a JSON object with `kind`) that concern the revi
 - `{kind: "annotate", input}` returns `{id, itemId, no}` for a new annotation. The panel sends
   a `noteId` with the request to reuse the item's UUID on retry. For a reply use
   `input: {itemId, text, replyId}`; the receipt includes the saved `replyId`. For each attachment,
-  `prepare_reply_link` takes `link` and the renderer's `capture` and returns a temporary `draft`
-  handle. Include `links: [{draft}]` in the reply input. Only the bound view is saved.
+  `prepare_reply_link` takes `itemId`, `link` and the renderer's `capture`. The renderer keeps
+  the returned `draft` snapshot until removal or confirmed posting and sends `links: [{draft}]`
+  on each attempt. The provider verifies the snapshot against the renderer and discussion,
+  then checks the original evidence. The saved reply contains no draft or signature.
   When deleting a discussion, the panel sends `lastReplyId` alongside `input: {remove}`.
   The provider checks the latest saved reply under the write lock before deleting.
 - A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
@@ -1250,12 +1252,13 @@ that item with different text, links or authorship fails. `list_findings` with `
 that item and its thread, including with `scope: "session"`. Replies keep the original number,
 author, pin, Subject, view, links and status.
 
-Optional `links` takes one to eight entries. Each has a `label` (up to 80 characters) and
+Optional `links` takes a nonempty array. Each entry has a `label` (up to 80 characters) and
 one of `view` (the `set_view` fields, `{}` for the current view), `version` (Version ID),
 `comparisonId` or `itemId` (measurement, note or finding). A link stores its label, `detail`,
 Subject, prepared view and any target item's identity. The provider checks the source and
 content, ordered pair, job and G-code hashes, and the target item's saved evidence before
-navigation. `issue` names a missing or changed binding. Removing a comparison leaves a
+navigation. `issue` names a missing or changed binding. With `retryable: true`, opening the
+link rechecks the original source without replacing it. Removing a comparison leaves a
 discussion's Subject and view intact. `select_review_item` takes the parent `itemId`, `replyId`
 and zero-based `linkIndex` to open a link. `review_back` returns directly to that discussion
 even after intervening item selections. The renderer keeps drafts, caret and focus locally.

@@ -1139,7 +1139,7 @@
                             "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Retry with the same itemId, text and links." },
                             "links": {
                                 "description": "Optional named links under a reply. Saves each target without moving the view.",
-                                "type": "array", "minItems": 1, "maxItems": 8,
+                                "type": "array", "minItems": 1,
                                 "items": {
                                     "type": "object", "additionalProperties": false, "required": ["label"],
                                     "oneOf": [{ "required": ["view"] }, { "required": ["version"] }, { "required": ["comparisonId"] }, { "required": ["itemId"] }],

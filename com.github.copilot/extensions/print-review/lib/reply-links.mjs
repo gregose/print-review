@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // A reply points at a frozen view, never at a panel-local object ID alone.
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { subjectOf } from "../web/review.js";
 import { digest } from "./review.mjs";
@@ -13,6 +14,22 @@ const fingerprint = ({ id, no, text, kind, view, position, measurementId, analys
     digest({ id, no, text, kind, view, position, measurementId, inputHash: analysis?.inputHash, result });
 const required = (view) => view.models.filter((m) => m.visible || m.source === view.placement?.source
     || m.sha256 === view.compare?.a || m.sha256 === view.compare?.b);
+
+// The renderer owns the snapshot until receipt or discard. Authenticate it on
+// return, without keeping a provider-side copy or trusting a client-supplied view.
+const signature = (key, owner, itemId, link) =>
+    createHmac("sha256", key).update(JSON.stringify([owner, itemId, link])).digest();
+
+export function draftLink(key, owner, itemId, link) {
+    return { link, signature: signature(key, owner, itemId, link).toString("base64url") };
+}
+
+export function readDraftLink(key, owner, itemId, draft) {
+    const actual = Buffer.from(typeof draft.signature === "string" ? draft.signature : "", "base64url");
+    const expected = signature(key, owner, itemId, draft.link);
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) unavailable("Link expired. Attach it again.");
+    return draft.link;
+}
 
 // Derive availability from this panel, not the panel that posted the message.
 export function linkIssue(link, doc, scene) {
@@ -35,7 +52,7 @@ export function linkIssue(link, doc, scene) {
     for (const p of [view.toolpath, view.partner].filter(Boolean)) {
         const e = scene.slices.get(p.key);
         if (!e) return "Toolpath unavailable";
-        if (e.stale || (e.gcodeSha256 && e.gcodeSha256 !== p.sha256) || (e.jobSha256 && p.jobSha256 && e.jobSha256 !== p.jobSha256)) {
+        if ((e.gcodeSha256 && e.gcodeSha256 !== p.sha256) || (e.jobSha256 && p.jobSha256 && e.jobSha256 !== p.jobSha256)) {
             return "Toolpath changed";
         }
     }
@@ -45,8 +62,11 @@ export function describeReplies(replies, doc, scene) {
     return replies.map(({ linkRequest, links, ...reply }) => {
         if (!links) return reply;
         return { ...reply, links: links.map((link) => {
-            const issue = linkIssue(link, doc, scene) ?? scene?.linkFailures?.get(link);
-            return issue ? { ...link, issue } : link;
+            const issue = linkIssue(link, doc, scene);
+            if (issue) return { ...link, issue };
+            const stale = [link.view.toolpath, link.view.partner].some((p) => p && scene.slices.get(p.key)?.stale);
+            const failure = scene.linkFailures?.get(link) ?? (stale && "Toolpath changed");
+            return failure ? { ...link, issue: failure, retryable: true } : link;
         }) };
     });
 }

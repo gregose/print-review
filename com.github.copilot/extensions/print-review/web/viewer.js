@@ -2817,7 +2817,9 @@ function comparisonInspector(c) {
     if (jobs && c.open && c.layers && state.toolpath && state.partner) {
         const rail = railTp().layers;
         const stops = interfaceStops(sliceById(c.a), sliceById(c.b), rail);
-        out.push(heading("Layers", "gcode"));
+        const stop = stops.find(([z]) => z === c.currentLayer?.zMm)?.[1];
+        const rows = [...layerPaths(c.currentLayer, stop), ...layerParts(c.detail.layers, c.currentLayer)];
+        if (stops.length || rows.length || c.currentLayer) out.push(heading("Layers", "gcode"));
         if (stops.length) {
             const links = el("div", { class: "layer-stops" });
             for (const [z, label] of stops) {
@@ -2829,8 +2831,6 @@ function comparisonInspector(c) {
             }
             out.push(links);
         }
-        const stop = stops.find(([z]) => z === c.currentLayer?.zMm)?.[1];
-        const rows = [...layerPaths(c.currentLayer, stop), ...layerParts(c.detail.layers, c.currentLayer)];
         if (rows.length) out.push(abTable(c, rows));
         if (c.currentLayer) out.push(layerAmounts(c));
     }
@@ -2956,7 +2956,7 @@ function abTable(c, parts) {
         if (p.group && group !== p.group) table.append(el("tr", {}, el("th", { class: "setting-group", colspan: "3", text: p.group })));
         group = p.group;
         const changed = p.changed ?? p.a !== p.b;
-        const row = el("tr", { class: [p.sub && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
+        const row = el("tr", { class: [p.sub && !p.group && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
             el("th", { scope: "row", text: p.label }));
         // A value only one side recorded splits the row without counting as a change.
         const muted = changed ? "" : "same";

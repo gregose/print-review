@@ -1485,7 +1485,7 @@ test("a slice is named by its overrides, else Default, and by its pose; ids with
     assert.equal(sliceLabel({ sliceId: "fixture-mk4s-cube-10mm", profiles }), "fixture-mk4s-cube-10mm");
     // A turned model is named by its pose too, so two poses of the same settings read apart.
     assert.equal(sliceLabel({ sliceId: "20261214-071903Z-0a1b2c", profiles, overrides: { enable_support: 1 },
-        placement: { rotateXDeg: 30, rotateYDeg: 0, rotateZDeg: 0 } }), "Supports 1; rotated X 30°");
+        placement: { rotateXDeg: 30, rotateYDeg: 0, rotateZDeg: 0 } }), "Supports On; rotated X 30°");
     assert.equal(sliceLabel({ sliceId: "20261214-071904Z-0a1b2d", profiles, overrides: {},
         placement: { faceNormal: [0, 1, 0], rotateZDeg: 90 } }), "Default; face (0, 1, 0) down, turned Z 90°");
     assert.equal(sliceLabel({ sliceId: "20261214-071905Z-0a1b2e", profiles, overrides: {}, placement: { rotateZDeg: 0, center: [90, 90] } }), "Default");

@@ -99,7 +99,8 @@
 #review-list h3 { margin: 12px 4px 4px; font-size: inherit; }
 #review-list > li:first-child h3 { margin-top: 4px; }
 .review-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-#review-priority { color: var(--danger); }
+.check-alert { padding-bottom: 6px; margin-bottom: 8px; border-bottom: 1px solid var(--line); }
+#review-priority { color: var(--danger); min-height: 26px; }
 .check-summary { border-bottom: 1px solid var(--line); padding-block: 4px; overflow-wrap: anywhere; }
 .check-summary .check-toggle, .witness { width: 100%; background: transparent; border: 0; text-align: left; padding: 4px; white-space: normal; display: flex; align-items: baseline; gap: 6px; }
 .check-toggle > svg, .witness .pin-no { flex: none; align-self: flex-start; margin-top: 2px; }

@@ -134,20 +134,25 @@
     <canvas id="triad" width="88" height="88"></canvas>
     <p id="toast" class="overlay" role="status" hidden></p>
   </div>
-  <aside id="side" aria-label="Model and review">
+  <aside id="side" aria-label="Review and inspection">
     <div class="tabs" role="tablist" aria-label="Panel">
-      <button type="button" role="tab" id="tab-scene" aria-controls="panel-scene" aria-selected="true">Model</button>
-      <button type="button" role="tab" id="tab-profiles" aria-controls="panel-profiles" aria-selected="false" tabindex="-1" hidden>Profiles <span id="profiles-count" class="count"></span></button>
-      <button type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false" tabindex="-1" hidden>Compare <span id="compare-count" class="count"></span></button>
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>
+      <button type="button" role="tab" id="tab-inspect" aria-controls="panel-inspect" aria-selected="true">Inspect</button>
     </div>
-    <!-- One list and one inspector move to the open tab. Selecting a row pins it above its inspector. -->
-    <section id="panel-scene" role="tabpanel" aria-labelledby="tab-scene">
+    <section id="panel-inspect" role="tabpanel" aria-labelledby="tab-inspect">
+      <div class="inspect-nav">
+        <button type="button" id="collection-back" hidden></button>
+        <button type="button" id="catalogue-toggle" popovertarget="catalogue">Catalogue</button>
+      </div>
+      <div id="catalogue" popover>
+        <button type="button" data-collection="scene">Model</button>
+        <button type="button" data-collection="profiles">Slice profiles</button>
+        <button type="button" data-collection="compare">Comparisons</button>
+        <button type="button" id="new-comparison">New comparison…</button>
+      </div>
       <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
       <div id="inspector" hidden></div>
     </section>
-    <section id="panel-profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden></section>
-    <section id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden></section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
       <div class="review-tools">
         <button type="button" id="review-home" hidden>Review</button>

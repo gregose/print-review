@@ -6,7 +6,66 @@ import { CHECK_FAMILIES, checkFamily, regionCaption } from "./review.js";
 
 const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmt = (value, digits = 2) => Number.isFinite(value) ? Number(value.toFixed(digits)).toString() : String(value);
-const settingName = (key) => titleCase(key.replaceAll("_", " "));
+export const KEY_SETTINGS = [
+    ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
+    ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
+    ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],
+    ["curr_bed_type", "Plate"], ["enable_support", "Supports"], ["filament_type", "Material"],
+    ["wall_generator", "Wall generator"], ["support_type", "Support type"],
+];
+const labels = new Map(KEY_SETTINGS);
+export const settingName = (key) => labels.get(key) ?? titleCase(key.replaceAll("_", " ").trim());
+
+export function settingValue(key, value) {
+    if (value == null) return "Not recorded";
+    if (Array.isArray(value)) return value.map((v) => settingValue(key, v)).join(", ");
+    if (typeof value === "object") return JSON.stringify(value);
+    const text = String(value);
+    if (key === "enable_support" || key === "enable_prime_tower") {
+        if (/^(1|true|on)$/i.test(text)) return "On";
+        if (/^(0|false|off)$/i.test(text)) return "Off";
+    }
+    if (key === "support_type") {
+        const mode = /^(normal|tree)\s*\((auto|manual)\)$/i.exec(text);
+        if (mode) return `${titleCase(mode[1])} · ${titleCase(mode[2])}`;
+    }
+    if (key === "wall_generator") return titleCase(text);
+    return text;
+}
+
+const priority = ["support_type", "wall_generator", "enable_support", "wall_loops", "layer_height", "sparse_infill_density"];
+const rank = (key) => priority.includes(key) ? priority.indexOf(key) : priority.length + Number(key === "curr_bed_type");
+export function overrideLabel(overrides) {
+    return Object.entries(overrides).sort(([a], [b]) => rank(a) - rank(b))
+        .map(([key, value]) => `${settingName(key)} ${settingValue(key, value)}`).join(", ") || null;
+}
+
+// Compare requests across the entire catalogue, never just the filtered rows. Absence
+// of an override doesn't tell us which value the preset or the engine supplied.
+export function profileTitles(profiles) {
+    const engines = new Set(profiles.map((p) => p.engine));
+    const names = new Map();
+    for (const group of Map.groupBy(profiles, (p) => p.engine).values()) {
+        const keys = [...new Set(group.flatMap((p) => Object.keys(p.overrides)))].sort((a, b) => rank(a) - rank(b));
+        const labels = new Map(group.map((p) => [p, ""]));
+        for (const key of keys) {
+            const values = new Set(group.map((p) => JSON.stringify(p.overrides[key])));
+            if (values.size === 1) continue;
+            for (const peers of Map.groupBy(group, (p) => labels.get(p)).values()) {
+                if (peers.length < 2 || peers.every((p) => JSON.stringify(p.overrides[key]) === JSON.stringify(peers[0].overrides[key]))) continue;
+                for (const p of peers) if (Object.hasOwn(p.overrides, key)) {
+                    labels.set(p, [labels.get(p), `${settingName(key)} ${settingValue(key, p.overrides[key])}`].filter(Boolean).join(", "));
+                }
+            }
+        }
+        for (const p of group) {
+            const engine = engines.size > 1 && (p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio");
+            const label = [engine, labels.get(p)].filter(Boolean).join(" · ");
+            names.set(p.profileId, p.name || label || p.process.split("@")[0].trim() || p.label);
+        }
+    }
+    return names;
+}
 
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 export const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
@@ -69,7 +128,9 @@ export function sideParts(c, versions = {}) {
         part("Model origin", origin(a), origin(b), { sub: true });
     }
     const inside = [];
-    const add = (label, x, y, key) => { if (x !== y) inside.push({ label, a: x ?? "–", b: y ?? "–", sub: true, changed: true, ...(key && { title: key }) }); };
+    const add = (label, x, y, key, group) => {
+        if (x !== y) inside.push({ label, a: x ?? "–", b: y ?? "–", sub: true, changed: true, ...(key && { title: key, group }) });
+    };
     const known = (label, x, y) => { if (x != null && y != null) add(label, x, y); };
     known("Engine", a.engine, b.engine);
     known("Printer", a.printer, b.printer);
@@ -88,13 +149,23 @@ export function sideParts(c, versions = {}) {
     const presetsDiffer = namesDiffer || sourceDiffers || contentsDiffer;
     const changes = c.detail?.changes ?? [];
     const value = (v, unit) => v == null ? "–" : withUnit(v, unit);
-    if (presetsDiffer) {
+    if (!reslice) {
         const label = (key) => changes.find((ch) => ch.key === key)?.label ?? settingName(key);
-        const own = (s, key) => s.overrides?.[key] == null ? "Preset" : [s.overrides[key]].flat().join(", ");
-        for (const key of new Set([...Object.keys(a.overrides ?? {}), ...Object.keys(b.overrides ?? {})])) add(label(key), own(a, key), own(b, key), key);
-    } else {
+        const own = (s, key) => s.overrides[key] == null ? "Preset" : settingValue(key, s.overrides[key]);
+        if (a.overrides && b.overrides) {
+            for (const key of new Set([...Object.keys(a.overrides), ...Object.keys(b.overrides)])) {
+                if (!presetsDiffer && changes.some((ch) => ch.key === key && (ch.requested ||
+                    (own(a, key) === settingValue(key, ch.a) && own(b, key) === settingValue(key, ch.b))))) continue;
+                add(label(key), own(a, key), own(b, key), key, "Requested");
+            }
+        }
+    }
+    if (!presetsDiffer) {
         // A requested change is what the jobs asked for where the G-code shows no difference.
-        for (const ch of changes) add(`${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}`, value(ch.a, ch.unit), value(ch.b, ch.unit), ch.key);
+        for (const ch of changes) {
+            const display = (v) => v == null ? "Not recorded" : value(settingValue(ch.key, v), ch.unit);
+            add(ch.label ?? ch.key, display(ch.a), display(ch.b), ch.key, ch.requested ? "Requested" : "Effective · G-code");
+        }
     }
     part("Slice profile", a.profile ?? "Not recorded", b.profile ?? "Not recorded",
         { changed: (a.profile != null && b.profile != null && a.profile !== b.profile) || inside.length > 0 });

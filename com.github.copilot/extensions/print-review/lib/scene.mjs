@@ -32,6 +32,7 @@ import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { isUnsupportedRule } from "./unsupported.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
+import { profileTitles } from "../web/comparison.js";
 import { PRESETS, SIDE_RGB, SUBJECT_REFS, comparisonSubject, rgb, sameSubject, subjectKey, subjectOf, toolpathSubject } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
 import { bindReplyLink, describeReplies, draftLink, linkIssue, prepareReplyView, readDraftLink } from "./reply-links.mjs";
@@ -206,6 +207,18 @@ export class Review {
         }
         if (message.kind === "select_review_item" || message.kind === "review_back") {
             return this.run(() => this.navigate(message.kind === "review_back" ? null : message.itemId, message));
+        }
+        if (message.kind === "inspect") {
+            return this.run(async () => {
+                const entry = this.doc.annotations.find((a) => a.itemId === message.itemId);
+                if (!message.itemId || !entry) throw new CanvasError("not_found", "Discussion unavailable.");
+                if (this.returnStep?.thread.itemId === entry.itemId) return;
+                const view = captureView(this, this.captureCamera(message.capture));
+                this.history.push({ view, selected: this.navigation.selected, reveal: this.navigation.reveal, panel: message.panel,
+                    thread: { itemId: entry.itemId, no: entry.no, inspect: true } });
+                this.changed();
+                await this.persistScene();
+            });
         }
         if (message.kind === "prepare_reply_link") {
             return this.run(async () => {
@@ -1144,10 +1157,11 @@ export class Review {
 
     catalogueStatus(renderer = false) {
         const profiles = this.profiles();
-        const slices = this.sliceStatus(profiles, this.regionIndex().byKey);
+        const labels = profileTitles([...profiles.values()]);
+        const slices = this.sliceStatus(profiles, this.regionIndex().byKey, labels);
         const sliceProfiles = [...profiles.values()].map((p) => {
             const toolpathKeys = slices.filter((s) => s.profileId === p.profileId).map((s) => s.id);
-            return { ...p, label: profileLabel(p), toolpathKeys, usageCount: toolpathKeys.length };
+            return { ...p, label: labels.get(p.profileId), toolpathKeys, usageCount: toolpathKeys.length };
         });
         return { slices, ...(!renderer && { toolpaths: slices }), sliceProfiles, profileError: this.profileError?.message };
     }
@@ -1437,17 +1451,16 @@ export class Review {
         return resolveRegion(r.target, this.defaultCheckout, read);
     }
 
-    // A Toolpath's name in status, the Subject filter and its analyses: its Version, then the Toolpath name of
-    // the Model tab (Slice profile, Region label and local settings).
-    toolpathName(e, layer = this.sliceMatch(e).layer, profile = this.profiles().get(e.profile?.profileId)) {
+    // Status and analysis use the same distinguishing requests as the catalogue.
+    toolpathName(e, layer = this.sliceMatch(e).layer, labels = profileTitles([...this.profiles().values()])) {
         const i = e.inputs ?? {};
         const version = layer && layer.info.source.sha256 === i.sha256 ? layer.label : i.version ?? i.sha256?.slice(0, 7) ?? e.label;
-        const input = e.spec?.replay ? "Re-slice" : `${version} · ${(profile && profileLabel(profile)) ?? i.profile ?? "Profile not recorded"}`;
+        const input = e.spec?.replay ? "Re-slice" : `${version} · ${labels.get(e.profile?.profileId) ?? i.profile ?? "Profile not recorded"}`;
         return [input, i.region, i.local].filter(Boolean).join(" · ");
     }
 
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
-    sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey) {
+    sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey, labels = profileTitles([...profiles.values()])) {
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates ?? e.estimates;
@@ -1458,11 +1471,11 @@ export class Review {
             return {
                 id: e.key,
                 toolpathKey: e.key,
-                name: this.toolpathName(e, match.layer, profile),
+                name: this.toolpathName(e, match.layer, labels),
                 subject: toolpathSubject(e.key, e.gcodeSha256),
                 version: match.layer?.id ?? null,
                 profileId: profile?.profileId ?? null,
-                profileLabel: profile && profileLabel(profile),
+                profileLabel: labels.get(profile?.profileId),
                 resolution: e.profile?.resolution,
                 resolutionChanges: profile && resolutionChanges(e.profile.resolution, profile.resolution),
                 localModifier: e.localModifier,

@@ -39,7 +39,7 @@ com.github.copilot/extensions/print-review/
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
   web/review.js                             # view presets, colors, Review filters, mask contours and orbit
-  web/panel.js                              # side panel tabs, per-tab selection and what a new scene selects
+  web/panel.js                              # Review and Inspect routes, catalogue ownership and saved selections
   web/comparison.js                         # comparison sides by part, list meta, finding and layer rows
   web/translucent.js                        # model walls and modifier glass
   web/overlay.js                            # material regions, shared lighting and mask contact
@@ -254,17 +254,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   hidden slots both exclude extrusions, including from Overlay matching. Travel stays independent.
   Review saves both filters and the colour mode; interface findings reveal the witness layer,
   outline the passes and project the model boundary onto that layer. Back restores the prior view.
-  When line times are available the palette shows whole-print estimates, with separate A and B
-  figures in Side by side. Pane captions, the Line inspector and comparison tables share the same
-  A/B marks. Print times and differences use the same compact format (`13m 16s`, `+24s`). Toolpath rows
-  retain the whole-print estimates. Captions omit shared version, placement and engine details;
-  the full source remains in the title. Lengths in metres and weights in grams use two decimal
-  places, with `<0.01` for smaller positive amounts and exact values in the title.
-  Travel keeps its time even when hidden. Unmatched or ambiguous times
-  keep their engine names and have no switch. Filament length counts extrusion rather than path
-  distance; mass uses each tool's recorded diameter and density. Missing values stay unavailable.
-  **Total** and **Toolpaths** use the slicer's print estimates. Never sum the rows: for the Studio
-  right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s.
+  Line inspector shows whole-print figures per line type, with A and B in Side by side. Travel keeps its time when hidden. Ambiguous times retain their engine names and have no switch. Filament length counts extrusion; mass uses each tool's recorded diameter and density. Metres and grams use two decimal places, `<0.01` for smaller positive amounts and exact values in the title. Missing values stay unavailable.
+  Inspect owns whole-job estimates. Never sum line times: for the Studio right-half box the feature times add to 1,249.76 s but the print estimate is 1,180.14 s. Pane captions, Line inspector and comparison tables share A/B marks and compact times (`13m 16s`, `+24s`).
 - **Section:** shown when a model is drawn (hidden in a toolpath comparison). Line inspector and
   Section are separate palettes on the bottom row. The Line inspector button folds the list
   above it without changing filters. Only the list scrolls. The Section button turns orange
@@ -279,130 +270,15 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   no link mark.
   The plane cuts models only, never a toolpath. In a toolpath comparison the shared rail drives
   a linked section, and an unlinked one keeps its plane, even though the model and section controls are hidden.
-- **Panel tabs:** **Model**, **Profiles**, **Compare** and **Review**, one per kind of top-level
-  object in the data model. **Model** lists what the model owns: its Versions, their Placements, the
-  Toolpaths those scope and its Regions. Slice profiles are reused across Versions and comparisons pair
-  two Versions or two Toolpaths, so each has its own tab. **Profiles** shows once a Slice profile (or
-  a profile error) exists; **Compare** once a comparison exists or one can be made from two Versions
-  or two Toolpaths. Model and Review always show. Labels carry counts (**Profiles 2**, **Compare 4**,
-  **Review 28**). With a review's counts (2 profiles, 4 comparisons, 28 Review items) the four tabs
-  measured 282 px of the 287 px inside the 300 px panel's tab bar; a narrower drawer scrolls the bar
-  sideways. Arrow keys,
-  Home and End move across the shown tabs. The tab rules (`tabOf`, `visibleTabs`, `pruneSelection`,
-  `restorePanel`, `followScene`) are in `web/panel.js`.
-- **Selection and the inspector:** selecting a row in Model, Profiles or Compare pins the type
-  and row at the top of the tab. **‹** sits beside the type (**Version**, **Other model**,
-  **Toolpath**, **Region**, **Slice profile**, **Toolpath comparison** or **Geometry comparison**).
-  The full-width row sits below the type. The inspector replaces the rest of the list and starts
-  with the selected object's details.
-  **‹**, or clicking the pinned row, returns to the list at the scroll it was left at, with focus on
-  the row that was open. Each tab keeps its own selection, so switching tabs and back keeps it. A row
-  whose object is hidden is shown first, then opened. Eyes, placement choices, colour swatches and
-  remove buttons act without selecting. How each path selects:
-  - **A list row:** drills in, as above.
-  - **A link in an inspector:** opens the object in the tab that lists it. A toolpath's **Slice
-    profile** opens Profiles, its **Local modifier** opens the Region in Model, and the Toolpaths
-    links of a Region or Slice profile show that toolpath and open it in Model. The tab it came from
-    keeps its selection.
-  - **A Local modifier in the view:** opens Model on that toolpath with **Modifiers** in view; in a
-    narrow viewport the drawer opens.
-  - **A Review item or numbered pin:** the Review tab stays open with the item in view. Its Subject
-    (a toolpath, Version or comparison) becomes the owning tab's selection without leaving Review.
-  - **An agent's change:** a toolpath it shows, a Version or Placement it chooses with no toolpath
-    shown, or a comparison it opens, opens in its tab. The panel doesn't move keyboard focus or open a
-    closed narrow drawer. Each state broadcast names the view whose control made the change
-    (`origin`), so a change from this view's own controls never switches tabs.
-  Inspectors don't link to Review items. The Review list and its Subject filter lead there.
-- **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
-  row): it can't change once loaded. In order:
-  - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
-    when it differs), the base version always first: show/hide one at a time. In a geometry
-    comparison the eyes are hidden and the color swatches remain editable.
-    The current version expands by default. Disclosure doesn't
-    switch versions. A check marks the active placement; **+ Add placement** is the last child
-    even with just Upright. Selecting a placement shows that model without paths.
-  - **Toolpaths:** a version and placement label above a flat, full-width list for that selection,
-    including when empty. Unassociated G-code appears under **No matching placement**.
-    A unique content match from another source names that source here. It has a `parent`
-    but no `placementId`; the inspector explains why the placement isn't applied.
-    A toolpath comparison replaces this scope with **Comparison sides** and shows its two
-    sides with A/B tags. The name combines the profile and any local change, which leads with its
-    Region label and then its values (**Print Z 5–10 mm · Walls 4**). Unnamed profiles
-    use overrides ("Walls 4, Infill 30%") or process and filament. Disambiguate with presets,
-    engine or placement, then a short ID. Raw G-code keeps its file label. Time and
-    filament come from the parsed toolpath; a toolpath not parsed now (at most
-    three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
-    summary time, else the G-code footer's estimated time, and the footer's filament grams, else
-    statistics.json's weight. A toolpath opened from a link outside the version and placement shown
-    is pinned on its own.
-  - **Regions:** one collapsible list with a count, shared by every version of the model. A row
-    shows the label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
-    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**), after the name when it has one
-    (**Lid · Box 20 × 20 × 5 mm**), over the versions its
-    toolpaths come from, **No toolpaths** or **Mask unavailable**. The pinned row, the
-    toolpath's **Local modifier** link, comparison cells and the view label use the same caption
-    (`status.regions[].title`). Selecting one highlights it in the
-    view: a volume outline in model coordinates, or a Print Z slab across the shown placement. The
-    inspector shows the frame and dimensions, the Print Z span on the selected
-    version and placement (or the span error) and links to matching toolpaths across versions.
-    Regions are named by the agent (`save_region` with `regionId` and `name`); the panel shows the name.
-  - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
-- **Profiles tab:** the session's Slice profiles. Selecting one changes only the panel. Its inspector
-  shows the engine, printer, process and filament presets, global overrides and links to its toolpaths
-  across versions. Names come from the agent (`save_slice_profile` with `profileId` and `name`); the
-  panel shows them.
-- **Compare tab:** **Comparisons** (+ New comparison). Either picker can choose any listed toolpath,
-  labelled with version, global settings or process, local modifier, placement and engine, or any
-  version for geometry. Browsing never removes a toolpath. Rows show both sides in order, then which
-  parts differ (**Version and Slice profile differ**) and any unverified inputs; the icon gives the kind.
-  Selecting a row opens it and pins it; Exit closes it and the inspector stays.
-  **‹** goes back to the list without closing the comparison. Removing asks nothing
-  and offers Undo in the toast; the agent sees the removal in `status`.
-- **Lists and inspectors:**
-  What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
-  `user`; reviews saved with `maintainer` or `you` read back as `user`.
-  While a comparison is open, the other kind's rows are dimmed and inert (toolpaths during a geometry
-  comparison, versions during a toolpath one).
-  The lists share one row layout (optional eye or toolpath tag, a 16 px swatch or icon column, name
-  over details, a fixed trailing trash column; no trash on the base version or default Upright).
-  Rows without an eye or tag start with the icon, both in the list and when pinned.
-  `remove` accepts a placement id only if no toolpath is attached, even hidden or unparsed.
-  Removing an active choice selects Upright on that version. Undo restores the placement.
-  Neither operation changes the source or toolpath files.
-  The inspector shows the selection: a Version's STL geometry (size, lowest point, volume,
-  triangles, integrity with its finding count) and source; a toolpath's read-only overview (engine,
-  presets used against requested, key settings, overrides, modifiers and support material by line
-  type; unavailable values say so); or a comparison (below). **Filament estimates** uses the Line
-  inspector's metres and grams per slot with exact amounts and sources on hover. Only reported
-  components appear below each slot, including reported zeros. Each section has a semibold heading
-  with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
-  in muted text, over label and value rows.
-- **Comparison inspector:** an **Agent** or **User** pill sits beside the type above the pinned
-  row. The agent's `summary` goes below the row. One table gives A and B for each part
-  of a Toolpath: **Version**, **Placement**, **Slice profile** and, when either side has one, **Local
-  modifier**. The list and table use the loaded Version's name when its ID and hash match the
-  Toolpath's parent and recorded input; otherwise they use the recorded name.
-  A part both sides share shows its value once across both columns. A part that differs is
-  followed by what differs inside it: engine, printer, process, filament and preset source, then
-  settings. With the same presets every differing setting is listed, marking one the jobs requested
-  without a G-code difference **(requested)**. When preset names, sources or contents differ, the
-  setting rows show only differing overrides. **Preset contents** identifies a change even when
-  the names and source match. A re-slice keeps the
-  reviewed side's inputs; its Slice profile is **Exported project**, followed by the settings the
-  re-slice changed. A value only one side recorded reads **Not recorded** and isn't a change. A Region that kept its name but moved shows where
-  each side's is. An **Unverified** row closes the table, naming the checks that couldn't be verified
-  (reasons in its tooltip). A geometry comparison's table has its two Versions. Then **Findings**
-  (nonzero resolved, remaining, new and unverified counts, or **Changes · None**, and **Not compared**
-  checks), **Estimates** and **Support material** as A, B and a neutral Δ (– when unavailable), and
-  **Layers**: changed layers and the next change, or the first layer where the schedules differ with
-  each side's height. **Estimates** lists slot weights under **Filament** in the same A, B and Δ
-  columns. A missing slot or a changed material has no Δ. Geometry comparisons show **Volumes (mm³)**
-  or the diff report's **Result**.
-  Setting rows use the overview's readable labels with the slicer key in the tooltip, and leave out
-  bookkeeping such as preset names and `different_settings_to_system` (a re-slice lists it as **Preset
-  edit marker**). Hashes, job IDs and the input
-  checks are in each side's tag tooltip and in `status.comparisons[].detail`. The rules are in
-  `web/comparison.js`; the label column is shared by every section so values line up.
+- **Review and Inspect:** a fresh model opens in Inspect. An explicitly selected discussion opens in Review. Arrow keys, Home and End switch tabs. Inspect goes directly to the visible ordered pair, otherwise the visible Toolpath or Version. Selecting Inspect from a discussion checkpoints the current camera, section, layer window and panel without applying another view. **Back to #** uses the same history as linked evidence. The renderer keeps unsent text, attachments, choice, focus, selection and scroll locally. `web/panel.js` restores legacy `scene`, `profiles` and `compare` selections inside the shared inspector.
+- **Catalogue:** browse Model, Slice profiles and Comparisons without changing the scene. The named back button restores the collection, scroll and row focus. Empty groups stay hidden. **New comparison** is available with two prepared Versions or two Toolpaths, even before the first pair exists. Browsing leaves other inputs accessible during a comparison. Background catalogue updates preserve the selected object and focus.
+- **Model:** expand a Version to see its Placements and each placement's matching Toolpaths. Selecting a placement shows the model without paths. A job needs both a matching parent and placement. **No matching placement** includes standalone G-code and content matches from another source. A Version shows geometry, placement and source. Other models are separate. Model swatches stay editable during a comparison.
+- **Regions:** one shared list across Versions. The inspector shows the coordinate frame, dimensions, Print Z span on the selected placement or span error, and links to matching Toolpaths. Outside a comparison the view shows a volume outline or Print Z slab. The catalogue, modifier links and view use `status.regions[].title`.
+- **Slice profiles:** read requested printer, process, ordered filaments and overrides without switching the displayed job. `profileTitles` in `web/comparison.js` prioritizes distinguishing requests within an engine. Explicit names take precedence. The renderer adds local changes and disambiguates collisions by Version, placement, engine, preset or key. Raw G-code keeps its file label. Names are presentation, never identity.
+- **Toolpath:** **Whole job** shows the slicer's estimates. **Filament estimates** gives per-slot metres, grams and reported components, including reported zeros. **Support interface** distinguishes configured layers from emitted heights. **Effective settings** shows recorded values, mismatches and unavailable settings. A Toolpath links to its Slice profile and any local Region. Numbered findings and discussions stay in Review.
+- **Comparisons:** select a pair to open it. Either Toolpath link reads that job in place, with **View pair** and **Show alone**. Comparison actions on user-created pairs include removal with Undo. Measurements, notes and comparisons added in the panel are attributed to `user`; saved `maintainer` and `you` also read as `user`. Setup, naming and cleanup remain available through `load`, `place`, `save_slice_profile`, `save_region` and `remove`. Removing a placement requires no attached Toolpaths, including hidden or unparsed jobs.
+- **Comparison inspector:** show shared facts once and differences in aligned A/B columns. Match loaded Version names by parent and recorded hash. Compare Version, Placement, Slice profile and Local modifier. Distinguish requests from G-code settings. When preset names, contents or sources differ, list differing overrides rather than unrelated preset changes. **Shared requests** expands common overrides. A re-slice keeps the reviewed inputs and lists settings changed by the exported project. Keep missing values and unverified inputs explicit. Hover over settings for slicer keys and A/B marks for source details.
+  **Estimates** and **Support material** show B minus A when comparable. Missing slots, changed materials and unlike time sources have no delta. **Layers** identifies changed layers or the first schedule mismatch with both heights. **Findings** summarizes check changes and exclusions. Geometry pairs show their Versions, volumes or diff report. See `status.comparisons[].detail` for input checks, hashes and job details.
 - **Geometry comparisons:** A and B indicate order. Each version keeps its own color,
   including for removed material (A) and added material (B). Reversing the pair swaps
   the letters, not the colors. Only the letter ink adjusts for contrast. The letter and

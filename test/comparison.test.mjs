@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, estimateRows, findingRows, layerParts, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, layerParts, profileTitles, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+
+test("catalogue names distinguish requests after common settings without inferring defaults", () => {
+    let id = 0;
+    const profile = (overrides) => ({ profileId: `profile:${++id}`, process: "Fine @printer", engine: "orca", overrides: { curr_bed_type: "PEI", ...overrides } });
+    const enabled = { enable_support: "1" };
+    const walls = { ...enabled, wall_generator: "arachne" };
+    const profiles = [profile({}), profile(enabled), profile(walls), profile({ ...walls, support_type: "normal(auto)" }),
+        profile({ enable_support: 0, future_option: "custom" }), { ...profile(enabled), name: "Detail" }];
+    const before = structuredClone(profiles);
+    assert.deepEqual([...profileTitles(profiles).values()], ["Fine", "Supports On", "Wall generator Arachne",
+        "Support type Normal · Auto", "Supports Off", "Detail"]);
+    assert.deepEqual(profiles, before);
+    assert.deepEqual([...profileTitles([profile(walls), { ...profile(walls), engine: "bambu" }]).values()], ["OrcaSlicer", "Bambu Studio"]);
+});
 
 // The cavity review's sides, as `status.comparisons[].sides` reports them.
 const side = (over = {}) => ({
@@ -102,7 +116,7 @@ test("same-named presets with different contents show the preset change and only
     assert.deepEqual(rows(sideParts(c)).slice(2), [
         ["Slice profile", "Walls 2 | Walls 2"],
         ["  Preset contents", "Differ"],
-        ["  Enable support", "Preset | true"],
+        ["  Supports", "Preset | On"],
     ]);
     const restored = toolpath(side(), side(), ["preset contents"], { differs: ["preset contents"] });
     assert.deepEqual(rows(sideParts(restored)).slice(2), [
@@ -150,7 +164,17 @@ test("with the same presets, a different engine still lists every setting that d
         ["Slice profile", "Walls 2 | Walls 2"],
         ["  Engine", "OrcaSlicer 2.5.3 | OrcaSlicer 2.5.2"],
         ["  Infill pattern", "grid | gyroid"],
-        ["  Walls (requested)", "2 | 4"],
+        ["  Walls", "2 | 4"],
+    ]);
+    assert.deepEqual(parts.slice(-2).map((p) => p.group), ["Effective · G-code", "Requested"]);
+});
+
+test("a preset request is not the effective support type in the printed commands", () => {
+    const a = side(), b = side({ overrides: { ...a.overrides, support_type: "normal(auto)" } });
+    const changes = [{ key: "support_type", label: "Support type", a: "tree(auto)", b: "normal(auto)" }];
+    const settings = sideParts(toolpath(a, b, ["global settings"], { changes })).filter((p) => p.title === "support_type");
+    assert.deepEqual(settings.map((p) => [p.group, p.a, p.b]), [
+        ["Requested", "Preset", "Normal · Auto"], ["Effective · G-code", "Tree · Auto", "Normal · Auto"],
     ]);
 });
 

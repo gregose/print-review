@@ -71,7 +71,7 @@ and check `status` before relying on the current view.
 | `inspect_settings` | A toolpath's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `toolpathKey`, `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
 | `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
 | `export_project` | Export a reviewed Bambu Studio toolpath (`toolpathKey`, `sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the toolpath's recorded path) and `bambustudio`. See below. |
-| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
+| `set_visibility` | Show or hide scene objects, as the eye buttons in **Inspect → Model** do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `model` (its `key`), `regions` (with `span` or `spanError` on the selected placement), `sliceProfiles`, `toolpaths`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Mesh integrity
@@ -204,7 +204,7 @@ or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 
 Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile**
 holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful
-job supplies one automatically. The user sees it under **Profiles**, with links to its toolpaths. Name it
+job supplies one automatically. The user sees it under **Inspect → Catalogue → Slice profiles**, with links to its toolpaths. Name it
 with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
 
 To compare two versions with the same setup, call `slice` once per `version` with the same `profileId`.
@@ -376,7 +376,7 @@ Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `
 keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
 Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
 In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists
-each slot's length and weight and the components reported by the slicer. In **Compare**, read
+each slot's length and weight and the components reported by the slicer. In the comparison, read
 `detail.filaments` for **Estimates** → **Filament**. Across engines, same-slot weights with matching
 material and preset names can use `materials[].headerWeightG` from both G-code headers even when
 the preset hashes differ. This compares amounts, not preset contents. In **Line inspector**, **Role** shows the slots
@@ -595,17 +595,13 @@ with the totals and per-role deltas.
 
 ## Comparisons the user sees
 
-A canvas reviews one model. Expand a version under **Versions** without switching the model.
-**+ Add placement** is below that version's choices, even when it only has Upright. Selecting
-a placement shows that pose and filters **Toolpaths**, which names the version and placement.
-Unmatched G-code and the two sides of an open toolpath comparison have separate labels.
-**Compare** lists every comparison: either side can be any saved toolpath across placements and versions
-for toolpaths, or any loaded version for geometry in the original STL frame. The user
-adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
-one the user removed unless asked. To hand over a review, add the comparison that matters with
-`show: true` and a one-line `summary`. Confirm the comparison is open in `status` and pass its
-`id` as `annotate.comparisonId` to attach a finding. When preparing a question without
-moving the user's view, use `show: false` and set the item's `view.compare`.
+**Review** holds discussions and numbered evidence. **Inspect** opens the visible pair, Toolpath or Version. First load shows the model. Use `select_review_item` for an explicit handoff to a prepared question. **Back to #** restores the discussion and working view.
+
+Prepare Versions and Placements with `load` and `place`. In **Inspect → Catalogue → Model**, expanding a Version lists its Placements and matching Toolpaths. Selecting a Placement shows that pose without paths. Unassigned G-code appears under **No matching placement**. Opening a Slice profile or inspecting a side of a pair leaves the job and view in place.
+
+**Comparisons** lists ordered pairs. The user can pair prepared inputs with **New comparison** and remove their own pairs. Check `status.comparisons` before adding. Use keys and hashes for identity: job names highlight distinguishing requests and may change as the catalogue grows. Use the Toolpath for effective settings and the G-code for emitted results.
+
+To show a comparison, use `show: true` and a one-line `summary`. Confirm it is open in `status` and pass its `id` as `annotate.comparisonId` to attach a finding. When preparing a question without moving the user's view, use `show: false` and set the item's `view.compare`.
 
 - **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
   `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for material unique
@@ -632,8 +628,7 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
   reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
 - **Controls:** **Line inspector** filters both halves in Side by side; Flip lists the shown side.
   Times are slicer estimates for the whole print. Per-line filament length comes from extrusion
-  moves and weight uses each tool's diameter and density. Use the reported **Total** or the
-  **Toolpaths** row for the print estimate, not the sum of line times, which can overlap.
+  moves and weight uses each tool's diameter and density. Use **Whole job** or the comparison's **Estimates** for print totals. Line times can overlap. Keep unlike time sources separate.
   Overlay shows the change key instead. The **Section** palette and its chain button are hidden
   in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
   measuring tools are disabled, but Note and the agent's `measure` remain available.

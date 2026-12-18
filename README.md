@@ -49,6 +49,10 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
+**Review** holds the discussion. **Inspect** opens the comparison, toolpath or version on screen. A model opens in Inspect unless a specific discussion is selected. From a discussion, **Back to #** restores your working view and draft.
+
+Open **Inspect → Catalogue** to browse **Model**, **Slice profiles** and **Comparisons** without moving the view. To pair two prepared versions or toolpaths, choose **New comparison**. Opening an existing pair in the same order reuses it.
+
 Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
 
 Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
@@ -75,7 +79,7 @@ Use **Reply** to discuss the question. To pick a Version or Toolpath, select **C
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Toolpaths** list use the slicer's estimates for the whole print.
+Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Inspect** shows whole-job estimates for a toolpath or pair.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
@@ -85,22 +89,13 @@ With a matching placed toolpath visible, the layer rail moves the linked Z cut. 
 
 > Keep `copilot.stl` upright and add a second placement tilted −45° about X. Show me which parts touch the bed.
 
-Expand a model under **Versions** and choose **+ Add placement** to rotate it or put a face down. Save several orientations per version without changing the STL. Choose a placement to see its **Toolpaths**. Both slicers use that placement unless you specify another.
-
-<details>
-<summary>Switch or remove a placement</summary>
-
-Expanding a version doesn't switch models. The line below **Toolpaths** names the version and placement. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
-
-Use the trash icon to remove a custom placement after removing its toolpaths from the list. Removing the active placement returns that version to **Upright**. **Undo** restores it. The STL and toolpath files stay on disk.
-
-</details>
+Ask your agent to prepare orientations. Under **Inspect → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
 
 ### Slice
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
-**Profiles** lists reusable setups for this session. Select one to see its presets and global overrides, or open a linked toolpath. Selecting a profile leaves the current view in place.
+**Slice profiles** lists reusable setups for this session. Open a profile to see requested presets, filament assignments and overrides without changing the view. Open a toolpath for effective settings and emitted paths.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
 
@@ -112,9 +107,9 @@ In the opening example, the G-code accounts for **0.32 g of support upright** an
 
 **Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
 
-Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
+Open the toolpath's **Slice profile** to check the slot, preset, nozzle and assigned roles. In the toolpath, select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
 
-In **Compare**, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates.
+In a comparison, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates. **Different time sources** keeps both estimates without calculating a time saving.
 
 In **Line inspector**, **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** shows length and weight per slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**.
 
@@ -152,7 +147,7 @@ For two closed solids, **Overlay** calculates the material in each version from 
 
 For toolpaths, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
-**Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then which parts differ. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Version and Slice profile differ**. A local change names its region, such as **Print Z 5–10 mm**.
+**Comparisons** names both sides in order. Job names use distinguishing requests, such as **Walls 2 → Walls 4**, or the names you supplied. Select either toolpath in the comparison to inspect it without switching sides. **Show alone** leaves the pair for that job. **All comparisons** browses without leaving the current view.
 
 Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 

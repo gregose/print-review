@@ -117,6 +117,26 @@ test("an interruption with no findings can retry the exact mesh without leaving 
     assert.equal(r.publicState().navigation.selected, note.id);
 });
 
+test("direct Inspect captures the working camera once without replaying the discussion", async (t) => {
+    const r = await open(t, tempDir(t));
+    const note = await r.annotate({ text: "Check height", show: false });
+    await r.navigate(note.itemId);
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    const panel = { tab: "review", review: { detail: note.id }, scroll: 120, expanded: [] };
+    const inspect = { kind: "inspect", itemId: note.itemId, panel, capture: { revision: r.version, camera } };
+    const before = r.status().view;
+    await assert.rejects(r.handleUi({ ...inspect, capture: { revision: -1, camera } }), { code: "view_changed" });
+    await r.handleUi(inspect);
+    assert.deepEqual(r.status().view, before);
+    await r.place({ placement: { rotateXDeg: 45 } });
+    await r.handleUi({ ...inspect, capture: undefined });
+    await r.handleUi({ kind: "review_back" });
+    assert.deepEqual(r.navigation.panel, panel);
+    assert.deepEqual(r.view.camera.target, camera.target);
+    assert.deepEqual(r.placementStatus().placement.options, {});
+    assert.equal(r.returnStep, undefined);
+});
+
 test("a linked note returns from its own measurement and a stale bulk count clears nothing", async (t) => {
     const r = await open(t, tempDir(t));
     const m = await r.measure({ kind: "extents" });

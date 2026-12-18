@@ -1431,7 +1431,7 @@
                 },
                 {
                     "name": "select_review_item",
-                    "description": "Open a Review item's view. To follow one reply link instead, add its replyId and zero-based linkIndex from list_findings.",
+                    "description": "Open a numbered discussion or measurement in Review and restore its view. Inspect opens the visible comparison, Toolpath or Version. To follow one reply link instead, add its replyId and zero-based linkIndex from list_findings.",
                     "inputSchema": {
                         "type": "object", "additionalProperties": false, "required": ["itemId"],
                         "properties": { "itemId": { "type": "string" }, "replyId": { "type": "string" }, "linkIndex": { "type": "integer", "minimum": 0 } },
@@ -1440,7 +1440,7 @@
                 },
                 {
                     "name": "review_back",
-                    "description": "Restore the preceding view and selection without undoing edits.",
+                    "description": "Return to the discussion that opened the evidence or Inspect, otherwise restore the preceding view and selection. Edits stay in place.",
                     "inputSchema": { "type": "object", "additionalProperties": false }
                 },
                 {

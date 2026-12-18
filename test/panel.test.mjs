@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { followScene, restorePanel, tabOf, visibleTabs } from "../com.github.copilot/extensions/print-review/web/panel.js";
+import { collectionOf, collections, pathsByPlacement, restorePanel, visibleSubject } from "../com.github.copilot/extensions/print-review/web/panel.js";
 
 const version = (id) => ({ id, group: "version" });
 const cavity = {
@@ -16,14 +16,14 @@ const cavity = {
     compare: null,
 };
 
-test("objects open in the tab that owns them, and empty tabs stay hidden", () => {
-    assert.deepEqual(["v-smaller", "m-other", "slice:walls4", "region:lid", "profile:walls2", "c4", "gone"].map((id) => tabOf(id, cavity)),
+test("Inspect groups prepared objects and still offers comparison creation with no pairs", () => {
+    assert.deepEqual(["v-smaller", "m-other", "slice:walls4", "region:lid", "profile:walls2", "c4", "gone"].map((id) => collectionOf(id, cavity)),
         ["scene", "scene", "scene", "scene", "profiles", "compare", null]);
-    assert.deepEqual(visibleTabs(cavity), ["scene", "profiles", "compare", "review"]);
+    assert.deepEqual(collections(cavity), ["scene", "profiles", "compare"]);
     // Geometry only: two Versions can be compared, and there are no Slice profiles.
-    assert.deepEqual(visibleTabs({ ...cavity, slices: [], sliceProfiles: [], comparisons: [] }), ["scene", "compare", "review"]);
-    assert.deepEqual(visibleTabs({ layers: [version("v")], slices: [{ id: "s" }], sliceProfiles: [], comparisons: [] }), ["scene", "review"]);
-    assert.deepEqual(visibleTabs({ layers: [version("v")], sliceProfiles: [], profileError: "Unreadable profiles" }), ["scene", "profiles", "review"]);
+    assert.deepEqual(collections({ ...cavity, slices: [], sliceProfiles: [], comparisons: [] }), ["scene", "compare"]);
+    assert.deepEqual(collections({ layers: [version("v")], slices: [{ id: "s" }], sliceProfiles: [], comparisons: [] }), ["scene"]);
+    assert.deepEqual(collections({ layers: [version("v")], sliceProfiles: [], profileError: "Unreadable profiles" }), ["scene", "profiles"]);
 });
 
 test("Back restores the tab and each tab's selection; stale or hidden entries fall back", () => {
@@ -37,20 +37,23 @@ test("Back restores the tab and each tab's selection; stale or hidden entries fa
     assert.equal(restorePanel({ tab: "inspector" }, cavity).tab, "scene");
 });
 
-test("an agent's change brings its tab forward; Review navigation selects quietly; the panel's own controls don't select", () => {
-    const shown = (key) => ({ ...cavity, toolpath: { key, view: { visible: true } } });
-    assert.deepEqual(followScene(cavity, shown("slice:walls4")), { tab: "scene", scene: "slice:walls4" });
-    assert.deepEqual(followScene(cavity, shown("slice:walls4"), { local: true }), { tab: null });
-    assert.deepEqual(followScene(cavity, { ...shown("slice:walls4"), navigation: { version: 2 } }, { local: true }), { tab: null, scene: "slice:walls4" });
-    const open = { ...cavity, compare: { id: "c4", mode: "flip" } };
-    assert.deepEqual(followScene(cavity, open), { tab: "compare", compare: "c4" });
-    assert.deepEqual(followScene(cavity, open, { local: true }), { tab: null });
-    // Closing a comparison or switching its mode isn't a selection.
-    assert.deepEqual(followScene(open, shown("slice:walls4")), { tab: null });
-    assert.deepEqual(followScene(open, { ...open, compare: { id: "c4", mode: "side" } }), { tab: null });
-    // Placing a Version with no toolpath shown selects that Version.
-    const placed = { ...cavity, placement: { version: "v-original", id: "upright" }, toolpath: { key: "slice:walls2", view: { visible: false } } };
-    assert.deepEqual(followScene(cavity, placed), { tab: "scene", scene: "v-original" });
-    assert.deepEqual(followScene(null, cavity), { tab: null });
-    assert.deepEqual(followScene(null, open), { tab: null, compare: "c4" });
+test("Inspect opens the visible pair before either job, and ignores a hidden path", () => {
+    assert.equal(visibleSubject({ ...cavity, compare: { id: "c4", showing: "b" } }), "c4");
+    assert.equal(visibleSubject(cavity), "slice:walls2");
+    assert.equal(visibleSubject({ ...cavity, toolpath: { ...cavity.toolpath, view: { visible: false } } }), "v-smaller");
+    assert.equal(visibleSubject({ ...cavity, toolpath: null, layers: [{ ...version("v-original"), visible: true }] }), "v-original");
+});
+
+test("the Model list includes inactive placements and keeps unassigned paths separate", () => {
+    const placed = { id: "one", placementId: "tilted", parent: "v-original" };
+    const wrong = { ...placed, id: "two", parent: "v-smaller" };
+    const raw = { id: "raw" };
+    const pose = { version: "v-original", id: "tilted" };
+    const duplicate = { version: "v-copy", id: "tilted" };
+    const copy = { ...placed, id: "three", parent: "v-copy" };
+    const grouped = pathsByPlacement({ ...cavity, placements: [cavity.placement, pose, duplicate], slices: [placed, wrong, raw, copy] });
+    assert.deepEqual(grouped.get(pose), [placed]);
+    assert.deepEqual(grouped.get(duplicate), [copy]);
+    assert.deepEqual(grouped.get(null), [wrong, raw]);
+    assert.equal(grouped.has(cavity.placement), false);
 });

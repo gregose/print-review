@@ -65,13 +65,15 @@ Earlier versions were not tagged.
   saved view. Undo restores both.
 - The panel has a tab for each kind of top-level object: **Model** (Versions, Placements, Toolpaths
   and Regions), **Profiles**, **Compare** and **Review**. Profiles and Compare show once they have
-  content. Selecting a row pins it at the top of its tab with its inspector below, and **‹** returns
-  to the list. A link opens the related object in its own tab; a toolpath, version or comparison the
+  content. Selecting a row pins its type above it and shows its inspector below. **‹** beside the
+  type returns to the list. Profiles and Compare rows start at the same edge in both views.
+  A link opens the related object in its own tab; a toolpath, version or comparison the
   agent shows opens in its tab. Inspectors no longer link to Review items; use Review's Subject
   filter. Slice profile and Region names are set by the agent.
 - Review groups indent nested items to the group's label, and the guide ends at the last one.
-- A comparison's inspector leads with its kind, an **Agent** or **User** pill and the `summary`. One
-  table gives A and B for each part (Version, Placement, Slice profile and any Local modifier): a part
+- A comparison shows **Agent** or **User** beside its type and the `summary` below the pinned row.
+  The list and inspector use the same Version names. One table gives A and B for each part
+  (Version, Placement, Slice profile and any Local modifier): a part
   both sides share shows once, and a changed part lists what changed inside it. When the presets
   differ, only the overrides are listed. An **Unverified** row names checks that couldn't be
   verified. Findings, Estimates, Support material and Layers follow with a neutral Δ. Compare rows say

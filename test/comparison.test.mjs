@@ -40,6 +40,17 @@ test("shared parts show once; a changed Slice profile lists the settings that di
     assert.equal(sideParts(c3).at(-1).title, "wall_loops");
 });
 
+test("the Version row uses the displayed names, falling back to recorded inputs for unmatched toolpaths", () => {
+    const tee = side({ version: "tee.stl" });
+    const pair = toolpath(tee, side({ ...tee, engine: "Bambu Studio" }), ["engine"]);
+    assert.deepEqual(rows(sideParts(pair, { a: "Original", b: "Original" }))[0], ["Version", "Original (both)"]);
+    const revision = toolpath(tee, side(smaller), ["geometry"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Original" }))[0], ["Version", "Original | Smaller cavity"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Lid", b: "Lid" }))[0], ["Version", "Lid · fa8c9e5 | Lid · 1aec239"]);
+    const replay = toolpath(tee, {}, [], { origin: "re-slice" });
+    assert.deepEqual(rows(sideParts(replay, { a: "Original" }))[0], ["Version", "Original (both)"]);
+});
+
 test("a Local modifier both sides share shows once, then the local settings that differ", () => {
     const local = (walls, over = {}) => ({ region: "Print Z 5–10 mm", operation: "settings", localSettings: { wall_loops: walls }, local: `Walls ${walls}`, ...over });
     const c4 = toolpath(side(local("3")), side({ ...smaller, ...local("4") }), ["geometry", "local settings"], { checks: checks(["model", "local settings"]) });

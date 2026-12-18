@@ -274,10 +274,11 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   sideways. Arrow keys,
   Home and End move across the shown tabs. The tab rules (`tabOf`, `visibleTabs`, `pruneSelection`,
   `restorePanel`, `followScene`) are in `web/panel.js`.
-- **Selection and the inspector:** selecting a row in Model, Profiles or Compare pins it at the top
-  of its tab, with **‹** to go back, and its inspector replaces the rest of the list. The inspector
-  starts under the pinned row and a kind line (**Version**, **Toolpath**, **Region**, **Slice
-  profile**, **Toolpath comparison**), so whatever is selected is in view without scrolling to it.
+- **Selection and the inspector:** selecting a row in Model, Profiles or Compare pins the type
+  and row at the top of the tab. **‹** sits beside the type (**Version**, **Other model**,
+  **Toolpath**, **Region**, **Slice profile**, **Toolpath comparison** or **Geometry comparison**).
+  The full-width row sits below the type. The inspector replaces the rest of the list and starts
+  with the selected object's details.
   **‹**, or clicking the pinned row, returns to the list at the scroll it was left at, with focus on
   the row that was open. Each tab keeps its own selection, so switching tabs and back keeps it. A row
   whose object is hidden is shown first, then opened. Eyes, placement choices, colour swatches and
@@ -338,8 +339,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   labelled with version, global settings or process, local modifier, placement and engine, or any
   version for geometry. Browsing never removes a toolpath. Rows show both sides in order, then which
   parts differ (**Version and Slice profile differ**) and any unverified inputs; the icon gives the kind.
-  Selecting a row opens it and pins it; Exit closes it and the inspector stays, so its leading
-  slot stays empty. **‹** goes back to the list without closing the comparison. Removing asks nothing
+  Selecting a row opens it and pins it; Exit closes it and the inspector stays.
+  **‹** goes back to the list without closing the comparison. Removing asks nothing
   and offers Undo in the toast; the agent sees the removal in `status`.
 - **Lists and inspectors:**
   What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
@@ -348,19 +349,22 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   comparison, versions during a toolpath one).
   The lists share one row layout (optional eye or toolpath tag, a 16 px swatch or icon column, name
   over details, a fixed trailing trash column; no trash on the base version or default Upright).
+  Rows without an eye or tag start with the icon, both in the list and when pinned.
   `remove` accepts a placement id only if no toolpath is attached, even hidden or unparsed.
   Removing an active choice selects Upright on that version. Undo restores the placement.
   Neither operation changes the source or toolpath files.
   The inspector shows the selection: a Version's STL geometry (size, lowest point, volume,
   triangles, integrity with its finding count) and source; a toolpath's read-only overview (engine,
   presets used against requested, key settings, overrides, modifiers and support material by line
-  type; unavailable values say so); or a comparison (below). Every inspector is a kind line, then
-  sections: a semibold heading with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
+  type; unavailable values say so); or a comparison (below). Each section has a semibold heading
+  with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
   in muted text, over label and value rows.
-- **Comparison inspector:** the kind (**Toolpath comparison** or **Geometry comparison**) with an
-  **Agent** or **User** pill, and the agent's `summary` under it. One table gives A and B for each part
+- **Comparison inspector:** an **Agent** or **User** pill sits beside the type above the pinned
+  row. The agent's `summary` goes below the row. One table gives A and B for each part
   of a Toolpath: **Version**, **Placement**, **Slice profile** and, when either side has one, **Local
-  modifier**. A part both sides share shows its value once across both columns. A part that differs is
+  modifier**. The list and table use the loaded Version's name when its ID and hash match the
+  Toolpath's parent and recorded input; otherwise they use the recorded name.
+  A part both sides share shows its value once across both columns. A part that differs is
   followed by what differs inside it: engine, printer, process, filament and preset source, then
   settings. With the same presets every differing setting is listed, marking one the jobs requested
   without a G-code difference **(requested)**. When preset names, sources or contents differ, the

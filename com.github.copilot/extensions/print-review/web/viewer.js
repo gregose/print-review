@@ -1554,10 +1554,14 @@ function versionName(layer) {
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
 const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
+function inputVersion(sl, inputs) {
+    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
+    return version ? versionName(version) : inputs?.version;
+}
+
 function inputName(sl, inputs) {
     if (sl?.origin === "re-slice") return "Re-slice";
-    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
-    const name = version ? versionName(version) : inputs?.version ?? inputs?.sha256?.slice(0, 7);
+    const name = inputVersion(sl, inputs) ?? inputs?.sha256?.slice(0, 7);
     return [name ?? sl?.label ?? inputs?.label, sl?.profileLabel ?? inputs?.profile ?? "Profile not recorded"].join(" · ");
 }
 
@@ -1717,7 +1721,6 @@ function selectObject(id) {
     drillScroll[tab] = 0;
     showTab(tab, false);
     renderObjects();
-    renderInspector();
     renderSectionCard();
     if (region) renderOverlays();
     $(`panel-${tab}`).scrollTop = 0;
@@ -1732,7 +1735,6 @@ function clearSelection(tab = activeTab) {
     const region = regionById(id);
     selected[tab] = null;
     renderObjects();
-    renderInspector();
     renderSectionCard();
     if (region) renderOverlays();
     $(`panel-${tab}`).scrollTop = listScroll[tab] ?? 0;
@@ -1755,9 +1757,6 @@ function renderPanels() {
     Object.assign(selected, pruneSelection(selected, state));
     renderTabs();
     renderObjects();
-    // Don't rebuild the inspector under a field the user is editing.
-    const active = document.activeElement;
-    if (!(active && $("inspector").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName))) renderInspector();
     if (scrollPending) restoreScroll(activeTab);
     renderReview();
     renderToolbar();
@@ -1798,7 +1797,7 @@ function eyeButton(label, on, onClick) {
 
 // One row shape for every list: optional eye or slice tag, swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead = el("span", { class: "icon-space" }), swatch, name, meta, disclosure, remove, onOpen, title }) {
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
     const tab = tabOf(id, state);
     const isSelected = Boolean(tab) && selected[tab] === id;
     const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${isSelected ? " selected" : ""}${inert ? " inert" : ""}` });
@@ -2015,7 +2014,7 @@ function sliceSwatch() {
 
 function sliceSideTag(plan, id) {
     const side = plan.a === id ? "a" : plan.b === id ? "b" : null;
-    if (!side) return el("span", { class: "icon-space" });
+    if (!side) return null;
     const flip = plan.mode === "flip";
     const tag = el("button", { type: "button", class: `tag-ab ${side}`, text: side.toUpperCase(), "aria-pressed": String(!flip || plan.showing === side),
         title: flip ? `Show ${side.toUpperCase()}` : `${side.toUpperCase()} in this comparison` });
@@ -2223,14 +2222,28 @@ function renderObjects() {
     if (!row && sliceById(id)) row = sliceRow(sliceById(id), sliceNames([sliceById(id)], false), comparePlan());
     list.setAttribute("aria-label", row ? `${LIST_NAMES[tab]}: selected` : LIST_LABELS[tab]);
     list.classList.toggle("drilled", Boolean(row));
-    if (!row) return list.replaceChildren(...rows);
+    const host = $("inspector");
+    host.hidden = !row;
+    host.classList.toggle("comparison", Boolean(row) && tab === "compare");
+    if (!row) {
+        host.replaceChildren();
+        return list.replaceChildren(...rows);
+    }
     row.querySelector(":scope > .disclosure")?.remove();
     const pinned = el("div", { class: row.className });
     pinned.dataset.id = row.dataset.id;
     pinned.inert = row.inert;
     pinned.append(...row.childNodes);
     const back = iconButton("down", `Back to ${LIST_NAMES[tab]}`, () => clearSelection(tab), { class: "icon back" });
-    list.replaceChildren(el("li", { class: "pinned" }, back, pinned));
+    const { kind, pill, render } = inspectorFor(id);
+    const title = el("h2", { class: "group-head" }, el("span", { text: kind }), pill ? el("span", { class: "pill", text: pill }) : "");
+    list.replaceChildren(el("li", { class: "pinned" }, el("div", { class: "pin-head" }, back, title), pinned));
+
+    const active = document.activeElement;
+    if (host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
+    const modifier = host.contains(active) && active.dataset.modifier;
+    host.replaceChildren(...render());
+    if (modifier) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === modifier)?.focus({ preventScroll: true });
 }
 
 // Removes a list item; the toast offers Undo.
@@ -2248,25 +2261,19 @@ async function removeItem(id, name) {
 
 // ---------- Inspectors ----------
 
-// The selected object's facts under its pinned row. Nothing selected shows the list.
-function renderInspector() {
-    const host = $("inspector");
-    const active = host.contains(document.activeElement) && document.activeElement.dataset.modifier;
-    const id = LIST_TABS.includes(activeTab) && $("tree").classList.contains("drilled") ? selected[activeTab] : null;
-    const layer = id && state.layers.find((l) => l.id === id);
-    const slice = sliceById(id);
-    const profile = profileById(id);
-    const region = regionById(id);
+// The type above the pinned row and the facts below it describe the same selection.
+function inspectorFor(id) {
     const comparison = comparisonById(id);
-    host.classList.toggle("comparison", Boolean(comparison));
-    if (comparison) host.replaceChildren(...comparisonInspector(comparison));
-    else if (profile) host.replaceChildren(...profileInspector(profile));
-    else if (region) host.replaceChildren(...regionInspector(region));
-    else if (slice) host.replaceChildren(...sliceInspector(slice));
-    else if (layer) host.replaceChildren(...modelInspector(layer));
-    else host.replaceChildren();
-    host.hidden = !host.hasChildNodes();
-    if (active) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === active)?.focus({ preventScroll: true });
+    if (comparison) return { kind: `${KIND_NAMES[comparison.kind]} comparison`, pill: comparison.by === "agent" ? "Agent" : "User",
+        render: () => comparisonInspector(comparison) };
+    const profile = profileById(id);
+    if (profile) return { kind: "Slice profile", render: () => profileInspector(profile) };
+    const region = regionById(id);
+    if (region) return { kind: "Region", render: () => regionInspector(region) };
+    const slice = sliceById(id);
+    if (slice) return { kind: "Toolpath", render: () => sliceInspector(slice) };
+    const layer = state.layers.find((l) => l.id === id);
+    return { kind: layer.group === "other" ? "Other model" : "Version", render: () => modelInspector(layer) };
 }
 
 function analysisFact(summary, inputHash, input) {
@@ -2307,7 +2314,6 @@ function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;
     const source = layer.info.source;
     return [
-        kindLine(layer.group === "other" ? "Other model" : "Version"),
         heading("Geometry", "stl"),
         facts([
             ["Size", `${size.map((v) => fmt(v)).join(" × ")} mm`],
@@ -2419,9 +2425,6 @@ function modifierFacts(slice, settings) {
         el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
 }
 
-// The selected object's kind, above its facts. The pinned row above it carries the name.
-const kindLine = (text, pill) => el("h2", { class: "kind-line" }, el("span", { text }), pill ? el("span", { class: "pill", text: pill }) : "");
-
 // Opens a related object in the tab that lists it.
 function inspectorLink(text, open) {
     const button = el("button", { type: "button", class: "review-link", text: `${text} ›` });
@@ -2438,7 +2441,6 @@ function profileInspector(p) {
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     const overrides = Object.entries(p.overrides);
     return [
-        kindLine("Slice profile"),
         facts([
             ["Engine", [engineName(p), p.resolution.version].filter(Boolean).join(" ")],
             ["Printer", p.machine], ["Process", p.process],
@@ -2486,7 +2488,6 @@ function regionInspector(r) {
         return [v ? versionName(v) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement, s.profileLabel, s.inputs?.local].filter(Boolean).join(" · ");
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     return [
-        kindLine("Region"),
         facts(regionFacts(r)),
         scope && heading(scope),
         scope && (r.span ? facts([["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]])
@@ -2506,7 +2507,7 @@ function sliceInspector(slice) {
     const placement = slicePlacement(slice);
     const center = placement?.options.center;
     const pose = center && !inputs?.placement?.includes(" mm") ? placement.label : inputs?.placement ?? placement?.label;
-    const header = [kindLine("Toolpath"), facts([
+    const header = [facts([
         ["Version", version ? versionName(version) : inputs?.version ?? "Not recorded"],
         ["Placement", pose ?? "Not recorded"],
         ["Slice profile", profile ? inspectorLink(profileNames().get(profile), () => selectObject(profile.profileId)) : inputs ? "Preset not recorded" : "Profile not recorded"],
@@ -2519,7 +2520,7 @@ function sliceInspector(slice) {
     if (tp) return [...header, ...toolpathInspector(tp)];
     return [
         ...header,
-        el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Toolpath" }),
+        slice.preset || slice.engine ? el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") }) : "",
         facts([
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
             slice.sliceId ? ["Folder", `slices/${slice.sliceId}`, { cls: "mono" }] : null,
@@ -2627,10 +2628,10 @@ function geometryVolumes(c) {
 }
 
 function comparisonInspector(c) {
+    const version = (side) => c.kind === "geometry" ? geometryVersion(c, side) : inputVersion(sliceById(c[side]), c.sides[side]);
     const out = [
-        kindLine(`${KIND_NAMES[c.kind]} comparison`, c.by === "agent" ? "Agent" : "User"),
         c.summary ? el("p", { class: "description", text: c.summary }) : "",
-        abTable(c, sideParts(c, { a: geometryVersion(c, "a"), b: c.b && geometryVersion(c, "b") })),
+        abTable(c, sideParts(c, { a: version("a"), b: c.b && version("b") })),
         ...findingsFor(c.id),
     ];
     if (c.kind === "toolpath") {
@@ -3275,7 +3276,6 @@ function showTab(name, render = true) {
     if (LIST_TABS.includes(name)) $(`panel-${name}`).append($("tree"), $("inspector"));
     if (render && state && changed) {
         renderObjects();
-        renderInspector();
         renderSectionCard();
         restoreScroll(name);
     } else if (changed) scrollPending = true;

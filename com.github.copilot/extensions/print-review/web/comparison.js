@@ -55,8 +55,9 @@ export function sideParts(c, versions = {}) {
     }
     // A re-slice is the exported project sliced again at the reviewed placement: A's inputs, its own settings.
     const reslice = c.detail?.origin === "re-slice";
-    const { a } = c.sides;
-    const b = reslice ? { ...a, label: c.sides.b.label, profile: "Exported project" } : c.sides.b;
+    const a = { ...c.sides.a, version: versions.a ?? c.sides.a.version };
+    const b = reslice ? { ...a, label: c.sides.b.label, profile: "Exported project" }
+        : { ...c.sides.b, version: versions.b ?? c.sides.b.version };
     const recorded = (x, y) => x == null && y == null ? [x, y] : [x ?? "Not recorded", y ?? "Not recorded"];
     const checks = Object.fromEntries((c.detail?.checks ?? []).map((k) => [k.name, k]));
     const version = (s, o) => s.version && s.version === o.version && s.sha256 !== o.sha256 ? `${s.version} · ${shortHash(s, o)}` : s.version;

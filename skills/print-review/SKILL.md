@@ -491,7 +491,7 @@ fails and says so.
 - **Name both sides.** Read `sides.a` and `sides.b` on `compare_slices`, `compare` or
   `status.comparisons`. Give the version and global settings or process for each toolpath. Include
   every `changedInputs` dimension and identify `unknownInputs` separately. `changeLabel` describes
-  the change. `summary` is the line under the comparison's kind in the panel: say what B tests, such as
+  the change. `summary` is the line below the pinned comparison row: say what B tests, such as
   **Local wall count from 5 to 10 mm** or **Bambu Studio on the H2D**. The panel's table already names
   each side's Version and Slice profile, so don't repeat them. Distinguish global walls from local walls in a
   **Print Z** range. Use the inherited printer, process and filament names for OrcaSlicer wrappers.

@@ -1049,6 +1049,24 @@ test("an explicit unlink keeps its bed height across placement and slice changes
     assert.equal((await api.act(ctx, "goto_layer", { layer: 99 })).section.positionMm, 19.9);
 });
 
+test("only the job with the loaded model's source identity links to it in Inspect", async (t) => {
+    const ws = poseWorkspace(t);
+    const { placementSource, readSource } = await import("../com.github.copilot/extensions/print-review/lib/sources.mjs");
+    const upright = path.join(ws.dir, "files", "print-review", "slices", "upright", "job.json");
+    const original = JSON.parse(readFileSync(upright));
+    original.inputs[0].sourceKey = placementSource((await readSource(ws.cube)).origin);
+    writeFileSync(upright, JSON.stringify(original));
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "model-link", { files: [ws.cube] });
+    await api.open(ctx);
+    const { slices, versions } = await api.act(ctx, "status");
+    assert.equal(slices.find((s) => s.sliceId === "upright").modelId, versions[0].id);
+    assert.equal(slices.find((s) => s.sliceId === "tipped").modelId, null);
+    await api.act(ctx, "load", { files: [ws.cube], version: true });
+    const ambiguous = await api.act(ctx, "status");
+    assert.equal(ambiguous.slices.find((s) => s.sliceId === "upright").modelId, null);
+});
+
 test("a matching hash with another source key does not associate a slice with this placement", async (t) => {
     const ws = poseWorkspace(t);
     const file = path.join(ws.dir, "files", "print-review", "slices", "tipped", "job.json");
@@ -1062,6 +1080,7 @@ test("a matching hash with another source key does not associate a slice with th
     assert.ok(before.slices.some((s) => s.sliceId === "upright"));
     const tipped = before.slices.find((s) => s.sliceId === "tipped");
     assert.equal(tipped.parent, before.versions[0].id);
+    assert.equal(tipped.modelId, null);
     assert.equal(tipped.placementId, null);
     const loaded = await api.act(ctx, "load_gcode", { slice: "tipped", syncSection: true });
     assert.equal(loaded.slice.inputs[0].loadedAs, before.versions[0].label);

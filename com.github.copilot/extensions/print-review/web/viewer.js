@@ -8,9 +8,9 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
     SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth, hasAlternatives, discussions, matchesLookup, reviewChecks, wallSeries,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
-import { PANEL_TABS, collectionOf, collections, pathsByPlacement, pruneSelection, restorePanel, visibleSubject } from "./panel.js";
+import { PANEL_TABS, COLLECTIONS, collectionOf, comparisonInputs, modifierStatus, pathsByPlacement, pruneSelection, restorePanel, tabTarget, visibleSubject } from "./panel.js";
 import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts,
-    interfaceStops, layerPaths, replayOutcome, settingName, settingValue } from "./comparison.js";
+    interfaceStacks, layerPaths, replayOutcome, settingName, settingValue } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, gripDirection, railEntry, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -1219,6 +1219,8 @@ async function applyState(next, local = false) {
     const resume = returning && threadReturns.get(threadKey(returning));
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
+    if (next.compare?.id !== previous?.compare?.id || inspectionTrail.some(({ id, target }) =>
+        !collectionOf(id, next) || !collectionOf(target, next))) inspectionTrail = [];
     nameCatalogue();
     const measuring = previous && navigate && next.navigation.measuring;
     if (measuring || (navigate && next.navigation.measured)) {
@@ -1263,6 +1265,7 @@ async function applyState(next, local = false) {
         inspectVisible(false);
         if (narrow.matches) setDrawer(false);
     } else if (panel) {
+        inspectionTrail = [];
         expanded.clear();
         for (const id of panel.expanded) expanded.add(id);
         const restored = restorePanel(panel, next);
@@ -1427,7 +1430,6 @@ const ICONS = {
     circle: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 6.8v2.4M6.8 8h2.4",
     thickness: "M3 2v12M13 2v12M5.5 8h5M5.5 8L7 6.5M5.5 8L7 9.5M10.5 8L9 6.5M10.5 8L9 9.5",
     section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
-    plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     profile: "M2 4h3m3 0h6M2 12h6m3 0h3M5 2v4h3V2zM8 10v4h3v-4z",
     heightRange: "M1.5 4L8 1.5 14.5 4 8 6.5ZM1.5 12L8 9.5 14.5 12 8 14.5Z",
@@ -1539,7 +1541,7 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 const selected = { scene: null, profiles: null, compare: null };
 let activeTab = "scene";
 const destination = (route) => route === "review" ? "review" : "inspect";
-const currentPanel = () => $(`panel-${destination(activeTab)}`);
+const currentPanel = () => $(activeTab === "review" ? "panel-review" : "inspect-content");
 const listScroll = {}, drillScroll = {};
 let scrollPending = false;
 const expandedVersions = new Set();
@@ -1562,13 +1564,7 @@ function shortDuration(seconds) {
     return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
-function printFigures(estimates) {
-    return [
-        ["duration", "Estimated print time", estimates?.printTimeS, shortDuration, "s"],
-        ["filament", "Estimated filament length", estimates?.filamentLengthMm, filamentText, "mm"],
-        ["mass", "Estimated filament weight", estimates?.filamentWeightG, gramsText, "g"],
-    ];
-}
+const estimateFormat = { s: shortDuration, g: gramsText, mm: filamentText };
 
 function figure([cls, label, entry, format, unit]) {
     const present = Number.isFinite(entry?.value);
@@ -1663,7 +1659,7 @@ function versionName(layer) {
 const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
 function inputVersion(sl, inputs) {
-    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
+    const version = versionsOf().find((v) => v.id === sl?.modelId && v.info.source.sha256 === inputs?.sha256);
     return version ? versionName(version) : inputs?.version;
 }
 
@@ -1813,8 +1809,12 @@ function selectFinding(id) {
 
 // An object this view just made is selected once the state that lists it arrives.
 let pendingSelect = null;
+// Local links preserve the inspector, independently of the viewer's Review and measurement history.
+let inspectionTrail = [];
+const expandedSections = () => [...$("inspector").querySelectorAll("details[open][data-section]")].map((d) => d.dataset.section);
 
 function inspectVisible(render) {
+    inspectionTrail = [];
     const id = visibleSubject(state);
     const key = collectionOf(id, state) ?? "scene";
     if (id !== selected[key]) drillScroll[key] = 0;
@@ -1823,13 +1823,15 @@ function inspectVisible(render) {
     if (!render) scrollPending = true;
 }
 
-function selectObject(id) {
-    const tab = collectionOf(id, state);
+function selectObject(id, trail = []) {
+    const pair = comparisonById(trail.at(-1)?.id);
+    const tab = pair ? "compare" : collectionOf(id, state);
     pendingSelect = tab ? null : id;
     if (!tab) return;
+    inspectionTrail = trail;
     const region = regionById(id) ?? regionById(selected.scene);
     if (activeTab === tab && !selected[tab]) listScroll[tab] = currentPanel().scrollTop;
-    selected[tab] = id;
+    selected[tab] = pair?.id ?? id;
     drillScroll[tab] = 0;
     showTab(tab, false);
     renderObjects();
@@ -1840,13 +1842,30 @@ function selectObject(id) {
     scrollPending = false;
 }
 
-function browseCollection(tab = activeTab) {
+function backToInspector(index) {
+    const { id, focus, scroll, sections } = inspectionTrail[index];
+    selectObject(id, inspectionTrail.slice(0, index));
+    for (const detail of $("inspector").querySelectorAll("details[data-section]")) detail.open = sections.includes(detail.dataset.section);
+    currentPanel().scrollTop = scroll;
+    const link = [...$("inspector").querySelectorAll("[data-inspector-action]")].find((b) => b.dataset.inspectorAction === focus);
+    link?.focus({ preventScroll: true });
+}
+
+decorate($("collection-back"), "back");
+$("collection-back").addEventListener("click", () => {
+    if (inspectionTrail.length) backToInspector(inspectionTrail.length - 1);
+    else browseCollection(activeTab, true);
+});
+
+function browseCollection(tab, returnToRow = false) {
     pendingSelect = null;
+    inspectionTrail = [];
+    if (tab === activeTab && !selected[tab]) return;
     const id = selected[tab];
     const region = tab === "scene" && regionById(id);
     const slice = sliceById(id);
-    if (slice?.parent) expandedVersions.add(slice.parent);
-    if (region) regionsCollapsed = false;
+    if (returnToRow && slice?.parent && slice.placementId) expandedVersions.add(slice.parent);
+    if (returnToRow && region) regionsCollapsed = false;
     showTab(tab, false);
     selected[tab] = null;
     renderObjects();
@@ -1854,28 +1873,19 @@ function browseCollection(tab = activeTab) {
     if (region) renderOverlays();
     currentPanel().scrollTop = listScroll[tab] ?? 0;
     scrollPending = false;
+    if (!returnToRow) return;
     const row = [...$("tree").querySelectorAll(".row-item")].find((row) => row.dataset.id === id);
-    (row?.querySelector(".select") ?? $("tree")).focus({ preventScroll: true });
-    row?.scrollIntoView({ block: "nearest" });
+    const target = row?.querySelector(".select") ?? $("tree");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
 }
 
 // ---------- Top bar and panels ----------
-
-function renderCatalogue() {
-    const shown = collections(state);
-    for (const button of $("catalogue").querySelectorAll("[data-collection]")) {
-        const key = button.dataset.collection;
-        button.hidden = !shown.includes(key) || (key === "compare" && !state.comparisons.length);
-    }
-    $("new-comparison").hidden = versionsOf().length < 2 && state.slices.length < 2;
-    if (activeTab !== "review" && !shown.includes(activeTab)) inspectVisible(false);
-}
 
 function renderPanels() {
     $("title").textContent = state.title;
     document.title = state.title;
     Object.assign(selected, pruneSelection(selected, state));
-    renderCatalogue();
     renderObjects();
     if (scrollPending) restoreScroll(activeTab);
     renderReview();
@@ -1894,7 +1904,7 @@ function renderToolbar() {
     back.hidden = !state.navigation.canGoBack;
     const no = state.navigation.returnTo?.no;
     const source = state.navigation.returnSource;
-    const label = source ? `Back to ${source}` : no ? `Back to #${no}` : "Back";
+    const label = source ? `Back to ${source}` : no ? `Back to #${no}` : "Previous view";
     back.title = label;
     back.setAttribute("aria-label", label);
     back.querySelector(".btn-label").textContent = label;
@@ -1929,9 +1939,7 @@ function rowItem({ id, off = false, lead, swatch, name, meta, disclosure, onOpen
     const layer = !comparingToolpaths() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
     if (!layer) select.append(slot);
     select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
-    // Clicking the pinned row again goes back to the list. A hidden object is shown before it opens.
     select.addEventListener("click", () => {
-        if (isSelected) return browseCollection(tab);
         if (onOpen?.() === false) return;
         selectObject(id);
     });
@@ -1942,16 +1950,8 @@ function rowItem({ id, off = false, lead, swatch, name, meta, disclosure, onOpen
     return row;
 }
 
-function addControl({ title, label = title, fn, disabled, disabledTitle }) {
-    const button = iconButton("plus", title, fn, { class: "add", ...(disabled ? { disabled: "", title: disabledTitle } : {}) });
-    button.append(el("span", { text: label }));
-    return button;
-}
-
-function listHead(title, add) {
-    const head = el("li", { class: "group-head" }, el("span", { text: title }));
-    if (add) head.append(addControl(add));
-    return head;
+function listHead(title) {
+    return el("li", { class: "group-head" }, el("span", { text: title }));
 }
 
 function swatchOf(color, faded = false) {
@@ -2135,6 +2135,7 @@ function sliceSideTag(plan, id) {
 
 function versionBranch(v, plan, paths) {
     const name = versionName(v);
+    const placements = state.placements.filter((p) => p.version === v.id);
     const choices = el("ul", { id: `placements-${v.id}`, "aria-label": `Placements for ${name}` });
     const disclosure = iconButton("down", "", () => {
         if (choices.hidden) expandedVersions.add(v.id);
@@ -2152,14 +2153,16 @@ function versionBranch(v, plan, paths) {
     const row = rowItem({ id: v.id, disclosure, off: !plan && !v.visible,
         lead: plan ? null : eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
         swatch: swatchOf(colorCss(v.color)),
-        name,
+        name, meta: `${placements.length} ${placements.length === 1 ? "placement" : "placements"}`,
         onOpen: () => {
+            if (plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id)) return;
             if (!plan && v.visible && state.placement.version === v.id && !toolpathOnScreen()) return;
-            const placement = state.placements.find((p) => p.version === v.id && p.selected);
+            const placement = placements.find((p) => p.selected);
+            if (!placement) return;
             submit({ kind: "place", version: v.id, id: placement.id }, () => selectObject(v.id));
             return false;
         } });
-    for (const p of state.placements.filter((p) => p.version === v.id)) {
+    for (const p of placements) {
         const active = !plan && !toolpathOnScreen() && state.placement.version === v.id && state.placement.id === p.id;
         const title = `Show ${name} in ${p.label} without toolpaths`;
         const button = el("button", { type: "button", class: "placement", "data-pose": `${v.id}:${p.id}`, "aria-pressed": String(active), "aria-label": title, title },
@@ -2177,7 +2180,7 @@ let regionsCollapsed = false;
 
 function regionRows() {
     const regions = regionsOf();
-    if (!regions.length) return [];
+    if (!regions.length) return [listHead(state.regionError ? "Regions" : "Regions (0)")];
     const rows = regions.map((r) => {
         const { name, meta, title } = regionRow(r, r.versions.map((id) => versionsOf().find((v) => v.id === id)).filter(Boolean).map(versionName));
         const row = rowItem({ id: r.regionId, swatch: icon(SHAPE_ICONS[r.target.shape]), name, meta, title });
@@ -2195,8 +2198,9 @@ function regionRows() {
 }
 
 function profileRows() {
-    const rows = [listHead("Slice profiles")];
+    const rows = [];
     if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
+    else if (!state.sliceProfiles.length) rows.push(el("li", { class: "none muted", text: "No saved profiles" }));
     for (const p of state.sliceProfiles) {
         const title = [p.label, engineName(p), p.machine, p.process, ...p.filaments].join("\n");
         const row = rowItem({ id: p.profileId, swatch: icon("profile"), name: profileNames.get(p), meta: profileCaption(p), title });
@@ -2207,12 +2211,18 @@ function profileRows() {
     return rows;
 }
 
+const COMPARE_NEEDS = "Requires two different versions or two toolpaths.";
+
 function comparisonRows() {
     const comparisons = state.comparisons ?? [];
-    const canCompare = versionsOf().length > 1 || (state.slices?.length ?? 0) > 1;
-    const rows = [listHead("Comparisons", { title: "New comparison", fn: openPop, disabled: !canCompare,
-        disabledTitle: "Needs two versions or two toolpaths" })];
-    if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
+    const { geometry, toolpath } = comparisonInputs(state);
+    const rows = [];
+    if (geometry.length > 1 || toolpath.length > 1) {
+        const add = el("button", { type: "button", id: "new-comparison", "aria-haspopup": "dialog", text: "Compare…" });
+        add.addEventListener("click", openPop);
+        rows.push(el("li", {}, add));
+        if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "No comparisons" }));
+    } else rows.push(el("li", { class: "none muted", text: COMPARE_NEEDS }));
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
         const row = rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonName(c), title: comparisonTitle(c),
@@ -2228,54 +2238,49 @@ function comparisonRows() {
     return rows;
 }
 
+function inspectSlice(slice) {
+    const plan = comparePlan();
+    if ((plan?.kind === "toolpath" && [plan.a, plan.b].includes(slice.id)) || (!plan && slice.shown)) {
+        selectObject(slice.id);
+    } else {
+        submit({ kind: "show_slice", id: slice.id, visible: true }, () => selectObject(slice.id));
+    }
+}
+
 function sliceRow(sl, plan) {
     const comparing = plan?.kind === "toolpath";
     const title = [sl.placementError, sliceSource(sl), sl.preset, sl.sliceId].filter(Boolean).join("\n");
     const name = sliceNames.get(sl);
-    const show = (visible, then) => submit({ kind: "show_slice", id: sl.id, visible }, then);
     const row = rowItem({ id: sl.id, off: !comparing && !sl.shown,
-        lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${name}`, sl.shown, () => show(!sl.shown)),
+        lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${name}`, sl.shown, () =>
+            submit({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
         swatch: sliceSwatch(), name, meta: sl.matchedSource && `From ${sl.matchedSource}`, title,
-        onOpen: () => {
-            if (!plan && sl.shown) return;
-            show(true, () => selectObject(sl.id));
-            return false;
-        } });
+        onOpen: () => { inspectSlice(sl); return false; } });
     row.classList.add("slice-entry");
     row.querySelector(".select").setAttribute("aria-description", title);
     return row;
 }
 
 function modelRows() {
-    const base = baseModel();
-    const slices = state.slices ?? [];
-    if (!base && !slices.length && !otherModels().length && !regionsOf().length && !state.regionError) {
-        return [el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" }))];
-    }
     const plan = comparePlan();
-    const rows = [];
-    const versions = versionsOf();
     const paths = pathsByPlacement(state);
-    if (versions.length) rows.push(listHead("Versions"));
-    for (const v of versions) rows.push(versionBranch(v, plan, paths));
+    const rows = versionsOf().map((v) => versionBranch(v, plan, paths));
+    if (!rows.length) rows.push(el("li", { class: "none muted", text: "No versions" }));
     if (paths.has(null)) rows.push(listHead("No matching placement"), ...paths.get(null).map((s) => sliceRow(s, plan)));
 
-    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
     rows.push(...regionRows());
+    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
 
     const others = otherModels();
-    if (others.length) {
-        rows.push(listHead("Other models"));
-        for (const m of others) {
-            rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
-                swatch: swatchOf(colorCss(m.color)), name: m.label }));
-        }
+    rows.push(listHead(`Other models (${others.length})`));
+    for (const m of others) {
+        rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
+            swatch: swatchOf(colorCss(m.color)), name: m.label }));
     }
     return rows;
 }
 
 const LIST_LABELS = { scene: "Model, versions, placements, toolpaths and regions", profiles: "Slice profiles", compare: "Comparisons" };
-const LIST_NAMES = { scene: "Model", profiles: "Slice profiles", compare: "Comparisons" };
 
 // Keep a keyboard user's place through analysis updates and layer changes. A new
 // selection intentionally focuses its heading instead of the previous control.
@@ -2285,41 +2290,53 @@ function inspectFocus(node) {
         (row ? `${row.dataset.id}:${node.className}` : node.getAttribute("aria-controls") || node.textContent);
 }
 
+const uniqueRegionName = (region) => region.name && !regionsOf().some((r) => r !== region && r.name === region.name);
+
+function inspectorName(id) {
+    if (comparisonById(id)) return inspectorFor(id).kind;
+    const region = regionById(id);
+    if (region) return uniqueRegionName(region) ? region.name : regionCaption(region);
+    const layer = state.layers.find((l) => l.id === id);
+    if (layer) return layer.group === "other" ? layer.label : versionName(layer);
+    return profileNames.get(profileById(id)) ?? sliceNames.get(sliceById(id));
+}
+
 function renderObjects() {
     if (!state || activeTab === "review") return;
     const list = $("tree");
     const tab = activeTab;
-    const id = selected[tab];
+    const previous = inspectionTrail.at(-1);
+    const id = previous?.target ?? selected[tab];
     const host = $("inspector");
     const active = document.activeElement;
     const same = host.dataset.object === (id ?? tab);
     const focus = same && (host.contains(active) || list.contains(active)) && inspectFocus(active);
     const top = focus && active.getBoundingClientRect().top;
     const scroll = currentPanel().scrollTop;
-    const open = same ? [...host.querySelectorAll("details[open][data-section]")].map((d) => d.dataset.section) : [];
+    const open = same ? expandedSections() : [];
     host.dataset.object = id ?? tab;
-    const back = $("collection-back");
-    back.hidden = !id;
-    back.textContent = tab === "scene" ? "Model" : `All ${LIST_NAMES[tab].toLowerCase()}`;
     list.setAttribute("aria-label", LIST_LABELS[tab]);
     list.tabIndex = -1;
     list.hidden = Boolean(id);
     host.hidden = !id;
-    host.classList.toggle("comparison", Boolean(id) && tab === "compare");
+    host.classList.toggle("comparison", Boolean(comparisonById(id)));
+    const back = $("collection-back");
+    back.hidden = !id;
     if (!id) {
         host.replaceChildren();
         list.replaceChildren(...(tab === "profiles" ? profileRows() : tab === "compare" ? comparisonRows() : modelRows()));
     } else {
         list.replaceChildren();
         const { kind, render } = inspectorFor(id);
-        const layer = state.layers.find((l) => l.id === id);
-        const region = regionById(id);
-        const name = tab === "compare" ? kind : profileNames.get(profileById(id)) ?? sliceNames.get(sliceById(id))
-            ?? (region ? regionCaption(region) : layer.group === "other" ? layer.label : versionName(layer));
-        const title = el("h2", { id: "inspector-title", tabindex: "-1", text: name });
         const comparison = comparisonById(id);
+        const title = el("h2", { id: "inspector-title", tabindex: "-1", text: inspectorName(id) });
+        const destination = previous ? inspectorName(previous.id) : $(`tab-${tab}`).textContent;
+        back.title = `Back to ${destination}${previous && sliceById(previous.id) ? " (Toolpath)" : ""}`;
+        back.setAttribute("aria-label", back.title);
         const heading = el("div", { class: "object-title" }, title, el("span", { class: "muted", text: comparison
             ? comparison.by === "agent" ? "Agent" : "User" : kind }));
+        const plan = comparePlan();
+        if (plan?.kind === "toolpath" && [plan.a, plan.b].includes(id)) heading.prepend(sideMark(plan.c, id === plan.a ? "a" : "b"));
         host.replaceChildren(heading, ...render());
         if (comparison?.by === "user" && !comparison.diff) {
             const remove = el("button", { type: "button", text: "Remove comparison" });
@@ -2408,6 +2425,14 @@ function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;
     const source = layer.info.source;
     const placement = state.placements.find((p) => p.version === layer.id && p.selected);
+    const jobs = [state.toolpath, state.partner].filter((tp) => tp && (comparingToolpaths() || tp.view.visible))
+        .map((tp) => sliceById(tp.key)).filter((slice) => slice?.modelId === layer.id);
+    const path = el("div", { class: "source-path" }, el("span", { text: source.path }));
+    if (layer.canReveal) {
+        const reveal = el("button", { type: "button", class: "review-link", text: "Show in Finder", "data-inspector-action": "reveal" });
+        reveal.addEventListener("click", () => postUi({ kind: "reveal_model", id: layer.id }));
+        path.append(reveal);
+    }
     return [
         heading("Geometry", "stl"),
         facts([
@@ -2417,10 +2442,11 @@ function modelInspector(layer) {
             ["Triangles", layer.info.triangles.toLocaleString()],
             layer.meshIntegrity ? ["Integrity", analysisFact(layer.meshIntegrity, layer.info.source.sha256, { version: layer.id })] : null,
         ]),
-        placement ? facts([["Placement", placement.label]]) : "",
+        placement ? facts([["Placement", placement.label], ...jobs.map((slice) =>
+            ["Toolpath", relatedLink(sliceNames.get(slice), slice.id)])]) : "",
         heading("Source"),
         facts([
-            source.path ? ["Path", source.path, { cls: "mono" }] : null,
+            source.path ? ["Path", path, { cls: "mono" }] : null,
             source.ref ? ["Ref", source.ref] : null,
             source.commit ? ["Commit", source.commit.slice(0, 12), { cls: "mono" }] : null,
             ["sha256", source.sha256.slice(0, 16), { cls: "mono", title: source.sha256 }],
@@ -2456,24 +2482,13 @@ function chooseRegion(slice, m, toggle = false) {
 const maskSource = (file) => file ? [file.path, file.ref && `@ ${file.ref}`, file.commit?.slice(0, 12), file.manifest && `pinned in ${file.manifest}`,
     `sha256 ${file.sha256}`].filter(Boolean).join(" · ") : "";
 
-function modifierFacts(slice, settings) {
-    const m = slice?.modifiers?.[0];
-    if (!m) return [];
-    const { target, observed, requested } = m;
+function modifierControl(slice, m, summary) {
     const name = regionName(m);
-    const changes = [], summary = [];
-    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
-        const value = requested[key];
-        if (value == null) continue;
-        const base = settings?.find((s) => s.key === key)?.value;
-        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
-        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
-    }
     const id = `${slice.id}:modifier:${m.id}`;
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
     const row = rowItem({
-        id, lead: eye, swatch: icon(SHAPE_ICONS[target.shape]),
-        name: modifierCaption(m), meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
+        id, lead: eye, swatch: icon(SHAPE_ICONS[m.target.shape]),
+        name: modifierCaption(m), meta: summary,
         onOpen: () => { chooseRegion(slice, m); return false; },
     });
     // A single target always owns the detail area. Its eye controls only the 3D overlay.
@@ -2493,7 +2508,26 @@ function modifierFacts(slice, settings) {
     button.addEventListener("pointerleave", () => highlightModifier(button.matches(":focus-visible") && !m.hidden));
     button.addEventListener("focusin", () => { if (!m.hidden && button.matches(":focus-visible")) highlightModifier(true); });
     button.addEventListener("focusout", () => highlightModifier(false));
+    return el("ul", { class: "region-list", "aria-label": "Modifiers" }, row);
+}
 
+function modifierFacts(slice, settings) {
+    const m = slice.modifiers?.[0];
+    if (!m || slice.binding.state === "stale") return [];
+    const { target, observed, requested } = m;
+    const name = regionName(m);
+    const changes = [], summary = [];
+    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
+        const value = requested[key];
+        if (value == null) continue;
+        const base = settings?.find((s) => s.key === key)?.value;
+        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
+        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
+    }
+    const description = m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " "));
+    const control = !state.compare && toolpathOnScreen() && state.toolpath.key === slice.id
+        ? modifierControl(slice, m, description)
+        : el("p", { class: "modifier-label", text: [modifierCaption(m), description].filter(Boolean).join(" · ") });
     const mask = target.shape === "mesh" && m.mask;
     const shape = {
         height: ["Print Z", regionExtent(m)],
@@ -2518,13 +2552,24 @@ function modifierFacts(slice, settings) {
         details.append(el("p", { role: "status", text: observed?.reason ? `${status}: ${observed.reason}` : status }));
     }
     return [el("section", { class: "modifier-section" }, heading(`Modifiers (${slice.modifiers.length})`),
-        el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
+        el("div", { class: "region-group" }, control, details))];
 }
 
 // Opens a related object in place.
 function inspectorLink(text, open) {
     const button = el("button", { type: "button", class: "review-link", text: `${text} ›` });
     button.addEventListener("click", open);
+    return button;
+}
+
+function relatedLink(text, target, focus = target) {
+    const button = inspectorLink(text, () => {
+        const index = inspectionTrail.findIndex((entry) => entry.id === target);
+        if (index >= 0) return backToInspector(index);
+        const entry = { id: $("inspector").dataset.object, target, focus, scroll: currentPanel().scrollTop, sections: expandedSections() };
+        selectObject(target, [...inspectionTrail, entry]);
+    });
+    button.dataset.inspectorAction = focus;
     return button;
 }
 
@@ -2609,9 +2654,8 @@ function profileInspector(p) {
         ...(!overrides.length ? [el("p", { class: "muted", text: "None" })] : multi ? profileOverrides(p.overrides) : [overrideFacts(overrides)]),
         overrides.length ? el("details", { "data-section": "raw" }, el("summary", { text: "Raw settings" }),
             facts(overrides.map(([k, v]) => [k, JSON.stringify(v)]))) : "",
-        links.length ? heading(`Toolpaths (${links.length})`) : "",
-        ...links.map((s) => el("p", {}, inspectorLink(sliceNames.get(s), () =>
-            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))),
+        heading(`Toolpaths (${links.length})`),
+        ...links.map((s) => el("p", {}, relatedLink(sliceNames.get(s), s.id),
         s.resolutionChanges?.length ? el("span", { class: "muted", text: ` Different ${s.resolutionChanges.join(", ")}` }) : "")),
     ];
 }
@@ -2624,7 +2668,7 @@ function regionFacts(r) {
     return [
         ["Frame", r.frame === "print" ? "Print Z, above the bed" : "Model coordinates"],
         {
-            height: ["Print Z", range(target.fromMm, target.toMm)],
+            height: uniqueRegionName(r) && ["Print Z", range(target.fromMm, target.toMm)],
             box: ["Box", `${target.sizeMm?.map((v) => fmt(v)).join(" × ")} mm`],
             cylinder: ["Cylinder", `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm`],
             sphere: ["Sphere", `Ø${fmt(2 * target.radiusMm)} mm`],
@@ -2643,43 +2687,37 @@ function regionInspector(r) {
     const version = versionsOf().find((v) => v.id === state.placement?.version);
     const scope = version && `${versionName(version)} › ${state.placement.label}`;
     const links = r.toolpathKeys.map(sliceById).filter(Boolean);
+    const fixed = r.target.shape === "height";
     return [
-        facts(regionFacts(r)),
-        scope && heading(scope),
-        scope && (r.span ? facts([["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]])
-            : el("p", { class: "result error", text: r.spanError ?? "Print Z unavailable" })),
-        links.length && heading(`Toolpaths (${links.length})`),
-        ...links.map((s) => el("p", {}, inspectorLink(sliceNames.get(s), () =>
-            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))))),
+        facts([...regionFacts(r), scope && ["Placement", scope],
+            scope && r.span && !fixed && ["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]]),
+        scope && !r.span && el("p", { class: "result error", text: r.spanError ?? "Print Z unavailable" }),
+        heading(`Toolpaths (${links.length})`),
+        ...links.map((s) => el("p", {}, relatedLink(sliceNames.get(s), s.id))),
     ].filter(Boolean);
 }
 
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     const note = slice.placementError ? el("p", { class: "muted", text: slice.placementError }) : "";
-    const version = versionsOf().find((v) => v.id === slice.parent);
+    const version = versionsOf().find((v) => v.id === slice.modelId);
     const profile = profileById(slice.profileId);
     const inputs = slice.inputs;
+    const modifiers = modifierStatus(slice);
+    const region = regionById(slice.regionId);
     const placement = slicePlacement(slice);
     const center = placement?.options.center;
     const pose = center && !inputs?.placement?.includes(" mm") ? placement.label : inputs?.placement ?? placement?.label;
     const header = [facts([
-        ["Version", version ? versionName(version) : inputs?.version ?? "Not recorded"],
+        ["Model", version ? relatedLink(versionName(version), version.id) : inputs?.version ?? "Not recorded"],
         ["Placement", pose ?? "Not recorded"],
-        ["Slice profile", profile ? inspectorLink(profileNames.get(profile) === sliceNames.get(slice) ? "Requested settings" : profileNames.get(profile),
-            () => selectObject(profile.profileId)) : inputs ? "Preset not recorded" : "Profile not recorded"],
+        ["Slice profile", profile ? relatedLink(profileNames.get(profile), profile.profileId) : state.profileError ? "Unavailable" : "Not recorded"],
         slice.resolutionChanges?.length && ["Different", slice.resolutionChanges.join(", ")],
         slice.binding.state === "stale" && ["Job", "Changed since listing"],
-        inputs?.operation && ["Local modifier", regionById(slice.regionId)
-            ? el("span", {}, inspectorLink(regionCaption(regionById(slice.regionId)), () => selectObject(slice.regionId)), inputs.local ? ` · ${inputs.local}` : "")
-            : [inputs.region, inputs.local].filter(Boolean).join(" · ")],
+        region && ["Region", relatedLink(regionCaption(region), region.regionId)],
+        (modifiers || !tp || !slice.modifiers?.length) && ["Modifiers", modifiers ??
+            ([inputs?.region, inputs?.local].filter(Boolean).join(" · ") || "Details unavailable")],
     ]), note];
-    const pair = comparisonById(state.compare?.id);
-    if (pair && [pair.a, pair.b].includes(slice.id)) {
-        header.unshift(el("div", { class: "job-actions" },
-            inspectorLink("View pair", () => selectObject(pair.id)),
-            inspectorLink("Show alone", () => submit({ kind: "show_slice", id: slice.id, visible: true }, () => selectObject(slice.id)))));
-    }
     if (tp) return [...header, ...toolpathInspector(tp)];
     return [
         ...header,
@@ -2805,9 +2843,7 @@ function comparisonInspector(c) {
         profile.changed = profile.a !== profile.b;
     }
     const link = (side) => {
-        const id = c[side];
-        const button = inspectorLink(sideName(c, side), () => selectObject(id));
-        button.dataset.inspectorAction = side;
+        const button = relatedLink(sideName(c, side), c[side], side);
         return el("div", { class: "side-link" }, sideMark(c, side), button);
     };
     const jobs = c.kind === "toolpath" && !c.detail?.unavailable;
@@ -2828,22 +2864,12 @@ function comparisonInspector(c) {
     const differences = c.detail?.differences ? replayDifferences(c, out) : [];
     if (jobs && c.open && c.layers && state.toolpath && state.partner) {
         const rail = railTp().layers;
-        const stops = interfaceStops(sliceById(c.a), sliceById(c.b), rail);
-        const stop = stops.find(([z]) => z === c.currentLayer?.zMm)?.[1];
-        const rows = [...layerPaths(c.currentLayer, stop), ...layerParts(c.detail.layers, c.currentLayer)];
-        if (stops.length || rows.length || c.currentLayer) out.push(heading("Layers", "gcode"));
-        if (stops.length) {
-            const links = el("div", { class: "layer-stops" });
-            for (const [z, label] of stops) {
-                const index = nearestLayer(rail, z);
-                const button = el("button", { type: "button", text: `${label} · ${Number.isInteger(z) ? z.toFixed(1) : z} mm`, "aria-current": String(index === shownLayer()),
-                    "data-inspector-action": `stop-${index}` });
-                button.addEventListener("click", () => railMove("top", index));
-                links.append(button);
-            }
-            out.push(links);
-        }
-        if (rows.length) out.push(abTable(c, rows));
+        const stacks = interfaceStacks(sliceById(c.a), sliceById(c.b), rail);
+        if (stacks.length) out.push(heading("Support interface", "gcode"), ...stacks.map((s) => interfaceTable(c, s, stacks.length > 1)));
+        const linked = stacks.some((s) => s.rows.some((r) => r.z === c.currentLayer?.zMm));
+        const rows = [...(linked ? [] : layerPaths(c.currentLayer)), ...layerParts(c.detail.layers, c.currentLayer)];
+        if (rows.length || c.currentLayer) out.push(heading("Layers", "gcode"));
+        if (rows.length) out.push(rows.every((row) => row.span) ? facts(rows.map((row) => [row.label, row.span])) : abTable(c, rows));
         if (c.currentLayer) out.push(layerAmounts(c));
     }
     const drying = outcome.length ? new Set(c.detail.verification?.drying) : new Set();
@@ -2884,23 +2910,26 @@ function comparisonInspector(c) {
                 if (rows.length) out.push(deltaTable(["", ...sideColumns()], rows));
             }
         }
-        const estimates = estimateRows(d);
-        if (estimates.length) {
-            const formats = { s: shortDuration, g: gramsText, mm: filamentText };
-            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], estimates.map(({ label, index, unit, values }) =>
-                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, formats[unit], unit)])));
-            for (const { label, values } of estimates) {
+        const estimates = (rows) => {
+            const content = [deltaTable(["", ...sideColumns(), "Δ"], rows.map(({ label, index, unit, values }) =>
+                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, estimateFormat[unit], unit)]))];
+            for (const { label, values } of rows) {
                 if (!values.reason) continue;
                 const text = label === "Print time" && values.reason.includes("different sources") ? "Different time sources" : `${label}: ${values.reason}`;
-                out.push(el("p", { class: "muted", title: values.reason, text }));
+                content.push(el("p", { class: "muted", title: values.reason, text }));
             }
-        }
+            return content;
+        };
+        const totals = estimateRows(d);
+        if (totals.length) out.push(heading("Estimates", "estimate"), ...estimates(totals));
         for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
             if (!block) continue;
             const row = (s) => [s.role === "total" ? "Total" : roleName(s.role), ...comparisonFigures(s, gramsText, "g")];
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
+        if (d.filaments?.length) out.push(filamentDetails(d.filaments.length, ...estimates(
+            d.filaments.map((slot) => ({ label: slot.material, index: slot.index, unit: "g", values: slot })))));
         if (d.resets?.length) {
             out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
@@ -2930,10 +2959,27 @@ function comparisonInspector(c) {
     return [...out, ...findingsFor(c.id)];
 }
 
+function interfaceTable(c, stack, multiple) {
+    const count = (side) => el("th", { scope: "col" }, sideMark(c, side), ` ${stack[side]} layer${stack[side] === 1 ? "" : "s"}`);
+    const table = el("table", { class: "sides interface" });
+    const surface = `${titleCase(stack.face)} · ${stack.surfaceMm} mm`;
+    if (multiple) table.append(el("caption", { text: surface }));
+    table.append(el("tr", {}, el("th", { scope: "col", text: "Print Z" }), count("a"), count("b")));
+    for (const { z, index, contact, a, b } of stack.rows) {
+        const height = `${Number.isInteger(z) ? z.toFixed(1) : z} mm`;
+        const jump = el("button", { type: "button", class: "review-link", text: height, "aria-label": `Show Print Z ${height}`,
+            "aria-current": String(index === shownLayer()), "data-inspector-action": `interface-${surface}-${index}` });
+        jump.addEventListener("click", () => railMove("top", index));
+        const cell = (present) => el("td", { text: contact ? "Contact" : present ? "Interface" : "None" });
+        table.append(el("tr", {}, el("th", { scope: "row" }, jump), cell(a), cell(b)));
+    }
+    return table;
+}
+
 function layerAmounts(c) {
     const current = c.currentLayer;
     const details = el("details", { "data-section": "layer-amounts" },
-        el("summary", { "data-inspector-action": "layer-amounts", text: "Path and filament by role" }));
+        el("summary", { "data-inspector-action": "layer-amounts", text: `Path and filament by role · ${current.zMm} mm` }));
     const roles = Object.entries(current.roles);
     const reasons = new Set();
     for (const [key, label] of [["pathMm", "Path"], ["filamentMm", "Filament"]]) {
@@ -3025,6 +3071,10 @@ function toolSwitches(tp, tools) {
     return el("div", {}, link, details);
 }
 
+function filamentDetails(count, ...content) {
+    return el("details", { "data-section": "filaments" }, el("summary", { text: `Filament estimates (${count})` }), ...content);
+}
+
 function filamentTable(materials) {
     const table = deltaTable(["Filament", "Length", "Weight"], []);
     table.classList.add("filament-table");
@@ -3078,20 +3128,23 @@ function toolpathInspector(tp) {
     const exportEligible = slice?.modifiers?.[0]?.exportEligible;
     const out = [
         tp.frame !== "model" ? el("p", { class: "sub", text: "Bed coordinates" }) : "",
+        heading("Estimates", "estimate"),
+        facts(estimateRows({ estimates: ov.estimates ?? {} }).map(({ label, unit, values }) => {
+            const f = figure(["", label, values, estimateFormat[unit], unit]);
+            return [label, f.text || "Not recorded", { title: f.title, describe: true }];
+        })),
+        ...materialFacts(ov),
+        ...interfaceFacts(slice, displayMaterials(tp)),
     ];
 
     const multi = ov.materials?.length > 1;
-    const estimates = printFigures(ov.estimates).map(figure);
-    out.push(heading("Whole job", "estimate"), facts(estimates.map((f, i) =>
-        [["Print time", "Filament", "Weight"][i], f.text || "Not recorded", { title: f.title, describe: true }])));
     if (multi) {
-        out.push(facts([["Tool changes", toolSwitches(tp, ov.tools)],
-            ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]),
-        heading("Filament estimates", "estimate"), filamentTable(ov.materials));
+        out.push(filamentDetails(ov.materials.length, filamentTable(ov.materials)),
+            facts([["Tool changes", toolSwitches(tp, ov.tools)],
+                ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]));
     }
     const amounts = lineAmounts(tp);
     if (amounts.length) out.push(el("details", { "data-section": "amounts" }, el("summary", { text: "By line type" }), facts(amounts)));
-    out.push(...interfaceFacts(slice, displayMaterials(tp)));
     out.push(heading("Job details", "gcode"));
     if (ov.error) out.push(el("p", { class: "result error", text: `Toolpath details unavailable: ${ov.error}` }));
     const engine = ov.engine?.name ? [ov.engine.name, ov.engine.version].filter(Boolean).join(" ") : null;
@@ -3124,7 +3177,12 @@ function toolpathInspector(tp) {
     if (multi && settings.length) out.push(el("details", { "data-section": "settings" },
         el("summary", { "data-inspector-action": "settings", text: `Effective settings${ov.mismatches ? ` · ${ov.mismatches} different` : ""}` }), ...settings));
     else if (settings.length) out.push(heading("Effective settings", "gcode"), ...settings);
-    if (toolpathOnScreen() && !state.compare) out.push(...modifierFacts(slice, ov.settings));
+    out.push(...modifierFacts(slice, ov.settings));
+    return out;
+}
+
+function materialFacts(ov) {
+    const out = [];
     for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
         if (!block) continue;
         out.push(heading(label, "gcode"));
@@ -3134,7 +3192,7 @@ function toolpathInspector(tp) {
             out.push(el("p", { class: "muted", text: block.reason ?? "Supports are on, but the G-code has no support lines." }));
         } else {
             out.push(facts([...block.rows.map((r) => mass(roleName(r.role), r.weightG, r.reason)),
-                block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? mass("Total", block.totalWeightG) : null]));
+                block.rows.length > 1 && block.totalWeightG !== undefined ? mass("Total", block.totalWeightG, block.reason) : null]));
         }
     }
     return out;
@@ -3316,16 +3374,16 @@ function flipSides() {
 let pop = null;
 
 function openPop() {
-    pop = { draft: {}, opener: document.activeElement };
+    pop = { draft: {} };
     renderPop();
     $("pop").querySelector("button[aria-pressed=true], select, input")?.focus();
 }
 
 function closePop() {
-    const opener = pop?.opener;
     pop = null;
     renderPop();
-    (opener?.isConnected ? opener : $("catalogue-toggle")).focus();
+    const add = $("new-comparison");
+    (activeTab === "compare" && add ? add : $(`tab-${activeTab}`)).focus();
 }
 
 function popFoot(label, fn, disabled) {
@@ -3337,17 +3395,21 @@ function popFoot(label, fn, disabled) {
 }
 
 function comparePop(d) {
-    const slices = state.slices ?? [];
-    const versions = versionsOf();
+    const { toolpath: slices, geometry: versions } = comparisonInputs(state);
     const can = { toolpath: slices.length > 1, geometry: versions.length > 1 };
     d.kind ??= can.toolpath ? "toolpath" : "geometry";
     const items = d.kind === "toolpath" ? slices.map((s) => [s.id, sliceNames.get(s)]) : versions.map((v) => [v.id, versionName(v)]);
-    if (!items.some(([id]) => id === d.a)) d.a = items[0]?.[0];
-    if (!items.some(([id]) => id === d.b)) d.b = items[1]?.[0] ?? items[0]?.[0];
+    if (!can[d.kind] || [d.a, d.b].some((chosen) => chosen && !items.some(([id]) => id === chosen))) {
+        const close = el("button", { type: "button", text: "Close" });
+        close.addEventListener("click", closePop);
+        return [el("h3", { text: "Compare" }), el("p", { text: "Selected input unavailable." }), close];
+    }
+    d.a ??= items[0][0];
+    d.b ??= items[1][0];
+    const both = can.geometry && can.toolpath;
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });
-    for (const kind of ["toolpath", "geometry"]) {
-        const b = el("button", { type: "button", "aria-pressed": String(d.kind === kind), text: KIND_NAMES[kind], ...(can[kind] ? {} : { disabled: "" }),
-            title: can[kind] ? "" : kind === "toolpath" ? "Needs two toolpaths" : "Needs two versions" });
+    for (const kind of both ? ["toolpath", "geometry"] : []) {
+        const b = el("button", { type: "button", "aria-pressed": String(d.kind === kind), text: KIND_NAMES[kind] });
         b.addEventListener("click", () => {
             pop.draft = { kind };
             renderPop();
@@ -3373,6 +3435,7 @@ function comparePop(d) {
     const add = () => {
         closePop();
         if (existing) {
+            if (existing.id === state.compare?.id) return selectObject(existing.id);
             submit({ kind: "compare", op: "show", id: existing.id }, () => selectObject(existing.id));
             return;
         }
@@ -3382,12 +3445,12 @@ function comparePop(d) {
         });
     };
     return [
-        el("h3", { text: "New comparison" }),
-        el("div", { class: "row" }, el("span", { text: "Kind" }), kinds),
+        el("h3", { text: both ? "Compare" : can.toolpath ? "Compare toolpaths" : "Compare versions" }),
+        both ? el("div", { class: "row" }, el("span", { text: "Kind" }), kinds) : "",
         el("div", { class: "row" }, el("span", { class: "tag-ab a", text: "A" }), pick("a")),
         el("div", { class: "row" }, el("span", { class: "tag-ab b", text: "B" }), pick("b")),
         same ? el("p", { class: "hint", text: "Pick two different items." }) : "",
-        popFoot(existing ? "Open" : "Add comparison", add, same || !items.length),
+        popFoot(existing ? "Open comparison" : "Add comparison", add, same),
     ];
 }
 
@@ -3399,8 +3462,12 @@ function renderPop() {
     const rows = comparePop(pop.draft);
     host.setAttribute("aria-label", rows[0].textContent);
     host.replaceChildren(...rows);
-    if (focus) [...host.querySelectorAll("button, select")].find((b) => b.tagName === focus.tagName &&
-        (b.getAttribute("aria-label") ?? b.textContent) === (focus.getAttribute("aria-label") ?? focus.textContent))?.focus();
+    if (focus) {
+        const controls = [...host.querySelectorAll("button:enabled, select")];
+        const target = controls.find((b) => b.tagName === focus.tagName &&
+            (b.getAttribute("aria-label") ?? b.textContent) === (focus.getAttribute("aria-label") ?? focus.textContent));
+        (target ?? controls[0]).focus();
+    }
 }
 
 function postJson(route, body) {
@@ -3510,24 +3577,6 @@ function setDrawer(open) {
 $("drawer-toggle").addEventListener("click", () => setDrawer(!document.body.classList.contains("drawer-open")));
 narrow.addEventListener("change", () => setDrawer(false));
 
-decorate($("catalogue-toggle"), "down");
-$("collection-back").addEventListener("click", () => browseCollection());
-$("catalogue").addEventListener("beforetoggle", (event) => {
-    if (event.newState === "closed") return;
-    const anchor = $("catalogue-toggle").getBoundingClientRect();
-    const menu = $("catalogue");
-    menu.style.top = `${anchor.bottom + 4}px`;
-    menu.style.left = "auto";
-    menu.style.right = `${innerWidth - anchor.right}px`;
-});
-$("catalogue").addEventListener("click", (event) => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    $("catalogue").hidePopover();
-    if (button.dataset.collection) browseCollection(button.dataset.collection);
-    else openPop();
-});
-
 function rememberScroll(tab) {
     if (tab !== "review") (selected[tab] ? drillScroll : listScroll)[tab] = currentPanel().scrollTop;
 }
@@ -3548,6 +3597,13 @@ function showTab(name, render = true) {
         $(`tab-${tab}`).setAttribute("aria-selected", String(on));
         $(`tab-${tab}`).tabIndex = on ? 0 : -1;
         $(`panel-${tab}`).hidden = !on;
+    }
+    if (name !== "review") {
+        $("inspect-content").setAttribute("aria-labelledby", `tab-${name}`);
+        for (const tab of COLLECTIONS) {
+            $(`tab-${tab}`).setAttribute("aria-selected", String(tab === name));
+            $(`tab-${tab}`).tabIndex = tab === name ? 0 : -1;
+        }
     }
     if (render && state && changed) {
         renderObjects();
@@ -3575,20 +3631,23 @@ async function activateTab(name) {
     }
     inspectVisible(true);
 }
-for (const name of PANEL_TABS) {
-    const tab = $(`tab-${name}`);
-    tab.addEventListener("click", () => activateTab(name));
-    tab.addEventListener("keydown", (event) => {
-        const shown = PANEL_TABS;
-        const at = shown.indexOf(name);
-        const next = { ArrowLeft: shown[(at + shown.length - 1) % shown.length], ArrowRight: shown[(at + 1) % shown.length],
-            Home: shown[0], End: shown.at(-1) }[event.key];
-        if (!next) return;
-        event.preventDefault();
-        activateTab(next);
-        $(`tab-${next}`).focus();
-    });
+function bindTabs(tabs, activate) {
+    for (const name of tabs) {
+        const tab = $(`tab-${name}`);
+        if (tabs === COLLECTIONS) tab.dataset.label = tab.textContent;
+        tab.addEventListener("click", () => activate(name));
+        tab.addEventListener("keydown", (event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey) return;
+            const next = tabTarget(tabs, name, event.key);
+            if (!next) return;
+            event.preventDefault();
+            if (next !== name) activate(next);
+            $(`tab-${next}`).focus();
+        });
+    }
 }
+bindTabs(PANEL_TABS, activateTab);
+bindTabs(COLLECTIONS, browseCollection);
 
 // ---------- Toolpath layer rail and legend ----------
 

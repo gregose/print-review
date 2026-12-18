@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, estimateRows, findingRows, interfaceStops, layerParts, layerPaths, profileTitles, replayOutcome, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, interfaceStacks, layerParts, layerPaths, profileTitles, replayOutcome, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
 
 test("layer paths report each side's extrusion, independent of the direction of the delta", () => {
     const role = (baseline, candidate, change) => ({ change, pathMm: { baseline, candidate } });
     const roles = { prime_tower: role(4, 6, "changed"), support: role(0, 28, "added"), support_interface: role(31, 0, "removed") };
-    assert.deepEqual(rows(layerPaths({ roles }, "Difference")), [["Support interface", "31 mm | 0 mm"], ["Support", "0 mm | 28 mm"]]);
+    assert.deepEqual(rows(layerPaths({ roles })), [["Support interface", "31 mm | 0 mm"], ["Support", "0 mm | 28 mm"]]);
     const reversed = { support_interface: role(0, 31, "added"), support: role(28, 0, "removed") };
-    assert.deepEqual(rows(layerPaths({ roles: reversed }, "Difference")), [["Support interface", "0 mm | 31 mm"], ["Support", "28 mm | 0 mm"]]);
-    roles.support_interface = role(30, 30, "same");
-    assert.deepEqual(rows(layerPaths({ roles }, "Contact")), [["Contact", "Support interface | Support interface"]]);
+    assert.deepEqual(rows(layerPaths({ roles: reversed })), [["Support interface", "0 mm | 31 mm"], ["Support", "28 mm | 0 mm"]]);
     assert.deepEqual(rows(layerPaths({ roles: { bridge: role(null, null, "unavailable"), outer_wall: role(10.8, 12, "changed") } })),
         [["Bridge", "Unavailable | Unavailable"], ["Outer wall", "10.8 mm | 12 mm"]]);
-    assert.deepEqual(layerPaths(null, "Contact"), []);
+    assert.deepEqual(layerPaths(null), []);
 });
 
 test("interface jumps require a shared, unambiguous contact and reachable measured layers", () => {
@@ -22,12 +20,23 @@ test("interface jumps require a shared, unambiguous contact and reachable measur
     const job = (...patches) => ({ parent: "v", placementId: "upright",
         supportInterface: [{ rule: "slice.interfaceLayers", status: "completed", observed: { patches } }] });
     const a = job(patch([1.15, 1.3])), b = job(patch([1.3]));
-    assert.deepEqual(interfaceStops(b, a, rail), [[1.15, "Difference"], [1.3, "Contact"]]);
-    assert.deepEqual(interfaceStops(a, b, [[1.3]]), []);
-    assert.deepEqual(interfaceStops(a, { ...b, placementId: "tilted" }, rail), []);
-    assert.deepEqual(interfaceStops(a, job(patch([1.3]), patch([1.3])), rail), []);
+    assert.deepEqual(interfaceStacks(b, a, rail), [{ face: "top", surfaceMm: 1.3, a: 1, b: 2, rows: [
+        { z: 1.15, index: 1, a: false, b: true, contact: false },
+        { z: 1.3, index: 2, a: true, b: true, contact: true },
+    ] }]);
+    const bottom = (heights) => ({ ...patch(heights), face: "bottom", surfaceMm: 0.8 });
+    const stacks = interfaceStacks(job(patch([1.15, 1.3]), bottom([1])), job(patch([1.3]), bottom([1, 1.15])), rail);
+    assert.deepEqual(stacks.map((s) => s.rows.map((r) => [r.index, r.a, r.b, r.contact])), [
+        [[1, true, false, false], [2, true, true, true]],
+        [[0, true, true, true], [1, false, true, false]],
+    ]);
+    assert.deepEqual(interfaceStacks(a, b, [[1.3]]), []);
+    assert.deepEqual(interfaceStacks(a, b, [...rail, [1.15]]), []);
+    assert.deepEqual(interfaceStacks(a, { ...b, placementId: "tilted" }, rail), []);
+    assert.deepEqual(interfaceStacks(a, job(patch([1.3]), patch([1.3])), rail), []);
+    assert.deepEqual(interfaceStacks(a, a, rail), []);
     b.supportInterface[0].status = "interrupted";
-    assert.deepEqual(interfaceStops(a, b, rail), []);
+    assert.deepEqual(interfaceStacks(a, b, rail), []);
 });
 
 test("catalogue names distinguish requests after common settings without inferring defaults", () => {
@@ -60,9 +69,9 @@ const rows = (parts) => parts.map(({ label, a, b, span, sub, changed }) =>
     [sub ? `  ${label}` : label, span ?? (changed ? `${a} | ${b}` : a === b ? `${a} (both)` : `${a} | ${b} (unchanged)`)]);
 
 test("the list meta names the parts that differ, without the kind", () => {
-    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry"])), "Version differs");
-    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "global settings"])), "Version and Slice profile differ");
-    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "local settings"])), "Version and Local modifier differ");
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry"])), "Model differs");
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "global settings"])), "Model and Slice profile differ");
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "local settings"])), "Model and Local modifier differ");
     assert.equal(comparisonMeta({ ...toolpath(side(), side(), ["bed position", "engine", "printer", "process", "filaments", "preset source",
         "global settings", "effective settings"]), unknownInputs: ["preset contents"] }), "Placement and Slice profile differ · Unverified: preset contents");
     assert.equal(comparisonMeta(toolpath(side(), side(), [])), "Same inputs");
@@ -73,7 +82,7 @@ test("shared parts show once; a changed Slice profile lists the settings that di
     const c3 = toolpath(side(), side({ ...smaller, profile: "Walls 4", overrides: { wall_loops: "4" } }), ["geometry", "global settings"],
         { checks: checks(["model", "overrides", "effective settings"]), changes: [{ key: "wall_loops", a: "2", b: "4", label: "Walls" }] });
     assert.deepEqual(rows(sideParts(c3)), [
-        ["Version", "Original | Smaller cavity"],
+        ["Model", "Original | Smaller cavity"],
         ["Placement", "Upright · X100 Y90 mm (both)"],
         ["Slice profile", "Walls 2 | Walls 4"],
         ["  Walls", "2 | 4"],
@@ -81,15 +90,16 @@ test("shared parts show once; a changed Slice profile lists the settings that di
     assert.equal(sideParts(c3).at(-1).title, "wall_loops");
 });
 
-test("the Version row uses the displayed names, falling back to recorded inputs for unmatched toolpaths", () => {
+test("the Model row uses the displayed names, falling back to recorded inputs for unmatched toolpaths", () => {
+    assert.deepEqual(rows(sideParts({ kind: "geometry", b: "b" }, { a: "Original", b: "Extended" })), [["Version", "Original | Extended"]]);
     const tee = side({ version: "tee.stl" });
     const pair = toolpath(tee, side({ ...tee, engine: "Bambu Studio" }), ["engine"]);
-    assert.deepEqual(rows(sideParts(pair, { a: "Original", b: "Original" }))[0], ["Version", "Original (both)"]);
+    assert.deepEqual(rows(sideParts(pair, { a: "Original", b: "Original" }))[0], ["Model", "Original (both)"]);
     const revision = toolpath(tee, side(smaller), ["geometry"]);
-    assert.deepEqual(rows(sideParts(revision, { a: "Original" }))[0], ["Version", "Original | Smaller cavity"]);
-    assert.deepEqual(rows(sideParts(revision, { a: "Lid", b: "Lid" }))[0], ["Version", "Lid · fa8c9e5 | Lid · 1aec239"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Original" }))[0], ["Model", "Original | Smaller cavity"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Lid", b: "Lid" }))[0], ["Model", "Lid · fa8c9e5 | Lid · 1aec239"]);
     const replay = toolpath(tee, {}, [], { origin: "re-slice" });
-    assert.deepEqual(rows(sideParts(replay, { a: "Original" }))[0], ["Version", "Original (both)"]);
+    assert.deepEqual(rows(sideParts(replay, { a: "Original" }))[0], ["Model", "Original (both)"]);
 });
 
 test("a Local modifier both sides share shows once, then the local settings that differ", () => {
@@ -120,7 +130,7 @@ test("when the presets differ, only the profiles' own overrides are listed, and 
             { "B evidence": "process preset unverified" }), changes });
     const parts = sideParts(c6);
     assert.deepEqual(rows(parts), [
-        ["Version", "Original (both)"],
+        ["Model", "Original (both)"],
         ["Placement", "Upright · X100 Y90 mm | Upright · X175 Y160 mm"],
         ["Slice profile", "Walls 2 | H2D PETG"],
         ["  Engine", "OrcaSlicer 2.5.3 | Bambu Studio 02.09.02.62"],
@@ -170,16 +180,17 @@ test("only changed filament slots appear inside the Slice profile, including a r
     assert.deepEqual(rows(parts).slice(3), [["  Filament 2", "Interface | Soluble"], ["  Filament 3", "Interface | –"]]);
 });
 
-test("Estimates puts repeated materials under the weight total, retaining zero and unavailable differences", () => {
+test("job and pair estimates use the same metric order and units without adding slot amounts to totals", () => {
     const totals = { filamentLengthMm: {}, estimatedPrintS: {}, filamentWeightG: { a: 2, b: 1.5, delta: -0.5 } };
     const filaments = [{ index: 1, material: "PLA", a: 2, b: 1.5, delta: -0.5 },
         { index: 2, material: "PLA", a: 0, b: null, delta: null, reason: "Slot only in A" }];
     const rows = estimateRows({ totals, filaments });
-    assert.deepEqual(rows.map(r => [r.index, r.label, r.unit]), [
-        [undefined, "Print time", "s"], [undefined, "Filament", "g"], [1, "PLA", "g"], [2, "PLA", "g"], [undefined, "Length", "mm"],
-    ]);
-    assert.deepEqual(rows.slice(2, 4).map(r => r.values), filaments);
-    assert.deepEqual(estimateRows({ totals }).map(r => r.label), ["Print time", "Filament", "Length"]);
+    const job = estimateRows({ estimates: { printTimeS: { value: 72 }, filamentWeightG: { value: 0 }, filamentLengthMm: { value: 110 } } });
+    const metrics = (items) => items.map((r) => [r.label, r.unit]);
+    assert.deepEqual(metrics(rows), [["Print time", "s"], ["Filament mass", "g"], ["Length", "mm"]]);
+    assert.deepEqual(metrics(job), metrics(rows));
+    assert.deepEqual(job.map((r) => r.values.value), [72, 0, 110]);
+    assert.equal(rows[1].values, totals.filamentWeightG);
     assert.deepEqual(estimateRows({ unavailable: "Changed toolpath" }), []);
 });
 
@@ -211,7 +222,7 @@ test("a re-slice keeps the reviewed inputs and lists the settings the exported p
     const c = { ...toolpath(reviewed, { version: "Original", sha256: reviewed.sha256, label: "Re-slice" }, ["effective settings"],
         { origin: "re-slice", changes: [{ key: "wipe_tower_x", a: "165", b: "15", label: "Wipe tower X" }] }) };
     assert.deepEqual(rows(sideParts(c)), [
-        ["Version", "Original (both)"],
+        ["Model", "Original (both)"],
         ["Placement", "Upright · X100 Y90 mm (both)"],
         ["Slice profile", "H2D PETG | Exported project"],
         ["  Wipe tower X", "165 | 15"],
@@ -248,7 +259,7 @@ test("re-slice acceleration settings keep distinct limits and the original dryin
 test("a value only one side recorded is shown as not recorded, never as a difference", () => {
     const unrecorded = { version: "Smaller cavity", sha256: "1aec239d5af8b2c1", label: "Walls 2" };
     assert.deepEqual(rows(sideParts({ ...toolpath(side(), unrecorded, []), unknownInputs: ["comparison inputs"] })), [
-        ["Version", "Original | Smaller cavity"],
+        ["Model", "Original | Smaller cavity"],
         ["Placement", "Upright · X100 Y90 mm | Not recorded (unchanged)"],
         ["Slice profile", "Walls 2 | Not recorded (unchanged)"],
     ]);
@@ -256,7 +267,7 @@ test("a value only one side recorded is shown as not recorded, never as a differ
     const gcode = { ...toolpath(side(), { label: "part.gcode" }, []), unknownInputs: ["comparison inputs"],
         detail: { unavailable: "One of the two is plain G-code" } };
     assert.deepEqual(rows(sideParts(gcode)), [
-        ["Version", "Original | Not recorded (unchanged)"],
+        ["Model", "Original | Not recorded (unchanged)"],
         ["Placement", "Upright · X100 Y90 mm | Not recorded (unchanged)"],
         ["Slice profile", "Walls 2 | Not recorded (unchanged)"],
         ["Unavailable", "One of the two is plain G-code"],

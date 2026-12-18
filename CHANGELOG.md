@@ -10,7 +10,7 @@ Earlier versions were not tagged.
 ### Added
 - **Trial slices** let the agent inspect layers, paths and settings and compare candidates outside the shared catalogue. Share just the chosen comparison and its Review evidence.
 - **Measure** a named side of a comparison on its source Version, then return to the pair and discussion. Fit the part or the whole plate, pick a G-code line, edit either layer bound and jump between measured interface differences and contact. Narrow panels keep the rail above the discussion sheet.
-- **Inspect** opens the evidence in view. Browse the Model, Slice profiles and Comparisons from its catalogue, compare prepared inputs and return to the same Review discussion. Job names highlight distinguishing requests, and comparison tables separate requested settings, effective settings and emitted results.
+- **Inspect** opens the evidence in view. The Model, Slice profiles and Comparisons tabs stay available even when empty. **Comparisons → Compare…** pairs prepared inputs. A Toolpath links to its exact loaded Model and named Slice profile. On macOS, **Show in Finder** selects the local STL. Estimates and support material precede detailed settings.
 - **Review** leads with open conversations and groups checks by subject and input. Expand a check for its coverage and numbered observations, or search **All items** by number or text. The Review menu holds **Save review to repo** and **Clear measurements**.
 - **Review** questions support explicit choices between named Versions or Toolpaths.
   Each choice, change and withdrawal stays in the discussion with its author and optional note.
@@ -20,7 +20,7 @@ Earlier versions were not tagged.
   to the model, support and interface, including slots that share a nozzle. Inspect tool changes,
   colour paths by filament and compare grams per slot. **Review** checks interface material,
   layer count and contact. Editable Bambu Studio exports verify slot assignments and replay.
-- **Slice profiles** share printer, process, ordered filaments and global overrides across versions in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`. Browse **Inspect → Catalogue → Slice profiles** without changing the job on screen. Saved toolpaths keep their original settings.
+- **Slice profiles** share printer, process, ordered filaments and global overrides across versions in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`. Browse **Inspect → Slice profiles** without changing the job on screen. Saved toolpaths keep their original settings.
 - **Regions** list where local changes apply, once per model and shared by all its versions. A
   volume (box, cylinder, sphere or STL mask) follows the model in every placement; a **Print Z**
   range stays at the same height above the bed. Earlier jobs supply their Regions. Select one in
@@ -63,8 +63,8 @@ Earlier versions were not tagged.
 - **Review → All items → Filter** replaces Category with **Source**: user or agent, user, agent, all automated checks, or one check family present in the review. Source is who created an item, not who last edited it. `list_findings` takes the same `source` and keeps `category`.
 - **Subject** replaces Input: the Version, Toolpath, Geometry comparison or Toolpath comparison an item reviewed. A comparison's notes belong to the pair. **Kind** adds **Measurement**. Earlier reviews keep their numbers, items and views. `status` gives a `subject` for each version, toolpath and comparison. `list_findings` accepts that `subject` and `kind: "measurement"`. `inputHash` still selects automated findings.
 - Removing a comparison preserves the Subject and saved view of questions and discussions. Other findings move to the model. Undo restores the comparison. Unavailable links stay named.
-- **Review** and **Inspect** are the two top-level destinations. A fresh model opens in Inspect; a selected discussion opens in Review. Browse Versions, Placements, Toolpaths and Regions under **Inspect → Catalogue → Model**. The agent can name Slice profiles and Regions.
-- A comparison shows its author and summary. Shared inputs appear once. Aligned A and B columns show what differs in the Version, Placement, Slice profile and any Local modifier. **Unverified** identifies incomplete checks. On a toolpath pair, **Layers** shows available layer evidence before whole-job estimates and support. Differences are B minus A. Hashes, job IDs and input checks remain in `status`.
+- **Review** and **Inspect** are the two top-level destinations. A fresh model opens in Inspect; a selected discussion opens in Review. Browse Versions, Placements, Toolpaths and Regions under **Inspect → Model**. The agent can name Slice profiles and Regions.
+- A comparison shows its author and summary. Shared inputs appear once. Aligned A and B columns show what differs in the Model, Placement, Slice profile and any Local modifier. **Unverified** identifies incomplete checks. **Support interface** links measured Print Z heights for matching contacts with different stacks. **Layers** reports whole-job changes separately. Differences are B minus A. Hashes, job IDs and input checks remain in `status`.
 - Every inspector uses the same section headings, with the source (G-code, Slicer estimate, STL) on
   the right.
 

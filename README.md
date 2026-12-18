@@ -53,13 +53,13 @@ Open an STL from a file or a Git revision. Measure holes, walls, angles, distanc
 
 **Review** holds the discussion. **Inspect** opens the comparison, toolpath or version on screen. A model opens in Inspect unless a specific discussion is selected. From a discussion, **Back to #** restores your working view and draft.
 
-Open **Inspect → Catalogue** to browse **Model**, **Slice profiles** and **Comparisons** without moving the view. To pair two prepared versions or toolpaths, choose **New comparison**. Opening an existing pair in the same order reuses it.
+Use the **Model**, **Slice profiles** and **Comparisons** tabs in **Inspect** to browse without moving the view. In **Comparisons**, choose **Compare…** to pair two prepared versions or toolpaths. Pick A and B in order. **Open comparison** reuses an existing pair; **Add comparison** saves a new one.
 
 Use **View → Translucent** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
 
 Choose **Measure → Distance**, **Angle**, **Circle** or **Thickness**. Pick again to repeat with the same Snap setting. In a comparison, choose the named side to open its source model. **Back to pair** restores the comparison, then **Back to #** restores the discussion. Use **Attach** in a reply to reference the numbered measurement. On a narrow panel, expand the question at the bottom to write.
 
-Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
+Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Previous view** restores the view and selection you left. Edits and model colors stay put.
 
 Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, open the measurement to see its details and linked notes. The eye controls visibility on the model.
 
@@ -85,7 +85,7 @@ The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 5
 
 **Fit** frames the part. **View → Fit whole plate** includes the prime tower and other paths. Click a path to read its G-code line, role, filament and speed. Use the **Role** or **Filament** key to change visibility, including **Travel**. In **Inspect**, open a toolpath's **By line type** for reported times and material use.
 
-Drag either grip or select its value and enter a layer number starting at 1 or a height such as `10 mm`. When the grips meet, drag up to raise the current layer or down to show more layers below it. In a comparison, **Inspect → Layers** links a measured support interface **Difference** to its shared **Contact** height.
+Drag either grip or select its value and enter a layer number starting at 1 or a height such as `10 mm`. When the grips meet, drag up to raise the current layer or down to show more layers below it. Select a **Print Z** value in a comparison's **Support interface** table to jump to that height.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
@@ -95,7 +95,7 @@ With a matching placed toolpath visible, the layer rail moves the linked Z cut. 
 
 > Keep `copilot.stl` upright and add a second placement tilted −45° about X. Show me which parts touch the bed.
 
-Ask your agent to prepare orientations. Under **Inspect → Catalogue → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
+Ask your agent to prepare orientations. Under **Inspect → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
 
 ### Slice
 
@@ -105,7 +105,7 @@ Ask your agent to find compatible printer, nozzle, process and filament presets.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
 
-Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
+Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Follow **Model** to inspect the exact loaded revision or **Slice profile** to see its requested setup. On macOS, **Source → Show in Finder** selects the local STL used for the model. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
 
 > Slice upright in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Try the tilt as a trial with the same settings. Compare support and time, then share the pair through 12.2 mm.
 
@@ -115,15 +115,15 @@ In the opening example, the G-code accounts for **0.33 g of support upright** an
 
 Open the toolpath's **Slice profile** to check the slot, preset, nozzle and assigned roles. In the toolpath, select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
 
-In a comparison, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates. **Different time sources** keeps both estimates without calculating a time saving.
+In a job or comparison, **Estimates** shows print time, filament mass and length. **Support material** gives the breakdown from G-code. Expand **Filament estimates** to compare slots. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates. **Different time sources** keeps both estimates without calculating a time saving.
 
 **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** filters paths by slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**. **Inspect** shows estimates per slot.
 
-In **Review → All items → Filter**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
+In **Review → All items → Filter**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Previous view** restores the previous layer and filters.
 
 > Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
 
-On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA interface layers and OrcaSlicer placed one. Open **Inspect → Layers** on the pair. At **Difference** (9.8 mm), Studio prints interface and OrcaSlicer prints support. At **Contact** (10.0 mm), both print interface.
+On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA interface layers and OrcaSlicer placed one. **Inspect → Support interface** shows where the G-code differs. Select **9.8 mm** to see the extra Studio interface layer, then **10.0 mm** to see the contact layer both jobs print. Expand **Path and filament by role** to check the actual lengths at either height.
 
 **Feature survival** shows which features made it into a placed toolpath. Select the toolpath to see the finding count below **Layers**. In **Review**, filter by the toolpath's **Subject** and choose a numbered row to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
@@ -149,15 +149,15 @@ Toolpaths of a revised design compare by print height: a finding is **resolved**
 
 In question **#35**, open **Compare shapes** to see the versions side by side or **Show width** to inspect measurement **#36**. **Back to #35** restores your draft. The question stays unanswered until you post a choice.
 
-**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it any time in **Model → Versions**. In **Flip**, choose a version or press **Space** to switch.
+**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it with the swatch beside the version in **Model**. In **Flip**, choose a version or press **Space** to switch.
 
 For two closed solids, **Overlay** calculates the material in each version from the original STL coordinates, regardless of print placement. In **Volumes**, compare each version's **Total** with the material **Only here**. **Both** is shared material, shown in ice blue. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends.
 
 For toolpaths, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
-**Comparisons** names both sides in order. Job names use distinguishing requests, such as **Walls 2 → Walls 4**, or the names you supplied. Select either toolpath in the comparison to inspect it without switching sides. **Show alone** leaves the pair for that job. **All comparisons** browses without leaving the current view.
+**Comparisons** names both sides in order. Job names use distinguishing requests, such as **Walls 2 → Walls 4**, or the names you supplied. Select either toolpath to inspect it without switching sides in **Flip**. The letter beside the job name identifies the side you're inspecting. Follow **Slice profile**, then use **Back** beside the tabs to return to the job and **Back** again for the comparison. Select a tab to go straight to its list. **Exit** in the viewer closes the comparison.
 
-Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
+Open the row to see A and B for each part: **Model**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 
 Enter the first or next height from **Layers** on the rail with `mm`. The A/B rows show the paths each job prints. Expand **Path and filament by role** for each length and the B minus A difference. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 
@@ -201,7 +201,7 @@ For a modifier, the checks also cover each part's shape, position, role, local s
 
 If verification fails, the project and `export.json` stay in the session. Your agent reports the failed checks and whether the re-slice changed where or how much material was deposited. A progress estimate or comment can change without changing extrusion. **Extrusion unchanged** doesn't make the project verified.
 
-When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
+When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Previous view** to return to your view.
 
 ![Inspect shows that the A1 export failed verification even though standalone extrusion was unchanged. The two M201 commands differ on X and Y, and the print estimate drops from 16m 30s to 16m 25s.](docs/images/export-differences.png)
 

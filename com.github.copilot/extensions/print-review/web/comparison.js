@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // What the Compare list and a comparison's inspector say about its two sides, in the parts a Toolpath is
-// made of: Version, Placement, Slice profile and Local modifier. Kept free of the DOM so the rules can be
+// made of: Model, Placement, Slice profile and Local modifier. Kept free of the DOM so the rules can be
 // tested on their own.
 import { CHECK_FAMILIES, checkFamily, regionCaption } from "./review.js";
 
@@ -85,10 +85,10 @@ export function shortHash(side, other) {
 export const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
 export const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
 
-const PART_OF = { geometry: "Version", placement: "Placement", orientation: "Placement", "bed position": "Placement",
+const PART_OF = { geometry: "Model", placement: "Placement", orientation: "Placement", "bed position": "Placement",
     engine: "Slice profile", printer: "Slice profile", process: "Slice profile", filaments: "Slice profile", "preset source": "Slice profile",
     "preset contents": "Slice profile", "global settings": "Slice profile", "effective settings": "Slice profile", region: "Local modifier", "local operation": "Local modifier", "local settings": "Local modifier" };
-const PART_ORDER = ["Version", "Placement", "Slice profile", "Local modifier"];
+const PART_ORDER = ["Model", "Placement", "Slice profile", "Local modifier"];
 // What differs between the two sides, in the parts a Toolpath is made of. The list row's icon gives the kind.
 export function comparisonMeta(c) {
     if (c.kind === "geometry") return c.b ? "Two versions" : "Diff report";
@@ -122,7 +122,7 @@ function acceleration(value) {
     return values.every((v) => v === values[0]) ? values[0] : String(value);
 }
 
-// The comparison's two sides, one part per row: Version, Placement, Slice profile and any Local modifier.
+// The comparison's two sides, one part per row: Model, Placement, Slice profile and any Local modifier.
 // A part both sides share has the same value on both. A part that differs is followed by what differs
 // inside it. A value one side didn't record never counts as a difference. Checks that couldn't be
 // verified close the list. A Geometry comparison names its Versions.
@@ -144,7 +144,7 @@ export function sideParts(c, versions = {}) {
     const recorded = (x, y) => x == null && y == null ? [x, y] : [x ?? "Not recorded", y ?? "Not recorded"];
     const checks = Object.fromEntries((c.detail?.checks ?? []).map((k) => [k.name, k]));
     const version = (s, o) => s.version && s.version === o.version && s.sha256 !== o.sha256 ? `${s.version} · ${shortHash(s, o)}` : s.version;
-    part("Version", ...recorded(version(a, b), version(b, a)), { changed: a.sha256 != null && b.sha256 != null && a.sha256 !== b.sha256 });
+    part("Model", ...recorded(version(a, b), version(b, a)), { changed: a.sha256 != null && b.sha256 != null && a.sha256 !== b.sha256 });
     part("Placement", ...recorded(a.placement, b.placement), { changed: (a.placement != null && b.placement != null && a.placement !== b.placement)
         || checks.placement?.status === "different" });
     if (a.placement === b.placement && checks.placement?.status === "different" && a.modelToBed && b.modelToBed) {
@@ -224,15 +224,12 @@ export function sideParts(c, versions = {}) {
     return parts;
 }
 
-export function estimateRows({ totals, filaments }) {
-    const rows = [];
-    if (totals?.estimatedPrintS) rows.push({ label: "Print time", unit: "s", values: totals.estimatedPrintS });
-    if (totals?.filamentWeightG) {
-        rows.push({ label: "Filament", unit: "g", values: totals.filamentWeightG });
-        for (const slot of filaments ?? []) rows.push({ label: slot.material, index: slot.index, unit: "g", values: slot });
-    }
-    if (totals?.filamentLengthMm) rows.push({ label: "Length", unit: "mm", values: totals.filamentLengthMm });
-    return rows;
+export function estimateRows({ totals, estimates }) {
+    return [
+        { label: "Print time", unit: "s", values: totals?.estimatedPrintS ?? estimates?.printTimeS },
+        { label: "Filament mass", unit: "g", values: totals?.filamentWeightG ?? estimates?.filamentWeightG },
+        { label: "Length", unit: "mm", values: totals?.filamentLengthMm ?? estimates?.filamentLengthMm },
+    ].filter((row) => estimates || row.values);
 }
 
 // Finding changes between the sides: a row for each kind that has any, then the checks whose findings
@@ -249,14 +246,16 @@ export function findingRows(changes) {
 }
 
 // A stack and its contact must be unambiguous on both jobs, not merely at a similar height.
-export function interfaceStops(a, b, rail) {
+export function interfaceStacks(a, b, rail) {
     if (!a?.placementId || a.placementId !== b?.placementId || !a.parent || a.parent !== b.parent) return [];
     const patches = (s) => s.supportInterface?.find((r) => r.rule === "slice.interfaceLayers" && r.status === "completed")?.observed?.patches;
     const left = patches(a), right = patches(b);
     if (!left?.length || !right?.length || [...left, ...right].some((p) => !Array.isArray(p?.heights) || !p.heights.length ||
-        p.count !== p.heights.length || !Number.isFinite(p.surfaceMm) || !["top", "bottom"].includes(p.face))) return [];
-    const available = new Set(rail.map(([z]) => z));
-    const stops = new Map();
+        p.count !== p.heights.length || new Set(p.heights).size !== p.count || !p.heights.every(Number.isFinite) ||
+        !Number.isFinite(p.surfaceMm) || !["top", "bottom"].includes(p.face))) return [];
+    const available = new Map();
+    rail.forEach(([z], i) => available.set(z, available.has(z) ? null : i));
+    const stacks = [];
     for (const p of left) {
         const same = (q) => q.face === p.face && q.surfaceMm === p.surfaceMm;
         const peers = right.filter(same);
@@ -265,27 +264,22 @@ export function interfaceStops(a, b, rail) {
         if (![0, 1].every((i) => p.boundsMm?.min?.[i] < q.boundsMm?.max?.[i] && q.boundsMm?.min?.[i] < p.boundsMm?.max?.[i])) continue;
         const contact = (x) => x.face === "top" ? Math.max(...x.heights) : Math.min(...x.heights);
         const z = contact(p);
-        if (z !== contact(q) || !available.has(z)) continue;
-        const changes = [...p.heights, ...q.heights].filter((v) => p.heights.includes(v) !== q.heights.includes(v) && available.has(v));
-        if (!changes.length) continue;
-        for (const v of changes) stops.set(v, "Difference");
-        stops.set(z, "Contact");
+        if (z !== contact(q)) continue;
+        const heights = [...new Set([...p.heights, ...q.heights])].sort((a, b) => a - b);
+        if (heights.some((v) => available.get(v) == null)) continue;
+        const rows = heights.map((v) => ({ z: v, index: available.get(v), contact: v === z, a: p.heights.includes(v), b: q.heights.includes(v) }));
+        if (rows.some((r) => r.a !== r.b)) stacks.push({ face: p.face, surfaceMm: p.surfaceMm, a: p.count, b: q.count, rows });
     }
-    return [...stops].sort(([a], [b]) => a - b);
+    return stacks;
 }
 
 // Keep the role on each side separate from the operation that takes A to B.
-export function layerPaths(current, stop) {
+export function layerPaths(current) {
     if (!current?.roles) return [];
     const roles = Object.entries(current.roles);
-    const contact = current.roles.support_interface;
-    if (stop === "Contact" && contact?.pathMm.baseline > 0 && contact.pathMm.candidate > 0) {
-        return [{ label: "Contact", a: "Support interface", b: "Support interface", changed: true }];
-    }
     const oneSided = roles.filter(([, r]) => r.change === "removed" || r.change === "added");
     const priority = (name) => name === "support_interface" ? 0 : name === "support" ? 1 : 2;
-    const focus = stop ? roles.filter(([name]) => priority(name) < 2)
-        : oneSided.length ? oneSided : roles.filter(([, r]) => r.change !== "same");
+    const focus = oneSided.length ? oneSided : roles.filter(([, r]) => r.change !== "same");
     const amount = (value) => Number.isFinite(value) ? `${value} mm` : "Unavailable";
     return focus.sort(([a], [b]) => priority(a) - priority(b)).slice(0, 2).map(([role, { pathMm }]) => ({
         label: titleCase(role.replaceAll("_", " ")), a: amount(pathMm.baseline), b: amount(pathMm.candidate), changed: true,

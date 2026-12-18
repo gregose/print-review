@@ -16,7 +16,7 @@
   <strong id="title">Print review</strong>
   <span class="spacer"></span>
   <div class="toolbar" role="toolbar" aria-label="View and tools">
-    <button type="button" id="review-back" title="Back" hidden>Back</button>
+    <button type="button" id="review-back" title="Previous view" hidden>Previous view</button>
     <button type="button" id="fit" title="Fit (F)">Fit</button>
     <div class="menu">
       <button type="button" id="view-button" aria-haspopup="menu" aria-expanded="false" aria-controls="view-menu">View</button>
@@ -144,18 +144,18 @@
       <button type="button" role="tab" id="tab-inspect" aria-controls="panel-inspect" aria-selected="true">Inspect</button>
     </div>
     <section id="panel-inspect" role="tabpanel" aria-labelledby="tab-inspect">
-      <div class="inspect-nav">
-        <button type="button" id="collection-back" hidden></button>
-        <button type="button" id="catalogue-toggle" popovertarget="catalogue">Catalogue</button>
+      <div class="inspect-bar">
+        <div class="tabs inspect-nav" role="tablist" aria-label="Inspect">
+          <button type="button" role="tab" id="tab-scene" aria-controls="inspect-content" aria-selected="true">Model</button>
+          <button type="button" role="tab" id="tab-profiles" aria-controls="inspect-content" aria-selected="false" tabindex="-1">Slice profiles</button>
+          <button type="button" role="tab" id="tab-compare" aria-controls="inspect-content" aria-selected="false" tabindex="-1">Comparisons</button>
+        </div>
+        <button type="button" id="collection-back" hidden>Back</button>
       </div>
-      <div id="catalogue" popover>
-        <button type="button" data-collection="scene">Model</button>
-        <button type="button" data-collection="profiles">Slice profiles</button>
-        <button type="button" data-collection="compare">Comparisons</button>
-        <button type="button" id="new-comparison">New comparison…</button>
+      <div id="inspect-content" role="tabpanel" aria-labelledby="tab-scene">
+        <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
+        <div id="inspector" hidden></div>
       </div>
-      <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
-      <div id="inspector" hidden></div>
     </section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
       <div class="review-tools">

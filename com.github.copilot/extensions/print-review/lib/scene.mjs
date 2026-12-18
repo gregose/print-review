@@ -9,7 +9,7 @@ import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
-import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource } from "./sources.mjs";
+import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource, revealModel } from "./sources.mjs";
 import { Placements } from "./placements.mjs";
 import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
@@ -190,6 +190,9 @@ export class Review {
     }
 
     applyUi(message) {
+        if (message.kind === "reveal_model") {
+            return this.run(() => revealModel(this.layers.find((layer) => layer.id === message.id)));
+        }
         if (message.kind === "replay_rows") {
             return replayRows(this.workspacePath, this.comparisons.find((c) => c.detail?.inputHash === message.inputHash), message.field);
         }
@@ -1511,6 +1514,7 @@ export class Review {
 
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
     sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey, labels = profileTitles([...profiles.values()])) {
+        const models = Map.groupBy(this.versions(), (v) => v.sourceKey);
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates ?? e.estimates;
@@ -1542,6 +1546,8 @@ export class Review {
                 engine: e.engine ?? null,
                 createdAt: e.createdAt ?? null,
                 parent: match.layer?.id ?? null,
+                // A content match alone can group a job, but cannot identify the file it used.
+                modelId: !e.stale && e.sourceKey && match.owns && models.get(e.sourceKey)?.length === 1 ? match.layer.id : null,
                 matchedSource: match.from,
                 ambiguous: match.ambiguous,
                 placementId: match.owns ? e.placementId ?? null : null,
@@ -3705,6 +3711,7 @@ export class Review {
                 id: layer.id,
                 label: layer.label,
                 versionName: layer.spec?.label,
+                canReveal: process.platform === "darwin" && layer.info.source.kind === "file" && layer.group !== "diff",
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,

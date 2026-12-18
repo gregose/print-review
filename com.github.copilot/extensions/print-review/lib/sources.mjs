@@ -166,6 +166,24 @@ export function placementSource(origin, checkout) {
     return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
 }
 
+export async function revealModel(layer, platform = process.platform, launch = execFile) {
+    if (platform !== "darwin") throw new CanvasError("unsupported", "Finder requires macOS.");
+    if (!layer || layer.group === "diff" || layer.info.source.kind !== "file") {
+        throw new CanvasError("source_unavailable", "Local model file unavailable.");
+    }
+    const { origin } = await readSource(layer.spec, layer.root);
+    if (origin.kind !== "file" || placementSource(origin, layer.root) !== layer.sourceKey) {
+        throw new CanvasError("model_changed", "The model file has changed since loading.");
+    }
+    const file = path.resolve(layer.root ?? ".", origin.path);
+    await new Promise((resolve, reject) => {
+        launch("/usr/bin/open", ["-R", file], { timeout: 10_000 }, (error) => {
+            if (error) reject(new CanvasError("reveal_failed", "Finder could not show the model file."));
+            else resolve();
+        });
+    });
+}
+
 async function readRef(checkout, ref, relPath) {
     if (!REF_PATTERN.test(ref)) throw new CanvasError("ref_invalid", `Unsupported git ref: ${ref}`);
     let commit;

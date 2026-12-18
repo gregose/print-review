@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Keep the collection keys of older saved views. They now share one Inspect panel.
 export const PANEL_TABS = ["review", "inspect"];
-const COLLECTIONS = ["scene", "profiles", "compare"];
+export const COLLECTIONS = ["scene", "profiles", "compare"];
 
-const versionCount = (state) => state?.layers?.filter((l) => l.group === "version").length ?? 0;
+export function tabTarget(tabs, tab, key) {
+    const at = tabs.indexOf(tab);
+    if (key === "Home") return tabs[0];
+    if (key === "End") return tabs.at(-1);
+    if (key === "ArrowLeft") return tabs.at(at - 1);
+    if (key === "ArrowRight") return tabs[(at + 1) % tabs.length];
+}
 
 export function collectionOf(id, state) {
     if (!id || !state) return null;
@@ -14,11 +20,22 @@ export function collectionOf(id, state) {
     return null;
 }
 
-export function collections(state) {
-    const tabs = ["scene"];
-    if (state?.sliceProfiles?.length || state?.profileError) tabs.push("profiles");
-    if (state?.comparisons?.length || versionCount(state) > 1 || (state?.slices?.length ?? 0) > 1) tabs.push("compare");
-    return tabs;
+export function comparisonInputs(state) {
+    const seen = new Set();
+    const geometry = state.layers.filter((layer) => {
+        if (layer.group !== "version") return false;
+        const hash = layer.info.source.sha256;
+        if (seen.has(hash)) return false;
+        seen.add(hash);
+        return true;
+    });
+    return { geometry, toolpath: state.slices.filter((s) => s.binding.state !== "stale") };
+}
+
+export function modifierStatus(slice) {
+    if (slice.binding.state === "stale") return "Unavailable";
+    if (slice.modifiers?.length || slice.localModifier || slice.inputs?.operation) return null;
+    return slice.binding.state === "bound" ? "None" : "Not recorded";
 }
 
 export function pruneSelection(selected, state) {
@@ -26,7 +43,7 @@ export function pruneSelection(selected, state) {
 }
 
 export function restorePanel(panel, state) {
-    const tab = panel?.tab === "review" || collections(state).includes(panel?.tab) ? panel.tab : "scene";
+    const tab = panel?.tab === "review" || COLLECTIONS.includes(panel?.tab) ? panel.tab : "scene";
     return { tab, selected: pruneSelection(panel?.selected, state) };
 }
 

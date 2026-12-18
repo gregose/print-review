@@ -202,10 +202,7 @@ or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 
 ## Slicing
 
-Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile**
-holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful
-job supplies one automatically. The user sees it under **Inspect → Catalogue → Slice profiles**, with links to its toolpaths. Name it
-with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
+Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile** holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful job supplies one automatically. The user sees the same profile name on the Toolpath and under **Inspect → Slice profiles**. Requested overrides belong to that profile. Check **Effective settings** on the Toolpath for the G-code values. Name the profile with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
 
 To compare two versions with the same setup, call `slice` once per `version` with the same `profileId`.
 Choose each version's placement separately and pass any local modifier on that call. On `profile_changed`,
@@ -381,20 +378,11 @@ set both `wipe_tower_x` and `wipe_tower_y` in bed mm or leave placement to the j
 Use the returned `entries` for `flush_volumes_matrix`, `flush_volumes_vector` and `flush_multiplier`.
 Read the effective values with `inspect_settings`; an engine can scale the requested volumes.
 
-Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `lengthMm` and
-`weightG` with their sources. `observed` counts deposited feed and derives mass by role;
-keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
-Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
-In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists
-each slot's length and weight and the components reported by the slicer. In the comparison, read
-`detail.filaments` for **Estimates** → **Filament**. Across engines, same-slot weights with matching
-material and preset names can use `materials[].headerWeightG` from both G-code headers even when
-the preset hashes differ. This compares amounts, not preset contents. **Role** shows the slots
-that printed each role; **Filament** colours by slot. For example, `goto_layer` with
-`{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and
-all tower lines. Both filters stay active across colour changes. Clear both arrays to show
-all extrusion. Travel is independent. In comparisons, action filters apply to both sides;
-Overlay retains its spatial colours. Read `status.toolpath.view` for the shown side.
+Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `lengthMm` and `weightG` with their sources. `observed` counts deposited feed and derives mass by role; keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately. Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
+
+In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists each slot's length and weight and the components reported by the slicer. In the comparison, read `detail.filaments` for the slot weights under **Filament estimates**. Across engines, same-slot weights with matching material and preset names can use `materials[].headerWeightG` from both G-code headers even when the preset hashes differ. This compares amounts, not preset contents.
+
+**Role** shows the slots that printed each role; **Filament** colours by slot. For example, `goto_layer` with `{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and all tower lines. Both filters stay active across colour changes. Clear both arrays to show all extrusion. Travel is independent. In comparisons, action filters apply to both sides; Overlay retains its spatial colours. Read `status.toolpath.view` for the shown side.
 
 Read `analyze.supportInterface.rules` for `slice.interfaceMaterial`, `slice.interfaceLayers` and
 `slice.interfaceContact`. Check status and `observed.patches` for actual slots, distinct heights,
@@ -606,9 +594,9 @@ with the totals and per-role deltas.
 
 **Review** holds discussions and numbered evidence. **Inspect** opens the visible pair, Toolpath or Version. First load shows the model. Use `select_review_item` for an explicit handoff to a prepared question. **Back to #** restores the discussion and working view.
 
-Prepare Versions and Placements with `load` and `place`. In **Inspect → Catalogue → Model**, expanding a Version lists its Placements and matching Toolpaths. Selecting a Placement shows that pose without paths. Unassigned G-code appears under **No matching placement**. Opening a Slice profile or inspecting a side of a pair leaves the job and view in place.
+Prepare Versions and Placements with `load` and `place`. In **Inspect → Model**, expanding a Version lists its Placements and matching Toolpaths. Selecting a Placement shows that pose without paths. Unassigned G-code appears under **No matching placement**. Follow **Model** on a Toolpath to inspect its exact loaded revision. On macOS the user can select a local STL with **Show in Finder**.
 
-**Comparisons** lists ordered pairs. The user can pair prepared inputs with **New comparison** and remove their own pairs. Check `status.comparisons` before adding. Use keys and hashes for identity: job names highlight distinguishing requests and may change as the catalogue grows. Use the Toolpath for effective settings and the G-code for emitted results.
+**Comparisons** lists ordered pairs. The user can pair prepared inputs with **Compare…** and remove their own pairs. Check `status.comparisons` before adding. Use keys and hashes for identity: job names highlight distinguishing requests and may change as the catalogue grows. Inspecting either side and its Slice profile leaves the displayed side in place. **Back** beside the tabs returns one step through those details. **Previous view** in the toolbar restores viewer history.
 
 To show a comparison, use `show: true` and a one-line `summary`. Confirm it is open in `status` and pass its `id` as `annotate.comparisonId` to attach a finding. When preparing a question without moving the user's view, use `show: false` and set the item's `view.compare`.
 
@@ -632,11 +620,9 @@ To show a comparison, use `show: true` and a one-line `summary`. Confirm it is o
   (teal only in A, violet only in B, grey in both). Entering it expands the window downwards,
   up to 200 layers below the current one; adjust `below` afterwards. Different layer schedules
   can narrow the window further. This is approximate path matching, not a geometry diff.
-- **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
-  Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
-  reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
-- **Controls:** **Fit** frames the part and **View → Fit whole plate** includes other paths. **Role** and **Filament** filter both halves in Side by side; Flip lists the shown side. Overlay shows the change key. Click a path for its G-code line. **Inspect → By line type** shows time and material detail. Use **Whole job** or the comparison's **Estimates** for totals. Line times can overlap. Keep unlike time sources separate.
-- **Layers:** either rail value accepts a one-based layer or Print Z with `mm`. Action layer indexes stay zero-based. The rail shows each side's position when schedules differ. **Inspect → Layers** can jump between a measured interface **Difference** and shared **Contact**. A linked **Cut Z** follows the layer midpoint. Toolpath comparisons hide the model and Section controls.
+- **Geometry colors:** identify versions by their name and A/B order in the Flip switch, Overlay key or Side by side captions. Each version keeps its `modelColor` across modes, reversed pairs and Exit. The swatches in **Model** stay editable.
+- **Controls:** **Fit** frames the part and **View → Fit whole plate** includes other paths. **Role** and **Filament** filter both halves in Side by side; Flip lists the shown side. Overlay shows the change key. Click a path for its G-code line. **Inspect → By line type** shows time and material detail. Use **Estimates** for print time, filament mass and length, and **Support material** for emitted amounts. Line times can overlap. Keep unlike time sources separate.
+- **Layers:** either rail value accepts a one-based layer or Print Z with `mm`. Action layer indexes stay zero-based. The rail shows each side's position when schedules differ. **Inspect → Support interface** links measured Print Z values when stacks differ at a shared contact. **None** means no interface there. Check **Path and filament by role** for the actual extrusion on each side. A linked **Cut Z** follows the layer midpoint. Toolpath comparisons hide the model and Section controls.
 - **Measure:** choose Distance, Angle, Circle or Thickness and a named comparison side. The picker works on that Version at its placement. **Back to pair** restores the comparison before **Back to #** restores the discussion. Reference the numbered measurement with a reply link. Without a matching model, use **Note → Use current view** or inspect a path.
 
 ## Slicing workflow

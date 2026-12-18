@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { collectionOf, collections, pathsByPlacement, restorePanel, visibleSubject } from "../com.github.copilot/extensions/print-review/web/panel.js";
+import { COLLECTIONS, PANEL_TABS, collectionOf, comparisonInputs, modifierStatus, pathsByPlacement, restorePanel, tabTarget, visibleSubject } from "../com.github.copilot/extensions/print-review/web/panel.js";
 
 const version = (id) => ({ id, group: "version" });
 const cavity = {
@@ -16,24 +16,53 @@ const cavity = {
     compare: null,
 };
 
-test("Inspect groups prepared objects and still offers comparison creation with no pairs", () => {
+test("Inspect routes to the owning list and keeps empty collections reachable when restoring a selection", () => {
     assert.deepEqual(["v-smaller", "m-other", "slice:walls4", "region:lid", "profile:walls2", "c4", "gone"].map((id) => collectionOf(id, cavity)),
         ["scene", "scene", "scene", "scene", "profiles", "compare", null]);
-    assert.deepEqual(collections(cavity), ["scene", "profiles", "compare"]);
-    // Geometry only: two Versions can be compared, and there are no Slice profiles.
-    assert.deepEqual(collections({ ...cavity, slices: [], sliceProfiles: [], comparisons: [] }), ["scene", "compare"]);
-    assert.deepEqual(collections({ layers: [version("v")], slices: [{ id: "s" }], sliceProfiles: [], comparisons: [] }), ["scene"]);
-    assert.deepEqual(collections({ layers: [version("v")], sliceProfiles: [], profileError: "Unreadable profiles" }), ["scene", "profiles"]);
+    const single = { layers: [version("v")], slices: [], sliceProfiles: [], comparisons: [] };
+    for (const tab of ["profiles", "compare"]) {
+        const saved = restorePanel({ tab, selected: { profiles: "profile:walls2", compare: "c4" } }, single);
+        assert.equal(saved.tab, tab);
+        assert.equal(saved.selected[tab], null);
+    }
 });
 
-test("Back restores the tab and each tab's selection; stale or hidden entries fall back", () => {
+test("Inspect keys wrap within the focused tablist, not across the two destinations", () => {
+    assert.equal(tabTarget(COLLECTIONS, "scene", "ArrowLeft"), "compare");
+    assert.equal(tabTarget(COLLECTIONS, "profiles", "Home"), "scene");
+    assert.equal(tabTarget(COLLECTIONS, "profiles", "End"), "compare");
+    assert.equal(tabTarget(COLLECTIONS, "compare", "ArrowRight"), "scene");
+    assert.equal(tabTarget(PANEL_TABS, "inspect", "ArrowRight"), "review");
+    assert.equal(tabTarget(PANEL_TABS, "review", "End"), "inspect");
+});
+
+test("the comparison picker needs distinct model content or two usable toolpaths", () => {
+    const model = (id, sha256) => ({ ...version(id), info: { source: { sha256 } } });
+    const raw = { id: "raw", binding: { state: "unverified" } };
+    const state = { layers: [model("a", "same"), model("b", "same"), { group: "other" }],
+        slices: [raw, { id: "old", binding: { state: "stale" } }] };
+    assert.deepEqual(comparisonInputs(state), { geometry: [state.layers[0]], toolpath: [raw] });
+    state.layers.push(model("c", "new"));
+    state.slices.push({ id: "current", binding: { state: "bound" } });
+    assert.deepEqual(comparisonInputs(state), { geometry: [state.layers[0], state.layers[3]], toolpath: [raw, state.slices[2]] });
+});
+
+test("only a known job can report no modifiers", () => {
+    const job = { binding: { state: "bound" } };
+    assert.equal(modifierStatus(job), "None");
+    assert.equal(modifierStatus({ ...job, localModifier: { kind: "settings" } }), null);
+    assert.equal(modifierStatus({ binding: { state: "unverified" } }), "Not recorded");
+    assert.equal(modifierStatus({ binding: { state: "stale" } }), "Unavailable");
+});
+
+test("Back restores the tab and each tab's selection; stale entries fall back to their list", () => {
     const panel = { tab: "profiles", scroll: 40, selected: { scene: "slice:walls4", profiles: "profile:walls2", compare: "removed" } };
     assert.deepEqual(restorePanel(panel, cavity), { tab: "profiles", selected: { scene: "slice:walls4", profiles: "profile:walls2", compare: null } });
     // A selection stored under the wrong tab isn't restored there.
     assert.deepEqual(restorePanel({ tab: "scene", selected: { scene: "c4" } }, cavity).selected, { scene: null, profiles: null, compare: null });
     // Records made before per-tab selection.
     assert.deepEqual(restorePanel({ tab: "review", scroll: 0, expanded: [] }, cavity), { tab: "review", selected: { scene: null, profiles: null, compare: null } });
-    assert.equal(restorePanel(panel, { ...cavity, sliceProfiles: [] }).tab, "scene");
+    assert.equal(restorePanel(panel, { ...cavity, sliceProfiles: [] }).selected.profiles, null);
     assert.equal(restorePanel({ tab: "inspector" }, cavity).tab, "scene");
 });
 

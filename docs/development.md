@@ -496,6 +496,7 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   opens the same composer, linking the new item by `measurementId` with its own view.
   Select a note or finding to recall its view, or use Reply to open its conversation in place.
   Ctrl+Enter or Command+Enter posts from either text field. Resolve and Reopen only change status.
+  Deleting an item with replies or a local reply draft requires inline confirmation.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
   toolbar shows icons only, Line inspector starts folded and the view overlays stay. With a toolpath
@@ -564,6 +565,8 @@ Panel messages posted to `/ui` (a JSON object with `kind`) that concern the revi
 - `{kind: "annotate", input}` returns `{id, itemId, no}` for a new annotation. The panel sends
   a `noteId` with the request to reuse the item's UUID on retry. For a reply use
   `input: {itemId, text, replyId}`; the receipt includes the saved `replyId`.
+  When deleting a discussion, the panel sends `lastReplyId` alongside `input: {remove}`.
+  The provider checks the latest saved reply under the write lock before deleting.
 - A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
   `{error: "Not a circle", code: "not_a_circle"}`.
 

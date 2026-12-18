@@ -5577,6 +5577,54 @@ const replyDrafts = new Map();
 const authorName = (by) => by === "user" ? "You" : by ? titleCase(by) : "Unknown";
 const replyCount = (n) => n ? `${n} ${n === 1 ? "reply" : "replies"}` : "Reply";
 
+function deleteLabel(a) {
+    if (a.replies?.length || replyDrafts.get(a.itemId)?.text) return "Delete discussion…";
+    return a.kind === "finding" ? "Delete finding" : "Delete note";
+}
+
+function refreshDelete(a) {
+    const button = $(`delete-${a.itemId}`);
+    if (!button) return;
+    button.title = deleteLabel(a);
+    button.setAttribute("aria-label", button.title);
+    button.disabled = Boolean(replyDrafts.get(a.itemId)?.pending);
+}
+
+function offerDelete(a, button) {
+    const { itemId, replies = [] } = a;
+    const lastReplyId = replies.at(-1)?.replyId;
+    const remove = () => submit({ kind: "annotate", input: { remove: a.id }, lastReplyId }, () => replyDrafts.delete(itemId));
+    const draft = replyDrafts.get(itemId)?.text;
+    if (!replies.length && !draft) return remove();
+
+    const kind = a.kind === "finding" ? "finding" : "note";
+    const extras = replies.length && draft ? `, ${replyCount(replies.length)} and your draft`
+        : ` and ${draft ? "your draft" : replyCount(replies.length)}`;
+    const question = el("p", { id: `question-${itemId}`, text: `Delete this ${kind}${extras}?` });
+    const cancel = el("button", { type: "button", text: "Cancel" });
+    const confirm = el("button", { type: "button", class: "armed", text: "Delete" });
+    const prompt = el("div", { class: "conversation delete-question", id: `delete-question-${itemId}`, role: "group", "aria-labelledby": question.id },
+        question, el("div", { class: "composer-row" }, el("span", { class: "spacer" }), cancel, confirm));
+    const close = () => {
+        prompt.remove();
+        button.focus();
+    };
+    cancel.addEventListener("click", close);
+    prompt.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        close();
+    });
+    confirm.addEventListener("click", () => {
+        close();
+        if (a.replies?.at(-1)?.replyId !== lastReplyId) return showToast("Replies changed. Review them before deleting.", true);
+        remove();
+    });
+    document.querySelector(".delete-question")?.remove();
+    button.closest(".note-line").after(prompt);
+    cancel.focus();
+}
+
 function appendReplies(list, replies) {
     for (const reply of replies.slice(list.childElementCount)) {
         const date = new Date(reply.createdAt);
@@ -5592,6 +5640,7 @@ function updateReplies({ itemId, replies }) {
     const a = state.annotations.find((item) => item.itemId === itemId);
     if (!a) return;
     a.replies = replies;
+    refreshDelete(a);
     const list = $(`replies-${itemId}`);
     if (list) appendReplies(list, replies);
     const count = $(`reply-count-${itemId}`);
@@ -5628,11 +5677,13 @@ function conversation(a) {
         current.querySelector("[role=alert]").textContent = draft.error ?? "";
         submit.textContent = draft.pending ? "Posting…" : "Reply";
         submit.setAttribute("aria-disabled", String(Boolean(draft.pending) || !draft.text.trim()));
+        refreshDelete(a);
     }
     field.addEventListener("input", () => {
         draft.text = field.value;
         draft.error = "";
         replyDrafts.set(itemId, draft);
+        $(`delete-question-${itemId}`)?.remove();
         refresh();
     });
     field.addEventListener("keydown", (event) => {
@@ -5645,6 +5696,7 @@ function conversation(a) {
         event.preventDefault();
         const text = draft.text.trim();
         if (!text || draft.pending) return;
+        $(`delete-question-${itemId}`)?.remove();
         if (draft.attempt?.text !== text) draft.attempt = { itemId, text, replyId: crypto.randomUUID() };
         draft.pending = true;
         draft.error = "";
@@ -5678,7 +5730,8 @@ function noteLine(a, grouped = false) {
     const open = a.status === "open";
     actions.append(iconButton(open ? "check" : "back", open ? "Resolve" : "Reopen", () =>
         submit({ kind: "annotate", input: { id: a.id, status: open ? "resolved" : "open" } }), { id: `resolve-${a.itemId}` }));
-    actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
+    actions.append(iconButton("trash", deleteLabel(a), (event) => offerDelete(a, event.currentTarget),
+        { id: `delete-${a.itemId}`, ...(replyDrafts.get(a.itemId)?.pending ? { disabled: "" } : {}) }));
     const no = pinNo(a.id);
     const c = a.comparisonId ? comparisonById(a.comparisonId) : null;
     // Severity is a dot in the pin's colour and a word, not a pill, so nothing reads as a control.

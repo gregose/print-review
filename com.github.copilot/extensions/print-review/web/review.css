@@ -144,9 +144,12 @@ form.conversation { display: grid; gap: 6px; margin-block: 6px 10px; }
 .conversation textarea::placeholder, #note-text::placeholder { color: var(--muted); opacity: 1; }
 .conversation button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 .sev-line strong { color: var(--fg); }
-.note-line:has(+ form.conversation) { position: relative; }
-.note-line:has(+ form.conversation) .row-actions { position: absolute; right: 0; top: 0; }
-.note-line:has(+ form.conversation) .sev-line { min-height: 24px; padding-inline-end: 78px; }
+.delete-question { padding-block: 6px; }
+.delete-question .composer-row { margin-top: 6px; }
+.delete-question .armed { color: var(--danger); border-color: var(--danger); }
+.note-line:has(~ form.conversation) { position: relative; }
+.note-line:has(~ form.conversation) .row-actions { position: absolute; right: 0; top: 0; }
+.note-line:has(~ form.conversation) .sev-line { min-height: 24px; padding-inline-end: 78px; }
 #decision-fields .option { display: grid; grid-template-columns: 2fr 3fr; gap: 4px; margin-bottom: 6px; }
 #decision-fields .option span { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
 #decision-fields input[type="text"] { width: 100%; min-width: 0; }

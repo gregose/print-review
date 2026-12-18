@@ -215,7 +215,7 @@ export class Review {
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, message.noteId))
+            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, message))
                 .then(({ id, removed, no, itemId, replyId }) => ({ id: id ?? removed, no, itemId, replyId }));
         }
         if (message.kind === "annotation") {
@@ -2874,12 +2874,13 @@ export class Review {
                 unsupportedExtrusion: entry.analysis ? numbered(scoped ?? entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
-    async saveSession() {
+    async saveSession(removal) {
         try {
             this.doc.placements = this.placementRecords();
-            await this.doc.persist();
+            await this.doc.persist(removal);
             this.saveError = null;
         } catch (error) {
+            if (error.code === "discussion_changed") return { saved: false, conflict: error };
             this.saveError = error.message;
         }
         return { saved: Boolean(this.doc.sessionFile) && !this.saveError };
@@ -3014,7 +3015,7 @@ export class Review {
         };
     }
 
-    async annotate({ view, ...input }, createdBy = "agent", capture, noteId) {
+    async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
         if (input.itemId !== undefined || input.replyId !== undefined) {
             if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId"].includes(k))) {
@@ -3072,6 +3073,8 @@ export class Review {
         if (prior && !prior.subject) prior.subject = subjectOf(prior, this.subjectContext());
         const before = prior && { ...prior };
         const removed = input.remove && { annotations: this.doc.annotations, measurements: this.doc.measurements };
+        const entry = removed && removed.annotations.find((a) => a.id === input.remove);
+        const removal = entry && { entry, lastReplyId: createdBy === "user" ? lastReplyId : entry.replies?.at(-1)?.replyId };
         let result;
         try {
             result = this.doc.annotate(input, createdBy, saved);
@@ -3081,8 +3084,8 @@ export class Review {
         }
         if (saved) result.subject = subjectOf(result, this.subjectContext());
         if (noteId) result.itemId = noteId;
-        const { saved: stored } = await this.saveSession();
-        if (this.saveError) {
+        const { saved: stored, conflict } = await this.saveSession(removal);
+        if (conflict || this.saveError) {
             if (saved) {
                 this.doc.annotations = this.doc.annotations.filter((a) => a !== result);
                 if (this.doc.nextNo === result.no + 1) this.doc.nextNo--;
@@ -3093,6 +3096,10 @@ export class Review {
                 this.doc.measurements = removed.measurements;
                 this.doc.removedIds.delete(input.remove);
                 this.doc.dismissedFindings.delete(input.remove);
+            }
+            if (conflict) {
+                this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: entry.replies ?? [] });
+                throw new CanvasError(conflict.code, conflict.message);
             }
             throw new CanvasError("save_failed", "Could not save the review.");
         }

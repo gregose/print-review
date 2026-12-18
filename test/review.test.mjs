@@ -607,6 +607,32 @@ test("overlapping replies keep both authors and the linked note through a stale 
     assert.equal(annotations[0].measurementId, m.id);
 });
 
+test("deleting a discussion checks the offered reply under the shared writer lock", async (t) => {
+    const workspace = tempDir(t);
+    const panel = await open(t, workspace);
+    const measurement = await panel.measure({ kind: "extents" });
+    const { id, itemId } = await panel.annotate({ text: "Check the edge.", measurementId: measurement.id });
+    const remove = (lastReplyId) => panel.handleUi({ kind: "annotate", input: { remove: id }, lastReplyId });
+    const first = await panel.annotate({ itemId, text: "Keep the corner." });
+    await assert.rejects(remove(), { code: "discussion_changed" });
+    const other = await open(t, workspace);
+    const [second] = await Promise.all([
+        other.annotate({ itemId, text: "And the rim." }),
+        assert.rejects(remove(first.replyId), { code: "discussion_changed" }),
+    ]);
+    assert.deepEqual(panel.reviewItem(id).replies.map((r) => r.replyId), [first.replyId, second.replyId]);
+    assert.equal(panel.saveError, null);
+    const untouched = await panel.annotate({ text: "Temporary" });
+    await panel.handleUi({ kind: "annotate", input: { remove: untouched.id } });
+    const restored = await open(t, workspace);
+    assert.deepEqual(restored.doc.annotations, [panel.reviewItem(id)]);
+    await remove(second.replyId);
+    await other.annotate({ text: "Independent change" });
+    const saved = await open(t, workspace);
+    assert.equal(saved.listFindings({ itemId }).annotations.length, 0);
+    assert.equal(saved.doc.measurements[0].id, measurement.id);
+});
+
 test("failed posts stay unpublished; retries after failure or lost acknowledgement append once", async (t) => {
     const workspace = tempDir(t);
     const r = await open(t, workspace);

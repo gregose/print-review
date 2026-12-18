@@ -532,16 +532,26 @@ export class ReviewDocument {
         });
     }
 
-    async persist() {
+    async persist(removal) {
         const file = this.sessionFile;
         if (!file) return null;
-        return writeReview(file, () => this.persistLocked(file));
+        return writeReview(file, () => this.persistLocked(file, removal));
     }
 
-    async persistLocked(file) {
-        this.updatedAt = now();
+    async persistLocked(file, removal) {
         const saved = await this.readSaved();
         if (!saved && ["error", "foreign"].includes(this.savedStatus)) throw new Error("Could not read the saved review.");
+        // Replies are append-only. Check the offered tail under the same lock as the deletion.
+        if (removal) {
+            const { entry, lastReplyId } = removal;
+            const current = saved?.annotations.find((a) => a.id === entry.id);
+            if (current && current.itemId !== entry.itemId) throw new M.MeasureError("discussion_changed", "This item changed. Reopen the review.");
+            if (current?.replies) entry.replies = current.replies;
+            if (entry.replies?.at(-1)?.replyId !== lastReplyId) {
+                throw new M.MeasureError("discussion_changed", "Replies changed. Review them before deleting.");
+            }
+        }
+        this.updatedAt = now();
         if (saved) this.mergePlacementRecords(saved);
         if (saved && saved.revision && saved.revision !== this.syncedAt) {
             let added = 0;

@@ -319,10 +319,103 @@ export function sourceChoices(items, selected) {
     return Object.entries(SOURCES).filter(([key]) => !(key in CHECK_FAMILIES) || present.has(key) || key === selected);
 }
 
-export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, source, needsDecision }) {
+// What an item reviewed: one result or ordered pair, referenced by content hashes and catalogue keys.
+// Every item stays in the one numbered Review; Model set only holds items with no single subject.
+export const SUBJECT_TYPES = {
+    version: "Version", toolpath: "Toolpath", geometryComparison: "Geometry comparison",
+    toolpathComparison: "Toolpath comparison", modelSet: "Model set",
+};
+export const SUBJECT_REFS = { version: ["sha256"], toolpath: ["key"], geometryComparison: ["a", "b"], toolpathComparison: ["a", "b"], modelSet: ["reviewKey"] };
+
+const ref = (v) => typeof v === "string" && v ? v : null;
+const versionSubject = (sha256, source) => ({ type: "version", sha256, ...(ref(source) && { source }) });
+export const toolpathSubject = (key, gcode) => ({ type: "toolpath", key, ...(ref(gcode) && { gcode }) });
+
+// A comparison's ordered sides. A saved view adds the G-code each side showed.
+export function comparisonSubject(c, view) {
+    if (c.kind === "geometry") return { type: "geometryComparison", a: c.a, b: c.b ?? null };
+    const gcode = {};
+    for (const p of [view?.toolpath, view?.partner]) {
+        if (!ref(p?.sha256)) continue;
+        if (p.key === c.a) gcode.a = p.sha256;
+        else if (p.key === c.b) gcode.b = p.sha256;
+    }
+    return { type: "toolpathComparison", a: c.a, b: c.b, ...(Object.keys(gcode).length && { gcode }) };
+}
+
+const visibleSource = (view, sha256) => [view?.placement, ...(view?.models ?? [])].find((m) => m?.sha256 === sha256 && ref(m.source))?.source;
+
+// An item's subject: the stored one, else derived from what was saved with it. Automated items belong to
+// the result their check analysed, even when found in a comparison. Others take the saved comparison (its
+// full kind and sides, not the panel-local id), then a lone comparison id only through `comparison`, the
+// linked measurement, the visible toolpath, then the measured or shown version. A hidden toolpath never
+// assigns one.
+export function subjectOf(entry, context = {}) {
+    if (entry?.subject) return entry.subject;
+    const { reviewKey = null, comparison, measurement } = context;
+    const fallback = { type: "modelSet", reviewKey };
+    const view = entry?.view, a = entry?.analysis;
+    const owner = () => {
+        const c = ref(entry.comparisonId) && comparison?.(entry.comparisonId);
+        return c ? comparisonSubject(c) : fallback;
+    };
+    if (attribution(entry?.createdBy) === "analysis" && a) {
+        const family = checkFamily(a.rule);
+        if (family === "mesh_integrity") return ref(a.inputHash) ? versionSubject(a.inputHash, visibleSource(view, a.inputHash)) : fallback;
+        if (family === "reslice") return view?.compare ? comparisonSubject(view.compare, view) : owner();
+        if (family && ref(a.sliceKey)) return toolpathSubject(a.sliceKey, view?.toolpath?.key === a.sliceKey ? view.toolpath.sha256 : null);
+        return fallback;
+    }
+    if (view?.compare) return comparisonSubject(view.compare, view);
+    if (entry?.comparisonId) return owner();
+    const linked = ref(entry?.measurementId) && measurement?.(entry.measurementId);
+    if (linked) return subjectOf(linked, context);
+    if (view?.toolpath?.visible && ref(view.toolpath.key)) return toolpathSubject(view.toolpath.key, view.toolpath.sha256);
+    if (ref(entry?.modelHash)) return versionSubject(entry.modelHash, visibleSource(view, entry.modelHash));
+    const shown = (view?.models ?? []).filter((m) => m.visible && ref(m.sha256));
+    if (new Set(shown.map((m) => m.sha256)).size === 1) return versionSubject(shown[0].sha256, shown.length === 1 ? shown[0].source : null);
+    if (!shown.length && ref(view?.placement?.sha256)) return versionSubject(view.placement.sha256, view.placement.source);
+    return fallback;
+}
+
+const agree = (x, y) => !x || !y || x === y;
+// Same result or pair. G-code bindings known on both sides must agree, so an item never moves to a replacement file.
+export function sameSubject(have, want) {
+    if (!have || !want || have.type !== want.type || !SUBJECT_REFS[have.type]?.every((k) => (have[k] ?? null) === (want[k] ?? null))) return false;
+    if (have.type === "toolpath") return agree(have.gcode, want.gcode);
+    if (have.type === "toolpathComparison") return agree(have.gcode?.a, want.gcode?.a) && agree(have.gcode?.b, want.gcode?.b);
+    return true;
+}
+
+const bindings = (s) => s.type === "toolpath" ? [s.gcode ?? null] : s.type === "toolpathComparison" ? [s.gcode?.a ?? null, s.gcode?.b ?? null] : [];
+export const subjectKey = (s) => JSON.stringify([s.type, ...SUBJECT_REFS[s.type].map((k) => s[k] ?? null), ...bindings(s)]);
+
+// Panel choices by type, only types with items. An item without a recorded binding joins the bound choice
+// for the same result. A selected subject stays listed with no matches.
+export function subjectChoices(items, selected) {
+    const choices = new Map();
+    for (const s of [...items.map((item) => item.subject), selected]) {
+        if (s && SUBJECT_REFS[s.type] && !choices.has(subjectKey(s))) choices.set(subjectKey(s), s);
+    }
+    const bound = (s) => bindings(s).every(Boolean);
+    for (const [key, s] of choices) {
+        if (bound(s) || (selected && key === subjectKey(selected))) continue;
+        if ([...choices.values()].some((other) => other !== s && bound(other) && sameSubject(other, s))) choices.delete(key);
+    }
+    return Object.keys(SUBJECT_TYPES).map((type) => [type, [...choices.values()].filter((s) => s.type === type)]).filter(([, list]) => list.length);
+}
+
+// One predicate for the panel and list_findings. Measurements match directly only on Subject, Source and
+// Kind: they have no status, severity, rule, category or decision.
+export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {
+    if (measurement) {
+        return !needsDecision && !status && !severity && !rule && !inputHash && !category && (!kind || kind === "measurement")
+            && (!source || matchesSource(a, source)) && (!subject || sameSubject(a.subject, subject));
+    }
     return (!needsDecision || (a.decision && a.status === "open"))
         && (!status || a.status === status) && (!kind || a.kind === kind)
         && (!severity || SEVERITIES.indexOf(a.severity) >= SEVERITIES.indexOf(severity))
         && (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash)
-        && (!category || a.analysis?.category === category) && (!source || matchesSource(a, source));
+        && (!category || a.analysis?.category === category) && (!source || matchesSource(a, source))
+        && (!subject || sameSubject(a.subject, subject));
 }

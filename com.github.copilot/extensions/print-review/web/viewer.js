@@ -5,6 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
+    SUBJECT_TYPES, subjectChoices, subjectKey,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { materialOverlay, maskContact } from "./overlay.js";
@@ -1484,8 +1485,8 @@ function toolpathName(s) {
     return [s.profileLabel, s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
 }
 
-function sliceNames(slices, paired = false) {
-    return distinctNames(slices, paired ? sliceSource : toolpathName,
+function sliceNames(slices, paired = false, labelFor = paired ? sliceSource : toolpathName) {
+    return distinctNames(slices, labelFor,
         [(s) => s.inputs?.printer, (s) => s.inputs?.process, (s) => s.inputs?.filaments?.join(", "),
             (s) => s.engine, (s) => s.inputs?.placement, (s) => s.mask], (s) => s.id.slice(-7));
 }
@@ -5393,17 +5394,79 @@ const collapsedFeatures = new Set();
 const featureOf = (a) => a?.analysis?.featureKey && `${a.analysis.inputHash}:${a.analysis.featureKey}`;
 const statusName = (value) => value === "wontfix" ? "Won’t fix" : titleCase(value);
 const filterFields = [
-    ["status", "Status", STATUSES], ["severity", "Minimum severity", SEVERITIES], ["kind", "Kind", ["note", "finding"]],
-    ["inputHash", "Input"], ["rule", "Rule"], ["source", "Source"],
+    ["subject", "Subject"], ["source", "Source"], ["rule", "Rule"], ["kind", "Kind", ["note", "finding", "measurement"]],
+    ["status", "Status", STATUSES], ["severity", "Minimum severity", SEVERITIES],
 ];
+// Subject options carry stable references; the select's value is only their key.
+const subjectsByKey = new Map();
 for (const [key, label] of filterFields) {
     const select = el("select", { id: `filter-${key}` });
     select.addEventListener("change", () => {
-        if (select.value) filters[key] = select.value;
+        const value = key === "subject" ? subjectsByKey.get(select.value) : select.value;
+        if (value) filters[key] = value;
         else delete filters[key];
         renderReview();
     });
-    $("filter-panel").append(el("label", {}, label, select));
+    // A long Subject wraps on its own full-width line; the select over it opens the choices.
+    $("filter-panel").append(key === "subject"
+        ? el("div", { class: "filter-subject" }, el("label", { for: "filter-subject", text: label }),
+            el("div", { class: "subject-box" }, el("span", { id: "filter-subject-name" }), icon("down"), select))
+        : el("label", {}, label, select));
+}
+
+// Subject names reuse the side names of the Model tab: Version names, Toolpath inputs and comparison titles.
+const toolpathInputs = (sl) => [inputName(sl, sl.inputs), sl.inputs?.region, sl.inputs?.local].filter(Boolean).join(" · ");
+const earlierGcode = (bound, current) => bound && current && bound !== current ? `Earlier G-code ${bound.slice(0, 7)}` : null;
+function subjectNames(subjects) {
+    const keys = new Set(subjects.flatMap((s) => s.type === "toolpath" ? [s.key] : s.type === "toolpathComparison" ? [s.a, s.b] : []));
+    const toolpaths = sliceNames([...keys].map(sliceById).filter(Boolean), false, toolpathInputs);
+    const toolpath = (key, gcode) => {
+        const sl = sliceById(key);
+        if (!sl) return `Toolpath unavailable · ${String(key).replace(/^slice:/, "")}`;
+        return [toolpaths.get(sl), earlierGcode(gcode, sl.binding?.gcode)].filter(Boolean).join(" · ");
+    };
+    const version = (sha) => {
+        const layer = [...versionsOf(), ...otherModels()].find((l) => l.info.source.sha256 === sha);
+        return layer ? versionName(layer) : `Version unavailable · ${String(sha).slice(0, 7)}`;
+    };
+    const pair = (s) => state.comparisons?.find((c) => c.subject?.type === s.type && c.subject.a === s.a && (c.subject.b ?? null) === (s.b ?? null));
+    const names = new Map();
+    for (const s of subjects) {
+        let label;
+        if (s.type === "version") label = version(s.sha256);
+        else if (s.type === "toolpath") label = toolpath(s.key, s.gcode);
+        else if (s.type === "modelSet") label = state.title || SUBJECT_TYPES.modelSet;
+        else {
+            const c = pair(s);
+            const side = (k) => s.type === "geometryComparison" ? version(s[k]) : toolpath(s[k], s.gcode?.[k]);
+            const changed = c && ["a", "b"].map((k) => earlierGcode(s.gcode?.[k], c.subject.gcode?.[k])).find(Boolean);
+            label = c && !changed ? comparisonName(c) : s.b ? `${side("a")} → ${side("b")}` : side("a");
+        }
+        names.set(subjectKey(s), label);
+    }
+    return names;
+}
+
+function showSubject(select, groups) {
+    const names = subjectNames(groups.flatMap(([, list]) => list));
+    subjectsByKey.clear();
+    const signature = JSON.stringify(groups.map(([type, list]) => [type, list.map((s) => [subjectKey(s), names.get(subjectKey(s))])]));
+    if (signature !== select.dataset.choices) {
+        select.replaceChildren(el("option", { value: "", text: "Any" }), ...groups.map(([type, list]) => {
+            const group = el("optgroup", { label: SUBJECT_TYPES[type] });
+            group.append(...list.map((s) => el("option", { value: subjectKey(s), text: names.get(subjectKey(s)) })));
+            return group;
+        }));
+        select.dataset.choices = signature;
+    }
+    for (const [, list] of groups) for (const s of list) subjectsByKey.set(subjectKey(s), s);
+    const chosen = filters.subject ? subjectKey(filters.subject) : "";
+    select.value = chosen;
+    const label = names.get(chosen);
+    $("filter-subject-name").replaceChildren(...(label
+        ? [el("span", { class: "muted", text: SUBJECT_TYPES[filters.subject.type] }), ...label.split(" → ").map((part, i) => el("span", { text: i ? `→ ${part}` : part }))]
+        : [el("span", { text: "Any" })]));
+    select.title = label ? `${SUBJECT_TYPES[filters.subject.type]} · ${label}` : "Any";
 }
 
 function showFilters(show) {
@@ -5418,21 +5481,27 @@ $("filter-clear").addEventListener("click", () => {
     $("filter-toggle").focus();
 });
 
-function filteredAnnotations(annotations) {
+// Notes and findings that match, plus the measurements that match directly. A measurement has no status,
+// severity, rule or decision, so only Subject, Source and Kind can match it.
+function applyFilters(annotations, measurements) {
     const active = Object.keys(filters).length;
-    $("filter-toggle").hidden = !annotations.length && !active;
+    $("filter-toggle").hidden = !annotations.length && !measurements.length && !active;
     if ($("filter-toggle").hidden) showFilters(false);
     $("filter-toggle").textContent = active ? `Filter ${active}` : "Filter";
     $("filter-decisions").checked = Boolean(filters.needsDecision);
     for (const [key, , options] of filterFields) {
         const select = $(`filter-${key}`);
+        if (key === "subject") {
+            showSubject(select, subjectChoices([...annotations, ...measurements], filters.subject));
+            continue;
+        }
         const choices = new Map([["", "Any"]]);
         if (key === "source") for (const [value, text] of sourceChoices(annotations, filters.source)) choices.set(value, text);
         else if (options) for (const value of options) choices.set(value, statusName(value));
         else {
             for (const { analysis } of annotations) {
                 const value = analysis?.[key];
-                if (value) choices.set(value, key === "inputHash" ? `${analysis.label} · ${value.slice(0, 7)}` : value);
+                if (value) choices.set(value, value);
             }
             if (filters[key] && !choices.has(filters[key])) choices.set(filters[key], filters[key]);
         }
@@ -5445,11 +5514,13 @@ function filteredAnnotations(annotations) {
         select.title = key === "source" ? choices.get(select.value) : select.value;
     }
     const matched = annotations.filter((a) => matchesFinding(a, filters));
+    const direct = new Set(measurements.filter((m) => matchesFinding(m, filters, true)).map((m) => m.id));
+    const count = matched.length + direct.size;
     $("filter-count").hidden = !active;
-    $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${matched.length} ${matched.length === 1 ? "match" : "matches"}`;
+    $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${count} ${count === 1 ? "match" : "matches"}`;
     const included = new Set(matched.map((a) => a.id));
     if (selectedFinding) included.add(selectedFinding);
-    return annotations.filter((a) => included.has(a.id));
+    return { annotations: annotations.filter((a) => included.has(a.id)), direct };
 }
 
 function featureGroup(key, members, shown) {
@@ -5473,7 +5544,7 @@ function featureGroup(key, members, shown) {
     return el("li", { class: "feature-group" }, head, children);
 }
 
-function measurementRow(m, notes, filtering) {
+function measurementRow(m, notes, filtering, direct) {
     const no = pinNo(m.id);
     const kind = el("span", { class: "kind" });
     const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
@@ -5504,7 +5575,7 @@ function measurementRow(m, notes, filtering) {
         toggle,
         iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
     return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
-        filtering && !notes.length ? el("span", { class: "review-context", text: "Outside filter" }) : "",
+        filtering && !direct ? el("span", { class: "review-context", text: "Outside filter" }) : "",
         el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
         details);
 }
@@ -5516,7 +5587,8 @@ function renderReview() {
     $("review-count").textContent = total ? String(total) : "";
     const byMeasurement = new Map();
     const loose = [];
-    for (const a of filteredAnnotations(annotations)) {
+    const shown = applyFilters(annotations, measurements);
+    for (const a of shown.annotations) {
         if (a.measurementId && measurements.some((m) => m.id === a.measurementId)) {
             if (!byMeasurement.has(a.measurementId)) byMeasurement.set(a.measurementId, []);
             byMeasurement.get(a.measurementId).push(a);
@@ -5530,8 +5602,8 @@ function renderReview() {
             hasMesh ? el("p", { class: "muted", text: "Measure or pin a note from the toolbar." }) : "");
     }
     const filtering = Object.keys(filters).length > 0;
-    const rows = measurements.filter((m) => !filtering || byMeasurement.has(m.id) || m.id === selectedFinding)
-        .map((m) => measurementRow(m, byMeasurement.get(m.id) ?? [], filtering));
+    const rows = measurements.filter((m) => !filtering || shown.direct.has(m.id) || byMeasurement.has(m.id) || m.id === selectedFinding)
+        .map((m) => measurementRow(m, byMeasurement.get(m.id) ?? [], filtering, shown.direct.has(m.id)));
     const features = new Map();
     for (const a of annotations) {
         const key = featureOf(a);

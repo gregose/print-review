@@ -57,7 +57,7 @@ Select a measurement to highlight its points and edges, or the full rim of a cir
 
 If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
 
-Use **Review → Filter** to combine status, minimum severity, kind, input, rule and source. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+Use **Review → Filter** to combine Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
 Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
 

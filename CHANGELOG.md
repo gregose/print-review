@@ -54,6 +54,13 @@ Earlier versions were not tagged.
 - **Review → Filter** replaces Category with **Source**: user or agent, user, agent, all
   automated checks, or one check family present in the review. Source is who created an item,
   not who last edited it. `list_findings` takes the same `source` and keeps `category`.
+- **Review → Filter** replaces Input with **Subject**: the Version, Toolpath, Geometry comparison
+  or Toolpath comparison an item reviewed. A comparison's notes are found by the pair, not by
+  either side. **Kind** adds **Measurement**. Earlier reviews keep their numbers, items and views.
+  `status` gives a `subject` for each version, toolpath and comparison, and `list_findings` takes
+  it as `subject` and accepts `kind: "measurement"`. `inputHash` still selects automated findings.
+- Removing a comparison moves its notes to the model set and takes the comparison out of their
+  saved view. Undo restores both.
 
 ### Fixed
 - OrcaSlicer slices show the selected printer, process and filament preset names instead of

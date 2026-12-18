@@ -1006,14 +1006,26 @@ test("removing a comparison moves its findings to the model, removing a slice ta
     assert.equal(finding.comparisonId, c.id);
     await assert.rejects(api.act(ctx, "annotate", { text: "x", comparisonId: "c42" }), { code: "not_found" });
 
+    assert.equal((await api.act(ctx, "list_findings", { subject: c.subject })).annotations.length, 1);
+
     const removed = await api.act(ctx, "remove", { id: c.id });
     assert.deepEqual(removed.removed, [c.id]);
     assert.equal(removed.movedFindings, 1);
     let findings = await api.act(ctx, "list_findings");
+    const { review } = await api.act(ctx, "status");
     assert.equal(findings.annotations[0].comparisonId, null);
+    assert.deepEqual(findings.annotations[0].subject, { type: "modelSet", reviewKey: review.key });
+    assert.equal(findings.annotations[0].view.compare, null);
+    await assert.rejects(api.act(ctx, "list_findings", { subject: c.subject }), { code: "not_found" });
     assert.ok((await post(url, { kind: "undo" })).ok);
-    findings = await api.act(ctx, "list_findings");
+    findings = await api.act(ctx, "list_findings", { subject: c.subject });
     assert.equal(findings.annotations[0].comparisonId, c.id);
+    assert.deepEqual(findings.annotations[0].subject, finding.subject);
+    assert.equal(findings.annotations[0].view.compare.id, c.id);
+    await api.act(ctx, "select_review_item", { itemId: finding.itemId });
+    assert.equal((await api.act(ctx, "status")).compare.id, c.id);
+    await api.act(ctx, "review_back", {});
+    assert.equal((await api.act(ctx, "status")).compare, null);
 
     const gone = await api.act(ctx, "remove", { id: "slice:walls4" });
     assert.deepEqual(gone.removed.sort(), [c.id, "slice:walls4"].sort());
@@ -1026,6 +1038,151 @@ test("removing a comparison moves its findings to the model, removing a slice ta
     status = await api.act(ctx, "status");
     assert.equal(status.slices.length, 2);
     assert.equal(status.comparisons.length, 1);
+});
+
+// An older review: no stored subjects, so they are derived on read.
+function stripSubjects(dir, edit = () => {}) {
+    const folder = path.join(dir, "files", "print-review");
+    const file = path.join(folder, readdirSync(folder).find((f) => /^[a-f0-9]{16}\.json$/.test(f)));
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    for (const item of [...doc.annotations, ...doc.measurements]) delete item.subject;
+    edit(doc);
+    writeFileSync(file, JSON.stringify(doc));
+}
+
+test("an older review finds a comparison note by its pair, not by either side, and prefers the saved pair to a panel-local id", async (t) => {
+    const ws = cubeWorkspace(t);
+    const first = await provider(t);
+    const ctx = ctxFor(ws.dir, "cavity", { files: [ws.cube] });
+    await first.open(ctx);
+    const act = (name, input) => first.act(ctx, name, input);
+    const c = await act("compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    const pairNote = await act("annotate", { text: "Solid infill first disappears at 4 mm.", at: [0, 0, 4], comparisonId: c.id });
+    const lone = await act("annotate", { text: "Older note with only an id", at: [0, 0, 5], comparisonId: c.id });
+    await act("load_gcode", { toolpathKey: "slice:base" });
+    const sideNote = await act("annotate", { text: "Base wall seam", at: [0, 0, 2] });
+    assert.deepEqual(pairNote.subject, { ...c.subject, gcode: pairNote.subject.gcode });
+    assert.equal(sideNote.subject.type, "toolpath");
+    stripSubjects(ws.dir, (doc) => { doc.annotations.find((a) => a.id === lone.id).view.compare = null; });
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "cavity", {});
+    await second.open(restored);
+    const list = async (filter, at = restored) => (await second.act(at, "list_findings", filter)).annotations.map((a) => a.text).sort();
+    const status = await second.act(restored, "status");
+    const [pair] = status.comparisons;
+    assert.deepEqual(pair.subject.gcode && Object.keys(pair.subject.gcode).sort(), ["a", "b"]);
+    assert.deepEqual(await list({ subject: pair.subject }), ["Older note with only an id", "Solid infill first disappears at 4 mm."]);
+    const base = status.toolpaths.find((s) => s.id === "slice:base").subject;
+    const walls = status.toolpaths.find((s) => s.id === "slice:walls4").subject;
+    assert.deepEqual(await list({ subject: base }), ["Base wall seam"]);
+    assert.deepEqual(await list({ subject: walls }), []);
+    assert.deepEqual(await list({ subject: { type: "toolpathComparison", a: pair.subject.b, b: pair.subject.a } }).catch((e) => e.code), "not_found");
+
+    // Another panel of the same review numbers its own reversed pair c1 too.
+    const other = ctxFor(ws.dir, "reversed", { files: [ws.cube] });
+    await second.open(other);
+    const reversed = await second.act(other, "compare", { op: "add", kind: "toolpath", a: "walls4", b: "base" });
+    assert.equal(reversed.id, c.id);
+    const session = { scope: "session", subject: { type: "toolpathComparison", a: "slice:base", b: "slice:walls4" } };
+    assert.deepEqual(await list(session), ["Solid infill first disappears at 4 mm."]);
+    const reviewKey = status.review.key;
+    assert.ok(reviewKey);
+    assert.deepEqual(await list({ scope: "session", subject: { type: "modelSet", reviewKey } }), ["Older note with only an id"]);
+    // Removing the other panel's c1 leaves a note saved with this pair where it was.
+    await second.act(other, "remove", { id: reversed.id });
+    assert.deepEqual(await list(session), ["Solid infill first disappears at 4 mm."]);
+});
+
+test("a subject keeps its G-code: notes on a replaced toolpath are found only by their own subject", async (t) => {
+    const ws = cubeWorkspace(t);
+    const first = await provider(t);
+    const ctx = ctxFor(ws.dir, "stale", { files: [ws.cube] });
+    await first.open(ctx);
+    await first.act(ctx, "load_gcode", { toolpathKey: "slice:base" });
+    const old = await first.act(ctx, "annotate", { text: "Seam on the old file", at: [0, 0, 2] });
+    const listed = (await first.act(ctx, "status")).toolpaths.find((s) => s.id === "slice:base").subject;
+    assert.deepEqual(old.subject, listed);
+    assert.match(old.subject.gcode, /^[a-f0-9]{64}$/);
+
+    // The same job folder now holds different G-code.
+    const job = path.join(ws.dir, "files", "print-review", "slices", "base");
+    const gcode = `${readFileSync(path.join(job, "plate_1.gcode"), "utf8")}; replaced\n`;
+    writeFileSync(path.join(job, "plate_1.gcode"), gcode);
+    const header = JSON.parse(readFileSync(path.join(job, "job.json"), "utf8"));
+    header.gcode = { ...header.gcode, sha256: createHash("sha256").update(gcode).digest("hex"), bytes: Buffer.byteLength(gcode) };
+    writeFileSync(path.join(job, "job.json"), JSON.stringify(header, null, 2));
+
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "stale", {});
+    await second.open(restored);
+    const act = (name, input) => second.act(restored, name, input);
+    const current = (await act("status")).toolpaths.find((s) => s.id === "slice:base").subject;
+    assert.equal(current.gcode, header.gcode.sha256);
+    const texts = async (filter) => (await act("list_findings", filter)).annotations.map((a) => a.text);
+    assert.deepEqual(await texts({ subject: current }), []);
+    assert.deepEqual(await texts({ subject: { type: "toolpath", key: "slice:base" } }), []);
+    assert.deepEqual(await texts({ subject: old.subject }), ["Seam on the old file"]);
+    assert.deepEqual(await texts({ scope: "session", subject: old.subject }), ["Seam on the old file"]);
+    await assert.rejects(act("list_findings", { subject: { ...old.subject, gcode: "f".repeat(64) } }), { code: "slice_mismatch" });
+    await assert.rejects(act("list_findings", { subject: { type: "toolpath", key: "slice:absent" } }), { code: "not_found" });
+    await assert.rejects(act("list_findings", { subject: { type: "toolpath", key: "slice:base", sha256: "x" } }), { code: "input_invalid" });
+    await assert.rejects(act("list_findings", { subject: { type: "placement", id: "p1" } }), { code: "input_invalid" });
+});
+
+test("measurements match Subject, Source and Kind directly; linked notes take their measurement's subject", async (t) => {
+    const ws = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "measured", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const { versions } = await act("status");
+    const version = versions[0].subject;
+    const m = await act("measure", { kind: "distance", from: [-5, -5, 0], to: [5, 5, 10] });
+    assert.deepEqual(m.subject, { type: "version", sha256: version.sha256, source: m.subject.source });
+    const linked = await act("annotate", { text: "Diagonal is within tolerance", measurementId: m.id });
+    assert.deepEqual(linked.subject, m.subject);
+    await act("load_gcode", { toolpathKey: "slice:base" });
+    const onToolpath = await act("annotate", { text: "Seam", at: [0, 0, 2], severity: "low", kind: "finding" });
+    assert.equal(onToolpath.subject.type, "toolpath");
+
+    const read = async (filter) => {
+        const r = await act("list_findings", filter);
+        return [r.annotations.map((a) => a.text), (r.measurements ?? []).map((x) => [x.no, x.type, x.kind])];
+    };
+    assert.deepEqual(await read({ subject: version }), [["Diagonal is within tolerance"], [[m.no, "measurement", "distance"]]]);
+    assert.deepEqual(await read({ kind: "measurement" }), [[], [[m.no, "measurement", "distance"]]]);
+    assert.deepEqual(await read({ subject: version, source: "agent" }), [["Diagonal is within tolerance"], [[m.no, "measurement", "distance"]]]);
+    assert.deepEqual(await read({ subject: version, source: "user" }), [[], []]);
+    assert.deepEqual(await read({ subject: version, status: "open" }), [["Diagonal is within tolerance"], []]);
+    assert.deepEqual(await read({ subject: version, includeMeasurements: false }), [["Diagonal is within tolerance"], []]);
+    assert.deepEqual(await read({ subject: onToolpath.subject, kind: "measurement" }), [[], []]);
+    // Without subject or kind: "measurement", the measurement list stays as it was.
+    assert.deepEqual(await read({ severity: "high" }), [[], [[m.no, "measurement", "distance"]]]);
+    const state = await (await fetch(`${url}state`)).json();
+    assert.deepEqual(state.measurements[0].subject, m.subject);
+    assert.deepEqual(state.annotations.map((a) => a.subject.type).sort(), ["toolpath", "version"]);
+});
+
+test("automated findings belong to the version they checked, and Subject, Source and Rule combine", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "part.stl");
+    writeFileSync(file, binaryStl(boxTriangles().toSpliced(2, 1)));
+    const ctx = ctxFor(dir, "integrity-subject", { files: [file] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const [version] = (await act("status")).versions;
+    await automaticResult(api, ctx, version.id);
+    await act("annotate", { text: "Open edge on the lid", at: [0, 0, 1] });
+    const kinds = async (filter) => (await act("list_findings", { ...filter, includeMeasurements: false })).annotations
+        .map((a) => [a.createdBy, a.analysis?.rule ?? null]).sort();
+    const subject = version.subject;
+    assert.deepEqual(await kinds({ subject, source: "mesh_integrity" }), [["analysis", "mesh.border"]]);
+    assert.deepEqual(await kinds({ subject, source: "user_or_agent" }), [["agent", null]]);
+    assert.deepEqual(await kinds({ subject, source: "agent", rule: "mesh.border" }), []);
+    assert.deepEqual(await kinds({ subject, rule: "mesh.border" }), [["analysis", "mesh.border"]]);
+    assert.deepEqual(await kinds({ subject: { type: "modelSet", reviewKey: (await act("status")).review.key } }), []);
 });
 
 test("the comparisons list, the open comparison, its mode and what Exit restores survive a provider restart", async (t) => {

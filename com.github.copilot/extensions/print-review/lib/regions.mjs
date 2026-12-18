@@ -9,6 +9,7 @@ import { regionLabel } from "./inputs.mjs";
 import { pinnedMask, positionsSha256 } from "./masks.mjs";
 import { checkTarget } from "./modifiers.mjs";
 import { writeJson } from "./review.mjs";
+import { regionCaption } from "../web/review.js";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const sha256 = (buffer) => createHash("sha256").update(buffer).digest("hex");
@@ -41,10 +42,7 @@ export function makeRegion(model, raw, { meshSha256, mask, source } = {}) {
         ...(mesh && { meshSha256, mask }), ...(object(source) && { source }) };
 }
 
-export const regionTitle = (r) => {
-    const label = regionLabel(r);
-    return r.name ? `${r.name} · ${label}` : label;
-};
+export const regionTitle = (r) => regionCaption({ name: r.name, label: regionLabel(r) });
 
 const schema = "print-review/regions@1";
 const catalogueFile = (workspace) => path.join(workspace, "files", "print-review", "regions.json");

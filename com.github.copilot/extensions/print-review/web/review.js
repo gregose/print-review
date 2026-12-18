@@ -279,6 +279,18 @@ export const attribution = (by) => (by === "maintainer" || by === "you" ? "user"
 
 export const UNSUPPORTED_KEYS = ["unsupportedSpan", "unanchored"];
 
+// A Region reads as its shape and size, after any name: "Lid · Box 20 × 20 × 5 mm". A name never replaces the label.
+export const regionCaption = (r) => (r.name ? `${r.name} · ${r.label}` : r.label);
+
+const andList = (names) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
+
+// A Regions row: the caption over the versions whose toolpaths use it, or why it can't be used.
+export function regionRow(r, versionNames) {
+    const name = regionCaption(r);
+    const meta = !r.available ? r.reason : versionNames.length ? `Used on ${andList(versionNames)}` : "No toolpaths";
+    return { name, meta, title: [name, r.frame === "print" ? "Print Z, above the bed" : "Model coordinates", meta].join("\n") };
+}
+
 // Automated check families by rule, in the order Review lists them.
 export const CHECK_FAMILIES = {
     mesh_integrity: "Mesh integrity", feature_survival: "Feature survival", unsupported_extrusion: "Unsupported extrusion",

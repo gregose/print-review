@@ -14,7 +14,8 @@ Earlier versions were not tagged.
 - **Regions** list where local changes apply, once per model and shared by all its versions. A
   volume (box, cylinder, sphere or STL mask) follows the model in every placement; a **Print Z**
   range stays at the same height above the bed. Earlier jobs supply their Regions. Select one in
-  Model to see it in the view, name it and open its toolpaths. Save one with `save_region`, then
+  Model to see it in the view, name it and open its toolpaths. A name leads the shape and size, as
+  in **Lid · Box 20 × 20 × 5 mm**. Save one with `save_region`, then
   pass its `regionId` to `slice` or `analyze`. STL masks are pinned with the Region.
 - Slicing modifiers accept a sphere or a closed STL mask in the model's own coordinates, with the
   same settings and support options as a box or cylinder. Masks are checked by Mesh integrity,
@@ -45,7 +46,8 @@ Earlier versions were not tagged.
 - **Comparisons** shows both versions and their settings, including when geometry, placement,
   presets and local settings change together. The inspector groups shared inputs and compares
   differences side by side.
-- The modifier detail says **Print Z** for height ranges. A range above the placed model reports
+- The modifier detail and toolpath names say **Print Z** for height ranges, as in
+  **Print Z 5–10 mm · Walls 4**. A range above the placed model reports
   **Print Z ends at 10 mm; this placement is 8 mm tall.** A Print Z endpoint taken from a section
   can be reused in any placement.
 - STL mask labels read **STL mask · <file> · <size> mm**.

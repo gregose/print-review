@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits } from "./review.js";
+    cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
@@ -1473,8 +1473,6 @@ function distinctNames(items, labelFor, fields, id) {
 const profileById = (id) => state.sliceProfiles.find((p) => p.profileId === id);
 const regionsOf = () => state?.regions ?? [];
 const regionById = (id) => regionsOf().find((r) => r.regionId === id) ?? null;
-const regionCaption = (r) => r.name ? `${r.name} · ${r.label}` : r.label;
-const andList = (names) => names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 const engineName = (p) => p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio";
 const profileCaption = (p) => [p.machine.replace(/ nozzle$/, ""), p.process, ...p.filaments]
     .map((name) => name.split("@")[0].trim() || name).join(" · ");
@@ -2048,18 +2046,12 @@ function sliceScope(version, placement) {
 let profilesCollapsed = false;
 let regionsCollapsed = false;
 
-function regionUse(r) {
-    if (!r.available) return r.reason;
-    const names = r.versions.map((id) => versionsOf().find((v) => v.id === id)).filter(Boolean).map(versionName);
-    return names.length ? `Used on ${andList(names)}` : "No toolpaths";
-}
-
 function regionRows() {
     const regions = regionsOf();
     if (!regions.length) return [];
     const rows = regions.map((r) => {
-        const title = [regionCaption(r), r.frame === "print" ? "Print Z, above the bed" : "Model coordinates", regionUse(r)].join("\n");
-        const row = rowItem({ id: r.regionId, swatch: icon(SHAPE_ICONS[r.target.shape]), name: r.name ?? r.label, meta: regionUse(r), title });
+        const { name, meta, title } = regionRow(r, r.versions.map((id) => versionsOf().find((v) => v.id === id)).filter(Boolean).map(versionName));
+        const row = rowItem({ id: r.regionId, swatch: icon(SHAPE_ICONS[r.target.shape]), name, meta, title });
         row.classList.add("region-entry");
         row.querySelector(".select").setAttribute("aria-description", title);
         row.hidden = regionsCollapsed;
@@ -2297,10 +2289,12 @@ function survivalFact(slice) {
     return ["Feature survival", analysisFact(result, result?.inputHash, { sliceKey: slice.id })];
 }
 
-const regionName = (m) => m.label ?? (m.target.shape === "height" ? "Print Z" : m.target.shape === "mesh" ? m.target.file?.label ?? "Mask" : titleCase(m.target.shape));
+const regionName = (m) => regionCaption({ name: m.label,
+    label: m.target.shape === "height" ? "Print Z" : m.target.shape === "mesh" ? m.target.file?.label ?? "Mask" : titleCase(m.target.shape) });
 const SHAPE_ICONS = { height: "heightRange", box: "view", cylinder: "circle", sphere: "sphere", mesh: "mesh" };
 const regionExtent = (m) => `${m.heightRangeMm.map((v) => fmt(v)).join("–")} mm`;
-const modifierCaption = (m) => m.target.shape === "height" && !m.label ? `Print Z ${regionExtent(m)}` : `${regionName(m)} · Print Z ${regionExtent(m)}`;
+const modifierCaption = (m) => m.target.shape === "height" ? regionCaption({ name: m.label, label: `Print Z ${regionExtent(m)}` })
+    : `${regionName(m)} · Print Z ${regionExtent(m)}`;
 
 function chooseRegion(slice, m, toggle = false) {
     highlightModifier(false);
@@ -2470,8 +2464,8 @@ function regionInspector(r) {
         return [v ? versionName(v) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement, s.profileLabel, s.inputs?.local].filter(Boolean).join(" · ");
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     return [
-        el("h2", { text: "Region" }),
-        el("p", { class: "sub", text: r.label }),
+        el("h2", { text: regionCaption(r) }),
+        el("p", { class: "sub", text: "Region" }),
         el("label", { class: "field profile-name" }, el("span", { text: "Name" }), field),
         facts(regionFacts(r)),
         scope && heading(scope),
@@ -2820,7 +2814,7 @@ function comparisonFacts(c) {
     field("Process", (s) => s.process);
     field("Filament", (s) => s.filaments?.join(", "));
     field("Region", (s) => {
-        const region = s.regionName && s.region ? `${s.regionName} · ${s.region}` : s.region;
+        const region = s.region && regionCaption({ name: s.regionName, label: s.region });
         if (a.region !== b.region || !c.changedInputs.includes("region")) return region;
         return [region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
     });

@@ -250,8 +250,10 @@ Quote the reason when unavailable.
 A **Region** is where a local change applies: a **volume** (box, cylinder, sphere or STL mask) in
 the model's STL coordinates, which follows the model in every placement, or a **Print Z** range in
 mm above the bed, which stays fixed to the bed. Regions belong to the model and are shared by all its
-versions. `status.regions` lists them, including those from earlier jobs. A **Local modifier** is a
-Region plus `kind` and `overrides` on one toolpath.
+versions. `status.regions` lists them, including those from earlier jobs. Refer to one by its
+`title`, such as **Cavity band · Print Z 5–10 mm**. A **Local modifier** is a Region plus `kind`
+and `overrides` on one toolpath; its toolpath name leads with the Region label, as in
+**Print Z 5–10 mm · Walls 3**.
 
 To try the same place on two versions, save it once and pass its `regionId` to each `slice`:
 

@@ -659,6 +659,11 @@ test("one cylinder Region takes two settings; its volume follows the pose while 
     assert.deepEqual(turned.job.modifiers[0].target, cylinder);
     assert.deepEqual(level.job.modifiers[0].heightRangeMm, [2, 4]);
     assert.equal(turned.regionId, hole.regionId);
+    // Toolpath names lead with the Region as the Regions group reads it.
+    const named = (key) => r.status().toolpaths.find((s) => s.toolpathKey === key);
+    assert.equal(named(level.toolpathKey).settingsLabel, "Print Z 2–4 mm · Walls 4");
+    assert.equal(named(walls.toolpathKey).settingsLabel, "Cylinder Ø3 × 4 mm · Walls 4");
+    assert.equal(named(turned.toolpathKey).label, "Cylinder Ø3 × 4 mm · Walls 4; rotated X 90°");
     assert.ok(existsSync(path.join(workspace, "files", "print-review", "regions.json")));
 });
 
@@ -681,6 +686,15 @@ test("one Model Region serves two Versions, keeps its name and outlives the resu
     assert.deepEqual(shared.versions, [original.id, small.id]);
     assert.deepEqual(new Set(shared.toolpathKeys), new Set([first.toolpathKey, second.toolpathKey]));
     await r.saveRegion({ regionId: shared.regionId, name: "Cavity band" });
+    // The panel row leads with the name and keeps the Print Z span beside it.
+    const { regionCaption, regionRow } = await import(`${lib}/../web/review.js`);
+    [shared] = r.status().regions;
+    const row = regionRow(shared, ["Original", "Smaller"]);
+    assert.equal(row.name, "Cavity band · Print Z 2–4 mm");
+    assert.equal(row.meta, "Used on Original and Smaller");
+    assert.equal(row.title, "Cavity band · Print Z 2–4 mm\nPrint Z, above the bed\nUsed on Original and Smaller");
+    assert.equal(regionCaption(shared), shared.title);
+    assert.equal(regionRow({ ...shared, available: false, reason: "Mask unavailable" }, []).meta, "Mask unavailable");
     await r.remove({ id: small.id });
     [shared] = r.status().regions;
     assert.equal(shared.regionId, derived.regionId);

@@ -271,9 +271,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     switch versions. A check marks the active placement; **+ Add placement** is the last child
     even with just Upright. Selecting a placement shows that model without paths.
   - **Regions:** one collapsible list with a count, shared by every version of the model. A row
-    shows the name or label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
-    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**) over the versions its
-    toolpaths come from, **No toolpaths** or **Mask unavailable**. Selecting one highlights it in the
+    shows the label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
+    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**), after the name when it has one
+    (**Lid · Box 20 × 20 × 5 mm**), over the versions its
+    toolpaths come from, **No toolpaths** or **Mask unavailable**. The inspector heading, the
+    toolpath's **Local modifier** link, comparison cells and the view label use the same caption
+    (`status.regions[].title`). Selecting one highlights it in the
     view: a volume outline in model coordinates, or a Print Z slab across the shown placement. The
     inspector has a single name field, the frame and dimensions, the Print Z span on the selected
     version and placement (or the span error) and links to matching toolpaths across versions.
@@ -285,7 +288,8 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     A unique content match from another source names that source here. It has a `parent`
     but no `placementId`; the inspector explains why the placement isn't applied.
     A toolpath comparison replaces this scope with **Comparison sides** and shows its two
-    sides with A/B tags. The name combines the profile and any local change. Unnamed profiles
+    sides with A/B tags. The name combines the profile and any local change, which leads with its
+    Region label and then its values (**Print Z 5–10 mm · Walls 4**). Unnamed profiles
     use overrides ("Walls 4, Infill 30%") or process and filament. Disambiguate with presets,
     engine or placement, then a short ID. Raw G-code keeps its file label. Time and
     filament come from the parsed toolpath; a toolpath not parsed now (at most

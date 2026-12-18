@@ -363,8 +363,9 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   modifier**. A part both sides share shows its value once across both columns. A part that differs is
   followed by what differs inside it: engine, printer, process, filament and preset source, then
   settings. With the same presets every differing setting is listed, marking one the jobs requested
-  without a G-code difference **(requested)**. When the printer, process or filament presets or their
-  source differ, only the overrides are listed, because most preset values differ. A re-slice keeps the
+  without a G-code difference **(requested)**. When preset names, sources or contents differ, the
+  setting rows show only differing overrides. **Preset contents** identifies a change even when
+  the names and source match. A re-slice keeps the
   reviewed side's inputs; its Slice profile is **Exported project**, followed by the settings the
   re-slice changed. A value only one side recorded reads **Not recorded** and isn't a change. A Region that kept its name but moved shows where
   each side's is. An **Unverified** row closes the table, naming the checks that couldn't be verified
@@ -589,7 +590,7 @@ versions. A missing candidate or invalid solid gives `unavailable` with a reason
 gives `a`, `b` and `both`, each with `triangles` and `volumeMm3`. These are exclusive A,
 exclusive B and their solid intersection. In **Volumes (mm³)** the inspector shows each
 version's source volume under **Total** and its exclusive volume under **Only here**.
-**Both** gives the intersection and **Difference (B − A)** compares the totals. The
+**Both** gives the intersection and **Δ** compares the totals (B − A). The
 inspector shows available columns and keeps any supplied report separate. Only a
 computed empty region reads zero.
 

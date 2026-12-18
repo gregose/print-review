@@ -12,7 +12,7 @@ const side = (over = {}) => ({
 const smaller = { version: "Smaller cavity", sha256: "1aec239d5af8b2c1" };
 // The server's input checks; `unverified` maps a check name to its reason.
 const checks = (different = [], unverified = {}) => ["model", "placement", "engine", "machine preset", "process preset", "filament presets",
-    "profile source", "A evidence", "B evidence", "overrides", "effective settings", "local settings"].map((name) => ({ name,
+    "preset contents", "profile source", "A evidence", "B evidence", "overrides", "effective settings", "local settings"].map((name) => ({ name,
     status: different.includes(name) ? "different" : name in unverified ? "unverified" : "same", ...(name in unverified && { reason: unverified[name] }) }));
 const toolpath = (a, b, inputs, detail = {}) => ({ kind: "toolpath", sides: { a, b }, changedInputs: inputs, unknownInputs: [], detail });
 const rows = (parts) => parts.map(({ label, a, b, span, sub, changed }) =>
@@ -81,6 +81,34 @@ test("when the presets differ, only the profiles' own overrides are listed, and 
         ["Unverified", "B evidence"],
     ]);
     assert.equal(parts.at(-1).title, "B evidence: process preset unverified");
+});
+
+test("same-named presets with different contents show the preset change and only differing overrides", () => {
+    const changes = [{ key: "sparse_infill_pattern", a: "grid", b: "gyroid", label: "Infill pattern" }];
+    const c = toolpath(side(), side({ overrides: { wall_loops: "2", enable_support: true } }),
+        ["preset contents", "global settings", "effective settings"],
+        { checks: checks(["preset contents", "overrides", "effective settings"]), changes });
+    assert.deepEqual(rows(sideParts(c)).slice(2), [
+        ["Slice profile", "Walls 2 | Walls 2"],
+        ["  Preset contents", "Differ"],
+        ["  Enable support", "Preset | true"],
+    ]);
+    const restored = toolpath(side(), side(), ["preset contents"], { differs: ["preset contents"] });
+    assert.deepEqual(rows(sideParts(restored)).slice(2), [
+        ["Slice profile", "Walls 2 | Walls 2"],
+        ["  Preset contents", "Differ"],
+    ]);
+});
+
+test("unverified preset contents do not hide effective changes", () => {
+    const parts = sideParts(toolpath(side(), side(), ["effective settings"], {
+        checks: checks(["effective settings"], { "preset contents": "only one toolpath records expanded preset hashes" }),
+        changes: [{ key: "sparse_infill_pattern", a: "grid", b: "gyroid", label: "Infill pattern" }],
+    }));
+    assert.deepEqual(rows(parts).slice(3), [
+        ["  Infill pattern", "grid | gyroid"],
+        ["Unverified", "Preset contents"],
+    ]);
 });
 
 test("with the same presets, a different engine still lists every setting that differs", () => {

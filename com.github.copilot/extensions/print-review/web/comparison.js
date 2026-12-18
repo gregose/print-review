@@ -74,10 +74,14 @@ export function sideParts(c, versions = {}) {
     known("Printer", a.printer, b.printer);
     known("Process", a.process, b.process);
     known("Filament", a.filaments?.join(", "), b.filaments?.join(", "));
-    const sourceDiffers = checks["profile source"]?.status === "different";
-    if (sourceDiffers) inside.push({ label: "Preset source", a: "Differs", b: "Differs", sub: true, changed: true, span: checks["profile source"].reason ?? "Differs" });
+    const differs = (check, input) => checks[check] ? checks[check].status === "different" : c.changedInputs.includes(input);
+    const sourceDiffers = differs("profile source", "preset source");
+    const contentsDiffer = differs("preset contents", "preset contents");
+    const namesDiffer = inside.some((r) => ["Printer", "Process", "Filament"].includes(r.label));
+    if (sourceDiffers) inside.push({ label: "Preset source", sub: true, changed: true, span: checks["profile source"]?.reason ?? "Differs" });
+    if (contentsDiffer && !namesDiffer && !sourceDiffers) inside.push({ label: "Preset contents", sub: true, changed: true, span: "Differ" });
     // Different presets make most settings differ, so list the overrides that differ. Same presets: every difference.
-    const presetsDiffer = sourceDiffers || inside.some((r) => ["Printer", "Process", "Filament"].includes(r.label));
+    const presetsDiffer = namesDiffer || sourceDiffers || contentsDiffer;
     const changes = c.detail?.changes ?? [];
     const value = (v, unit) => v == null ? "–" : withUnit(v, unit);
     if (presetsDiffer) {

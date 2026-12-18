@@ -574,7 +574,7 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
 - **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
   `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for material unique
   to A, unique to B and shared by both (ice blue). In **Volumes**, **Only here** is
-  the exclusive volume and **Difference (B − A)** compares the two **Total** values.
+  the exclusive volume and **Δ** compares the two **Total** values (B − A).
   These come from the two STLs,
   with or without a diff report. An enclosed version has zero exclusive volume.
   Diagonal stripes distinguish separate depths. Use **Section** to inspect the boundary.

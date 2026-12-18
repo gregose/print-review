@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { discussions, matchesLookup, reviewChecks } from "../com.github.copilot/extensions/print-review/web/review.js";
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
 const { Review } = await import("../com.github.copilot/extensions/print-review/lib/scene.mjs");
@@ -63,6 +64,94 @@ test("measure errors surface as canvas errors", async (t) => {
     const review = await open(t, tempDir(t));
     await assert.rejects(review.measure({ kind: "distance", from: [0, 0, 0] }), (e) => typeof e.code === "string" && e.code !== "scene_empty");
     await assert.rejects(new Review({}).measure({ kind: "extents" }), { code: "scene_empty" });
+});
+
+test("Review leads with open discussions and finds original numbers, evidence and earlier choices", () => {
+    const question = { no: 1, status: "open", decision: { options: [{ name: "Taper" }] } };
+    const result = { no: 2, status: "open", analysis: { rule: "slice.wallMissing" } };
+    const discussed = { ...result, no: 3, replies: [{ text: "Inspect again", links: [{ label: "Show rim" }] }] };
+    const linked = { no: 4, status: "open", measurementId: "m1" };
+    const note = { no: 5, status: "open", text: "View note" };
+    const history = { no: 6, status: "resolved", replies: [{ choice: { option: { name: "Blend" } } }, { choice: { withdraw: true } }] };
+    assert.deepEqual(discussions([note, result, linked, history, question, discussed]), [question, note, linked, discussed]);
+    for (const [item, query] of [[history, "#6"], [history, "blend"], [question, "Taper"], [note, "VIEW"],
+        [discussed, "rim"], [discussed, "again"], [result, "Feature survival"], [{ no: 7, summary: "Distance" }, "distance"]]) {
+        assert.ok(matchesLookup(item, query));
+    }
+    assert.ok(!matchesLookup({ no: 16, text: "#6" }, "6"));
+});
+
+test("Review separates interrupted, scoped and earlier inputs and offers only live retries", () => {
+    const subject = { type: "toolpath", key: "job", gcode: "first" };
+    const rule = { rule: "slice.unsupportedSpan", status: "completed", count: 0 };
+    const run = { subject, inputHash: "current", sliceKey: subject.key, retry: { sliceKey: subject.key }, rules: [rule] };
+    const interrupted = { ...run, rules: [{ ...rule, status: "interrupted", reason: "Stopped" }] };
+    const scoped = { ...run, rules: [{ ...rule, coverage: { region: { target: { shape: "height", fromMm: 1, toMm: 2 } } } }] };
+    const issue = { no: 2, subject, status: "open", severity: "high", analysis: { ...rule, sliceKey: subject.key, inputHash: "old" } };
+    const other = { ...issue, no: 3, subject: { ...subject, gcode: "second" }, replies: [{ text: "Inspect" }] };
+    const checks = reviewChecks([scoped, interrupted], [issue, other]);
+    assert.equal(checks.length, 4);
+    assert.equal(checks[0].incomplete.reason, "Stopped");
+    assert.deepEqual(checks[0].retry, run.retry);
+    assert.deepEqual(checks[1].open, [issue]);
+    assert.ok(!checks[1].live);
+    assert.equal(checks.find((c) => c.region).retry, undefined);
+    assert.deepEqual(checks.find((c) => c.items.includes(other)).open, []);
+});
+
+test("an interruption with no findings can retry the exact mesh without leaving its discussion", async (t) => {
+    const r = await open(t, tempDir(t));
+    const note = await r.handleUi({ kind: "annotate", input: { text: "Check this section" } });
+    const layer = r.layers[0];
+    const rule = layer.analysis.rules.find((a) => a.rule === "mesh.intersection");
+    Object.assign(rule, { status: "interrupted", reason: "Intersection limit reached" });
+    const check = () => {
+        const { reviewRuns, annotations } = r.publicState();
+        return reviewChecks(reviewRuns, annotations).find((c) => c.inputHash === layer.info.source.sha256);
+    };
+    const before = check();
+    assert.equal(before.incomplete.rule, rule.rule);
+    assert.deepEqual(before.retry, { version: layer.id });
+    await r.handleUi({ kind: "analyze", ...before.retry });
+    assert.equal(check().incomplete, undefined);
+    assert.equal(r.publicState().navigation.selected, note.id);
+});
+
+test("direct Inspect captures the working camera once without replaying the discussion", async (t) => {
+    const r = await open(t, tempDir(t));
+    const note = await r.annotate({ text: "Check height", show: false });
+    await r.navigate(note.itemId);
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    const panel = { tab: "review", review: { detail: note.id }, scroll: 120, expanded: [] };
+    const inspect = { kind: "inspect", itemId: note.itemId, panel, capture: { revision: r.version, camera } };
+    const before = r.status().view;
+    await assert.rejects(r.handleUi({ ...inspect, capture: { revision: -1, camera } }), { code: "view_changed" });
+    await r.handleUi(inspect);
+    assert.deepEqual(r.status().view, before);
+    await r.place({ placement: { rotateXDeg: 45 } });
+    await r.handleUi({ ...inspect, capture: undefined });
+    await r.handleUi({ kind: "review_back" });
+    assert.deepEqual(r.navigation.panel, panel);
+    assert.deepEqual(r.view.camera.target, camera.target);
+    assert.deepEqual(r.placementStatus().placement.options, {});
+    assert.equal(r.returnStep, undefined);
+});
+
+test("a linked note returns from its own measurement and a stale bulk count clears nothing", async (t) => {
+    const r = await open(t, tempDir(t));
+    const m = await r.measure({ kind: "extents" });
+    const note = await r.handleUi({ kind: "annotate", input: { measurementId: m.id, text: "Check height" } });
+    const other = await r.measure({ kind: "distance", from: [0, 0, 0], to: [1, 0, 0] });
+    await assert.rejects(r.handleUi({ kind: "select_review_item", itemId: other.itemId, questionId: note.itemId }), { code: "view_unavailable" });
+    await r.handleUi({ kind: "select_review_item", itemId: m.itemId, questionId: note.itemId });
+    assert.equal(r.publicState().navigation.returnTo.no, note.no);
+    await r.handleUi({ kind: "review_back" });
+    assert.equal(r.publicState().navigation.selected, note.id);
+    await assert.rejects(r.handleUi({ kind: "clear_measurements", count: 1 }), { code: "view_changed" });
+    assert.equal(r.doc.measurements.length, 2);
+    await r.handleUi({ kind: "clear_measurements", count: 2 });
+    assert.equal(r.doc.measurements.length, 0);
+    assert.equal(r.reviewItem(note.id).no, note.no);
 });
 
 test("combined Review filters retain measurement context and edits when analysis repeats", async (t) => {
@@ -215,6 +304,58 @@ test("Subject choices never read the same: a shared comparison title takes its c
         `${title} · Toolpath · Version and Local modifier differ · 8df28a → 76bc8b`,
     ]);
     assert.equal(new Set(labels.slice(1)).size, 3);
+});
+
+test("measuring a named side returns to the ordered pair before the discussion, including after cancellation", async (t) => {
+    const dir = tempDir(t), pin = path.join(dir, "pin.stl");
+    const bytes = readFileSync(path.join(fixtures, "pin.stl"));
+    writeFileSync(pin, bytes);
+    const r = await open(t, dir);
+    await r.load({ files: [pin], version: true });
+    for (const v of r.versions()) await r.analyze({ version: v.id });
+    const [a, b] = r.versions();
+    const q = await r.annotate({ text: "Check the pin", show: false });
+    await r.navigate(q.itemId);
+    const camera = { target: [3, 0, 0], direction: [1, 0, 0], distance: 20, zoom: 3 };
+    await r.handleUi({ kind: "inspect", itemId: q.itemId, capture: { revision: r.version, camera } });
+    const pair = await r.compare({ op: "add", kind: "geometry", a: a.id, b: b.id, show: true, mode: "side" });
+    const panel = { tab: "compare", scroll: 92, expanded: [] };
+    const target = (side, key) => r.handleUi({ kind: "measure_source", comparisonId: pair.id, side, key, panel,
+        capture: { revision: r.version, camera: { ...camera, zoom: 2 } } });
+    await assert.rejects(target(undefined, a.id), { code: "view_changed" });
+    await assert.rejects(target("b", a.id), { code: "view_unavailable" });
+    assert.equal(r.openComparison().id, pair.id);
+    const span = { kind: "distance", from: [0, 0, 0], to: [1, 0, 0] };
+    for (const [side, layer] of [["b", b], ["a", a]]) {
+        await target(side, layer.id);
+        assert.equal(r.currentVersion(), layer);
+        assert.equal(r.openComparison(), null);
+        if (side === "b") {
+            writeFileSync(pin, "changed");
+            await assert.rejects(r.handleUi({ kind: "measure", input: span }), { code: "view_unavailable" });
+            assert.equal(r.doc.measurements.length, 0);
+            writeFileSync(pin, bytes);
+        }
+        const result = await r.handleUi({ kind: "measure", input: span });
+        const m = r.reviewItem(result.id);
+        assert.equal(m.subject.type, "version");
+        assert.equal(m.subject.sha256, layer.info.source.sha256);
+        assert.equal(m.view.compare, null);
+        assert.equal((await r.handleUi({ kind: "measure", input: span })).existing, result.id);
+        await r.navigate(null);
+        assert.equal(r.openComparison().id, pair.id);
+        assert.deepEqual(r.navigation.panel, panel);
+        assert.equal(r.view.camera.zoom, 2);
+    }
+    assert.equal(r.doc.measurements.length, 2);
+    await r.compare({ op: "show", id: pair.id, mode: "overlay" });
+    await target("a", a.id);
+    assert.equal(r.status().review.returnSource, "pair");
+    await r.navigate(null);
+    assert.equal(r.compareView.mode, "overlay");
+    await r.navigate(null);
+    assert.equal(r.view.camera.zoom, 3);
+    assert.equal(r.navigation.thread.itemId, q.itemId);
 });
 
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
@@ -605,6 +746,89 @@ test("overlapping replies keep both authors and the linked note through a stale 
     assert.equal(annotations[0].status, "resolved");
     assert.deepEqual(annotations[0].replies, replies);
     assert.equal(annotations[0].measurementId, m.id);
+});
+
+test("choice changes keep the previous answer on failure and serialize competing edits", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const files = [path.join(fixtures, "tube.stl")];
+    await r.load({ version: true, files });
+    const options = [{ name: "Flat", role: "Current", version: "wall-ladder.stl" }, { name: "Round", role: "New", version: "tube.stl" }];
+    const { itemId, id } = await r.annotate({ text: "Which profile?", decision: { options } });
+    const other = await open(t, workspace);
+    await other.load({ version: true, files });
+    const read = () => r.listFindings({ itemId }).annotations[0];
+    const { revision, options: [a, b] } = read().decision;
+    const post = (panel, replyId, previous, optionId) => panel.handleUi({ kind: "post_choice", itemId,
+        replyId, choice: { revision, previous, optionId } });
+    await post(r, "first", null, a.optionId);
+    const before = read();
+    const checkout = tempDir(t);
+    execFileSync("git", ["init", "-q", checkout]);
+    const exported = await r.saveReview({ to: "checkout", checkout });
+    const copy = JSON.parse(readFileSync(path.join(checkout, exported.path)));
+    assert.deepEqual(copy.annotations.find((q) => q.itemId === itemId).replies, before.replies);
+    assert.deepEqual(read(), before);
+    r.doc.workspacePath = r.doc.sessionFile;
+    await assert.rejects(post(r, "next", "first", b.optionId), { code: "save_failed" });
+    r.doc.workspacePath = workspace;
+    assert.deepEqual(read(), before);
+    await assert.rejects(other.annotate({ id, text: "Changed?" }), { code: "discussion_changed" });
+    const attempts = await Promise.allSettled([post(r, "next", "first", b.optionId), post(other, "later", "first", b.optionId)]);
+    const receipts = attempts.filter((a) => a.status === "fulfilled");
+    assert.equal(receipts.length, 1);
+    assert.equal(attempts.find((a) => a.status === "rejected").reason.code, "discussion_changed");
+    await other.annotate({ id, status: "resolved" });
+    const restored = (await open(t, workspace)).listFindings({ itemId }).annotations[0];
+    assert.equal(restored.decision.answer.optionId, b.optionId);
+    assert.deepEqual(restored.replies.map((r) => r.replyId), ["first", receipts[0].value.replyId]);
+    assert.equal(restored.text, "Which profile?");
+});
+
+test("draft snapshots belong to their renderer and discussion, not the latest attachments", async (t) => {
+    const panel = await open(t, tempDir(t));
+    const { itemId } = await panel.annotate({ text: "Check the base." });
+    const other = await panel.annotate({ text: "Check the top." });
+    const attach = async (itemId, label) => {
+        const { draft } = await panel.handleUi({ view: "editor", kind: "prepare_reply_link", itemId, link: { label, view: {} } });
+        return { draft };
+    };
+    const first = await attach(itemId, "Before the cut");
+    await panel.setView({ section: { axis: "z", position: 1 } });
+    for (let i = 0; i < 201; i++) await attach(other.itemId, "Discard");
+    const links = [first];
+    for (let i = 0; i < 8; i++) links.push(await attach(itemId, `Cut ${i}`));
+    const send = (view, input) => panel.handleUi({ kind: "annotate", view, input });
+    const input = { itemId, replyId: "retry", text: "See these views.", links };
+    await assert.rejects(send("another", input), { code: "view_unavailable" });
+    await assert.rejects(send("editor", { ...input, itemId: other.itemId }), { code: "view_unavailable" });
+    const altered = structuredClone(input);
+    altered.links[0].draft.link.label = "Different";
+    await assert.rejects(send("editor", altered), { code: "view_unavailable" });
+    await send("editor", input);
+    await panel.setView({ section: { enabled: false } });
+    assert.equal((await send("editor", input)).replyId, input.replyId);
+    const { replies } = panel.listFindings({ itemId }).annotations[0];
+    assert.equal(replies.length, 1);
+    assert.deepEqual(replies[0].links.map((l) => l.view.section.enabled), [false, ...Array(8).fill(true)]);
+    assert.ok(!readFileSync(panel.doc.sessionFile, "utf8").includes(first.draft.signature));
+});
+
+test("a stale panel cannot reopen or restore a deleted measurement through a reply", async (t) => {
+    const workspace = tempDir(t);
+    const panel = await open(t, workspace);
+    const m = await panel.measure({ kind: "distance", from: [0, 0, 0], to: [0, 0, 3] });
+    const { itemId } = await panel.annotate({ text: "Is there room?" });
+    const { replyId } = await panel.annotate({ itemId, text: "Check the span.", links: [{ label: "Span", itemId: m.itemId }] });
+    const stale = await open(t, workspace);
+    await panel.annotate({ remove: m.id });
+    await assert.rejects(stale.navigate(itemId, { replyId, linkIndex: 0 }), /Item unavailable/);
+    await stale.annotate({ text: "Independent note" });
+    const restored = await open(t, workspace);
+    assert.equal(restored.doc.measurements.length, 0);
+    const [link] = restored.listFindings({ itemId }).annotations[0].replies[0].links;
+    assert.equal(link.issue, "Item unavailable");
+    assert.equal(link.no, m.no);
 });
 
 test("deleting a discussion checks the offered reply under the shared writer lock", async (t) => {

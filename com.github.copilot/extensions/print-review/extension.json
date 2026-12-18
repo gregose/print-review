@@ -1136,10 +1136,25 @@
                         "additionalProperties": false,
                         "properties": {
                             "itemId": { "type": "string", "minLength": 1, "description": "Reply to this note or finding from list_findings." },
-                            "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Reuse with the same itemId and text on retry." },
+                            "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Retry with the same itemId, text and links." },
+                            "links": {
+                                "description": "Optional named links under a reply. Saves each target without moving the view.",
+                                "type": "array", "minItems": 1,
+                                "items": {
+                                    "type": "object", "additionalProperties": false, "required": ["label"],
+                                    "oneOf": [{ "required": ["view"] }, { "required": ["version"] }, { "required": ["comparisonId"] }, { "required": ["itemId"] }],
+                                    "properties": {
+                                        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+                                        "view": { "type": "object", "description": "Use {} for the current view or give set_view fields." },
+                                        "version": { "type": "string", "minLength": 1, "description": "Version ID from status." },
+                                        "comparisonId": { "type": "string", "minLength": 1, "description": "Ordered pair from status.comparisons." },
+                                        "itemId": { "type": "string", "minLength": 1, "description": "Saved view of a measurement, note or finding." }
+                                    }
+                                }
+                            },
                             "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
                             "decision": {
-                                "description": "Mark the text as a decision. Name each option and its role, using an exact version ID or unique label. List related itemIds as evidence. Set to null to withdraw the ask.",
+                                "description": "Ask a question with named options. Give each a distinct role and name, and either a Version ID or unique label, or a Toolpath key from the saved comparison. List related itemIds as evidence. Only the user posts choices in Review.",
                                 "type": ["object", "null"],
                                 "additionalProperties": false,
                                 "required": ["options"],
@@ -1147,11 +1162,13 @@
                                     "options": {
                                         "type": "array", "minItems": 1,
                                         "items": {
-                                            "type": "object", "additionalProperties": false, "required": ["role", "name", "version"],
+                                            "type": "object", "additionalProperties": false, "required": ["role", "name"],
+                                            "oneOf": [{ "required": ["version"] }, { "required": ["toolpathKey"] }],
                                             "properties": {
                                                 "role": { "type": "string", "minLength": 1 },
                                                 "name": { "type": "string", "minLength": 1 },
-                                                "version": { "type": "string", "minLength": 1 }
+                                                "version": { "type": "string", "minLength": 1 },
+                                                "toolpathKey": { "type": "string", "minLength": 1 }
                                             }
                                         }
                                     },
@@ -1221,10 +1238,10 @@
                                 "description": "Show (default) or hide the pin in the view. On an update (id), shows or hides that annotation."
                             }
                         },
-                        "if": { "anyOf": [{ "required": ["itemId"] }, { "required": ["replyId"] }] },
+                        "if": { "anyOf": [{ "required": ["itemId"] }, { "required": ["replyId"] }, { "required": ["links"] }] },
                         "then": {
                             "required": ["itemId", "text"],
-                            "properties": { "itemId": {}, "text": {}, "replyId": {} },
+                            "properties": { "itemId": {}, "text": {}, "replyId": {}, "links": {} },
                             "additionalProperties": false
                         },
                         "else": { "not": { "required": ["id", "remove"] } }
@@ -1278,13 +1295,13 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read annotations with attributed replies and measurements. Target a conversation by itemId. Use needsDecision for open asks and scope: session to find saved items and their canvas even when closed. Give subject from status or a returned item to filter by Version, Toolpath or comparison pair. Filters combine with AND.",
+                    "description": "Read all numbered items, including individual check observations, attributed replies and measurements. Target a question by itemId for decision.answer and replies[].choice history. Use needsDecision for unanswered open questions and scope: session to include closed canvases. Give subject from status or a returned item to filter by Version, Toolpath or comparison pair. Filters combine with AND.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
                             "itemId": { "type": "string", "minLength": 1, "description": "Read just this Review item, including its replies." },
-                            "needsDecision": { "type": "boolean", "description": "Only explicitly marked open decisions." },
+                            "needsDecision": { "type": "boolean", "description": "Only unanswered open decisions." },
                             "scope": { "type": "string", "enum": ["canvas", "session"], "default": "canvas" },
                             "status": {
                                 "type": "string",
@@ -1414,12 +1431,16 @@
                 },
                 {
                     "name": "select_review_item",
-                    "description": "Select a Review item in this canvas and restore its saved view. Use itemId from list_findings.",
-                    "inputSchema": { "type": "object", "additionalProperties": false, "required": ["itemId"], "properties": { "itemId": { "type": "string" } } }
+                    "description": "Open a numbered discussion or measurement in Review and restore its view. Inspect opens the visible comparison, Toolpath or Version. To follow one reply link instead, add its replyId and zero-based linkIndex from list_findings.",
+                    "inputSchema": {
+                        "type": "object", "additionalProperties": false, "required": ["itemId"],
+                        "properties": { "itemId": { "type": "string" }, "replyId": { "type": "string" }, "linkIndex": { "type": "integer", "minimum": 0 } },
+                        "dependencies": { "replyId": ["linkIndex"], "linkIndex": ["replyId"] }
+                    }
                 },
                 {
                     "name": "review_back",
-                    "description": "Restore the preceding view and selection without undoing edits.",
+                    "description": "After measuring a source model, first restore the pair or Toolpath in status.review.returnSource. Otherwise return to the discussion that opened the evidence or Inspect, or restore the preceding view and selection. Edits stay in place.",
                     "inputSchema": { "type": "object", "additionalProperties": false }
                 },
                 {
@@ -1679,6 +1700,7 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Exact saved job or trial key. Reads without loading or running checks. Defaults to layer 0 when targeted."},
                             "layer": {
                                 "type": "integer",
                                 "minimum": 0
@@ -1693,6 +1715,7 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Exact saved job or trial key. Reads without loading or running checks. With nearestLayer false the targeted default is layer 0."},
                             "at": {
                                 "type": "array",
                                 "minItems": 3,
@@ -1896,7 +1919,7 @@
                 },
                 {
                     "name": "remove",
-                    "description": "Remove an added version, custom placement, other model, toolpath or comparison by id from status. The base version and default Upright are protected. A placement must have no attached toolpaths, including hidden and unparsed toolpaths. Removing the selected placement returns that version to Upright. Removing a version or toolpath also removes comparisons using it; their findings move to the model. Never deletes source or toolpath files. Returns removed ids.",
+                    "description": "Remove an added version, custom placement, other model, toolpath or comparison by id from status. The base version and default Upright are protected. A placement must have no attached toolpaths, including hidden and unparsed toolpaths. Removing the selected placement returns that version to Upright. Removing a version or toolpath also removes comparisons using it. Questions and discussions keep their Subject and view; other findings move to the model. Never deletes source or toolpath files. Returns removed ids.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1937,6 +1960,7 @@
                             { "not": { "required": ["placement", "placementId"] } }
                         ],
                         "properties": {
+                            "trial": {"type":"boolean","description":"Keep the job outside the shared catalogue and Review. Use its toolpathKey for reads and compare_slices; share a chosen comparison with share: true."},
                             "version": { "type": "string", "minLength": 1, "description": "Loaded Version ID instead of files." },
                             "profileId": { "type": "string", "minLength": 1, "description": "Session Slice profile instead of inline settings." },
                             "placementId": { "type": "string", "minLength": 1, "description": "Placement ID on this Version instead of placement." },
@@ -2681,7 +2705,8 @@
                         "additionalProperties": false,
                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                         "properties": {
-                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                            "trial": {"type":"boolean","description":"Save the report outside shared discovery. Automatic for a trial key."},
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job key from status.toolpaths or trial key from slice."},
                             "sliceId": {
                                 "type": "string",
                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
@@ -2717,6 +2742,8 @@
                             "candidate"
                         ],
                         "properties": {
+                            "trial": {"type":"boolean","description":"Keep the report outside shared discovery, without listing, opening or analyzing the jobs. Automatic with a trial key unless sharing. show: false alone lists a shared pair."},
+                            "share": {"type":"boolean","description":"Publish this ordered pair using two session toolpathKeys, at least one a trial. Copies selected trials into durable job storage, registers the comparison and runs normal Review checks."},
                             "baseline": {
                                 "oneOf": [
                                     {
@@ -2729,7 +2756,7 @@
                                         "additionalProperties": false,
                                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
-                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job or trial key."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -2754,7 +2781,7 @@
                                         "additionalProperties": false,
                                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
-                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job or trial key."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"

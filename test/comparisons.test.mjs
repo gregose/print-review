@@ -3,7 +3,7 @@
 // the real extension entry point and the panel's own messages.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -221,6 +221,92 @@ test("Toolpath keys resolve the same jobs and cross-panel profile names leave th
     assert.deepEqual(stale.comparisons.find((c) => c.id === pair.id).changedInputs, []);
 });
 
+test("trial reports stay out of both panels and only the selected jobs become durable on share", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const shared = path.join(dir, "files", "print-review");
+    const trials = path.join(dir, "print-review-trials", "files", "print-review");
+    const makeTrial = (name) => {
+        const folder = path.join(trials, "slices", name);
+        cpSync(path.join(shared, "slices", "walls4"), folder, { recursive: true });
+        const file = path.join(folder, "job.json");
+        const bytes = JSON.stringify({ ...JSON.parse(readFileSync(file)), sliceId: name });
+        writeFileSync(file, bytes);
+        return { toolpathKey: `trial:${name}:${createHash("sha256").update(bytes).digest("hex")}` };
+    };
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "main", { files: [cube] });
+    const other = ctxFor(dir, "other", ctx.input);
+    const { url } = await api.open(ctx);
+    await api.open(other);
+    const act = (name, input) => api.act(ctx, name, input);
+    const baseline = { toolpathKey: "slice:base" };
+    await act("load_gcode", { ...baseline, layer: 3, below: 2 });
+    await act("analyze", baseline);
+    await automaticResult(api, other);
+    const candidate = makeTrial("selected"), alternate = makeTrial("other");
+    const state = async () => (await fetch(`${url}state`)).json();
+    const before = await state();
+    const original = await api.act(other, "status");
+    const listing = readdirSync(shared);
+    const settings = await act("inspect_settings", candidate);
+    assert.equal(settings.effective.groups.layers.wall_loops.source, "override");
+    const reports = [settings, await act("inspect_settings", { ...baseline, trial: true }),
+        await act("compare_slices", { baseline, candidate, show: false }),
+        await act("compare_slices", { baseline: alternate, candidate }),
+        await act("compare_slices", { baseline: "base", candidate: "walls4", trial: true })];
+    for (const report of reports) {
+        assert.equal(report.trial, true);
+        assert.equal(report.comparisonId, undefined);
+        assert.equal(path.dirname(path.join(dir, report.report.path)), path.join(trials, "reports"));
+        assert.ok(readFileSync(path.join(dir, report.report.path)).length);
+    }
+    await assert.rejects(act("compare_slices", { baseline, candidate, show: true }), { code: "input_invalid" });
+    await assert.rejects(act("compare_slices", { baseline, candidate, trial: true, share: true }), { code: "input_invalid" });
+    const alternateFile = path.join(trials, "slices", "other", "job.json");
+    writeFileSync(alternateFile, `${readFileSync(alternateFile)}\n`);
+    await assert.rejects(act("compare_slices", { baseline: candidate, candidate: alternate, share: true }), { code: "slice_mismatch" });
+    await assert.rejects(act("inspect_settings", alternate), { code: "slice_mismatch" });
+    await assert.rejects(act("inspect_path", { ...alternate, move: 1 }), { code: "slice_mismatch" });
+    assert.deepEqual(readdirSync(path.join(shared, "slices")).sort(), ["base", "walls4"]);
+    const pick = await act("inspect_path", { ...candidate, move: 1 });
+    const stats = await act("layer_stats", { ...candidate, layer: 2 });
+    assert.equal(pick.jobSha256, settings.slice.jobSha256);
+    assert.equal(stats.gcodeSha256, settings.slice.gcode.sha256);
+    assert.deepEqual(await state(), before);
+    assert.deepEqual(readdirSync(shared), listing);
+    const peer = await api.act(other, "status");
+    for (const key of ["toolpaths", "sliceProfiles", "regions", "comparisons"]) assert.deepEqual(peer[key], original[key]);
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    assert.deepEqual((await reopened.act(ctx, "status")).toolpaths.map((s) => s.id), before.slices.map((s) => s.id));
+    const share = () => reopened.act(ctx, "compare_slices", { baseline, candidate, share: true });
+    const [pair, again] = await Promise.all([share(), share()]);
+    assert.ok(pair.comparisonId);
+    assert.equal(again.comparisonId, pair.comparisonId);
+    assert.deepEqual(again.report, pair.report);
+    const chosen = path.join(shared, "slices", "selected");
+    assert.deepEqual(readdirSync(path.join(shared, "slices")).sort(), ["base", "selected", "walls4"]);
+    assert.equal((await reopened.act(ctx, "status")).comparisons.length, 1);
+    for (const file of ["job.json", "plate_1.gcode", "statistics.json"]) {
+        assert.deepEqual(readFileSync(path.join(chosen, file)), readFileSync(path.join(trials, "slices", "selected", file)));
+    }
+    const gcode = path.join(chosen, "plate_1.gcode");
+    const bytes = readFileSync(gcode);
+    writeFileSync(gcode, "changed");
+    await assert.rejects(share(), { code: "slice_mismatch" });
+    assert.equal(readFileSync(gcode, "utf8"), "changed");
+    writeFileSync(gcode, bytes);
+    renameSync(trials, path.join(dir, "archived"));
+    const fresh = await provider(t);
+    await fresh.open(ctx);
+    const pairView = await fresh.act(ctx, "compare", { op: "show", id: pair.comparisonId });
+    assert.equal(pairView.subject.gcode.b, stats.gcodeSha256);
+    const published = { toolpathKey: "slice:selected" };
+    await fresh.act(ctx, "load_gcode", published);
+    assert.deepEqual(await fresh.act(ctx, "layer_stats", { ...published, layer: 2 }), { ...stats, ...published });
+    await assert.rejects(fresh.act(ctx, "layer_stats", candidate), { code: "file_not_found" });
+});
+
 test("raw G-code retains its label and has no inferred profile or settings changes", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);
@@ -234,6 +320,137 @@ test("raw G-code retains its label and has no inferred profile or settings chang
     assert.equal(pair.sides.b.profile, undefined);
     assert.deepEqual(pair.changedInputs, []);
     assert.deepEqual(pair.unknownInputs, ["comparison inputs"]);
+});
+
+test("unassociated paths retain line inspection and view notes without offering a substitute model", async (t) => {
+    const dir = tempDir(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "path-notes", {});
+    const { url } = await api.open(ctx);
+    const file = path.join(fixtures, "square-prusa.gcode");
+    const { sliceKey } = await api.act(ctx, "load_gcode", { file });
+    const state = await (await fetch(url + "state")).json();
+    const capture = { revision: state.version, camera: { target: [0, 0, 0], direction: [0, 0, 1], distance: 50 } };
+    const fail = await post(url, { kind: "measure_source", key: sliceKey, capture });
+    assert.equal(fail.ok, false);
+    assert.match(await fail.text(), /No matching model/);
+    const pick = { kind: "pick_path", id: state.toolpath.id, layer: 0, segment: 0 };
+    const line = await (await post(url, pick)).json();
+    assert.ok(line.gcodeLine > 0);
+    assert.equal((await post(url, { ...pick, id: "missing" })).ok, false);
+    const note = await (await post(url, { kind: "annotate", input: { text: "Check the first line" }, capture })).json();
+    assert.ok(note.itemId, JSON.stringify(note));
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    const { annotations } = await reopened.act(ctx, "list_findings");
+    assert.equal(annotations[0].itemId, note.itemId);
+    assert.equal(annotations[0].subject.type, "toolpath");
+    await reopened.act(ctx, "goto_layer", { layer: 0 });
+    await reopened.act(ctx, "select_review_item", { itemId: note.itemId });
+    assert.equal((await reopened.act(ctx, "status")).toolpath.view.layer, state.toolpath.view.layer);
+    await reopened.act(ctx, "review_back");
+    assert.equal((await reopened.act(ctx, "status")).toolpath.view.layer, 0);
+});
+
+test("a user chooses an exact job independently of the displayed side and can change or withdraw it", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const ctx = ctxFor(dir, "jobs", { files: [cube] });
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    const options = [{ role: "Original", name: "Standard", toolpathKey: "slice:base" },
+        { role: "Alternative", name: "Extra wall", toolpathKey: "slice:walls4" }];
+    const { id, itemId } = await act("annotate", { text: "Which walls?", decision: { options },
+        view: { compare: { id: pair.id, mode: "flip", showing: "b" } } });
+    const read = async () => (await act("list_findings", { itemId })).annotations[0];
+    await act("select_review_item", { itemId });
+    const before = (await act("status")).view;
+    assert.equal(before.compare.showing, "b");
+    const { revision, options: [a, b] } = (await read()).decision;
+    assert.notEqual(a.optionId, b.optionId);
+    const choose = async (replyId, previous, optionId, text = "") => {
+        const choice = { revision, previous, ...(optionId ? { optionId } : { withdraw: true }) };
+        return (await post(url, { kind: "post_choice", itemId, replyId, choice, text })).json();
+    };
+    await act("annotate", { itemId, text: "Check the bridge first." });
+    await act("annotate", { id, status: "resolved" });
+    assert.equal((await read()).decision.answer, undefined);
+    await act("annotate", { id, status: "open" });
+    await assert.rejects(act("annotate", { itemId, text: "Pretend", choice: { optionId: a.optionId } }), { code: "input_invalid" });
+    const first = () => choose("first", null, a.optionId, "Keep the interface.");
+    assert.equal((await first()).replyId, "first");
+    assert.equal((await first()).replyId, "first");
+    assert.deepEqual((await act("status")).view, before);
+    const answer = (await read()).decision.answer;
+    assert.equal(answer.createdBy, "user");
+    assert.equal(answer.text, "Keep the interface.");
+    assert.equal(answer.toolpath.key, "slice:base");
+    assert.equal(answer.toolpath.sha256, pair.subject.gcode.a);
+    assert.ok(answer.toolpath.jobSha256);
+    assert.equal((await act("list_findings", { needsDecision: true })).annotations.length, 0);
+    await assert.rejects(act("annotate", { id, decision: null }), { code: "discussion_changed" });
+    await act("compare", { op: "show", id: pair.id, mode: "flip", showing: "a" });
+    await act("compare", { op: "show", id: pair.id, mode: "flip", showing: "b" });
+    await act("annotate", { id, status: "resolved" });
+    await act("annotate", { itemId, text: "Another note." });
+    assert.deepEqual((await read()).decision.answer, answer);
+    assert.equal((await choose("stale", null, b.optionId)).code, "discussion_changed");
+    assert.equal((await choose("second", "first", b.optionId)).replyId, "second");
+    assert.equal((await read()).decision.answer.toolpath.sha256, pair.subject.gcode.b);
+    const folder = path.join(dir, "files", "print-review", "slices", "base");
+    const job = JSON.parse(readFileSync(path.join(folder, "job.json")));
+    writeFileSync(path.join(folder, job.gcode.file), "; replaced");
+    assert.equal((await choose("changed", "second", a.optionId)).code, "view_unavailable");
+    assert.equal((await read()).decision.answer.replyId, "second");
+    assert.equal((await choose("withdraw", "second")).replyId, "withdraw");
+    const saved = await read();
+    assert.equal(saved.decision.answer, undefined);
+    assert.deepEqual(saved.replies.filter((r) => r.choice).map((r) => r.choice.option?.name ?? "withdrawn"),
+        ["Standard", "Extra wall", "withdrawn"]);
+});
+
+test("reply links require ordered jobs and actual G-code, and removing a pair preserves the discussion", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const ctx = ctxFor(dir, "linked", { files: [cube] });
+    const api = await provider(t);
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    const note = await act("annotate", { text: "Check the walls.", comparisonId: pair.id });
+    const input = { itemId: note.itemId, replyId: "walls", text: "See this pair.", links: [{ label: "Walls", comparisonId: pair.id }] };
+    await act("annotate", input);
+    const follow = { itemId: note.itemId, replyId: "walls", linkIndex: 0 };
+    const read = async (panel = ctx) => (await api.act(panel, "list_findings", { itemId: note.itemId })).annotations[0];
+    const link = (await read()).replies[0].links[0];
+    assert.equal(link.subject.gcode.a, pair.subject.gcode.a);
+    assert.equal(link.subject.gcode.b, pair.subject.gcode.b);
+    const other = ctxFor(dir, "reversed", { files: [cube] });
+    await api.open(other);
+    const reverse = await api.act(other, "compare", { op: "add", kind: "toolpath", a: "walls4", b: "base" });
+    assert.equal(reverse.id, pair.id);
+    assert.equal((await read(other)).replies[0].links[0].issue, "Comparison changed");
+    await assert.rejects(api.act(other, "select_review_item", follow), { code: "view_unavailable" });
+    await act("load_gcode", { slice: "base" });
+    await act("goto_layer", { layer: 12, below: 6, syncSection: true, travel: true });
+    await act("set_view", { camera: { direction: [1, 0, 0], target: [5, 5, 2], distance: 31 } });
+    const before = (await act("status")).view;
+    await act("select_review_item", follow);
+    await act("goto_layer", { layer: 15, below: 1 });
+    await act("review_back");
+    assert.deepEqual((await act("status")).view, before);
+    const folder = path.join(dir, "files", "print-review", "slices", "walls4");
+    const job = JSON.parse(readFileSync(path.join(folder, "job.json")));
+    const file = path.join(folder, job.gcode.file);
+    writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from("\n; changed\n")]));
+    await assert.rejects(act("select_review_item", follow), /Toolpath changed/);
+    assert.deepEqual((await act("status")).view, before);
+    await act("remove", { id: pair.id });
+    const stored = await read();
+    assert.deepEqual(stored.subject, note.subject);
+    assert.deepEqual(stored.view.compare, note.view.compare);
+    assert.equal(stored.replies[0].links[0].issue, "Comparison unavailable");
+    await assert.rejects(act("select_review_item", follow), { code: "view_unavailable" });
 });
 
 test("a restored comparison with a changed job header drops its old changes before opening", async (t) => {
@@ -591,6 +808,13 @@ test("Feature survival follows a slice through Review, the linked rail, comparis
     const report = await act("compare_slices", { baseline: "missing", candidate: "wide" });
     assert.deepEqual(report.findingChanges.resolved, [{ a: row.id }]);
     assert.equal((await state()).toolpath, null);
+    const cold = await provider(t);
+    const witnessContext = ctxFor(dir, "witness", ctx.input);
+    const reopenedPanel = await cold.open(witnessContext);
+    await cold.act(witnessContext, "select_review_item", { itemId: row.itemId });
+    const witness = await (await fetch(`${reopenedPanel.url}state`)).json();
+    assert.equal(witness.toolpath.key, sliceKey);
+    assert.equal(witness.toolpath.view.layer, row.analysis.location.layer);
     await act("load_gcode", { slice: "missing", layer: 2, below: 2 });
     await act("section", { axis: "x", position: 0.1, measure: false });
     await act("select_review_item", { itemId: row.itemId });
@@ -643,6 +867,32 @@ function poseWorkspace(t) {
     return ws;
 }
 
+test("targeted reads match a tilted foreground job and revalidate it even while cached", async (t) => {
+    const { dir, cube } = poseWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "targets", { files: [cube] });
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    await act("load_gcode", { slice: "upright", layer: 4 });
+    const target = { toolpathKey: "slice:tipped" };
+    const pick = await act("inspect_path", { ...target, at: [2, 3, 0.2] });
+    const stats = await act("layer_stats", { ...target, layer: 2 });
+    assert.equal(pick.frame, "model");
+    assert.equal((await act("status")).toolpaths.find((s) => s.id === target.toolpathKey).featureSurvival, undefined);
+    await act("load_gcode", { ...target, layer: 2 });
+    const binding = { ...target, frame: "model", jobSha256: pick.jobSha256, gcodeSha256: pick.gcodeSha256 };
+    assert.deepEqual(stats, { ...await act("layer_stats"), ...binding });
+    assert.deepEqual(pick, { ...await act("inspect_path", { at: [2, 3, 0.2] }), ...binding });
+    await act("load_gcode", { slice: "upright", layer: 4 });
+    const folder = path.join(dir, "files", "print-review", "slices", "tipped");
+    const job = path.join(folder, "job.json");
+    writeFileSync(job, `${readFileSync(job)}\n`);
+    await assert.rejects(act("layer_stats", target), { code: "slice_mismatch" });
+    renameSync(folder, `${folder}-old`);
+    await assert.rejects(act("inspect_path", { ...target, move: 0 }), { code: "file_not_found" });
+    assert.equal((await act("layer_stats")).layer, 4);
+});
+
 test("a slice from a printer with an extruder offset overlays the model it was placed from", async (t) => {
     const ws = cubeWorkspace(t);
     const modelSha = createHash("sha256").update(readFileSync(ws.cube)).digest("hex");
@@ -669,6 +919,42 @@ test("a slice from a printer with an extruder offset overlays the model it was p
     const hit = await api.act(ctx, "inspect_path", { at: [5, 0, 0.6] });
     assert.deepEqual(hit.fromGcode.slice(0, 2), [95, 93], "the G-code coordinates stay available as written");
     assert.deepEqual(hit.extruderOffsetMm, [0, 2]);
+});
+
+test("a comparison pick uses the named job's pose, rejects changed paths and restores the linked range", async (t) => {
+    const dir = tempDir(t), file = path.join(fixtures, "overhang-tee.stl");
+    const modelSha = createHash("sha256").update(readFileSync(file)).digest("hex");
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "measure-job", { files: [file] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    for (const [name, angle] of [["tilt", 30], ["level", 0]]) {
+        const pose = await act("place", { placement: { rotateXDeg: angle, center: [100, 100] } });
+        writeLayeredSlice(dir, name, { n: 60, h: 0.2, modelSha, modelToBed: pose.toBed });
+        await act("load_gcode", { slice: name });
+    }
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "tilt", b: "level", show: true });
+    await act("goto_layer", { height: 6, below: 4, syncSection: true });
+    const state = async () => (await fetch(url + "state")).json();
+    const before = await state();
+    const pick = async () => post(url, { kind: "measure_source", comparisonId: pair.id, side: "a", key: pair.a,
+        capture: { revision: (await state()).version, camera: { target: [0, 0, 0], direction: [1, 0, 0], distance: 100 } } });
+    const pathA = path.join(dir, "files", "print-review", "slices", "tilt", "plate_1.gcode");
+    const original = readFileSync(pathA);
+    writeFileSync(pathA, "; changed\n");
+    assert.equal((await pick()).ok, false);
+    assert.deepEqual((await state()).compare, before.compare);
+    writeFileSync(pathA, original);
+    const response = await pick();
+    assert.ok(response.ok, await response.text());
+    const model = await state();
+    assert.equal(model.toolpath, null);
+    assert.equal(model.placement.options.rotateXDeg, 30);
+    await act("review_back");
+    const after = await state();
+    assert.deepEqual(after.compare, before.compare);
+    assert.deepEqual(after.rail, before.rail);
+    assert.deepEqual(after.section, before.section);
 });
 
 test("a placed tee recalls historical slices and replaces stale tilted cuts at the same rail height", async (t) => {
@@ -763,6 +1049,24 @@ test("an explicit unlink keeps its bed height across placement and slice changes
     assert.equal((await api.act(ctx, "goto_layer", { layer: 99 })).section.positionMm, 19.9);
 });
 
+test("only the job with the loaded model's source identity links to it in Inspect", async (t) => {
+    const ws = poseWorkspace(t);
+    const { placementSource, readSource } = await import("../com.github.copilot/extensions/print-review/lib/sources.mjs");
+    const upright = path.join(ws.dir, "files", "print-review", "slices", "upright", "job.json");
+    const original = JSON.parse(readFileSync(upright));
+    original.inputs[0].sourceKey = placementSource((await readSource(ws.cube)).origin);
+    writeFileSync(upright, JSON.stringify(original));
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "model-link", { files: [ws.cube] });
+    await api.open(ctx);
+    const { slices, versions } = await api.act(ctx, "status");
+    assert.equal(slices.find((s) => s.sliceId === "upright").modelId, versions[0].id);
+    assert.equal(slices.find((s) => s.sliceId === "tipped").modelId, null);
+    await api.act(ctx, "load", { files: [ws.cube], version: true });
+    const ambiguous = await api.act(ctx, "status");
+    assert.equal(ambiguous.slices.find((s) => s.sliceId === "upright").modelId, null);
+});
+
 test("a matching hash with another source key does not associate a slice with this placement", async (t) => {
     const ws = poseWorkspace(t);
     const file = path.join(ws.dir, "files", "print-review", "slices", "tipped", "job.json");
@@ -776,6 +1080,7 @@ test("a matching hash with another source key does not associate a slice with th
     assert.ok(before.slices.some((s) => s.sliceId === "upright"));
     const tipped = before.slices.find((s) => s.sliceId === "tipped");
     assert.equal(tipped.parent, before.versions[0].id);
+    assert.equal(tipped.modelId, null);
     assert.equal(tipped.placementId, null);
     const loaded = await api.act(ctx, "load_gcode", { slice: "tipped", syncSection: true });
     assert.equal(loaded.slice.inputs[0].loadedAs, before.versions[0].label);
@@ -1384,7 +1689,7 @@ test("a slice is named by its overrides, else Default, and by its pose; ids with
     assert.equal(sliceLabel({ sliceId: "fixture-mk4s-cube-10mm", profiles }), "fixture-mk4s-cube-10mm");
     // A turned model is named by its pose too, so two poses of the same settings read apart.
     assert.equal(sliceLabel({ sliceId: "20261214-071903Z-0a1b2c", profiles, overrides: { enable_support: 1 },
-        placement: { rotateXDeg: 30, rotateYDeg: 0, rotateZDeg: 0 } }), "Supports 1; rotated X 30°");
+        placement: { rotateXDeg: 30, rotateYDeg: 0, rotateZDeg: 0 } }), "Supports On; rotated X 30°");
     assert.equal(sliceLabel({ sliceId: "20261214-071904Z-0a1b2d", profiles, overrides: {},
         placement: { faceNormal: [0, 1, 0], rotateZDeg: 90 } }), "Default; face (0, 1, 0) down, turned Z 90°");
     assert.equal(sliceLabel({ sliceId: "20261214-071905Z-0a1b2e", profiles, overrides: {}, placement: { rotateZDeg: 0, center: [90, 90] } }), "Default");

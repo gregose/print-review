@@ -3,24 +3,26 @@
 // External diff report format: docs/development.md.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { lstat, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { parseStl, describeBounds, sectionCoordinate, sectionStats, round, AXES } from "./stl.mjs";
-import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource } from "./sources.mjs";
+import { resolveCheckout, readSource, readDiffFolder, resolveWriteTarget, resolveFile, placementSource, revealModel } from "./sources.mjs";
 import { Placements } from "./placements.mjs";
 import { ToolpathLayer, MAX_WINDOW_LAYERS, readSliceFolder, gcodeFrom3mf, parseMatrix, boundedData, apply } from "./toolpath.mjs";
 import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
-import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bambu/replay.mjs";
+import { replayDetail, replayFindings, replayIdentity, replayRows, restoreVerification } from "./bambu/replay.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, REVIEW_SCHEMA, findingList, withSubjects, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
+import { ReviewDocument, REVIEW_SCHEMA, decisionOf, findingList, withSubjects, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
 import { findSlices, jobHeader, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
 import { regionLabel, restoredInputs, sliceInputs } from "./inputs.mjs";
 import { profileFromJob, profileLabel, readProfiles, resolutionChanges, storeProfile, watchProfiles } from "./slice-profiles.mjs";
 import { resolveProfile, setupFields } from "./slicing.mjs";
+import { checkJobTarget, isTrial, trialTarget } from "./trials.mjs";
 import { checkTarget, editableModifier, maskMesh, maskPositions, readModifierMask, readRecordedModifier, regionSpan, resolveRegion } from "./modifiers.mjs";
 import { MASK } from "./mask-geometry.mjs";
 import { MASK_FILE, positionsSha256 } from "./masks.mjs";
@@ -31,8 +33,10 @@ import { MAX_FACES, checkIntegrity } from "./integrity.mjs";
 import { sliceAnalysis } from "./survival.mjs";
 import { isUnsupportedRule } from "./unsupported.mjs";
 import { followRail, overlayWindow, railSide } from "../web/beads.js";
+import { profileTitles } from "../web/comparison.js";
 import { PRESETS, SIDE_RGB, SUBJECT_REFS, comparisonSubject, rgb, sameSubject, subjectKey, subjectOf, toolpathSubject } from "../web/review.js";
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
+import { bindReplyLink, describeReplies, draftLink, linkIssue, prepareReplyView, readDraftLink } from "./reply-links.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
 // The view whose own control made a change. State broadcasts carry it as `origin`, so that view keeps its
@@ -40,6 +44,11 @@ const CAMERAS = Object.keys(PRESETS);
 const uiOrigin = new AsyncLocalStorage();
 const reviewPanels = new Set();
 const mm4 = (v) => Math.round(v * 1e4) / 1e4;
+const reviewRun = ({ inputHash, sliceKey, rules }) => ({
+    inputHash, sliceKey,
+    rules: rules.map(({ rule, status, reason, coverage, method, findings }) =>
+        ({ rule, status, reason, coverage, method, count: findings.length })),
+});
 const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
 const ANNOTATION_KINDS = ["note", "finding"];
@@ -123,6 +132,8 @@ export class Review {
         this.layerUnlinked = false;
         this.view = { preset: "iso", version: 0, translucent: false };
         this.history = [];
+        this.draftKey = newId(32);
+        this.linkFailures = new WeakMap();
         this.navigation = { version: 0, selected: null };
         this.error = null;
         this.instanceId = instanceId ?? null;
@@ -179,6 +190,9 @@ export class Review {
     }
 
     applyUi(message) {
+        if (message.kind === "reveal_model") {
+            return this.run(() => revealModel(this.layers.find((layer) => layer.id === message.id)));
+        }
         if (message.kind === "replay_rows") {
             return replayRows(this.workspacePath, this.comparisons.find((c) => c.detail?.inputHash === message.inputHash), message.field);
         }
@@ -198,6 +212,34 @@ export class Review {
         if (message.kind === "select_review_item" || message.kind === "review_back") {
             return this.run(() => this.navigate(message.kind === "review_back" ? null : message.itemId, message));
         }
+        if (message.kind === "pick_path") {
+            const path = [this.toolpath, this.partnerToolpath()].find((t) => t && t.id === message.id);
+            if (!path) throw new CanvasError("view_changed", "Toolpath changed");
+            return path.packedMove(message.layer, message.segment);
+        }
+        if (message.kind === "measure_source") return this.run(() => this.measureSource(message));
+        if (message.kind === "inspect") {
+            return this.run(async () => {
+                const entry = this.doc.annotations.find((a) => a.itemId === message.itemId);
+                if (!message.itemId || !entry) throw new CanvasError("not_found", "Discussion unavailable.");
+                if (this.returnStep?.thread?.itemId === entry.itemId) return;
+                const view = captureView(this, this.captureCamera(message.capture));
+                this.history.push({ view, selected: this.navigation.selected, reveal: this.navigation.reveal, panel: message.panel,
+                    thread: { itemId: entry.itemId, no: entry.no, inspect: true } });
+                this.changed();
+                await this.persistScene();
+            });
+        }
+        if (message.kind === "prepare_reply_link") {
+            return this.run(async () => {
+                if (!message.view || !message.itemId || !this.doc.annotations.some((a) => a.itemId === message.itemId)) {
+                    throw new CanvasError("input_invalid", "Choose a discussion for the link.");
+                }
+                const link = await bindReplyLink(this, message.link, this.captureCamera(message.capture), this.doc);
+                const draft = draftLink(this.draftKey, message.view, message.itemId, link);
+                return { draft, label: link.label, detail: link.detail };
+            });
+        }
         if (message.kind === "analyze") {
             return this.analyze({ version: message.version, sliceKey: message.sliceKey }, true)
                 .then((r) => analysisSummary(message.sliceKey ? r.featureSurvival : r.meshIntegrity));
@@ -215,8 +257,14 @@ export class Review {
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, message))
+            const { noteId, lastReplyId } = message;
+            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, { noteId, lastReplyId }))
                 .then(({ id, removed, no, itemId, replyId }) => ({ id: id ?? removed, no, itemId, replyId }));
+        }
+        if (message.kind === "post_choice") {
+            const { itemId, replyId, text = "", choice } = message;
+            if (!itemId || !replyId || !choice || typeof choice !== "object") throw new CanvasError("input_invalid", "Choose a named option.");
+            return this.run((r) => r.annotate({ itemId, replyId, text }, "user", undefined, { choice }));
         }
         if (message.kind === "annotation") {
             return this.run(async () => {
@@ -251,6 +299,9 @@ export class Review {
         }
         if (message.kind === "clear_measurements") {
             return this.run(async () => {
+                if (message.count !== this.doc.measurements.length) {
+                    throw new CanvasError("view_changed", "Measurements changed. Review the count before clearing.");
+                }
                 this.doc.removeMeasurements("all");
                 this.changed();
                 return this.saveSession();
@@ -1079,7 +1130,7 @@ export class Review {
         return profile;
     }
 
-    async boundToolpath(key, requireJob = false) {
+    async savedToolpath(key) {
         let entry = this.slices.get(key);
         if (!entry && typeof key === "string" && key.startsWith("slice:") && SLICE_ID.test(key.slice(6)) && this.workspacePath) {
             const slice = key.slice(6);
@@ -1088,6 +1139,11 @@ export class Review {
             if (header) entry = { key, dir, spec: { slice }, profile: profileFromJob(header.job), jobSha256: header.jobSha256 };
         }
         if (!entry) throw new CanvasError("not_found", "Unknown Toolpath key");
+        return entry;
+    }
+
+    async boundToolpath(key, requireJob = false) {
+        const entry = await this.savedToolpath(key);
         const mismatch = () => {
             entry.stale = true;
             throw new CanvasError("slice_mismatch", "Toolpath changed since it was listed");
@@ -1106,6 +1162,16 @@ export class Review {
         return entry;
     }
 
+    async jobTarget(ref) {
+        if (ref.sliceId !== undefined || ref.sliceDir !== undefined) throw new CanvasError("input_invalid", "Give only one Toolpath reference");
+        const key = ref.toolpathKey;
+        if (isTrial(ref)) return trialTarget(this.workspacePath, key);
+        const entry = await this.savedToolpath(key);
+        if (!entry.dir || entry.spec.replay) throw new CanvasError("input_invalid", "This Toolpath has no saved job");
+        return { key, dir: entry.dir, folder: entry.spec.slice ? `slices/${entry.spec.slice}` : entry.dir, sliceId: entry.spec.slice, plate: entry.spec.plate,
+            jobSha256: entry.jobSha256, gcodeSha256: entry.gcodeSha256 };
+    }
+
     async jobReference(ref) {
         if (ref?.toolpathKey === undefined) return ref;
         const { toolpathKey, ...rest } = ref;
@@ -1114,12 +1180,41 @@ export class Review {
         return entry.spec.slice ? { ...rest, sliceId: entry.spec.slice } : { ...rest, sliceDir: entry.dir };
     }
 
+    async comparisonRequest({ baseline, candidate, trial, share, show, checkout }) {
+        const hasTrial = isTrial(baseline) || isTrial(candidate);
+        if (share && (!hasTrial || trial)) throw new CanvasError("input_invalid", "Share a trial pair without trial: true");
+        if (!hasTrial && !trial) {
+            return { input: { baseline: await this.jobReference(baseline), candidate: await this.jobReference(candidate), checkout } };
+        }
+        if (!share && show) throw new CanvasError("input_invalid", "Share the trial before opening it");
+        const target = (ref) => ref?.toolpathKey === undefined ? undefined : this.jobTarget(ref);
+        const a = await target(baseline), b = await target(candidate);
+        const targets = { baseline: a, candidate: b };
+        if (!share) return { input: { baseline, candidate, trial: true }, targets };
+        if (!a?.sliceId || !b?.sliceId || a.sliceId === b.sliceId) {
+            throw new CanvasError("input_invalid", "Share two distinct session jobs by toolpathKey");
+        }
+        if (this.sceneHold) throw new CanvasError("scene_unavailable", this.sceneHold.reason);
+        const pair = this.comparisons.find((c) => c.kind === "toolpath" && c.a === `slice:${a.sliceId}` && c.b === `slice:${b.sliceId}`);
+        for (const [side, job] of [["a", a], ["b", b]]) {
+            const key = `slice:${job.sliceId}`;
+            const known = this.slices.get(key);
+            const binding = pair?.detail?.bindings?.[side];
+            if (this.dismissedSlices.has(key)) throw new CanvasError("not_found", "The selected job was removed");
+            if ((known?.jobSha256 && known.jobSha256 !== job.jobSha256) || (binding?.job && binding.job !== job.jobSha256)) {
+                throw new CanvasError("slice_mismatch", "Job ID already in use");
+            }
+        }
+        return { input: { baseline: { sliceId: a.sliceId }, candidate: { sliceId: b.sliceId }, share: true }, targets };
+    }
+
     catalogueStatus(renderer = false) {
         const profiles = this.profiles();
-        const slices = this.sliceStatus(profiles, this.regionIndex().byKey);
+        const labels = profileTitles([...profiles.values()]);
+        const slices = this.sliceStatus(profiles, this.regionIndex().byKey, labels);
         const sliceProfiles = [...profiles.values()].map((p) => {
             const toolpathKeys = slices.filter((s) => s.profileId === p.profileId).map((s) => s.id);
-            return { ...p, label: profileLabel(p), toolpathKeys, usageCount: toolpathKeys.length };
+            return { ...p, label: labels.get(p.profileId), toolpathKeys, usageCount: toolpathKeys.length };
         });
         return { slices, ...(!renderer && { toolpaths: slices }), sliceProfiles, profileError: this.profileError?.message };
     }
@@ -1409,17 +1504,17 @@ export class Review {
         return resolveRegion(r.target, this.defaultCheckout, read);
     }
 
-    // A Toolpath's name in status, the Subject filter and its analyses: its Version, then the Toolpath name of
-    // the Model tab (Slice profile, Region label and local settings).
-    toolpathName(e, layer = this.sliceMatch(e).layer, profile = this.profiles().get(e.profile?.profileId)) {
+    // Status and analysis use the same distinguishing requests as the catalogue.
+    toolpathName(e, layer = this.sliceMatch(e).layer, labels = profileTitles([...this.profiles().values()])) {
         const i = e.inputs ?? {};
         const version = layer && layer.info.source.sha256 === i.sha256 ? layer.label : i.version ?? i.sha256?.slice(0, 7) ?? e.label;
-        const input = e.spec?.replay ? "Re-slice" : `${version} · ${(profile && profileLabel(profile)) ?? i.profile ?? "Profile not recorded"}`;
+        const input = e.spec?.replay ? "Re-slice" : `${version} · ${labels.get(e.profile?.profileId) ?? i.profile ?? "Profile not recorded"}`;
         return [input, i.region, i.local].filter(Boolean).join(" · ");
     }
 
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
-    sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey) {
+    sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey, labels = profileTitles([...profiles.values()])) {
+        const models = Map.groupBy(this.versions(), (v) => v.sourceKey);
         return [...this.slices.values()].map((e) => {
             const t = this.toolpaths.get(e.key);
             const est = t?.overview?.estimates ?? e.estimates;
@@ -1430,11 +1525,11 @@ export class Review {
             return {
                 id: e.key,
                 toolpathKey: e.key,
-                name: this.toolpathName(e, match.layer, profile),
+                name: this.toolpathName(e, match.layer, labels),
                 subject: toolpathSubject(e.key, e.gcodeSha256),
                 version: match.layer?.id ?? null,
                 profileId: profile?.profileId ?? null,
-                profileLabel: profile && profileLabel(profile),
+                profileLabel: labels.get(profile?.profileId),
                 resolution: e.profile?.resolution,
                 resolutionChanges: profile && resolutionChanges(e.profile.resolution, profile.resolution),
                 localModifier: e.localModifier,
@@ -1451,6 +1546,8 @@ export class Review {
                 engine: e.engine ?? null,
                 createdAt: e.createdAt ?? null,
                 parent: match.layer?.id ?? null,
+                // A content match alone can group a job, but cannot identify the file it used.
+                modelId: !e.stale && e.sourceKey && match.owns && models.get(e.sourceKey)?.length === 1 ? match.layer.id : null,
                 matchedSource: match.from,
                 ambiguous: match.ambiguous,
                 placementId: match.owns ? e.placementId ?? null : null,
@@ -1571,7 +1668,7 @@ export class Review {
     }
 
     async setView(input) {
-        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before setting a view.");
+        if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before setting a view.");
         if (Object.keys(input).length === 1 && input.translucent !== undefined) {
             await this.setRendering(input.translucent);
             return captureView(this);
@@ -1583,28 +1680,94 @@ export class Review {
         return captureView(this);
     }
 
-    async navigate(itemId, { capture, panel, contextual = false } = {}) {
+    get returnStep() {
+        return this.history.findLast((step) => step.thread || step.measureSource);
+    }
+
+    async measureSource({ comparisonId, side, key, capture, panel, itemId }) {
+        const camera = this.captureCamera(capture);
+        const c = this.openComparison();
+        if (!camera || comparisonId !== c?.id || (c && !["a", "b"].includes(side))) {
+            throw new CanvasError("view_changed", "Choose a model in the current view.");
+        }
+        const geometry = c?.kind === "geometry";
+        const job = geometry ? null : this.slices.get(c ? c[side] : this.shownSlice);
+        const layer = geometry ? this.comparisonVersions(c)[side === "a" ? 0 : 1] : this.sliceParent(job);
+        if (!layer || (geometry ? key !== layer.id : key !== job.key || !job.placementId || !this.toolpath?.view.visible
+            || this.toolpaths.get(key)?.frame !== "model" || job.spec?.replay)) {
+            throw new CanvasError("view_unavailable", "No matching model");
+        }
+        const before = captureView(this, camera);
+        await prepareReplyView(this, { view: before }, this.doc);
+        const target = await prepareView(this, { input: { visible: [layer.id], compare: null, toolpath: null, section: { enabled: false } }, camera });
+        if (job) Object.assign(target.view.placement, { id: job.placementId, center: job.placement.center });
+        const { prepared } = await prepareReplyView(this, { view: target.view }, this.doc);
+        const step = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
+        const question = itemId && this.doc.annotations.find((a) => a.itemId === itemId);
+        if (question && this.returnStep?.thread?.itemId !== itemId) {
+            this.history.push({ ...step, thread: { itemId, no: question.no, inspect: true } });
+        }
+        this.history.push({ ...step, measureSource: c ? "pair" : "toolpath" });
+        applyView(this, prepared);
+        this.navigation = { version: this.navigation.version + 1, selected: null, measuring: layer.id };
+        this.changed();
+        await this.persistScene();
+        return { version: layer.id };
+    }
+
+    async navigate(itemId, { capture, panel, contextual = false, replyId, linkIndex, questionId } = {}) {
         const back = itemId === null;
-        const last = this.history.at(-1);
+        const linked = replyId !== undefined || linkIndex !== undefined;
+        if (linked && (back || typeof replyId !== "string" || !Number.isInteger(linkIndex) || linkIndex < 0)) {
+            throw new CanvasError("input_invalid", "Give a replyId and linkIndex.");
+        }
+        const last = this.returnStep ?? this.history.at(-1);
         if (back && !last) throw new CanvasError("not_found", "No previous view.");
-        const entry = back ? this.reviewItem(last.selected) : [...this.doc.measurements, ...this.doc.annotations].find((e) => e.itemId === itemId);
+        let entry = back ? this.reviewItem(last.selected) : [...this.doc.measurements, ...this.doc.annotations].find((e) => e.itemId === itemId);
         if (!back && (!itemId || !entry)) throw new CanvasError("not_found", "This Review item is unavailable.");
         const before = captureView(this, this.captureCamera(capture));
         const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
-        let saved = back ? last.view : entry.view;
+        if (questionId && !back) {
+            const question = this.doc.annotations.find((a) => a.itemId === questionId);
+            if (!question || !(question.decision?.evidence.includes(itemId) || question.measurementId === entry.id && this.doc.measurements.includes(entry))) {
+                throw new CanvasError("view_unavailable", "Evidence unavailable");
+            }
+            previous.thread = { itemId: questionId, no: question.no, evidenceId: itemId };
+        }
+        let prepared;
+        if (linked) {
+            const doc = await this.doc.readSaved();
+            const parent = doc?.annotations.find((a) => a.itemId === itemId);
+            const reply = (item) => item?.replies?.find((r) => r.replyId === replyId);
+            const link = reply(entry)?.links?.[linkIndex];
+            if (!link || parent?.id !== entry.id || reply(parent)?.linkRequest !== reply(entry).linkRequest) {
+                throw new CanvasError("view_unavailable", "Reply link unavailable");
+            }
+            previous.thread = { itemId, no: parent.no, replyId, linkIndex };
+            try {
+                ({ prepared, entry } = await prepareReplyView(this, link, doc));
+                this.linkFailures.delete(link);
+            } catch (error) {
+                if (error.code === "view_unavailable") this.linkFailures.set(link, error.message);
+                throw error;
+            }
+        }
+        let saved = back ? last.view : prepared?.view ?? entry.view;
         const legacy = !saved;
-        if (!back && entry.decision) {
+        if (!back && !linked && entry.decision) {
             for (const { version, name } of entry.decision.options) {
+                if (!version) continue;
                 if (!this.versions().some((l) => l.sourceKey === version.source && l.info.source.sha256 === version.sha256)) {
                     throw new CanvasError("view_unavailable", `Version unavailable: ${name} (${version.sha256.slice(0, 7)})`);
                 }
             }
         }
-        if (!back && entry.analysis?.sliceKey) {
+        if (!back && !linked && entry.analysis?.sliceKey) {
             const e = this.slices.get(entry.analysis.sliceKey);
             if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Toolpath unavailable");
             const t = await this.ensureSlice(e.key);
-            if (e.analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Toolpath changed");
+            // A cold load replaces the catalogue entry with the parsed job and its analysis identity.
+            if (this.slices.get(t.key).analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Toolpath changed");
             // Generated modifier views locate the witness, not a user-chosen material.
             if (saved && entry.analysis.rule === "slice.modifier") saved = { ...saved, translucent: before.translucent };
             const pair = this.comparePair();
@@ -1626,12 +1789,15 @@ export class Review {
             const camera = target ? { ...before.camera, target, distance: before.camera.distance * 0.25 } : before.camera;
             saved = (await prepareView(this, { input: { compare, camera } })).view;
         }
-        const prepared = await prepareView(this, { saved });
-        if (!back && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
+        if (back && last.measureSource) ({ prepared } = await prepareReplyView(this, { view: saved }, this.doc));
+        prepared ??= await prepareView(this, { saved });
+        if (!back && !previous.thread && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
         applyView(this, prepared);
-        if (back) this.history.pop();
+        if (back) this.history.splice(this.history.indexOf(last));
         else this.history.push(previous);
         this.navigation = { version: this.navigation.version + 1, selected: entry?.id ?? null,
+            ...(previous.thread && { linked: true }), ...(back && last.thread && { thread: last.thread }),
+            ...(back && last.measureSource && { measured: true }),
             reveal: back ? last.reveal : true, panel: back ? last.panel : undefined, back };
         if (legacy) {
             // The framed view is made now, so it doesn't say what the item reviewed.
@@ -1641,7 +1807,7 @@ export class Review {
         this.changed();
         await this.persistScene();
         if (legacy) await this.saveSession();
-        return { itemId: entry?.itemId ?? null, no: entry?.no };
+        return (back ? last.thread : previous.thread) ?? { itemId: entry?.itemId ?? null, no: entry?.no };
     }
 
     // Older renderers send a second focus_finding with null on deselection. Keep a
@@ -2090,6 +2256,10 @@ export class Review {
         for (const [key, side] of [[a, result.baseline], [b, result.candidate]]) {
             const entry = this.slices.get(key);
             const header = await jobHeader(entry.dir);
+            if (input.share && (header?.jobSha256 !== side.jobSha256 || entry.stale ||
+                (entry.jobSha256 && entry.jobSha256 !== side.jobSha256))) {
+                throw new CanvasError("slice_mismatch", "The selected job changed before sharing");
+            }
             if (header && header.jobSha256 === side.jobSha256) {
                 Object.assign(entry, { profile: profileFromJob(header.job), jobSha256: header.jobSha256,
                     gcodeSha256: side.gcode?.sha256, localModifier: boundedData(header.job.modifiers?.[0]) });
@@ -2097,8 +2267,9 @@ export class Review {
         }
         this.slices.get(a).inputs = result.sides.a;
         this.slices.get(b).inputs = result.sides.b;
+        const existing = input.share && this.comparisons.find((c) => c.kind === "toolpath" && c.a === a && c.b === b);
         const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result),
-            inputs: inputSummary(result), summary: cleanSummary(summary) });
+            inputs: inputSummary(result), summary: existing ? undefined : cleanSummary(summary) });
         if (show) await this.openCompare(c, {});
         else {
             await this.checkPair(c);
@@ -2187,14 +2358,13 @@ export class Review {
             for (const c of this.comparisons.filter(test)) {
                 undo.comparisons.push(c);
                 removed.push(c.id);
-                // Its notes move to the model set with the comparison taken out of their view. A note whose
-                // saved view names another pair under the same panel-local id keeps that subject and view.
+                // Keep the opening evidence of discussions and any other pair with the same local ID.
                 const pair = comparisonSubject(c);
                 for (const a of this.doc.annotations.filter((x) => x.comparisonId === c.id)) {
                     const own = sameSubject(subjectOf(a, this.subjectContext()), pair);
                     undo.findings.push({ id: a.id, comparisonId: c.id, subject: a.subject, view: a.view });
                     a.comparisonId = null;
-                    if (!own) continue;
+                    if (!own || a.replies?.length || a.decision) continue;
                     a.subject = { type: "modelSet", reviewKey: this.doc.key };
                     if (a.view?.compare) {
                         const toolpath = a.view.toolpath && this.slices.has(a.view.toolpath.key) ? a.view.toolpath : null;
@@ -2426,14 +2596,17 @@ export class Review {
             translucent: this.view.translucent,
             navigation: this.navigation,
             history: this.history,
+            pathReview: !this.layers.length ? this.doc.models[0] : undefined,
             layers: this.layers.map((layer) => ({ label: layer.label, role: layer.role, group: layer.group, visible: layer.visible,
                 cut: layer.cut, sha256: layer.info.source.sha256, sourceKey: layer.sourceKey, modelColor: layer.modelColor })),
             toolpath: this.toolpath ? { ...this.toolpath.view, sha256: this.toolpath.source.sha256 } : undefined,
             placements: this.placementRecords(),
             placedSource: this.currentVersion()?.poses.source,
-            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement }) =>
-                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement })),
+            slices: [...this.slices.values()].filter((e) => !e.found).map(({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement, gcodeSha256, jobSha256 }) =>
+                ({ key, label, sliceId, engine, createdAt, dir, spec, parentSha, sourceKey, sourcePath, placement, gcodeSha256, jobSha256 })),
             shownSlice: this.shownSlice,
+            discoveredBindings: [...this.slices.values()].filter((e) => e.found).map(({ key, gcodeSha256, jobSha256 }) =>
+                ({ key, gcodeSha256, jobSha256 })),
             modifierChoices: [...this.slices.values()].filter((e) => e.modifierChoice).map((e) => ({ key: e.key, ...e.modifierChoice })),
             dismissedSlices: [...this.dismissedSlices],
             comparisons: this.comparisons.map(({ existing: _existing, inputs: _inputs, ...c }) => c),
@@ -2539,6 +2712,7 @@ export class Review {
             this.restorePlacements(record.placements);
             // Scenes saved before Regions take the key derived from the base Version on their next write.
             if (this.versions().length && MODEL_KEY.test(record.modelKey ?? "")) this.modelKey = record.modelKey;
+            if (!this.layers.length && record.pathReview?.role === "toolpath") await this.doc.open([record.pathReview]);
             if (scene.gcode) await this.loadGcode(scene.gcode, workingDirectory);
         } catch (error) {
             this.restore.status = "failed";
@@ -2591,6 +2765,7 @@ export class Review {
                 });
             this.comparisonSeq = Math.max(this.comparisonSeq, ...this.comparisons.map((c) => Number(c.id.slice(1)) || 0));
             this.pruneComparisons();
+            for (const c of this.comparisons) await restoreVerification(this.workspacePath, c);
             const open = record.compare && this.comparisons.find((c) => c.id === record.compare.id);
             this.compareView = null;
             if (open) {
@@ -2824,6 +2999,12 @@ export class Review {
         job.done = this.workerTail.then((result) => this.run(async () => {
             if (!result || !current()) return null;
             const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule) || isInterfaceRule(r.rule)) };
+            // Keep the latest region check visible even when it stopped before producing a witness.
+            const target = region.positions ? { shape: "mesh", sha256: positionsSha256(region.positions) } : region.target;
+            for (const rule of scoped.rules) {
+                rule.coverage.region = isUnsupportedRule(rule.rule) ? { ...rule.coverage.region, target } : target;
+            }
+            entry.regionRun = reviewRun(scoped);
             const added = this.doc.recordAnalysis(scoped, this.toolpathName(entry), (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added) await this.saveSession();
@@ -2874,10 +3055,10 @@ export class Review {
                 unsupportedExtrusion: entry.analysis ? numbered(scoped ?? entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
-    async saveSession(removal) {
+    async saveSession(removal, edit) {
         try {
             this.doc.placements = this.placementRecords();
-            await this.doc.persist(removal);
+            await this.doc.persist(removal, edit);
             this.saveError = null;
         } catch (error) {
             if (error.code === "discussion_changed") return { saved: false, conflict: error };
@@ -2964,7 +3145,8 @@ export class Review {
     sameMeasurement(input) {
         const hashes = input.kind === "extents" && input.layer === undefined
             ? this.layers.filter((l) => l.visible).map((l) => l.info.source.sha256) : undefined;
-        return this.doc.findSameMeasurement(input, hashes);
+        const placement = this.returnStep?.measureSource && captureView(this).placement;
+        return this.doc.findSameMeasurement(input, hashes, placement);
     }
 
     // reuse: a request matching a shown measurement returns that one (with `existing`) instead of a copy.
@@ -2977,6 +3159,9 @@ export class Review {
             return { removed };
         }
         const camera = this.captureCamera(capture);
+        if (createdBy === "user" && this.returnStep?.measureSource) {
+            await prepareReplyView(this, { view: captureView(this, camera) }, this.doc);
+        }
         const same = reuse ? this.sameMeasurement(input) : null;
         if (same) return { id: same.id, itemId: same.itemId, no: same.no, existing: same.id, summary: same.summary, shown: same.visible,
             subject: subjectOf(same, this.subjectContext()), ...same.result };
@@ -3015,16 +3200,37 @@ export class Review {
         };
     }
 
-    async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId } = {}) {
-        if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
-        if (input.itemId !== undefined || input.replyId !== undefined) {
-            if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId"].includes(k))) {
-                throw new CanvasError("input_invalid", "Use only itemId, text and an optional replyId to reply.");
+    async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId, choice } = {}) {
+        if (!this.layers.length && !this.toolpath) throw new CanvasError("scene_empty", "Load a mesh or G-code before annotating");
+        if (input.itemId !== undefined || input.replyId !== undefined || input.links !== undefined) {
+            if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId", "links"].includes(k))) {
+                throw new CanvasError("input_invalid", "Use itemId, text and optional replyId and links to reply.");
             }
             let result;
             try {
-                result = await this.doc.reply(input, createdBy);
+                const bindLinks = async (links, doc) => {
+                    if (!Array.isArray(links) || !links.length) throw new CanvasError("input_invalid", "Give at least one link.");
+                    const bound = [];
+                    for (const spec of links) {
+                        if (createdBy === "user" && spec?.draft && Object.keys(spec).length === 1) {
+                            const link = readDraftLink(this.draftKey, uiOrigin.getStore(), input.itemId, spec.draft);
+                            await prepareReplyView(this, link, doc);
+                            bound.push(link);
+                        } else {
+                            bound.push(await bindReplyLink(this, spec, this.captureCamera(capture), doc));
+                        }
+                    }
+                    return bound;
+                };
+                const verifyChoice = async (parent, doc) => {
+                    // Check all alternatives, including Versions hidden in the question's view.
+                    const models = parent.view.models.map((m) => parent.decision.options.some((o) =>
+                        o.version && o.version.source === m.source && o.version.sha256 === m.sha256) ? { ...m, visible: true } : m);
+                    await prepareReplyView(this, { view: { ...parent.view, models } }, doc);
+                };
+                result = await this.doc.reply(input, createdBy, { bindLinks, choice, verifyChoice });
             } catch (error) {
+                if (error instanceof CanvasError) throw error;
                 if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
                 throw new CanvasError("save_failed", "Could not save the reply.");
             }
@@ -3036,7 +3242,8 @@ export class Review {
                 const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
                 if (!parent) continue;
                 parent.replies = replies;
-                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies });
+                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies: describeReplies(replies, panel.doc, panel),
+                    ...(choice && { decision: decisionOf(parent) }) });
             }
             return receipt;
         }
@@ -3084,7 +3291,8 @@ export class Review {
         }
         if (saved) result.subject = subjectOf(result, this.subjectContext());
         if (noteId) result.itemId = noteId;
-        const { saved: stored, conflict } = await this.saveSession(removal);
+        const edit = before && (input.decision !== undefined || input.text !== undefined) ? before : undefined;
+        const { saved: stored, conflict } = await this.saveSession(removal, edit);
         if (conflict || this.saveError) {
             if (saved) {
                 this.doc.annotations = this.doc.annotations.filter((a) => a !== result);
@@ -3098,12 +3306,23 @@ export class Review {
                 this.doc.dismissedFindings.delete(input.remove);
             }
             if (conflict) {
-                this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: entry.replies ?? [] });
+                if (entry) this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: describeReplies(entry.replies ?? [], this.doc, this) });
                 throw new CanvasError(conflict.code, conflict.message);
             }
             throw new CanvasError("save_failed", "Could not save the review.");
         }
         if (input.show !== undefined && input.id) this.dismissHighlight(input.id);
+        if (stored && edit && (edit.decision || result.decision)) {
+            for (const panel of reviewPanels) {
+                if (panel === this || panel.doc.sessionFile !== this.doc.sessionFile) continue;
+                const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
+                if (!parent) continue;
+                parent.text = result.text;
+                if (result.decision) parent.decision = result.decision;
+                else delete parent.decision;
+                panel.server.broadcast({ type: "question", itemId: parent.itemId, text: parent.text, decision: decisionOf(parent) });
+            }
+        }
         if (saved && createdBy === "user") {
             this.navigation = { version: this.navigation.version + 1, selected: result.id, reveal: false, created: true };
             await this.persistScene();
@@ -3187,7 +3406,9 @@ export class Review {
             this.checkSubject(filter.subject, withSubjects(this.doc, this.subjectContext()));
             filter = { ...filter, subject: this.currentBinding(filter.subject) };
         }
-        return { ...this.doc.findings(filter, this.subjectContext()), saveError: this.saveError ?? undefined };
+        const findings = this.doc.findings(filter, this.subjectContext());
+        for (const a of findings.annotations) if (a.replies) a.replies = describeReplies(a.replies, this.doc, this);
+        return { ...findings, saveError: this.saveError ?? undefined };
     }
 
     // Read saved reviews once, not once per panel. A panel may be closed or have
@@ -3209,7 +3430,10 @@ export class Review {
             const instanceId = file.slice(0, -5);
             try {
                 const record = await readCanvasRecord(canvasRecordPath(this.doc.workspacePath, instanceId));
-                if (record?.reviewKey) panels.push({ ...record, instanceId });
+                if (record?.reviewKey) {
+                    const bindings = [...(record.slices ?? []), ...(record.discoveredBindings ?? [])];
+                    panels.push({ ...record, instanceId, slices: new Map(bindings.map((s) => [s.key, s])) });
+                }
             } catch (error) {
                 unavailable.push({ instanceId, reason: error.message });
             }
@@ -3230,11 +3454,25 @@ export class Review {
                     if (entry.itemId && seen.has(entry.itemId)) continue;
                     seen.add(entry.itemId);
                     const v = entry.view;
-                    const panel = candidates.find((p) => (!v?.compare || p.comparisons?.some((c) =>
+                    const matching = candidates.filter((p) => (!v?.compare || p.comparisons?.some((c) =>
                         c.kind === v.compare.kind && c.a === v.compare.a && c.b === v.compare.b))
                         && (v?.models ?? []).every((m) => !m.visible || p.layers?.some((l) => l.sourceKey === m.source && l.sha256 === m.sha256)));
+                    // Prefer the panel that can open the most links, then the most recent one.
+                    const links = entry.replies?.flatMap((r) => r.links ?? []) ?? [];
+                    let panel = matching[0], available = 0;
+                    if (links.length) for (const p of matching.length ? matching : candidates) {
+                        const count = links.filter((link) => !linkIssue(link, doc, p)).length;
+                        if (count > available) {
+                            panel = p;
+                            available = count;
+                        }
+                        if (available === links.length) break;
+                    }
                     const canvas = { title: panel?.title ?? doc.title, instanceId: panel?.instanceId ?? null, reviewKey: doc.key };
-                    items[kind].push({ ...entry, subject: subjectOf(entry, context), canvas });
+                    const item = { ...entry, subject: subjectOf(entry, context), canvas };
+                    if (entry.decision) item.decision = decisionOf(entry);
+                    if (item.replies) item.replies = describeReplies(item.replies, doc, panel);
+                    items[kind].push(item);
                 }
             }
         };
@@ -3399,6 +3637,7 @@ export class Review {
                 key: this.doc.key,
                 selected: this.reviewItem(this.navigation.selected)?.itemId ?? null,
                 canGoBack: this.history.length > 0,
+                returnTo: this.returnStep?.thread, returnSource: this.returnStep?.measureSource,
                 measurements: this.doc.measurements.length,
                 annotations: this.doc.annotations.length,
                 openFindings: this.doc.annotations.filter((a) => a.kind === "finding" && a.status === "open").length,
@@ -3446,6 +3685,23 @@ export class Review {
         return this.toolpath ? `${models}, toolpath layer ${this.toolpath.view.layer + 1}/${this.toolpath.tp.layers.length}` : models;
     }
 
+    reviewRuns() {
+        const runs = [];
+        for (const layer of this.layers) {
+            if (!layer.analysis || layer.group === "diff") continue;
+            const subject = { type: "version", sha256: layer.info.source.sha256 };
+            const retry = this.positions.get(layer.id)?.length / 9 <= MAX_FACES ? { version: layer.id } : undefined;
+            runs.push({ ...reviewRun(layer.analysis), subject, retry });
+        }
+        for (const entry of this.slices.values()) {
+            if (entry.stale || !entry.analysis?.modelHash || this.sliceParent(entry)?.info.source.sha256 !== entry.analysis.modelHash) continue;
+            const subject = toolpathSubject(entry.key, entry.gcodeSha256);
+            runs.push({ ...reviewRun(entry.analysis), subject, retry: { sliceKey: entry.key } });
+            if (entry.regionRun?.inputHash === entry.analysis.inputHash) runs.push({ ...entry.regionRun, subject });
+        }
+        return runs;
+    }
+
     publicState() {
         const bounds = this.sceneBounds();
         return {
@@ -3455,6 +3711,7 @@ export class Review {
                 id: layer.id,
                 label: layer.label,
                 versionName: layer.spec?.label,
+                canReveal: process.platform === "darwin" && layer.info.source.kind === "file" && layer.group !== "diff",
                 role: layer.role,
                 group: layer.group,
                 volume: layer.volume,
@@ -3474,12 +3731,13 @@ export class Review {
             diff: this.diff,
             section: this.section,
             view: this.view,
-            navigation: { ...this.navigation, canGoBack: this.history.length > 0 },
+            navigation: { ...this.navigation, canGoBack: this.history.length > 0, returnTo: this.returnStep?.thread, returnSource: this.returnStep?.measureSource },
+            reviewRuns: this.reviewRuns(),
             error: this.error,
             ...(({ measurements, annotations }) => ({
                 measurements: measurements.map(({ id, itemId, no, label, kind, summary, overlay, visible, createdBy, result, view, subject }) => ({
                     id, itemId, no, label, kind, summary, headline: headlineFor(kind, result) ?? summary, overlay, visible, createdBy, view, subject })),
-                annotations,
+                annotations: annotations.map((a) => a.replies ? { ...a, replies: describeReplies(a.replies, this.doc, this) } : a),
             }))(withSubjects(this.doc, this.subjectContext())),
             toolpath: this.toolpath ? { ...this.toolpath.publicState(), key: this.shownSlice, parent: this.toolpathParent(), matchesModel: this.matchesModel(this.toolpath) } : null,
             // The other side of an open toolpath comparison, drawn with the shown one.
@@ -3513,18 +3771,8 @@ export class Review {
 
     // ---------- Toolpaths ----------
 
-    // Loads G-code from a file (.gcode or .gcode.3mf), a slice artifact in the session workspace
-    // (slice) or a job folder elsewhere (sliceDir). Replaces any loaded toolpath; models stay.
-    async loadGcode(input, workingDirectory, { activate = true, incoming, expectedKey, legacyAnalysis } = {}) {
-        if (input.toolpathKey !== undefined) {
-            const { toolpathKey, ...options } = input;
-            if (["file", "slice", "sliceDir", "transform", "plate"].some((k) => options[k] !== undefined)) {
-                throw new CanvasError("input_invalid", "Give toolpathKey or a new source");
-            }
-            const entry = await this.boundToolpath(toolpathKey);
-            expectedKey = entry.key;
-            input = { ...entry.spec, ...options, checkout: entry.spec.checkout };
-        }
+    // Parsing and material attribution are shared with targeted reads. Only loadGcode publishes a layer.
+    async readToolpath(input, workingDirectory, target) {
         const given = ["file", "slice", "sliceDir"].filter((key) => input[key] !== undefined);
         if (given.length !== 1) throw new CanvasError("input_invalid", "Give exactly one of file, slice or sliceDir");
         if (input.transform !== undefined && input.file === undefined) {
@@ -3562,6 +3810,7 @@ export class Review {
                 shown = input.sliceDir;
             }
             const read = await readSliceFolder(dir);
+            checkJobTarget(target, read);
             recorded = read.modifier;
             jobSha256 = read.jobSha256;
             ({ buffer, transform } = read);
@@ -3603,6 +3852,7 @@ export class Review {
         if (replay && source.sha256 !== replay.sha256) throw new CanvasError("slice_mismatch", "The saved re-slice has changed");
         const named = job && slice?.sliceId ? sliceLabel(job, slice.sliceId) : null;
         const layer = await ToolpathLayer.parse(buffer, { label: input.label || named || label, source, transform, frame: transform ? "model" : "bed", slice });
+        if (source.plate !== undefined) layer.plateHash = createHash("sha256").update(buffer).digest("hex");
         layer.jobSha256 = jobSha256;
         if (job.modifiers) layer.modifierPlacement = job.placement;
         // A mesh mask's own triangles go to the analysis worker; every volume's outline is served as binary.
@@ -3616,6 +3866,22 @@ export class Review {
         } catch (error) {
             layer.overview = { error: boundedData(String(error?.message ?? error)) };
         }
+        return { layer, root, job, sliceDir, label, named };
+    }
+
+    async loadGcode(input, workingDirectory, { activate = true, incoming, expectedKey, legacyAnalysis } = {}) {
+        if (input.toolpathKey !== undefined) {
+            const { toolpathKey, ...options } = input;
+            if (["file", "slice", "sliceDir", "transform", "plate"].some((k) => options[k] !== undefined)) {
+                throw new CanvasError("input_invalid", "Give toolpathKey or a new source");
+            }
+            const entry = await this.boundToolpath(toolpathKey);
+            expectedKey = entry.key;
+            input = { ...entry.spec, ...options, checkout: entry.spec.checkout };
+        }
+        const { layer, root, job, sliceDir, label, named } = await this.readToolpath(input, workingDirectory);
+        const { source, slice, jobSha256 } = layer;
+        const replay = input.replay;
         layer.compares = replay ? [] : await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest, jobSha256);
         if (replay) {
             layer.overview.estimates = {
@@ -3658,6 +3924,9 @@ export class Review {
         this.startSurvival(layer);
         this.dismissedSlices.delete(key);
         if (activate) {
+            if (!this.layers.length && !this.doc.key) {
+                await this.doc.open([{ label: layer.label, role: "toolpath", sha256: source.sha256, source: { kind: "gcode" } }]);
+            }
             if (!this.restoring) this.closeCompare();
             this.shownSlice = key;
             this.sceneSpec = { ...this.sceneSpec, gcode: spec };
@@ -3799,8 +4068,15 @@ export class Review {
         };
     }
 
-    layerStats(input = {}) {
-        const t = this.requireToolpath();
+    async inspectJob(input, inspect) {
+        if (input.toolpathKey === undefined) return this.run(inspect);
+        const target = await this.run((r) => r.jobTarget(input));
+        const { layer } = await this.readToolpath({ sliceDir: target.dir, plate: target.plate }, this.workingDirectory, target);
+        return { ...inspect(this, layer), toolpathKey: target.key, jobSha256: layer.jobSha256, ...(layer.plateHash && { plateSha256: layer.plateHash }),
+            gcodeSha256: layer.source.sha256, frame: layer.frame };
+    }
+
+    layerStats(input = {}, t = this.requireToolpath()) {
         const index = input.layer ?? t.view.layer;
         if (!Number.isInteger(index) || index < 0 || index >= t.tp.layers.length) {
             throw new CanvasError("layer_out_of_range", `layer must be an integer from 0 to ${t.tp.layers.length - 1}`);
@@ -3808,8 +4084,7 @@ export class Review {
         return { ...t.layerStats(index), layers: t.tp.layers.length, notice: TOOLPATH_NOTICE };
     }
 
-    inspectPath(input) {
-        const t = this.requireToolpath();
+    inspectPath(input, t = this.requireToolpath()) {
         const picks = ["at", "line", "move"].filter((key) => input[key] !== undefined);
         if (picks.length !== 1) throw new CanvasError("input_invalid", "Give one of at, line or move");
         let move;

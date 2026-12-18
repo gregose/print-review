@@ -286,6 +286,16 @@ test("unknown dimensions are not drawn as confident beads", async () => {
     assert.equal(jump.summary().rendering.flatHeightUnknown, 1);
 });
 
+test("both rail entries distinguish layer numbers from Print Z, and coincidence waits for drag direction", () => {
+    const layers = [[0.3], [0.7], [1], [1.075]];
+    assert.equal(beads.railEntry("1", layers), 0);
+    assert.equal(beads.railEntry("1 mm", layers), 2);
+    assert.equal(beads.railEntry("1.075", layers), 3);
+    assert.equal(beads.railEntry("1 cm", layers), null);
+    assert.equal(beads.railEntry("0", layers), null);
+    assert.deepEqual([-1, 0, 1].map(beads.gripDirection), ["top", null, "bottom"]);
+});
+
 test("packed filament slots split chains and intersect with role visibility without changing overlay colours", async () => {
     const source = gcode([[0.2, H, [[0, 0], [1, 0], [2, 0]]]]).toString().replace("G1 X2", "T1\nG1 X2");
     const tp = await ToolpathLayer.parse(Buffer.from(source), { frame: "bed", source: {} });
@@ -296,9 +306,15 @@ test("packed filament slots split chains and intersect with role visibility with
     assert.ok(both.mesh.color.some((v, i) => i % 3 === 1 && v === 255));
     const hiddenFilaments = new Set([2]);
     const filtered = beads.buildBeads(data, { colorOf, hiddenFilaments });
+    for (const face of [0, filtered.mesh.index.length / 3 - 1]) {
+        const picked = tp.packedMove(0, filtered.faceMove(face));
+        assert.equal(picked.slot, 1);
+        assert.equal(picked.kind, "extrude");
+    }
     assert.equal(filtered.beads, 1);
     assert.ok(!filtered.mesh.color.some((v, i) => i % 3 === 1 && v === 255));
     const lines = beads.buildBeads(data, { colorOf, hiddenFilaments: new Set([1]), linesOnly: true, travel: true });
+    assert.equal(tp.packedMove(0, lines.lineMoves[0]).slot, 2);
     assert.equal(lines.lines, 1);
     assert.ok(lines.line.color.some((v, i) => i % 3 === 1 && v === 255));
     assert.equal(lines.travel.length, beads.buildBeads(data, { colorOf, travel: true }).travel.length);
@@ -319,6 +335,7 @@ test("hidden roles, travel and the lines-only fallback follow the viewer's filte
     assert.equal(hidden.beads, 0);
     assert.equal(hidden.mesh.index.length, 0);
     assert.ok(hidden.travel.length > 0, "travel lines are still drawn");
+    assert.deepEqual([...hidden.travelMoves], [0]);
     assert.equal(beads.buildBeads(data, { colorOf: grey }).travel.length, 0);
     const lines = beads.buildBeads(data, { colorOf: grey, linesOnly: true });
     assert.equal(lines.beads, 0);

@@ -1,12 +1,71 @@
 // SPDX-License-Identifier: MIT
 // What the Compare list and a comparison's inspector say about its two sides, in the parts a Toolpath is
-// made of: Version, Placement, Slice profile and Local modifier. Kept free of the DOM so the rules can be
+// made of: Model, Placement, Slice profile and Local modifier. Kept free of the DOM so the rules can be
 // tested on their own.
 import { CHECK_FAMILIES, checkFamily, regionCaption } from "./review.js";
 
 const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 const fmt = (value, digits = 2) => Number.isFinite(value) ? Number(value.toFixed(digits)).toString() : String(value);
-const settingName = (key) => titleCase(key.replaceAll("_", " "));
+export const KEY_SETTINGS = [
+    ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
+    ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
+    ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],
+    ["curr_bed_type", "Plate"], ["enable_support", "Supports"], ["filament_type", "Material"],
+    ["wall_generator", "Wall generator"], ["support_type", "Support type"],
+];
+const labels = new Map(KEY_SETTINGS);
+export const settingName = (key) => labels.get(key) ?? titleCase(key.replaceAll("_", " ").trim());
+
+export function settingValue(key, value) {
+    if (value == null) return "Not recorded";
+    if (Array.isArray(value)) return value.map((v) => settingValue(key, v)).join(", ");
+    if (typeof value === "object") return JSON.stringify(value);
+    const text = String(value);
+    if (key === "enable_support" || key === "enable_prime_tower") {
+        if (/^(1|true|on)$/i.test(text)) return "On";
+        if (/^(0|false|off)$/i.test(text)) return "Off";
+    }
+    if (key === "support_type") {
+        const mode = /^(normal|tree)\s*\((auto|manual)\)$/i.exec(text);
+        if (mode) return `${titleCase(mode[1])} · ${titleCase(mode[2])}`;
+    }
+    if (key === "wall_generator") return titleCase(text);
+    return text;
+}
+
+const priority = ["support_type", "wall_generator", "enable_support", "wall_loops", "layer_height", "sparse_infill_density"];
+const rank = (key) => priority.includes(key) ? priority.indexOf(key) : priority.length + Number(key === "curr_bed_type");
+export function overrideLabel(overrides) {
+    return Object.entries(overrides).sort(([a], [b]) => rank(a) - rank(b))
+        .map(([key, value]) => `${settingName(key)} ${settingValue(key, value)}`).join(", ") || null;
+}
+
+// Compare requests across the entire catalogue, never just the filtered rows. Absence
+// of an override doesn't tell us which value the preset or the engine supplied.
+export function profileTitles(profiles) {
+    const engines = new Set(profiles.map((p) => p.engine));
+    const names = new Map();
+    for (const group of Map.groupBy(profiles, (p) => p.engine).values()) {
+        const keys = [...new Set(group.flatMap((p) => Object.keys(p.overrides)))].sort((a, b) => rank(a) - rank(b));
+        const labels = new Map(group.map((p) => [p, ""]));
+        for (const key of keys) {
+            const values = new Set(group.map((p) => JSON.stringify(p.overrides[key])));
+            if (values.size === 1) continue;
+            for (const peers of Map.groupBy(group, (p) => labels.get(p)).values()) {
+                if (peers.length < 2 || peers.every((p) => JSON.stringify(p.overrides[key]) === JSON.stringify(peers[0].overrides[key]))) continue;
+                for (const p of peers) if (Object.hasOwn(p.overrides, key)) {
+                    labels.set(p, [labels.get(p), `${settingName(key)} ${settingValue(key, p.overrides[key])}`].filter(Boolean).join(", "));
+                }
+            }
+        }
+        for (const p of group) {
+            const engine = engines.size > 1 && (p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio");
+            const label = [engine, labels.get(p)].filter(Boolean).join(" · ");
+            names.set(p.profileId, p.name || label || p.process.split("@")[0].trim() || p.label);
+        }
+    }
+    return names;
+}
 
 // A setting value with its unit, unless the slicer already wrote one ("15%").
 export const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
@@ -26,10 +85,10 @@ export function shortHash(side, other) {
 export const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
 export const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
 
-const PART_OF = { geometry: "Version", placement: "Placement", orientation: "Placement", "bed position": "Placement",
+const PART_OF = { geometry: "Model", placement: "Placement", orientation: "Placement", "bed position": "Placement",
     engine: "Slice profile", printer: "Slice profile", process: "Slice profile", filaments: "Slice profile", "preset source": "Slice profile",
     "preset contents": "Slice profile", "global settings": "Slice profile", "effective settings": "Slice profile", region: "Local modifier", "local operation": "Local modifier", "local settings": "Local modifier" };
-const PART_ORDER = ["Version", "Placement", "Slice profile", "Local modifier"];
+const PART_ORDER = ["Model", "Placement", "Slice profile", "Local modifier"];
 // What differs between the two sides, in the parts a Toolpath is made of. The list row's icon gives the kind.
 export function comparisonMeta(c) {
     if (c.kind === "geometry") return c.b ? "Two versions" : "Diff report";
@@ -39,7 +98,31 @@ export function comparisonMeta(c) {
     return [differ || (!missing && "Same inputs"), missing].filter(Boolean).join(" · ");
 }
 
-// The comparison's two sides, one part per row: Version, Placement, Slice profile and any Local modifier.
+export function replayOutcome(detail) {
+    if (detail?.origin !== "re-slice") return [];
+    const v = detail.verification;
+    const verdict = v?.verified === false ? "Verification failed" : v?.verified === true ? "Verified"
+        : v?.unavailable ?? "Verification unavailable";
+    const rows = [["Export", verdict, { cls: v?.verified === false ? "bad" : "" }]];
+    const result = { unchanged: "Extrusion unchanged", differs: "Extrusion differs", not_established: "Extrusion not established" };
+    for (const [label, status] of [["Standalone", detail.differences?.status], ["Export slice", v?.export], ["Embedded", v?.embedded]]) {
+        if (label !== "Standalone" && (!status || status === "unchanged")) continue;
+        rows.push([label, result[status] ?? "Extrusion unavailable"]);
+    }
+    return rows;
+}
+
+const accelerationLabels = new Map([["machine_max_acceleration_x", "X axis"], ["machine_max_acceleration_y", "Y axis"],
+    ["machine_max_acceleration_z", "Z axis"], ["machine_max_acceleration_e", "Extruder"], ["machine_max_acceleration_travel", "Travel"]]);
+
+// Studio can record separate normal and silent limits. Collapse only identical values.
+function acceleration(value) {
+    if (value == null) return "Not recorded";
+    const values = String(value).split(",");
+    return values.every((v) => v === values[0]) ? values[0] : String(value);
+}
+
+// The comparison's two sides, one part per row: Model, Placement, Slice profile and any Local modifier.
 // A part both sides share has the same value on both. A part that differs is followed by what differs
 // inside it. A value one side didn't record never counts as a difference. Checks that couldn't be
 // verified close the list. A Geometry comparison names its Versions.
@@ -61,7 +144,7 @@ export function sideParts(c, versions = {}) {
     const recorded = (x, y) => x == null && y == null ? [x, y] : [x ?? "Not recorded", y ?? "Not recorded"];
     const checks = Object.fromEntries((c.detail?.checks ?? []).map((k) => [k.name, k]));
     const version = (s, o) => s.version && s.version === o.version && s.sha256 !== o.sha256 ? `${s.version} · ${shortHash(s, o)}` : s.version;
-    part("Version", ...recorded(version(a, b), version(b, a)), { changed: a.sha256 != null && b.sha256 != null && a.sha256 !== b.sha256 });
+    part("Model", ...recorded(version(a, b), version(b, a)), { changed: a.sha256 != null && b.sha256 != null && a.sha256 !== b.sha256 });
     part("Placement", ...recorded(a.placement, b.placement), { changed: (a.placement != null && b.placement != null && a.placement !== b.placement)
         || checks.placement?.status === "different" });
     if (a.placement === b.placement && checks.placement?.status === "different" && a.modelToBed && b.modelToBed) {
@@ -69,7 +152,9 @@ export function sideParts(c, versions = {}) {
         part("Model origin", origin(a), origin(b), { sub: true });
     }
     const inside = [];
-    const add = (label, x, y, key) => { if (x !== y) inside.push({ label, a: x ?? "–", b: y ?? "–", sub: true, changed: true, ...(key && { title: key }) }); };
+    const add = (label, x, y, key, group) => {
+        if (x !== y) inside.push({ label, a: x ?? "–", b: y ?? "–", sub: true, changed: true, ...(key && { title: key, group }) });
+    };
     const known = (label, x, y) => { if (x != null && y != null) add(label, x, y); };
     known("Engine", a.engine, b.engine);
     known("Printer", a.printer, b.printer);
@@ -88,13 +173,32 @@ export function sideParts(c, versions = {}) {
     const presetsDiffer = namesDiffer || sourceDiffers || contentsDiffer;
     const changes = c.detail?.changes ?? [];
     const value = (v, unit) => v == null ? "–" : withUnit(v, unit);
-    if (presetsDiffer) {
+    if (!reslice) {
         const label = (key) => changes.find((ch) => ch.key === key)?.label ?? settingName(key);
-        const own = (s, key) => s.overrides?.[key] == null ? "Preset" : [s.overrides[key]].flat().join(", ");
-        for (const key of new Set([...Object.keys(a.overrides ?? {}), ...Object.keys(b.overrides ?? {})])) add(label(key), own(a, key), own(b, key), key);
-    } else {
+        const own = (s, key) => s.overrides[key] == null ? "Preset" : settingValue(key, s.overrides[key]);
+        if (a.overrides && b.overrides) {
+            for (const key of new Set([...Object.keys(a.overrides), ...Object.keys(b.overrides)])) {
+                if (!presetsDiffer && changes.some((ch) => ch.key === key && (ch.requested ||
+                    (own(a, key) === settingValue(key, ch.a) && own(b, key) === settingValue(key, ch.b))))) continue;
+                add(label(key), own(a, key), own(b, key), key, "Requested");
+            }
+        }
+    }
+    if (!presetsDiffer) {
+        if (reslice) {
+            for (const [key, label] of accelerationLabels) {
+                const limit = changes.find((ch) => ch.key === key);
+                if (!limit) continue;
+                const a = acceleration(limit.a), b = acceleration(limit.b);
+                add(label, a === b ? limit.a : a, a === b ? limit.b : b, key, "Acceleration limits · mm/s²");
+            }
+        }
         // A requested change is what the jobs asked for where the G-code shows no difference.
-        for (const ch of changes) add(`${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}`, value(ch.a, ch.unit), value(ch.b, ch.unit), ch.key);
+        for (const ch of changes) {
+            if (reslice && accelerationLabels.has(ch.key)) continue;
+            const display = (v) => v == null ? "Not recorded" : value(settingValue(ch.key, v), ch.unit);
+            add(ch.label ?? ch.key, display(ch.a), display(ch.b), ch.key, ch.requested ? "Requested" : "Effective · G-code");
+        }
     }
     part("Slice profile", a.profile ?? "Not recorded", b.profile ?? "Not recorded",
         { changed: (a.profile != null && b.profile != null && a.profile !== b.profile) || inside.length > 0 });
@@ -120,15 +224,12 @@ export function sideParts(c, versions = {}) {
     return parts;
 }
 
-export function estimateRows({ totals, filaments }) {
-    const rows = [];
-    if (totals?.estimatedPrintS) rows.push({ label: "Print time", unit: "s", values: totals.estimatedPrintS });
-    if (totals?.filamentWeightG) {
-        rows.push({ label: "Filament", unit: "g", values: totals.filamentWeightG });
-        for (const slot of filaments ?? []) rows.push({ label: slot.material, index: slot.index, unit: "g", values: slot });
-    }
-    if (totals?.filamentLengthMm) rows.push({ label: "Length", unit: "mm", values: totals.filamentLengthMm });
-    return rows;
+export function estimateRows({ totals, estimates }) {
+    return [
+        { label: "Print time", unit: "s", values: totals?.estimatedPrintS ?? estimates?.printTimeS },
+        { label: "Filament mass", unit: "g", values: totals?.filamentWeightG ?? estimates?.filamentWeightG },
+        { label: "Length", unit: "mm", values: totals?.filamentLengthMm ?? estimates?.filamentLengthMm },
+    ].filter((row) => estimates || row.values);
 }
 
 // Finding changes between the sides: a row for each kind that has any, then the checks whose findings
@@ -142,6 +243,47 @@ export function findingRows(changes) {
     if (!rows.length) rows.push(["Changes", "None", null]);
     if (changes.incomplete.length) rows.push(["Not compared", [...new Set(changes.incomplete.map(checkName))].join(", "), null]);
     return rows;
+}
+
+// A stack and its contact must be unambiguous on both jobs, not merely at a similar height.
+export function interfaceStacks(a, b, rail) {
+    if (!a?.placementId || a.placementId !== b?.placementId || !a.parent || a.parent !== b.parent) return [];
+    const patches = (s) => s.supportInterface?.find((r) => r.rule === "slice.interfaceLayers" && r.status === "completed")?.observed?.patches;
+    const left = patches(a), right = patches(b);
+    if (!left?.length || !right?.length || [...left, ...right].some((p) => !Array.isArray(p?.heights) || !p.heights.length ||
+        p.count !== p.heights.length || new Set(p.heights).size !== p.count || !p.heights.every(Number.isFinite) ||
+        !Number.isFinite(p.surfaceMm) || !["top", "bottom"].includes(p.face))) return [];
+    const available = new Map();
+    rail.forEach(([z], i) => available.set(z, available.has(z) ? null : i));
+    const stacks = [];
+    for (const p of left) {
+        const same = (q) => q.face === p.face && q.surfaceMm === p.surfaceMm;
+        const peers = right.filter(same);
+        if (peers.length !== 1 || left.filter(same).length !== 1) continue;
+        const [q] = peers;
+        if (![0, 1].every((i) => p.boundsMm?.min?.[i] < q.boundsMm?.max?.[i] && q.boundsMm?.min?.[i] < p.boundsMm?.max?.[i])) continue;
+        const contact = (x) => x.face === "top" ? Math.max(...x.heights) : Math.min(...x.heights);
+        const z = contact(p);
+        if (z !== contact(q)) continue;
+        const heights = [...new Set([...p.heights, ...q.heights])].sort((a, b) => a - b);
+        if (heights.some((v) => available.get(v) == null)) continue;
+        const rows = heights.map((v) => ({ z: v, index: available.get(v), contact: v === z, a: p.heights.includes(v), b: q.heights.includes(v) }));
+        if (rows.some((r) => r.a !== r.b)) stacks.push({ face: p.face, surfaceMm: p.surfaceMm, a: p.count, b: q.count, rows });
+    }
+    return stacks;
+}
+
+// Keep the role on each side separate from the operation that takes A to B.
+export function layerPaths(current) {
+    if (!current?.roles) return [];
+    const roles = Object.entries(current.roles);
+    const oneSided = roles.filter(([, r]) => r.change === "removed" || r.change === "added");
+    const priority = (name) => name === "support_interface" ? 0 : name === "support" ? 1 : 2;
+    const focus = oneSided.length ? oneSided : roles.filter(([, r]) => r.change !== "same");
+    const amount = (value) => Number.isFinite(value) ? `${value} mm` : "Unavailable";
+    return focus.sort(([a], [b]) => priority(a) - priority(b)).slice(0, 2).map(([role, { pathMm }]) => ({
+        label: titleCase(role.replaceAll("_", " ")), a: amount(pathMm.baseline), b: amount(pathMm.candidate), changed: true,
+    }));
 }
 
 // The pair's layer facts span both columns; a layer where the schedules part shows each side.

@@ -640,6 +640,22 @@ async function regionSetup(t) {
     return { ...setup, open, smaller, run, calls };
 }
 
+test("trial slicing keeps a new setup and derived Region out of catalogue refresh and reopen", async (t) => {
+    const { open, run, workspace } = await regionSetup(t);
+    const r = await open(), other = await open();
+    const before = r.status();
+    const target = { shape: "height", fromMm: 2, toMm: 4 };
+    const result = await run(r, { version: r.versions()[0].id, trial: true, overrides: { wall_loops: 3 },
+        modifiers: [{ id: "walls", kind: "settings", target, overrides: { wall_loops: 4 } }] });
+    assert.deepEqual(result.job.modifiers[0].target, target);
+    const bytes = readFileSync(path.join(workspace, result.artifact.folder, "job.json"));
+    assert.equal(result.toolpathKey, `trial:${result.sliceId}:${createHash("sha256").update(bytes).digest("hex")}`);
+    for (const scene of [r, other, await open()]) {
+        const status = scene.status();
+        for (const key of ["toolpaths", "sliceProfiles", "regions"]) assert.deepEqual(status[key], before[key]);
+    }
+});
+
 test("one cylinder Region takes two settings; its volume follows the pose while Print Z stays on the bed", async (t) => {
     const { open, run, workspace } = await regionSetup(t);
     const r = await open();

@@ -275,18 +275,22 @@ function spansAt(loops, axis, y, shape = {}) {
 function layerMoves(data, layer) {
     const { kind, widths, roles } = data;
     const moves = [];
-    let model = false, auxiliary = false;
+    let model = false, auxiliary = false, supportOnly = true;
     for (let i = layer.firstMove; i < layer.endMove; i++) {
         if (kind[i] !== EXTRUDE) continue;
         const role = ROLES[roles[i]];
         if (!role || role === "other") return { reason: "Line type unavailable" };
         if (role === "sparse_infill") model = true;
-        if (!material.has(role)) { auxiliary = true; continue; }
+        if (!material.has(role)) {
+            auxiliary = true;
+            if (role !== "support" && role !== "support_interface" && role !== "support_transition") supportOnly = false;
+            continue;
+        }
         if (!(widths[i] > 0 && Number.isFinite(widths[i]))) return { reason: "Line width unavailable" };
         const [x, y, u, v] = moveXY(data, i);
         moves.push({ i, role, a: [x, y], b: [u, v], radius: widths[i] / 2 });
     }
-    if (!model && !moves.length && auxiliary) return { excluded: true };
+    if (!model && !moves.length && auxiliary) return { excluded: true, supportOnly };
     return { moves };
 }
 
@@ -485,7 +489,7 @@ function identifyFeatures(groups, inputHash) {
     }
 }
 
-function record(group, rule, data, lastChecked) {
+function record(group, rule, data, lastChecked, supportBefore) {
     const { first, last, sample, layer, min, max, key } = group;
     const { layers, transform, lines } = data;
     const cutHeightMm = mm(layer.z - layer.height / 2);
@@ -497,6 +501,13 @@ function record(group, rule, data, lastChecked) {
     const moves = sample.moves.map((move) => ({ move, line: lines[move] }));
     const location = { at, boundsMm, layer: layer.index, layerRange: [first, last], heightRangeMm, cutHeightMm, moves };
     const observed = { ...sample.observed, checkedLayers: Math.max(0, Math.min(last, lastChecked) - first + 1), totalLayers: last - first + 1 };
+    // Preserve the original region, ID and raw layer range. Review can compare
+    // repeated transects across known support planes without merging witnesses.
+    if (key === "wallWidened") {
+        observed.transect = hash([sample.axis, ...[sample.start, sample.end, min, max].map((p) => p.map(mm))]);
+        observed.firstPrintZMm = mm(layers[first].z);
+        observed.supportOnlyBefore = supportBefore[first];
+    }
     const text = `${names[key]} · ${observed.modelWidthMm} mm`;
     finding(rule, { text, location, observed, featureKey: group.featureKey, region: boundsMm,
         severity: ["perimeters", "wallWidened"].includes(key) ? "medium" : "high" });
@@ -668,10 +679,12 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
         }
         Object.assign(sample.observed, { requiredDepthMm: mm(required), plannedDepthMm: mm(planned) });
     }
+    const supportBefore = new Uint32Array(layers.length + 1);
     result.slabs = [];
     scan: for (const layer of layers) {
         const i = layer.index;
-        const { moves, reason, excluded } = layerMoves(data, layer);
+        const { moves, reason, excluded, supportOnly } = layerMoves(data, layer);
+        if (supportOnly) supportBefore[i + 1] = supportBefore[i] + 1;
         if (excluded) { coverage.excluded++; continue; }
         if (reason) { gap ??= reason; continue; }
         const loops = cut(i);
@@ -762,7 +775,7 @@ export function checkSurvival(positions, { result, data, retry = false, workLimi
     if (!interrupted) identifyFeatures(groups, result.inputHash);
     for (const g of groups) {
         if (!interrupted && (g.key === "roofMissing" || g.key === "floorMissing")) measureSkin(g);
-        record(g, rules[g.key], data, lastChecked);
+        record(g, rules[g.key], data, lastChecked, supportBefore);
     }
     for (const rule of result.rules) {
         if (rule === rules.modifier || isUnsupportedRule(rule.rule) || isInterfaceRule(rule.rule)) continue;

@@ -28,6 +28,7 @@ async function provider(t) {
             return canvas.open(ctx);
         },
         act: (ctx, name, input = {}) => actions[name]({ ...ctx, input }),
+        close: (ctx) => canvas.onClose(ctx),
     };
     t.after(async () => {
         for (const instanceId of opened) await canvas.onClose({ instanceId }).catch(() => undefined);
@@ -95,6 +96,46 @@ test("session decisions locate closed panels by permanent item ID and bind their
     assert.equal((await second.act(reopen, "status")).view.compare, null);
     await second.act(reopen, "annotate", { id: shape.id, status: "resolved" });
     assert.deepEqual((await second.act(directory, "list_findings", query)).annotations.map((a) => a.itemId), [floor.itemId]);
+});
+
+test("session read finds a closed panel's note; a reply on resume preserves a resolved question without an answer", async (t) => {
+    const ws = workspace(t);
+    const api = await provider(t);
+    const original = ctxFor(ws.dir, "seat", { title: "Seat", files: [ws.tube] });
+    const { url } = await api.open(original);
+    const response = await fetch(new URL("ui", url), {
+        method: "POST", headers: { Origin: new URL(url).origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ kind: "annotate", input: { text: "Keep the bore?", at: [1, 2, 3] } }),
+    });
+    assert.equal(response.ok, true);
+    const { itemId, id, no } = await response.json();
+    await api.act(original, "annotate", { id, decision: { options: [{ role: "Current", name: "Bore", version: "tube.stl" }] }, status: "resolved" });
+    await api.act(original, "annotate", { text: "Other item" });
+    await api.close(original);
+    await assert.rejects(api.act(original, "status"), { code: "instance_unknown" });
+    const directory = ctxFor(ws.dir, "directory", {});
+    await api.open(directory);
+    const read = () => api.act(directory, "list_findings", { itemId, scope: "session" });
+    const { annotations: [saved, other] } = await read();
+    assert.equal(other, undefined);
+    assert.equal(saved.createdBy, "user");
+    assert.equal(saved.canvas.instanceId, original.instanceId);
+    assert.equal(saved.replies, undefined);
+    const resumed = ctxFor(ws.dir, saved.canvas.instanceId, {});
+    await api.open(resumed);
+    const before = await api.act(resumed, "status");
+    const reply = await api.act(resumed, "annotate", { itemId, text: "The bore is unchanged." });
+    assert.equal(reply.no, no);
+    const after = await api.act(resumed, "status");
+    assert.deepEqual(after.view, before.view);
+    assert.equal(after.review.selected, before.review.selected);
+    await api.close(resumed);
+    const { replies, ...parent } = (await read()).annotations[0];
+    assert.deepEqual(parent, saved);
+    assert.equal(parent.status, "resolved");
+    assert.equal(parent.decision.answer, undefined);
+    assert.equal(replies[0].replyId, reply.replyId);
+    assert.equal(replies[0].createdBy, "agent");
 });
 
 test("a panel restored without input rebuilds its latest scene, view and findings after a provider restart", async (t) => {

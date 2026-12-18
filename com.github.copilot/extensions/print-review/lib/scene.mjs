@@ -38,6 +38,7 @@ const CAMERAS = Object.keys(PRESETS);
 // The view whose own control made a change. State broadcasts carry it as `origin`, so that view keeps its
 // tab while other views follow an agent's change. Agent actions run outside it.
 const uiOrigin = new AsyncLocalStorage();
+const reviewPanels = new Set();
 const mm4 = (v) => Math.round(v * 1e4) / 1e4;
 const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
@@ -214,7 +215,8 @@ export class Review {
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture)).then((result) => ({ id: result.id ?? result.removed, no: result.no }));
+            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, message.noteId))
+                .then(({ id, removed, no, itemId, replyId }) => ({ id: id ?? removed, no, itemId, replyId }));
         }
         if (message.kind === "annotation") {
             return this.run(async () => {
@@ -382,11 +384,13 @@ export class Review {
         await this.server.start();
         this.stopWatchingProfiles = watchProfiles(this);
         this.stopWatchingRegions = watchRegions(this);
+        reviewPanels.add(this);
         return this;
     }
 
     async close() {
         this.closed = true;
+        reviewPanels.delete(this);
         this.stopWatchingProfiles?.();
         this.stopWatchingRegions?.();
         this.dropOverlay();
@@ -3010,8 +3014,42 @@ export class Review {
         };
     }
 
-    async annotate({ view, ...input }, createdBy = "agent", capture) {
+    async annotate({ view, ...input }, createdBy = "agent", capture, noteId) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
+        if (input.itemId !== undefined || input.replyId !== undefined) {
+            if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId"].includes(k))) {
+                throw new CanvasError("input_invalid", "Use only itemId, text and an optional replyId to reply.");
+            }
+            let result;
+            try {
+                result = await this.doc.reply(input, createdBy);
+            } catch (error) {
+                if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
+                throw new CanvasError("save_failed", "Could not save the reply.");
+            }
+            const { replies, ...receipt } = result;
+            // Patch only the conversation. A full scene refresh would reset live
+            // controls, including a layer drag or text selection in another panel.
+            for (const panel of new Set([...reviewPanels, this])) {
+                if (panel.doc.sessionFile !== this.doc.sessionFile) continue;
+                const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
+                if (!parent) continue;
+                parent.replies = replies;
+                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies });
+            }
+            return receipt;
+        }
+        if (noteId !== undefined) {
+            if (input.id || input.remove || typeof noteId !== "string" || !/^[a-f0-9-]{36}$/.test(noteId)) {
+                throw new CanvasError("input_invalid", "Invalid note ID.");
+            }
+            const posted = this.doc.annotations.find((a) => a.itemId === noteId);
+            if (posted) {
+                if (posted.createdBy !== createdBy || posted.text !== input.text) throw new CanvasError("input_invalid", "That note ID is already in use.");
+                return posted;
+            }
+        }
+        if (createdBy === "user" && !this.doc.sessionFile) throw new CanvasError("workspace_unavailable", "Saving a note requires a session workspace.");
         if (input.severity && !SEVERITIES.includes(input.severity)) throw new CanvasError("input_invalid", "bad severity");
         if (input.status && !STATUSES.includes(input.status)) throw new CanvasError("input_invalid", "bad status");
         if (input.kind && !ANNOTATION_KINDS.includes(input.kind)) throw new CanvasError("input_invalid", "bad kind");
@@ -3032,6 +3070,8 @@ export class Review {
         if (input.decision !== undefined) input.decision = bindDecision(this, input.decision, saved ?? prior?.view, input.id);
         // An edit keeps the subject the item had, including one derived for an older item.
         if (prior && !prior.subject) prior.subject = subjectOf(prior, this.subjectContext());
+        const before = prior && { ...prior };
+        const removed = input.remove && { annotations: this.doc.annotations, measurements: this.doc.measurements };
         let result;
         try {
             result = this.doc.annotate(input, createdBy, saved);
@@ -3040,10 +3080,29 @@ export class Review {
             throw error;
         }
         if (saved) result.subject = subjectOf(result, this.subjectContext());
+        if (noteId) result.itemId = noteId;
+        const { saved: stored } = await this.saveSession();
+        if (this.saveError) {
+            if (saved) {
+                this.doc.annotations = this.doc.annotations.filter((a) => a !== result);
+                if (this.doc.nextNo === result.no + 1) this.doc.nextNo--;
+            } else if (before) {
+                this.doc.annotations = this.doc.annotations.map((a) => a === prior ? before : a);
+            } else if (removed) {
+                this.doc.annotations = removed.annotations;
+                this.doc.measurements = removed.measurements;
+                this.doc.removedIds.delete(input.remove);
+                this.doc.dismissedFindings.delete(input.remove);
+            }
+            throw new CanvasError("save_failed", "Could not save the review.");
+        }
         if (input.show !== undefined && input.id) this.dismissHighlight(input.id);
+        if (saved && createdBy === "user") {
+            this.navigation = { version: this.navigation.version + 1, selected: result.id, reveal: false, created: true };
+            await this.persistScene();
+        }
         this.changed();
-        await this.saveSession();
-        return result;
+        return stored ? result : { ...result, saved: false };
     }
 
     // This canvas owns its comparison ids, so a lone id on an older item resolves here.

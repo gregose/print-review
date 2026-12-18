@@ -66,21 +66,26 @@
         <select id="measure-snap"><option value="auto">Auto</option><option value="vertex">Vertex</option><option value="edge">Edge</option><option value="face">Face</option><option value="centroid">Face centroid</option><option value="none">Off</option></select>
       </label>
       <button type="button" id="thinnest" title="Find the thinnest wall of the model on screen" hidden>Thinnest wall</button>
+      <button type="button" id="note-view" hidden>Use current view</button>
       <button type="button" id="tool-cancel" title="Esc">Exit</button>
     </div>
     <div id="message" class="overlay" hidden></div>
     <form id="composer" class="overlay" role="dialog" aria-labelledby="composer-title" hidden>
       <p id="composer-title"></p>
-      <textarea id="note-text" rows="2" maxlength="2000" placeholder="What should the user check here?" aria-label="Note text"></textarea>
-      <label class="check-line"><input type="checkbox" id="note-decision" aria-controls="decision-fields">Needs decision</label>
-      <div id="decision-fields" hidden></div>
-      <div class="composer-row">
+      <textarea id="note-text" rows="3" maxlength="2000" placeholder="Write a note…" aria-label="Note text" aria-keyshortcuts="Meta+Enter Control+Enter"></textarea>
+      <details id="note-options">
+        <summary>More options</summary>
         <label>Severity
           <select id="note-severity"><option value="">Note</option><option value="info">Info</option><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select>
         </label>
+        <label class="check-line"><input type="checkbox" id="note-decision" aria-controls="decision-fields">Needs decision</label>
+        <div id="decision-fields" hidden></div>
+      </details>
+      <p id="note-error" role="alert"></p>
+      <div class="composer-row">
         <span class="spacer"></span>
         <button type="button" id="composer-cancel">Cancel</button>
-        <button type="submit" id="composer-save" class="primary">Add note</button>
+        <button type="submit" id="composer-save" class="primary">Post note</button>
       </div>
     </form>
     <div id="compare-bar" class="overlay" role="toolbar" aria-label="Comparison" hidden></div>

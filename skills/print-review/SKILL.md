@@ -55,7 +55,7 @@ and check `status` before relying on the current view.
 | `set_model_color` | Give `object` (version or Other model ID or unique label) and `color`: Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or `#RRGGBB`. `modelColor` returns the choice, assigned Auto color, displayed name and hex. This changes display across placements, not filament. |
 | `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. |
 | `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
-| `annotate` | Pin a note or finding (`text`, `at` or `measurementId`, `severity`, `status`, `show: false` to start it hidden, and `comparisonId` to file it under a comparison, where the user sees it first). Update with `id`, delete an annotation or measurement with `remove`. Returns the annotation with its `no` and `subject`, taken from the comparison, measurement, visible toolpath or measured version. |
+| `annotate` | Post `text` on the current view, optionally with a pin (`at`), `measurementId`, `severity` for a finding, `status`, `show: false` or `comparisonId`. Returns the item with its `no`, `itemId` and `subject`. Reply with `itemId`, `text` and optional `replyId`. Edit with `id`, delete an annotation or measurement with `remove`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified toolpath, `featureSurvival`, `unsupportedExtrusion` and `supportInterface`. Use `toolpathKey` from `status.toolpaths[].toolpathKey` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) or a `regionId` from `status.regions` with `toolpathKey` to check unsupported extrusion and support interfaces inside it. Use `deep: false` to read current results immediately. |
 | `list_findings` | Combine `subject`, `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `subject` is what was reviewed, copied from `status` (each version, toolpath and comparison has one) or a returned item: `{"type":"toolpathComparison","a":"<toolpathKey>","b":"<toolpathKey>"}` finds notes on that pair only, not on either side. Other forms: `{"type":"version","sha256"}`, `{"type":"toolpath","key"}`, `{"type":"geometryComparison","a","b"}` and the fallback `{"type":"modelSet","reviewKey"}`. `kind: "measurement"` lists measurements only. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `support_interface`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes numbered items with their views, model colors and placements into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`). Models and toolpaths stay separate. It never commits. |
@@ -682,6 +682,17 @@ Limits to state when they matter:
   the clearance with the printer's measured tolerances.
 
 ## Review workflow
+
+When the user refers to a discussion, read `list_findings` on that turn. Use `itemId` to
+read one item with its `replies`, or `scope: "session"` to find it across saved reviews.
+Match the canvas and number together. For a linked measurement, reply to the note's `itemId`.
+If the panel is closed, resume `canvas.instanceId` without replacement input and read the
+item again. A null instance means the matching scene is no longer saved.
+
+To continue that thread, call `annotate` with just `{"itemId":"<parent itemId>","text":"The mounting face stays flat.","replyId":"mounting-face-1"}`.
+Choose a fresh ID before posting and reuse that ID and text on retry. Check the returned
+`replyId` and `no`. Replies preserve the opening text, author, view and status. Use
+`select_review_item` only for requested navigation; resolve or reopen separately.
 
 Prepare evidence without moving the user: stage versions with `load` and `version: true`,
 add comparisons with `show: false`, then pass `show: false` and `view` to `measure` or

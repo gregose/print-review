@@ -1188,6 +1188,7 @@ async function applyState(next, local = false) {
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
     selectedFinding = next.navigation.selected;
+    if (navigate) openThread = next.annotations.find((a) => a.id === selectedFinding)?.itemId;
     if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
     const panel = navigate && next.navigation.panel;
     // Open new links once. Later redraws and filters respect a closed group.
@@ -1343,6 +1344,7 @@ const ICONS = {
     mesh: "M2.5 5.5L7.5 1.5l6 3-1 7.5-6.5 2.5-4-4.5zM7.5 1.5L7 8.5l6.5-4M7 8.5l5.5 3.5M7 8.5l-.5 5.5M7 8.5L2.5 5.5M7 8.5l-5 1.5",
     kindGeometry: "M2.5 6.5h7v7h-7zM6.5 2.5h7v7h-7z",
     note: "M8 14.5s4.5-4.2 4.5-8a4.5 4.5 0 0 0-9 0c0 3.8 4.5 8 4.5 8zM8 5v3",
+    reply: "M6 3 1.5 7.5 6 12M2 7.5h6c4 0 6 2 6 6",
     finding: "M8 1.5l7 12H1zM8 5.8v3.1M8 11v.1",
     decision: "M8 1l7 7-7 7-7-7zM6.4 6.4a1.6 1.6 0 1 1 2.3 1.4c-.5.25-.7.5-.7 1M8 11v.1",
     eye: "M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4z",
@@ -1701,8 +1703,9 @@ function selectFinding(id) {
     const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
         scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
     // Re-selecting the same pin at the same camera causes no scene update.
-    if (entry.measurementId && id === selectedFinding && !expanded.has(entry.measurementId)) {
-        expanded.add(entry.measurementId);
+    if (id === selectedFinding && entry.text) {
+        openThread = entry.itemId;
+        if (entry.measurementId) expanded.add(entry.measurementId);
         showTab("review");
         renderReview();
         $(`finding-${id}`)?.scrollIntoView({ block: "nearest" });
@@ -4851,7 +4854,7 @@ function pointSpec(pick, snap = $("measure-snap").value) {
 
 async function postAction(message) {
     const create = message.kind === "measure" && !message.preview ||
-        message.kind === "annotate" && !message.input.id && !message.input.remove;
+        message.kind === "annotate" && !message.input.id && !message.input.remove && !message.input.itemId;
     if (create || message.kind === "select_review_item") {
         flushRail();
         await pendingView;
@@ -4869,7 +4872,7 @@ const TOOL_INFO = {
     angle: { name: "Angle", hint: ["Click the first point", "Click the corner", "Click the third point"], snap: true },
     circle: { name: "Circle", hint: ["Click a round edge"], snap: false },
     thickness: { name: "Thickness", hint: ["Click a surface; the wall behind it is measured"], snap: true },
-    note: { name: "Note", hint: ["Click where the note belongs"], snap: false },
+    note: { name: "Note", hint: ["Pick a point"], snap: false },
 };
 
 function renderToolStrip() {
@@ -4884,6 +4887,7 @@ function renderToolStrip() {
     $("tool-hint").textContent = snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
     $("snap-field").hidden = !info.snap;
     $("thinnest").hidden = tool !== "thickness";
+    $("note-view").hidden = tool !== "note";
 }
 
 function clearSnapCheck() {
@@ -5266,7 +5270,7 @@ glCanvas.addEventListener("pointerleave", () => {
 
 // ---------- Note composer ----------
 
-let composing = null; // { at } or { measurementId }
+let composing = null;
 
 function decisionFields() {
     const plan = comparePlan();
@@ -5312,13 +5316,19 @@ $("note-decision").addEventListener("change", () => {
 });
 
 function openComposer(target) {
-    composing = target;
+    if (composing) {
+        $("note-text").focus();
+        return;
+    }
+    composing = { ...target, noteId: crypto.randomUUID() };
     const box = $("composer");
     const measurement = target.measurementId ? state.measurements.find((m) => m.id === target.measurementId) : null;
     $("composer-title").textContent = measurement
         ? `Note on ${measurement.label || measurement.headline}`
-        : `Note at ${target.at.map((v) => fmt(v, 1)).join(", ")}`;
+        : target.at ? `Note at ${target.at.map((v) => fmt(v, 1)).join(", ")}` : "Note on current view";
     $("note-text").value = "";
+    $("note-options").open = false;
+    $("note-error").textContent = "";
     $("note-severity").value = "";
     $("note-decision").checked = false;
     $("decision-fields").hidden = true;
@@ -5336,7 +5346,7 @@ function openComposer(target) {
 }
 
 function closeComposer() {
-    if ($("composer").hidden) return;
+    if ($("composer").hidden || composing?.posting) return;
     $("composer").hidden = true;
     if (composing?.measurementId) $("labels").querySelector(".add-note")?.focus({ preventScroll: true });
     else clearGroup(pendingGroup);
@@ -5344,13 +5354,15 @@ function closeComposer() {
     requestRender();
 }
 
+$("note-view").addEventListener("click", () => openComposer({}));
 $("composer-cancel").addEventListener("click", () => closeComposer());
-$("composer").addEventListener("submit", (event) => {
+$("composer").addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!composing || composing.posting) return;
     const text = $("note-text").value.trim();
     if (!text) {
         $("note-text").focus();
-        showToast("Write the note first", true);
+        $("note-error").textContent = "Write the note first.";
         return;
     }
     const severity = $("note-severity").value;
@@ -5366,11 +5378,29 @@ $("composer").addEventListener("submit", (event) => {
     // A note made while a comparison is open is one of its findings.
     if (state?.compare?.id && !composing?.measurementId) input.comparisonId = state.compare.id;
     if (composing?.measurementId) input.measurementId = composing.measurementId;
-    else input.at = composing.at;
-    submit({ kind: "annotate", input }, () => {
-        closeComposer();
-        showToast(severity ? `${titleCase(severity)} finding added` : "Note added");
-    });
+    else if (composing.at) input.at = composing.at;
+    composing.posting = true;
+    $("note-error").textContent = "";
+    $("composer-save").textContent = "Posting…";
+    for (const control of $("composer").elements) control.disabled = true;
+    let result;
+    try {
+        result = await postAction({ kind: "annotate", input, noteId: composing.noteId });
+        if (result?.itemId !== composing.noteId || !result.no) throw new Error("Could not confirm the note. Try again.");
+    } catch (error) {
+        $("note-error").textContent = error.message;
+        return;
+    } finally {
+        composing.posting = false;
+        $("composer-save").textContent = "Post note";
+        for (const control of $("composer").elements) control.disabled = false;
+    }
+    setTool(null);
+    showTab("review");
+    if (narrow.matches) setDrawer(true);
+    await chain;
+    $(`finding-${result.id}`)?.focus();
+    showToast(`${severity ? "Finding" : "Note"} ${result.no} posted`, false, null, true);
 });
 $("note-text").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) $("composer").requestSubmit();
@@ -5406,7 +5436,7 @@ glCanvas.addEventListener("pointerdown", (event) => {
 });
 glCanvas.addEventListener("pointerup", (event) => {
     // A click, not an orbit drag.
-    if (busy || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
+    if (busy || composing || snapCheck || !pointerDown || event.button !== 0 || Math.hypot(event.clientX - pointerDown.x, event.clientY - pointerDown.y) > 4) return;
     if (!tool) {
         if (hitModifier(event)) {
             const slice = sliceById(state.toolpath.key);
@@ -5542,6 +5572,100 @@ function analysisDetails(a, text, grouped) {
     text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
 }
 
+let openThread;
+const replyDrafts = new Map();
+const authorName = (by) => by === "user" ? "You" : by ? titleCase(by) : "Unknown";
+const replyCount = (n) => n ? `${n} ${n === 1 ? "reply" : "replies"}` : "Reply";
+
+function appendReplies(list, replies) {
+    for (const reply of replies.slice(list.childElementCount)) {
+        const date = new Date(reply.createdAt);
+        list.append(el("li", {},
+            el("strong", { text: authorName(reply.createdBy) }), " ",
+            el("time", { class: "muted", datetime: reply.createdAt, title: date.toLocaleString(),
+                text: date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
+            el("p", { text: reply.text })));
+    }
+}
+
+function updateReplies({ itemId, replies }) {
+    const a = state.annotations.find((item) => item.itemId === itemId);
+    if (!a) return;
+    a.replies = replies;
+    const list = $(`replies-${itemId}`);
+    if (list) appendReplies(list, replies);
+    const count = $(`reply-count-${itemId}`);
+    if (count) count.textContent = replyCount(replies.length);
+}
+
+function conversation(a) {
+    const { itemId, no, replies = [] } = a;
+    if (openThread !== itemId) {
+        const toggle = el("button", { type: "button", id: `thread-${itemId}`, class: "review-link",
+            "aria-label": `Reply to item ${no}` }, icon("reply"),
+            el("span", { id: `reply-count-${itemId}`, text: replyCount(replies.length) }));
+        toggle.addEventListener("click", () => {
+            openThread = itemId;
+            renderReview();
+            $(`reply-${itemId}`).focus();
+        });
+        return el("div", { class: "conversation" }, toggle);
+    }
+
+    const list = el("ul", { id: `replies-${itemId}`, role: "log", "aria-label": `Replies to item ${no}` });
+    appendReplies(list, replies);
+    const draft = replyDrafts.get(itemId) ?? { text: "" };
+    const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000, placeholder: "Write a reply…",
+        "aria-label": `Reply to item ${no}`, "aria-keyshortcuts": "Meta+Enter Control+Enter" });
+    const send = el("button", { type: "submit", id: `send-${itemId}`, class: "primary" });
+    const error = el("p", { role: "alert" });
+    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field, error,
+        el("div", { class: "composer-row" }, el("span", { class: "spacer" }), send));
+    function refresh(current = form) {
+        const submit = current.querySelector("button[type=submit]");
+        const input = current.querySelector("textarea");
+        if (input.value !== draft.text) input.value = draft.text;
+        current.querySelector("[role=alert]").textContent = draft.error ?? "";
+        submit.textContent = draft.pending ? "Posting…" : "Reply";
+        submit.setAttribute("aria-disabled", String(Boolean(draft.pending) || !draft.text.trim()));
+    }
+    field.addEventListener("input", () => {
+        draft.text = field.value;
+        draft.error = "";
+        replyDrafts.set(itemId, draft);
+        refresh();
+    });
+    field.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            form.requestSubmit();
+        }
+    });
+    form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const text = draft.text.trim();
+        if (!text || draft.pending) return;
+        if (draft.attempt?.text !== text) draft.attempt = { itemId, text, replyId: crypto.randomUUID() };
+        draft.pending = true;
+        draft.error = "";
+        refresh();
+        try {
+            const receipt = await postAction({ kind: "annotate", input: draft.attempt });
+            if (receipt?.replyId !== draft.attempt.replyId) throw new Error("Could not confirm the reply. Try again.");
+            if (draft.text.trim() === text) draft.text = "";
+            draft.attempt = null;
+            showToast(`Reply posted on item ${no}`, false, null, true);
+        } catch (error) {
+            draft.error = error.message;
+        } finally {
+            draft.pending = false;
+            refresh($(`conversation-${itemId}`) ?? form);
+        }
+    });
+    refresh();
+    return form;
+}
+
 function noteLine(a, grouped = false) {
     const sev = a.kind === "finding" ? a.severity : "note";
     // Every row's eye sits in the same column (third from the right), so slots without a button are kept.
@@ -5551,18 +5675,19 @@ function noteLine(a, grouped = false) {
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
             submit({ kind: "annotation", id: a.id, visible: !shown })));
     } else actions.append(el("span", { class: "icon-space" }));
-    if ((a.kind === "finding" || a.decision) && a.status === "open") {
-        actions.append(iconButton("check", "Mark resolved", () => submit({ kind: "annotate", input: { id: a.id, status: "resolved" } })));
-    } else actions.append(el("span", { class: "icon-space" }));
+    const open = a.status === "open";
+    actions.append(iconButton(open ? "check" : "back", open ? "Resolve" : "Reopen", () =>
+        submit({ kind: "annotate", input: { id: a.id, status: open ? "resolved" : "open" } }), { id: `resolve-${a.itemId}` }));
     actions.append(iconButton("trash", "Delete note", () => submit({ kind: "annotate", input: { remove: a.id } })));
     const no = pinNo(a.id);
     const c = a.comparisonId ? comparisonById(a.comparisonId) : null;
     // Severity is a dot in the pin's colour and a word, not a pill, so nothing reads as a control.
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
-        el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
+        el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("strong", { text: authorName(a.createdBy) }),
+            el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
             el("span", { text: a.decision && a.status === "open" ? "Needs decision"
                 : a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
-        el("span", { text: a.text }),
+        el("span", { class: "opening", text: a.text }),
         c && !a.decision && !(grouped && a.analysis?.rule === "export.extrusion")
             ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     for (const option of a.decision?.options ?? []) {
@@ -5576,7 +5701,13 @@ function noteLine(a, grouped = false) {
     const line = el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
         annotationMark(a), text, actions);
-    if (!a.decision) return line;
+    const detail = el("div", { class: a.decision ? "decision" : "annotation" }, line);
+    if (a.decision) detail.append(evidenceLinks(a));
+    detail.append(conversation(a));
+    return detail;
+}
+
+function evidenceLinks(a) {
     const links = el("div", { class: "evidence" });
     for (const id of a.decision.evidence) {
         const entry = [...state.measurements, ...state.annotations].find((item) => item.itemId === id);
@@ -5588,7 +5719,7 @@ function noteLine(a, grouped = false) {
         link.addEventListener("click", () => selectFinding(entry.id));
         links.append(link);
     }
-    return el("div", { class: "decision" }, line, links);
+    return links;
 }
 
 const filters = {};
@@ -5843,9 +5974,14 @@ function renderReview() {
     }
     if (filtering && !rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
     const list = $("review-list");
-    const focus = list.contains(document.activeElement) && document.activeElement.id;
+    const active = document.activeElement;
+    const focus = list.contains(active) && active.id;
     list.replaceChildren(...rows);
-    if (focus) $(focus)?.focus({ preventScroll: true });
+    if (focus) {
+        const next = $(focus);
+        next?.focus({ preventScroll: true });
+        if (next instanceof HTMLTextAreaElement) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+    }
     // Hide all / Show all covers every measurement and pinned note.
     const hideable = [...measurements, ...annotations.filter((a) => a.position)];
     const anyShown = hideable.some((x) => x.visible !== false);
@@ -6048,6 +6184,7 @@ function connect() {
             latestState = message.state;
             enqueue(() => (latestState === message.state ? applyState(message.state, message.origin === viewId) : undefined));
         }
+        else if (message.type === "replies") enqueue(() => updateReplies(message));
         else if (message.type === "screenshot") enqueue(() => answerScreenshot(message));
     };
     events.onerror = () => {

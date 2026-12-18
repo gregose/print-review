@@ -1130,11 +1130,13 @@
                 },
                 {
                     "name": "annotate",
-                    "description": "Add, update or remove a note or finding pinned at a point (or attached to a measurement). Findings carry severity and status and are saved in the review file. The result's subject comes from the comparison, measurement, visible toolpath or measured version and stays on edits. Give text (+ at or measurementId) to add; id to update; remove to delete an annotation or measurement.",
+                    "description": "Give text to post a note on the current view, optionally at a point or linked by measurementId. Severity creates a finding. Use itemId and text to reply on the same number without changing the subject, view or status. Returns the saved replyId. Use id to edit, remove to delete an annotation or measurement.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "itemId": { "type": "string", "minLength": 1, "description": "Reply to this note or finding from list_findings." },
+                            "replyId": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$", "description": "Unique message ID. Reuse with the same itemId and text on retry." },
                             "view": { "type": "object", "description": "View to save with a new annotation without moving the user. Same fields as set_view. Defaults to the current view." },
                             "decision": {
                                 "description": "Mark the text as a decision. Name each option and its role, using an exact version ID or unique label. List related itemIds as evidence. Set to null to withdraw the ask.",
@@ -1219,16 +1221,13 @@
                                 "description": "Show (default) or hide the pin in the view. On an update (id), shows or hides that annotation."
                             }
                         },
-                        "not": {
-                            "anyOf": [
-                                {
-                                    "required": [
-                                        "id",
-                                        "remove"
-                                    ]
-                                }
-                            ]
-                        }
+                        "if": { "anyOf": [{ "required": ["itemId"] }, { "required": ["replyId"] }] },
+                        "then": {
+                            "required": ["itemId", "text"],
+                            "properties": { "itemId": {}, "text": {}, "replyId": {} },
+                            "additionalProperties": false
+                        },
+                        "else": { "not": { "required": ["id", "remove"] } }
                     }
                 },
                 {
@@ -1279,11 +1278,12 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read annotations (highest severity first) and measurements. Use needsDecision for open asks and scope: session to find their saved canvas, number and itemId. Give subject from status or a returned item to read what one Version, Toolpath or comparison pair was reviewed for; every filter combines with AND.",
+                    "description": "Read annotations with attributed replies and measurements. Target a conversation by itemId. Use needsDecision for open asks and scope: session to find saved items and their canvas even when closed. Give subject from status or a returned item to filter by Version, Toolpath or comparison pair. Filters combine with AND.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "itemId": { "type": "string", "minLength": 1, "description": "Read just this Review item, including its replies." },
                             "needsDecision": { "type": "boolean", "description": "Only explicitly marked open decisions." },
                             "scope": { "type": "string", "enum": ["canvas", "session"], "default": "canvas" },
                             "status": {

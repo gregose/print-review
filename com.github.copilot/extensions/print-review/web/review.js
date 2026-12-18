@@ -437,7 +437,8 @@ export function subjectLabels(subjects, name) {
 
 // One predicate for the panel and list_findings. Measurements match directly only on Subject, Source and
 // Kind: they have no status, severity, rule, category or decision.
-export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {
+export function matchesFinding(a, { itemId, status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {
+    if (itemId !== undefined && a.itemId !== itemId) return false;
     if (measurement) {
         return !needsDecision && !status && !severity && !rule && !inputHash && !category && (!kind || kind === "measurement")
             && (!source || matchesSource(a, source)) && (!subject || sameSubject(a.subject, subject));

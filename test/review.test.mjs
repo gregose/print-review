@@ -78,13 +78,18 @@ test("combined Review filters retain measurement context and edits when analysis
     record();
     const { itemId, view } = r.reviewItem(evidence.id);
     await r.annotate({ id: evidence.id, status: "resolved" });
+    const reply = await r.handleUi({ kind: "annotate", input: { itemId, text: "Check the next layer too." } });
     await r.setRendering(true);
     record();
+    await r.saveReview({});
     const filter = { ...query, status: "resolved", kind: "finding", severity: "medium" };
     const { annotations, measurements } = r.listFindings(filter);
     assert.deepEqual(annotations.map((a) => a.itemId), [itemId]);
     assert.equal(annotations[0].analysis.featureKey, "roof");
     assert.deepEqual(annotations[0].view, view);
+    assert.equal(annotations[0].createdBy, "analysis");
+    assert.equal(annotations[0].replies[0].replyId, reply.replyId);
+    assert.deepEqual(JSON.parse(readFileSync(r.doc.sessionFile)).annotations.find((a) => a.itemId === itemId).replies, annotations[0].replies);
     assert.deepEqual(measurements.map((entry) => entry.id), [m.id]);
     for (const field of [{ status: "open" }, { kind: "note" }, { severity: "high" }, { category: "defect" },
         { rule: "slice.wallMissing" }, { inputHash: query.inputHash.slice(0, 7) }]) {
@@ -565,6 +570,107 @@ test("two panels on one review agree on numbers after each saves", async (t) => 
     assert.equal(numbers(two)[a.id], 1);
     assert.equal(numbers(two)[b.id], 2);
     assert.doesNotMatch(two.doc.mergeNote ?? "", /changed in both/, "a number alone is not a conflict");
+});
+
+test("overlapping replies keep both authors and the linked note through a stale panel's unrelated save", async (t) => {
+    const workspace = tempDir(t);
+    const one = await open(t, workspace);
+    const m = await one.measure({ kind: "extents" });
+    const { itemId, id, no } = await one.handleUi({ kind: "annotate", input: { text: "Keep the seat.", measurementId: m.id } });
+    const [two, stale] = await Promise.all([open(t, workspace), open(t, workspace)]);
+    const before = structuredClone(one.reviewItem(id));
+    const scene = one.publicState();
+    const [agent, user] = await Promise.all([
+        one.run((r) => r.annotate({ itemId, text: "Keep the rim too?" })),
+        two.handleUi({ kind: "annotate", input: { itemId, text: "Keep the holes." } }),
+    ]);
+    assert.notEqual(agent.replyId, user.replyId);
+    assert.deepEqual(one.publicState().navigation, scene.navigation);
+    assert.deepEqual(one.publicState().view, scene.view);
+    assert.equal(one.version, scene.version);
+    const disk = () => JSON.parse(readFileSync(one.doc.sessionFile, "utf8"));
+    const { replies, ...parent } = disk().annotations[0];
+    assert.deepEqual(parent, JSON.parse(JSON.stringify(before)));
+    assert.deepEqual(replies.map((r) => [r.replyId, r.createdBy, r.text]).sort(), [
+        [agent.replyId, "agent", "Keep the rim too?"], [user.replyId, "user", "Keep the holes."],
+    ].sort());
+    assert.ok(replies.every((r) => Number.isFinite(Date.parse(r.createdAt))));
+    await two.annotate({ id, status: "resolved" });
+    await stale.handleUi({ kind: "annotation", id, visible: false });
+    assert.equal((await stale.annotate({ text: "Another note" })).no, no + 1);
+    const { annotations, measurements } = (await open(t, workspace)).listFindings({ itemId });
+    assert.deepEqual(measurements, []);
+    assert.equal(annotations.length, 1);
+    assert.equal(annotations[0].visible, false);
+    assert.equal(annotations[0].status, "resolved");
+    assert.deepEqual(annotations[0].replies, replies);
+    assert.equal(annotations[0].measurementId, m.id);
+});
+
+test("deleting a discussion checks the offered reply under the shared writer lock", async (t) => {
+    const workspace = tempDir(t);
+    const panel = await open(t, workspace);
+    const measurement = await panel.measure({ kind: "extents" });
+    const { id, itemId } = await panel.annotate({ text: "Check the edge.", measurementId: measurement.id });
+    const remove = (lastReplyId) => panel.handleUi({ kind: "annotate", input: { remove: id }, lastReplyId });
+    const first = await panel.annotate({ itemId, text: "Keep the corner." });
+    await assert.rejects(remove(), { code: "discussion_changed" });
+    const other = await open(t, workspace);
+    const [second] = await Promise.all([
+        other.annotate({ itemId, text: "And the rim." }),
+        assert.rejects(remove(first.replyId), { code: "discussion_changed" }),
+    ]);
+    assert.deepEqual(panel.reviewItem(id).replies.map((r) => r.replyId), [first.replyId, second.replyId]);
+    assert.equal(panel.saveError, null);
+    const untouched = await panel.annotate({ text: "Temporary" });
+    await panel.handleUi({ kind: "annotate", input: { remove: untouched.id } });
+    const restored = await open(t, workspace);
+    assert.deepEqual(restored.doc.annotations, [panel.reviewItem(id)]);
+    await remove(second.replyId);
+    await other.annotate({ text: "Independent change" });
+    const saved = await open(t, workspace);
+    assert.equal(saved.listFindings({ itemId }).annotations.length, 0);
+    assert.equal(saved.doc.measurements[0].id, measurement.id);
+});
+
+test("failed posts stay unpublished; retries after failure or lost acknowledgement append once", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const note = { kind: "annotate", noteId: crypto.randomUUID(), input: { text: "Check this view." } };
+    r.doc.workspacePath = path.join(fixtures, "pin.stl");
+    await assert.rejects(r.handleUi(note), { code: "save_failed" });
+    assert.equal(r.publicState().annotations.length, 0);
+    r.doc.workspacePath = workspace;
+    const receipt = await r.handleUi(note);
+    assert.deepEqual(await r.handleUi(note), receipt);
+    const { itemId, id } = receipt;
+    const input = { itemId, text: "Leave it square.", replyId: "square-1" };
+    const revision = r.version;
+    r.doc.workspacePath = r.doc.sessionFile;
+    await assert.rejects(r.handleUi({ kind: "annotate", input }), { code: "save_failed" });
+    assert.equal(r.version, revision);
+    assert.equal(r.reviewItem(id).replies, undefined);
+    r.doc.workspacePath = workspace;
+    await r.saveReview({});
+    assert.equal(JSON.parse(readFileSync(r.doc.sessionFile)).annotations[0].replies, undefined);
+    const second = await open(t, workspace);
+    const post = (panel) => panel.handleUi({ kind: "annotate", input });
+    const [a, b] = await Promise.all([post(r), post(second)]);
+    assert.equal(a.replyId, input.replyId);
+    assert.deepEqual(a, b);
+    const restored = await open(t, workspace);
+    assert.deepEqual(await post(restored), a);
+    assert.equal(restored.reviewItem(id).replies.length, 1);
+    assert.equal(restored.reviewItem(id).position, null);
+    assert.equal(restored.reviewItem(id).no, 1);
+    for (const extra of [{ status: "resolved" }, { id }, { remove: id }, { view: {} }, { createdBy: "agent" }, { text: " " }, { text: "Edited" }]) {
+        await assert.rejects(r.handleUi({ kind: "annotate", input: { ...input, ...extra } }), { code: "input_invalid" });
+    }
+    await assert.rejects(r.annotate(input), { code: "input_invalid" });
+    await r.annotate({ remove: id });
+    await assert.rejects(post(second), { code: "not_found" });
+    await second.annotate({ text: "Next" });
+    assert.deepEqual((await open(t, workspace)).listFindings({ itemId }).annotations, []);
 });
 
 test("a review saved before numbering gets numbers in list order, measurements first", async (t) => {

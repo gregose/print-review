@@ -127,7 +127,29 @@
 .evidence .review-link { text-align: left; overflow-wrap: anywhere; }
 #filter-panel .check-line, .check-line { display: flex; gap: 5px; align-items: center; justify-content: flex-start; }
 #composer { max-width: calc(100% - 16px); max-height: calc(100% - 16px); overflow: auto; }
-.composer-row { flex-wrap: wrap; }
+.composer-row, .sev-line { flex-wrap: wrap; }
+#note-options summary { cursor: pointer; color: var(--muted); }
+#note-options label { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+#note-options label:first-of-type { justify-content: space-between; }
+#note-error, .conversation [role="alert"] { color: var(--danger); overflow-wrap: anywhere; }
+#note-error:empty, .conversation [role="alert"]:empty { display: none; }
+.conversation { margin: 0 4px 4px 28px; }
+.conversation .review-link { min-height: 24px; padding: 2px 4px; }
+form.conversation { display: grid; gap: 6px; margin-block: 6px 10px; }
+.conversation ul:empty { display: none; }
+.conversation li { border-top: 1px solid var(--line); padding: 8px 0; }
+.conversation time { font-size: 11px; margin-inline-start: 3px; }
+.conversation p, .note-text .opening { white-space: pre-wrap; overflow-wrap: anywhere; }
+.conversation textarea { width: 100%; resize: vertical; min-height: 46px; }
+.conversation textarea::placeholder, #note-text::placeholder { color: var(--muted); opacity: 1; }
+.conversation button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+.sev-line strong { color: var(--fg); }
+.delete-question { padding-block: 6px; }
+.delete-question .composer-row { margin-top: 6px; }
+.delete-question .armed { color: var(--danger); border-color: var(--danger); }
+.note-line:has(~ form.conversation) { position: relative; }
+.note-line:has(~ form.conversation) .row-actions { position: absolute; right: 0; top: 0; }
+.note-line:has(~ form.conversation) .sev-line { min-height: 24px; padding-inline-end: 78px; }
 #decision-fields .option { display: grid; grid-template-columns: 2fr 3fr; gap: 4px; margin-bottom: 6px; }
 #decision-fields .option span { grid-column: 1 / -1; color: var(--muted); overflow-wrap: anywhere; }
 #decision-fields input[type="text"] { width: 100%; min-width: 0; }

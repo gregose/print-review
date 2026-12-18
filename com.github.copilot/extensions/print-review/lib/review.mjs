@@ -17,6 +17,18 @@ const withUser = (entry) => (entry && typeof entry === "object"
     : entry);
 const MAX_OVERLAY_POINTS = 400;
 
+// Different panels have separate scene queues but can write the same review.
+const writers = new Map();
+async function writeReview(file, update) {
+    const pending = (writers.get(file) ?? Promise.resolve()).then(update, update);
+    writers.set(file, pending);
+    try {
+        return await pending;
+    } finally {
+        if (writers.get(file) === pending) writers.delete(file);
+    }
+}
+
 // A panel only knows its own versions. Retain choices for the other panels sharing this review.
 function mergePlacements(local, saved) {
     const ids = new Set(local.map((p) => p.id));
@@ -235,6 +247,7 @@ export class ReviewDocument {
         // Revision of the saved copy this document last read or wrote; another value means another writer.
         // A random token rather than the time, so two writes in the same millisecond still differ.
         this.syncedAt = null;
+        this.savedAnnotations = new Map();
         this.revision = null;
         this.mergeNote = null;
         this.comparisons = undefined;
@@ -261,10 +274,17 @@ export class ReviewDocument {
         this.nextNo = saved.nextNo;
         this.numberEntries();
         this.createdAt = saved.createdAt ?? this.createdAt;
-        this.syncedAt = saved.revision ?? null;
+        this.rememberSaved(saved.revision);
         this.restoredFrom = "session";
-        if (saved.migrated) await this.persist();
+        if (saved.migrated || saved.unnumbered) await this.persist();
         return true;
+    }
+
+    // Annotation edits replace top-level fields. Remember their previous values so
+    // a later visibility edit, for example, doesn't undo a resolution in another panel.
+    rememberSaved(revision, annotations = this.annotations) {
+        this.syncedAt = revision;
+        this.savedAnnotations = new Map(annotations.map((a) => [a.id, { ...a }]));
     }
 
     // Gives every entry a unique `no`. Entries are walked measurements first, then annotations, each in
@@ -376,9 +396,9 @@ export class ReviewDocument {
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
         this.createdAt = saved.createdAt ?? this.createdAt;
-        this.syncedAt = saved.revision ?? null;
+        this.rememberSaved(saved.revision, saved.annotations);
         this.restoredFrom = "session";
-        if (unsaved || saved.migrated) await this.persist();
+        if (unsaved || saved.migrated || saved.unnumbered) await this.persist();
         return true;
     }
 
@@ -432,9 +452,10 @@ export class ReviewDocument {
             return null;
         }
         this.savedStatus = "loaded";
-        let migrated = false;
+        let migrated = false, unnumbered = false;
         const entries = (items) => !Array.isArray(items) ? [] : items.map((item) => {
             const entry = withUser(item);
+            if (!isNo(entry.no)) unnumbered = true;
             if (!entry.itemId) {
                 entry.itemId = randomUUID();
                 migrated = true;
@@ -442,9 +463,11 @@ export class ReviewDocument {
             return entry;
         });
         return {
+            raw: saved,
             measurements: entries(saved.measurements),
             annotations: entries(saved.annotations),
             migrated,
+            unnumbered,
             modelColors: saved.modelColors ?? {},
             dismissedFindings: Array.isArray(saved.dismissedFindings) ? saved.dismissedFindings : [],
             deepChecks: Array.isArray(saved.deepChecks) ? saved.deepChecks : [],
@@ -480,14 +503,55 @@ export class ReviewDocument {
         };
     }
 
-    // Two panels showing the same models share this file. Before writing, entries another panel saved
-    // since this one last read or wrote are merged in by id (this panel's version wins on a clash), so
-    // neither panel overwrites the other's work.
-    async persist() {
-        this.updatedAt = now();
+    // Append to the stored parent, never to a panel's possibly stale copy. No reply
+    // is visible in memory (or eligible for a later autosave) until replace succeeds.
+    async reply({ itemId, text, replyId = randomUUID() }, createdBy) {
+        if (typeof itemId !== "string" || !itemId || typeof text !== "string" || !text.trim() || text.length > 2000 ||
+            typeof replyId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(replyId)) {
+            throw new M.MeasureError("input_invalid", "A reply needs an itemId, text and a valid reply ID.");
+        }
+        const file = this.sessionFile;
+        if (!file) throw new M.MeasureError("workspace_unavailable", "Saving a reply requires a session workspace.");
+        return writeReview(file, async () => {
+            const saved = await this.readSaved();
+            if (!saved) throw new Error("Could not read the saved review.");
+            const parent = saved.raw.annotations.find((a) => a.itemId === itemId);
+            if (!parent) throw new M.MeasureError("not_found", "This note or finding is unavailable.");
+            const replies = parent.replies ?? [];
+            const existing = replies.find((r) => r.replyId === replyId);
+            if (existing && (existing.createdBy !== createdBy || existing.text !== text.trim())) {
+                throw new M.MeasureError("input_invalid", "That reply ID already belongs to a different message.");
+            }
+            if (!existing) {
+                const createdAt = now();
+                replies.push({ replyId, createdBy, createdAt, text: text.trim() });
+                parent.replies = replies;
+                await writeJson(file, { ...saved.raw, updatedAt: createdAt, revision: randomUUID() });
+            }
+            return { itemId, id: parent.id, no: parent.no, replyId, replies };
+        });
+    }
+
+    async persist(removal) {
         const file = this.sessionFile;
         if (!file) return null;
+        return writeReview(file, () => this.persistLocked(file, removal));
+    }
+
+    async persistLocked(file, removal) {
         const saved = await this.readSaved();
+        if (!saved && ["error", "foreign"].includes(this.savedStatus)) throw new Error("Could not read the saved review.");
+        // Replies are append-only. Check the offered tail under the same lock as the deletion.
+        if (removal) {
+            const { entry, lastReplyId } = removal;
+            const current = saved?.annotations.find((a) => a.id === entry.id);
+            if (current && current.itemId !== entry.itemId) throw new M.MeasureError("discussion_changed", "This item changed. Reopen the review.");
+            if (current?.replies) entry.replies = current.replies;
+            if (entry.replies?.at(-1)?.replyId !== lastReplyId) {
+                throw new M.MeasureError("discussion_changed", "Replies changed. Review them before deleting.");
+            }
+        }
+        this.updatedAt = now();
         if (saved) this.mergePlacementRecords(saved);
         if (saved && saved.revision && saved.revision !== this.syncedAt) {
             let added = 0;
@@ -509,13 +573,22 @@ export class ReviewDocument {
                     // A saved entry's number is the one every panel uses, so this panel adopts it.
                     if (isNo(entry.no)) own.no = entry.no;
                     if (!saved.migrated && entry.itemId) own.itemId = entry.itemId;
-                    if (entry.view) own.view = entry.view;
+                    const base = this.savedAnnotations.get(entry.id);
+                    if (base) {
+                        for (const key of new Set([...Object.keys(base), ...Object.keys(entry)])) {
+                            if (own[key] !== base[key]) continue;
+                            if (Object.hasOwn(entry, key)) own[key] = entry[key];
+                            else delete own[key];
+                        }
+                    } else if (entry.view) own.view = entry.view;
+                    if (entry.replies) own.replies = entry.replies;
                     if (unnumbered(own) !== unnumbered(entry)) clashes++;
                 }
                 return [...extra, ...local];
             };
             this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
-            this.annotations = merge(this.annotations, saved.annotations);
+            this.annotations = merge(this.annotations, saved.annotations)
+                .filter((a) => !this.savedAnnotations.has(a.id) || inFile.has(a.id));
             this.mergeAnalysis(saved);
             // Saved entries keep their numbers; an entry not saved yet whose number another panel took moves.
             this.nextNo = Math.max(this.nextNo, saved.nextNo);
@@ -529,7 +602,7 @@ export class ReviewDocument {
         await writeJson(file, this.toJSON());
         this.placementEdits.clear();
         this.colorEdits.clear();
-        this.syncedAt = this.revision;
+        this.rememberSaved(this.revision);
         return file;
     }
 
@@ -598,7 +671,7 @@ export class ReviewDocument {
             existing.updatedBy = createdBy;
             return existing;
         }
-        if (!input.text) throw new M.MeasureError("input_invalid", "A new annotation needs text");
+        if (typeof input.text !== "string" || !input.text.trim()) throw new M.MeasureError("input_invalid", "A new annotation needs text");
         const measurement = input.measurementId ? this.measurements.find((m) => m.id === input.measurementId) : null;
         const position = input.at ?? measurement?.overlay?.anchor ?? null;
         const kind = input.kind ?? (input.severity ? "finding" : "note");
@@ -645,10 +718,10 @@ export function withSubjects({ annotations, measurements }, context) {
     return { annotations: annotations.map(add), measurements: measurements.map(add) };
 }
 
-// Items carry their subjects. Measurements stay an unfiltered list unless Subject or Kind asks for them.
+// An item ID, Subject or measurement Kind targets the separate measurement list too.
 export function findingList(items, { includeMeasurements = true, ...filter }) {
     const rank = (s) => SEVERITIES.indexOf(s);
-    const direct = filter.subject !== undefined || filter.kind === "measurement";
+    const direct = filter.itemId !== undefined || filter.subject !== undefined || filter.kind === "measurement";
     return {
         annotations: items.annotations.filter((a) => matchesFinding(a, filter))
             .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt)),

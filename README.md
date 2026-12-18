@@ -204,7 +204,9 @@ This ordinary A1 toolpath came from Bambu Studio's command line, which caps acce
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or toolpaths and can include a short summary.
 
-The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
+Choose **Note**, then pick a point or **Use current view**. Write the note and choose **Post note**. In **Review**, use **Reply** on a note or finding to continue on the same number without moving the view. Ask your agent in chat to read and reply to that number. **Resolve** and **Reopen** change its status separately.
+
+The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
 
 If you open an identical copy of a model, **Toolpaths** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
 

@@ -163,6 +163,10 @@ project-scoped extension shadows the installed one.
 
 ## Canvas behaviour
 
+**Ownership:** A Model owns its Versions and Regions. A Version + Placement + Slice profile +
+optional Local modifier produces a Toolpath. Review refers to these objects through numbered items,
+their Subjects and saved views. Replies belong to the item.
+
 - **Viewer:** binary and ASCII STLs, orbit, pan and zoom, fit, camera presets, and per-file info
   (format, triangles, bounds in mm, sha256).
 - **Geometry Overlay:** both versions stay visible through each other. [Material regions](#geometry-overlay)
@@ -487,9 +491,12 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   review to repo writes the default path in the checkout without committing. Clear measurements
   asks for a second click first. Save and Clear occupy separate full-width rows in both states, so
   the confirmation's explicit measurement count never displaces the action target.
-- **Notes:** Note pins a point, then a composer opens beside the pin for the text and severity.
-  The pin on the selected measurement's viewport label opens the same composer. Add note
-  attaches the new item by `measurementId` and stores its own view. Cancel keeps the selection.
+- **Notes:** Choose Note and pick a point or Use current view. Post note needs just text.
+  More options holds severity and Needs decision. The pin on a selected measurement's label
+  opens the same composer, linking the new item by `measurementId` with its own view.
+  Select a note or finding to recall its view, or use Reply to open its conversation in place.
+  Ctrl+Enter or Command+Enter posts from either text field. Resolve and Reopen only change status.
+  Deleting an item with replies or a local reply draft requires inline confirmation.
 - **Narrow panels** (720 px and less): the side panel becomes a drawer opened from the top bar (no
   count on its button; the Review tab has the numbers), the
   toolbar shows icons only, Line inspector starts folded and the view overlays stay. With a toolpath
@@ -555,14 +562,19 @@ Panel messages posted to `/ui` (a JSON object with `kind`) that concern the revi
 - `{kind: "measurement", id, visible}` and `{kind: "annotation", id, visible}` show or hide one item;
   `{kind: "show_findings", visible}` shows or hides every measurement and annotation. They return
   `{saved}`.
-- `{kind: "annotate", input}` returns `{id, no}`.
+- `{kind: "annotate", input}` returns `{id, itemId, no}` for a new annotation. The panel sends
+  a `noteId` with the request to reuse the item's UUID on retry. For a reply use
+  `input: {itemId, text, replyId}`; the receipt includes the saved `replyId`.
+  When deleting a discussion, the panel sends `lastReplyId` alongside `input: {remove}`.
+  The provider checks the latest saved reply under the write lock before deleting.
 - A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
   `{error: "Not a circle", code: "not_a_circle"}`.
 
-Two panels showing the same model share one review file. Each write carries a random `revision`;
-before writing, a panel re-reads the file and, if another panel wrote since, merges entries by id
-(its own version wins on a clash, and ids it removed stay removed). `status.review.mergeNote` says
-when that happened.
+Panels showing the same model share one review file. The provider queues the read, merge and
+atomic replacement by file. A changed `revision` triggers a merge by id, taking saved replies
+and unchanged annotation fields from disk. This panel's edits win on a clash.
+`status.review.mergeNote` reports merges. A reply appends directly to the saved parent. After
+replacement, a `replies` event updates the conversation in attached views without a scene change.
 
 Camera presets (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) use the displayed frame
 (bed for a placed model, STL for geometry comparison). `top` looks down −Z, `front` looks along +Y and `right` looks along −X.
@@ -1227,6 +1239,13 @@ the scene, then publishes the restored view and highlight together. A linked cut
 the restored rail. Back keeps the previous selection and the view at departure in the panel's
 scene record; it never restores an old copy of the review document.
 
+`annotate` with `itemId` and `text` appends to a note or finding's optional `replies` array.
+Each entry has `replyId`, `createdBy` (user from the panel, agent from the action), `createdAt`
+and `text`. Supply a unique `replyId` before posting to retry the same message. Reusing it on
+that item with different text or authorship fails. `list_findings` with `itemId` returns just
+that item and its thread, including with `scope: "session"`. Replies keep the original number,
+author, pin, Subject, view, links and status.
+
 **Needs decision** selects only open annotations with `decision.options`. Each named
 option has a distinct role and a version bound to its exact source and content. Related
 items use `decision.evidence` (Review item IDs), separate from the annotation's own
@@ -1255,7 +1274,7 @@ under the same key; a Subject without `gcode` means the result listed now. `list
 reports `not_found` for a Subject no item or listed result has and `slice_mismatch` for a binding
 that matches neither. Removing a comparison moves its items to the model set and drops the
 comparison from their saved view; Undo restores both.
-`list_findings` keeps the separate `measurements` list unfiltered unless `subject` or
+`list_findings` keeps the separate `measurements` list unfiltered unless `itemId`, `subject` or
 `kind: "measurement"` is given; then measurements follow the direct-match rules above and carry
 `type: "measurement"`, apart from their measurement `kind`. `includeMeasurements: false` still
 omits them.

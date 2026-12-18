@@ -376,13 +376,25 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   Disclosure leaves viewport marks alone. Use each eye or Hide all / Show all to
   change visibility. Every row's eye sits in the
   same column (third from the right; notes keep the slot of an absent action). Filter and
-  `list_findings` share one predicate: exact status, kind, input hash, rule, category and
-  source, and inclusive minimum severity. Source reads the original `createdBy` (with earlier
+  `list_findings` share one predicate (`matchesFinding` in `web/review.js`): Subject, exact
+  status, kind, rule, category and source, and inclusive minimum severity, combined with AND.
+  The panel order is Needs decision, Subject, Source, Rule, Kind, Status, Minimum severity.
+  Subject is one select grouped by type, listing only types with items; each option is one
+  result or ordered pair, and its value is the subject's stable reference, never its label.
+  The selected Subject wraps on a full-width line and stays listed with no matches. Choices
+  take each Toolpath's `name` from `status`, Version names and comparison titles; when two
+  choices of a type read the same, they add the comparison's change line, then their short
+  references. Analysis rows and feature group headers use the same Subject names, and fall back
+  to the stored `analysis.label` only when the Subject is no longer listed. New analyses store
+  the Toolpath's `name` (Version, Slice profile, Region label and local settings) as
+  `analysis.label`. Source reads the original `createdBy` (with earlier
   "maintainer" and "you" read as user) and, for automated checks, the family of
   `analysis.rule`; editing an item doesn't change it. The panel offers Source instead of
   Category: Any, User or agent, User, Agent, Automated, then the check families present in the
-  review. The API keeps `category`. The filtered count excludes measurement context and
-  selection outside the filter. Collapsing a feature leaves its markup in place. Number badges
+  review. The API keeps `category` and `inputHash`. Measurements match directly only on
+  Subject, Source and Kind (**Measurement**); status, severity, rule and decision exclude them.
+  A measurement shown only for its matching linked notes, and the selected item, read
+  **Outside filter** and aren't counted. Collapsing a feature leaves its markup in place. Number badges
   use their own line height and align with the kind icon. Each row has its number, a kind
   icon (the toolbar's) and a plain label. Numbers are permanent (`no`), the same in the list and on
   screen. Each viewport badge shows the same number and kind icon. Its text
@@ -1143,6 +1155,30 @@ number and count. Resolving or withdrawing the ask leaves the evidence intact.
 canvas records by model set, versions and ordered comparison. It reports the canvas title,
 instance and number even when no renderer is attached; a missing association has a null
 instance. Selection by `itemId` and row selection use the same provider operation.
+
+**Subject** is what an item reviewed, beside Source (who or which check made it) and its saved
+view (how to get back). The forms are `{type: "version", sha256, source?}`,
+`{type: "toolpath", key, gcode?}`, `{type: "geometryComparison", a, b}` (STL hashes, `b` null for
+a diff report), `{type: "toolpathComparison", a, b, gcode?: {a, b}}` (Toolpath keys) and the
+fallback `{type: "modelSet", reviewKey}`. `gcode` is the G-code SHA-256 each result had. Placement
+is part of the saved view, not a Subject. New items store their Subject; older items derive it on
+read and keep it once edited. `subjectOf` assigns, in order: automated items by their check (Mesh
+integrity to the Version hash, Re-slice to the compared pair, other checks to their Toolpath key),
+then the saved `view.compare` kind and ordered sides, a lone `comparisonId` only where the owning
+canvas record names it unambiguously (in a session read, every record of that review with the id
+must agree), the linked measurement's Subject, the visible Toolpath, the measured or only visible
+Version, the Placement's Version when no model is shown, else the model set. A hidden Toolpath,
+the current filter or the selected inspector never assigns one. `status` gives `subject` on each
+version, toolpath and comparison; `list_findings` returns it on every item. A Subject with known
+G-code matches only items bound to the same G-code, so an item never moves to a replacement file
+under the same key; a Subject without `gcode` means the result listed now. `list_findings`
+reports `not_found` for a Subject no item or listed result has and `slice_mismatch` for a binding
+that matches neither. Removing a comparison moves its items to the model set and drops the
+comparison from their saved view; Undo restores both.
+`list_findings` keeps the separate `measurements` list unfiltered unless `subject` or
+`kind: "measurement"` is given; then measurements follow the direct-match rules above and carry
+`type: "measurement"`, apart from their measurement `kind`. `includeMeasurements: false` still
+omits them.
 
 Chat currently uses a title, number and question. Native links need the app to carry
 only the opaque item ID, retain the authorized owner and provider association, resume

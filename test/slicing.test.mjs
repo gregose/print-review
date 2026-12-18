@@ -664,6 +664,10 @@ test("one cylinder Region takes two settings; its volume follows the pose while 
     assert.equal(named(level.toolpathKey).settingsLabel, "Print Z 2–4 mm · Walls 4");
     assert.equal(named(walls.toolpathKey).settingsLabel, "Cylinder Ø3 × 4 mm · Walls 4");
     assert.equal(named(turned.toolpathKey).label, "Cylinder Ø3 × 4 mm · Walls 4; rotated X 90°");
+    // The Subject filter and Review rows use the same Toolpath name after its Version and Slice profile.
+    const lead = `${r.status().versions[0].label} · ${named(level.toolpathKey).profileLabel}`;
+    assert.equal(named(level.toolpathKey).name, `${lead} · Print Z 2–4 mm · Walls 4`);
+    assert.equal(named(walls.toolpathKey).name, `${lead} · Cylinder Ø3 × 4 mm · Walls 4`);
     assert.ok(existsSync(path.join(workspace, "files", "print-review", "regions.json")));
 });
 

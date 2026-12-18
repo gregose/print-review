@@ -458,7 +458,7 @@
                 },
                 {
                     "name": "measure",
-                    "description": "Measure in STL coordinates (mm, Z up; printHeightMm is above the lowest loaded point, not tilted bed Z). kind: distance {from,to}; point_plane {point,plane}; clearance {a,b} between layers or shells; angle with 3 points, 2 faces or 2 edges; circle {at,section?} on a rim or STL section; extents {layer?,material?} for bounds, volume, area and solid mass; thickness {at} along the inward normal; min_wall {layer?,method: ray|sections} for the thinnest sampled wall (see scope for the angle filter and taperWarnings for thin slopes). Points are [x,y,z] or {at,snap}. clear deletes measurements by ids, including hidden ones; omitting ids deletes all measurements.",
+                    "description": "Measure in STL coordinates (mm, Z up; printHeightMm is above the lowest loaded point, not tilted bed Z). kind: distance {from,to}; point_plane {point,plane}; clearance {a,b} between layers or shells; angle with 3 points, 2 faces or 2 edges; circle {at,section?} on a rim or STL section; extents {layer?,material?} for bounds, volume, area and solid mass; thickness {at} along the inward normal; min_wall {layer?,method: ray|sections} for the thinnest sampled wall (see scope for the angle filter and taperWarnings for thin slopes). Points are [x,y,z] or {at,snap}. clear deletes measurements by ids, including hidden ones; omitting ids deletes all measurements. The result's subject is the open comparison, visible toolpath or measured version.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1130,7 +1130,7 @@
                 },
                 {
                     "name": "annotate",
-                    "description": "Add, update or remove a note or finding pinned at a point (or attached to a measurement). Findings carry severity and status and are saved in the review file. Give text (+ at or measurementId) to add; id to update; remove to delete an annotation or measurement.",
+                    "description": "Add, update or remove a note or finding pinned at a point (or attached to a measurement). Findings carry severity and status and are saved in the review file. The result's subject comes from the comparison, measurement, visible toolpath or measured version and stays on edits. Give text (+ at or measurementId) to add; id to update; remove to delete an annotation or measurement.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1279,7 +1279,7 @@
                 },
                 {
                     "name": "list_findings",
-                    "description": "Read annotations (highest severity first) and measurements. Use needsDecision for open asks and scope: session to find their saved canvas, number and itemId.",
+                    "description": "Read annotations (highest severity first) and measurements. Use needsDecision for open asks and scope: session to find their saved canvas, number and itemId. Give subject from status or a returned item to read what one Version, Toolpath or comparison pair was reviewed for; every filter combines with AND.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -1308,10 +1308,41 @@
                                 "type": "string",
                                 "enum": [
                                     "note",
-                                    "finding"
+                                    "finding",
+                                    "measurement"
+                                ],
+                                "description": "measurement lists only measurements."
+                            },
+                            "subject": {
+                                "type": "object",
+                                "description": "What was reviewed, as status or a returned item gives it. Matches the pair itself, not items on either side. Without gcode it means the result listed now. Measurements match on subject, source and kind.",
+                                "oneOf": [
+                                    {
+                                        "type": "object", "additionalProperties": false, "required": ["type", "sha256"],
+                                        "properties": { "type": { "const": "version" }, "sha256": { "type": "string" }, "source": { "type": "string" } }
+                                    },
+                                    {
+                                        "type": "object", "additionalProperties": false, "required": ["type", "key"],
+                                        "properties": { "type": { "const": "toolpath" }, "key": { "type": "string", "description": "toolpathKey." }, "gcode": { "type": "string", "description": "G-code SHA-256." } }
+                                    },
+                                    {
+                                        "type": "object", "additionalProperties": false, "required": ["type", "a", "b"],
+                                        "properties": { "type": { "const": "geometryComparison" }, "a": { "type": "string", "description": "STL SHA-256." }, "b": { "type": ["string", "null"], "description": "STL SHA-256, null for a diff report." } }
+                                    },
+                                    {
+                                        "type": "object", "additionalProperties": false, "required": ["type", "a", "b"],
+                                        "properties": {
+                                            "type": { "const": "toolpathComparison" }, "a": { "type": "string", "description": "toolpathKey." }, "b": { "type": "string", "description": "toolpathKey." },
+                                            "gcode": { "type": "object", "additionalProperties": false, "properties": { "a": { "type": "string" }, "b": { "type": "string" } } }
+                                        }
+                                    },
+                                    {
+                                        "type": "object", "additionalProperties": false, "required": ["type", "reviewKey"],
+                                        "properties": { "type": { "const": "modelSet" }, "reviewKey": { "type": "string" } }
+                                    }
                                 ]
                             },
-                            "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one toolpath." },
+                            "inputHash": { "type": "string", "description": "STL SHA-256 or featureSurvival.inputHash for one toolpath's automated findings." },
                             "rule": { "type": "string", "description": "Analysis rule name, such as mesh.border or slice.wallMissing." },
                             "category": { "type": "string", "enum": ["defect", "process risk", "requirement violation", "unavailable"] },
                             "source": {
@@ -1878,7 +1909,7 @@
                 },
                 {
                     "name": "status",
-                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, the model key, its regions (regionId, label, title with any name, volume or Print Z, span on the selected placement, availability and toolpathKeys), session sliceProfiles, toolpaths (toolpathKey, profileId, regionId, version, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
+                    "description": "Read the scene without changing it: versions with meshIntegrity summaries, invalidInput for rejected files, placement, placements per version (selected, default and removable), other models, the model key, its regions (regionId, label, title with any name, volume or Print Z, span on the selected placement, availability and toolpathKeys), session sliceProfiles, toolpaths (toolpathKey, name, profileId, regionId, version, placementId, shown state and featureSurvival), comparisons (findingChanges, export differences, open state, rail height and finished side), a subject on each version, toolpath and comparison for list_findings, section.layerLink, toolpath, diff, review counts and warnings. Check provider.build.label, scene.restore and renderer.ready separately. Use renderer.recovery to reopen an unattached view.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

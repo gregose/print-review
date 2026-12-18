@@ -111,6 +111,15 @@ dl.volume-summary {
 .review-tools > button { flex: 1; justify-content: center; }
 #filter-panel label { justify-content: space-between; margin: 6px 1px; }
 #filter-panel select { min-width: 0; width: 56%; padding-inline: 4px; }
+.filter-subject { display: flex; flex-direction: column; gap: 3px; margin: 6px 1px 10px; }
+#filter-panel .filter-subject label { margin: 0; }
+.subject-box { position: relative; display: flex; align-items: flex-start; gap: 6px; padding: 4px 7px; min-height: 26px;
+    border: 1px solid var(--line); border-radius: var(--radius); }
+.subject-box:hover { background: var(--hover); }
+.subject-box:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.subject-box > svg { flex: none; margin-top: 2px; }
+#filter-subject-name { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+#filter-panel .subject-box select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; }
 #filter-count { margin: 4px 0; justify-content: space-between; }
 #filter-clear { color: var(--accent); min-height: 0; padding: 2px 4px; border-color: transparent; }
 .feature-head { display: flex; gap: 5px; width: 100%; text-align: left; padding: 5px 2px; border: 0; }

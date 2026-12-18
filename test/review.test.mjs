@@ -151,6 +151,67 @@ test("Source filters by who created an item and by check family, through edits, 
     assert.deepEqual(session.annotations.map((a) => a.id).sort(), ["n-older", user.id].sort());
 });
 
+test("Subject comes from the check's result, the saved pair, the measurement, the visible toolpath or the version, else the model set", async () => {
+    const { subjectOf, subjectChoices, matchesFinding } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    const pair = { id: "c1", kind: "toolpath", a: "slice:a", b: "slice:b" };
+    const local = { id: "c1", kind: "toolpath", a: "slice:b", b: "slice:a" };
+    const context = { reviewKey: "k", comparison: (id) => (id === "c1" ? local : null), measurement: (id) => (id === "m1" ? { modelHash: "v1" } : null) };
+    const shown = (sha256, visible = true) => ({ source: `${sha256}.stl`, sha256, visible });
+    const hidden = { key: "slice:a", sha256: "g1", visible: false };
+    const auto = (rule, extra = {}) => ({ createdBy: "analysis", analysis: { rule, inputHash: "v1", ...extra } });
+    const cases = [
+        [{ ...auto("mesh.border"), view: { compare: pair } }, { type: "version", sha256: "v1" }],
+        [{ ...auto("slice.wallMissing", { sliceKey: "slice:a" }), view: { compare: pair, toolpath: hidden } }, { type: "toolpath", key: "slice:a", gcode: "g1" }],
+        [{ ...auto("export.extrusion"), comparisonId: "c1", view: { compare: pair, toolpath: hidden } }, { type: "toolpathComparison", a: "slice:a", b: "slice:b", gcode: { a: "g1" } }],
+        [{ createdBy: "user", comparisonId: "c1", view: { compare: pair } }, { type: "toolpathComparison", a: "slice:a", b: "slice:b" }],
+        [{ createdBy: "user", comparisonId: "c1", view: {} }, { type: "toolpathComparison", a: "slice:b", b: "slice:a" }],
+        [{ createdBy: "agent", measurementId: "m1", view: { toolpath: { ...hidden, visible: true } } }, { type: "version", sha256: "v1" }],
+        [{ createdBy: "user", view: { toolpath: hidden, models: [shown("v2"), shown("v3", false)] } }, { type: "version", sha256: "v2", source: "v2.stl" }],
+        [{ createdBy: "user", view: { models: [shown("v2"), shown("v3")] } }, { type: "modelSet", reviewKey: "k" }],
+        [{ createdBy: "user", comparisonId: "c9", view: {} }, { type: "modelSet", reviewKey: "k" }],
+        [{ createdBy: "user", subject: { type: "toolpath", key: "slice:z" }, view: { compare: pair } }, { type: "toolpath", key: "slice:z" }],
+    ];
+    for (const [entry, subject] of cases) assert.deepEqual(subjectOf(entry, context), subject, JSON.stringify(entry));
+
+    // One choice per result or pair, grouped by type; an unbound item joins the bound choice and still matches it.
+    const items = [
+        { subject: { type: "toolpath", key: "slice:a", gcode: "g1" } }, { subject: { type: "toolpath", key: "slice:a" } },
+        { subject: { type: "toolpathComparison", a: "slice:a", b: "slice:b" } }, { subject: { type: "version", sha256: "v1" } },
+    ];
+    const selected = { type: "geometryComparison", a: "v1", b: "v2" };
+    assert.deepEqual(subjectChoices(items, selected).map(([type, list]) => [type, list.length]),
+        [["version", 1], ["toolpath", 1], ["geometryComparison", 1], ["toolpathComparison", 1]]);
+    assert.deepEqual(subjectChoices(items)[1][1], [items[0].subject]);
+    const filter = { subject: items[0].subject };
+    assert.deepEqual(items.map((a) => matchesFinding(a, filter)), [true, true, false, false]);
+    assert.equal(matchesFinding({ subject: { type: "toolpath", key: "slice:a", gcode: "g0" } }, filter), false);
+    assert.equal(matchesFinding({ subject: items[2].subject, createdBy: "agent" }, { subject: items[2].subject, status: "open" }, true), false);
+});
+
+test("Subject choices never read the same: a shared comparison title takes its change line, then its sides", async () => {
+    const { subjectChoices, subjectLabels } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    // A note on each of two comparisons whose sides have the same names, as c1 and c4 in the cavity review.
+    const pair = (a, b) => ({ type: "toolpathComparison", a: `slice:${a}`, b: `slice:${b}` });
+    const notes = [{ subject: pair("836c3c", "72cf98") }, { subject: pair("8df28a", "45ba50") }, { subject: pair("8df28a", "76bc8b") },
+        { subject: { type: "toolpath", key: "slice:836c3c" } }];
+    const title = "Original · Walls 2 → Smaller cavity · Walls 2";
+    const names = {
+        "slice:836c3c": { label: title, detail: `${title} · Toolpath · Geometry changed, settings controlled`, ref: "836c3c → 72cf98" },
+        "slice:8df28a": { label: title, detail: `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4`, ref: "8df28a → 45ba50" },
+    };
+    const name = (s) => s.type === "toolpath" ? { label: title, ref: "836c3c" }
+        : s.b === "slice:76bc8b" ? { ...names["slice:8df28a"], ref: "8df28a → 76bc8b" } : names[s.a];
+    const subjects = subjectChoices(notes).flatMap(([, list]) => list);
+    const labels = [...subjectLabels(subjects, name).values()];
+    assert.deepEqual(labels, [
+        title,
+        `${title} · Toolpath · Geometry changed, settings controlled`,
+        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 45ba50`,
+        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 76bc8b`,
+    ]);
+    assert.equal(new Set(labels.slice(1)).size, 3);
+});
+
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
     const workspacePath = tempDir(t);
     const panel = () => {

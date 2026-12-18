@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
-import { matchesFinding, attribution, SEVERITIES } from "../web/review.js";
+import { matchesFinding, attribution, subjectOf, SEVERITIES } from "../web/review.js";
 export { SEVERITIES, STATUSES, attribution } from "../web/review.js";
 
 export const REVIEW_SCHEMA = "print-review/review@1";
@@ -302,7 +302,8 @@ export class ReviewDocument {
             for (const { id, text, severity, location, observed, featureKey } of findings) {
                 if (this.dismissedFindings.has(id)) continue;
                 let entry = existing.get(id);
-                if (!entry) {
+                const created = !entry;
+                if (created) {
                     entry = this.annotate({ text, severity, show: false }, "analysis");
                     entry.id = id;
                     entry.position = location.at ?? null;
@@ -316,6 +317,11 @@ export class ReviewDocument {
                 if (!entry.view && viewFor) {
                     entry.view = viewFor(entry.analysis);
                     added = true;
+                }
+                if (created) {
+                    // A fallback is left to be derived on read, where the scene can resolve more.
+                    const subject = subjectOf(entry, { reviewKey: this.key });
+                    if (subject.type !== "modelSet") entry.subject = subject;
                 }
             }
         }
@@ -617,27 +623,38 @@ export class ReviewDocument {
         return entry;
     }
 
-    findings(filter = {}) {
+    findings(filter = {}, context = {}) {
         const counts = {};
         for (const a of this.annotations) counts[a.status] = (counts[a.status] ?? 0) + 1;
+        const subjects = { reviewKey: this.key, measurement: (id) => this.measurements.find((m) => m.id === id), ...context };
+        const items = { annotations: this.annotations, measurements: this.measurements };
         return {
             key: this.key,
             models: this.models,
             counts,
-            ...findingList(this, filter),
+            ...findingList(withSubjects(items, subjects), filter),
             sessionFile: this.sessionFile ? "session workspace" : "not available (no session workspace)",
             restoreWarning: this.restoreWarning ?? undefined,
         };
     }
 }
 
+// Copies with each item's subject, derived for older items without rewriting them.
+export function withSubjects({ annotations, measurements }, context) {
+    const add = (entry) => ({ ...entry, subject: subjectOf(entry, context) });
+    return { annotations: annotations.map(add), measurements: measurements.map(add) };
+}
+
+// Items carry their subjects. Measurements stay an unfiltered list unless Subject or Kind asks for them.
 export function findingList(items, { includeMeasurements = true, ...filter }) {
     const rank = (s) => SEVERITIES.indexOf(s);
+    const direct = filter.subject !== undefined || filter.kind === "measurement";
     return {
         annotations: items.annotations.filter((a) => matchesFinding(a, filter))
             .sort((a, b) => rank(b.severity) - rank(a.severity) || a.createdAt.localeCompare(b.createdAt)),
-        measurements: includeMeasurements ? items.measurements.map(({ id, itemId, no, label, kind, summary, createdBy, visible, view, canvas }) =>
-            ({ id, itemId, no, label, kind, summary, createdBy, visible, view, ...(canvas && { canvas }) })) : undefined,
+        measurements: includeMeasurements ? items.measurements.filter((m) => !direct || matchesFinding(m, filter, true))
+            .map(({ id, itemId, no, label, kind, summary, subject, createdBy, visible, view, canvas }) =>
+                ({ id, itemId, no, type: "measurement", label, kind, summary, subject, createdBy, visible, view, ...(canvas && { canvas }) })) : undefined,
     };
 }
 

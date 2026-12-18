@@ -74,11 +74,14 @@ export function sideParts(c, versions = {}) {
     known("Engine", a.engine, b.engine);
     known("Printer", a.printer, b.printer);
     known("Process", a.process, b.process);
-    known("Filament", a.filaments?.join(", "), b.filaments?.join(", "));
+    if (a.filaments && b.filaments) {
+        const count = Math.max(a.filaments.length, b.filaments.length);
+        for (let i = 0; i < count; i++) add(count === 1 ? "Filament" : `Filament ${i + 1}`, a.filaments[i], b.filaments[i]);
+    }
     const differs = (check, input) => checks[check] ? checks[check].status === "different" : c.changedInputs.includes(input);
     const sourceDiffers = differs("profile source", "preset source");
     const contentsDiffer = differs("preset contents", "preset contents");
-    const namesDiffer = inside.some((r) => ["Printer", "Process", "Filament"].includes(r.label));
+    const namesDiffer = inside.some((r) => r.label === "Printer" || r.label === "Process" || r.label.startsWith("Filament"));
     if (sourceDiffers) inside.push({ label: "Preset source", sub: true, changed: true, span: checks["profile source"]?.reason ?? "Differs" });
     if (contentsDiffer && !namesDiffer && !sourceDiffers) inside.push({ label: "Preset contents", sub: true, changed: true, span: "Differ" });
     // Different presets make most settings differ, so list the overrides that differ. Same presets: every difference.
@@ -115,6 +118,17 @@ export function sideParts(c, versions = {}) {
         title: unverified.map((k) => `${titleCase(k.name)}${k.reason ? `: ${k.reason}` : ""}`).join("\n") });
     if (c.detail?.unavailable) parts.push({ label: "Unavailable", span: c.detail.unavailable, changed: true, note: true });
     return parts;
+}
+
+export function estimateRows({ totals, filaments }) {
+    const rows = [];
+    if (totals?.estimatedPrintS) rows.push({ label: "Print time", unit: "s", values: totals.estimatedPrintS });
+    if (totals?.filamentWeightG) {
+        rows.push({ label: "Filament", unit: "g", values: totals.filamentWeightG });
+        for (const slot of filaments ?? []) rows.push({ label: slot.material, index: slot.index, unit: "g", values: slot });
+    }
+    if (totals?.filamentLengthMm) rows.push({ label: "Length", unit: "mm", values: totals.filamentLengthMm });
+    return rows;
 }
 
 // Finding changes between the sides: a row for each kind that has any, then the checks whose findings

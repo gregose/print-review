@@ -8,13 +8,15 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { detectBambu } from "./bambu/app.mjs";
 import { buildBambuCatalog } from "./bambu/profiles.mjs";
 import { exportBambuProject } from "./bambu/export.mjs";
-import { resolveBambuPresets, runBambuSlice } from "./bambu/runner.mjs";
+import { runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
 import { newSliceId, normalizeOverrides, resolvePresets, runSlice } from "./orca/runner.mjs";
-import { checkFilamentIndexes } from "./typed-settings.mjs";
+import { validateMaterials } from "./slicer/materials.mjs";
 import { installedProfile, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
-import { readArtifacts, resolveSliceDir } from "./evidence.mjs";
+import { metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
+import { headerAmount, headerTotals, parseGcode } from "./gcode.mjs";
+import { readConfigBlock } from "./settings.mjs";
 import { readSliceFolder } from "./toolpath.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
@@ -95,6 +97,7 @@ export function gcodeHeader(gcode) {
 }
 
 const round = (v, d = 2) => (typeof v === "number" ? Number(v.toFixed(d)) : null);
+const sum = (rows, key) => rows.length && rows.every((f) => Number.isFinite(f[key])) ? rows.reduce((n, f) => n + f[key], 0) : null;
 
 export function sliceSummary({ record, artifactDir, gcode, statistics }, { workspace, machineVendor }) {
     const header = gcodeHeader(gcode);
@@ -113,7 +116,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
         layers: header.layers ?? s.layer_count ?? null,
         maxZ: header.maxZ ?? null,
         timeS: round(s.time, 1),
-        filament: { lengthMm: round(filaments.reduce((n, f) => n + (f.lengthMm ?? 0), 0)), weightG: round(s.weight), perFilament: filaments },
+        filament: { lengthMm: round(sum(s.filaments ?? [], "length")), weightG: round(s.weight), perFilament: filaments },
         features,
         durationMs: record.durationMs,
         placement: record.placement,
@@ -129,13 +132,14 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
 const BAMBU_NOTE = (label) => `Sliced by ${label} from the command line (no GUI).`;
 
 /**
- * The action result for a Bambu Studio toolpath, from its result.json: time is Bambu's estimate, filament is in grams
- * only (result.json has no lengths) and features carry times only. Anything result.json lacks is null.
+ * Studio reports grams in result.json and lengths in the G-code header.
  */
 export function bambuSummary({ record, artifactDir, gcode, result, warnings }, { workspace }) {
-    const header = gcodeHeader(gcode);
+    const header = headerTotals(gcode.subarray(0, 64 * 1024).toString("utf8"));
     const plate = result?.sliced_plates?.[0] ?? null;
-    const perFilament = (plate?.filaments ?? []).map((f) => ({ id: f.id, filamentId: f.filament_id ?? null, lengthMm: null, weightG: round(f.total_used_g, 3), volumeMm3: null }));
+    const perFilament = (plate?.filaments ?? []).map((f) => ({ id: f.id, filamentId: f.filament_id ?? null,
+        lengthMm: headerAmount(header, header.filamentMmByTool, f.id, record.profiles?.filaments?.length ?? 1),
+        weightG: round(f.total_used_g, 3), volumeMm3: null }));
     const features = Object.fromEntries(Object.entries(plate?.feature_type_times ?? {}).map(([name, t]) => [name, { timeS: round(t, 1), weightG: null }]));
     const label = `${record.engine.name} ${record.engine.version}`;
     return {
@@ -148,7 +152,7 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
         layers: header.layers ?? null,
         maxZ: header.maxZ ?? null,
         timeS: round(plate?.total_predication, 1),
-        filament: { lengthMm: null, weightG: plate ? round(perFilament.reduce((n, f) => n + (f.weightG ?? 0), 0), 3) : null, perFilament },
+        filament: { lengthMm: header.filamentMm ?? null, weightG: round(sum(plate?.filaments ?? [], "total_used_g"), 3), perFilament },
         features,
         durationMs: record.durationMs,
         placement: record.placement,
@@ -173,10 +177,10 @@ export async function resolveProfile(input, { detect, profile, refresh = false }
     const selected = selectEngine(input);
     const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
     const catalog = await catalogFor(engine);
-    const presets = (selected.id === "bambu" ? resolveBambuPresets : resolvePresets)(catalog, input);
-    const keys = await profileKeys(engine, catalog, presets.machine);
+    const presets = resolvePresets(catalog, input);
+    const keys = await profileKeys(engine, catalog, presets);
     const overrides = normalizeOverrides(input.overrides, keys, engine.name, presets.machine);
-    checkFilamentIndexes(overrides, presets.filaments.length);
+    validateMaterials(presets, overrides);
     const resolved = installedProfile(engine, catalog, presets, overrides);
     if (profile && !refresh) {
         const changes = resolutionChanges(profile.resolution, resolved.resolution);
@@ -234,6 +238,13 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     });
     const summary = selected.id === "bambu" ? bambuSummary(result, { workspace })
         : sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
+    if (resolved.filaments.length > 1) {
+        const metrics = metricsOf({ job: result.record, tp: await parseGcode(result.gcode), config: readConfigBlock(result.gcode),
+            raw: { statistics: result.statistics, bambuResult: result.result } }, { includeLayers: false });
+        summary.materials = metrics.materials;
+        summary.tools = metrics.tools;
+        summary.filamentChanges = metrics.totals.filamentChanges;
+    }
     shareJobProfile(workspace, resolved);
     return { ...summary, toolpathKey: `slice:${summary.sliceId}`, profileId: resolved.profileId, ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,

@@ -89,6 +89,14 @@
       <div id="legend" class="overlay view-panel" hidden>
         <button type="button" id="legend-toggle" class="panel-toggle" aria-expanded="true" aria-controls="legend-body"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12"/><path d="M2 8h9"/><path d="M2 12.5h11"/></svg>Line inspector</button>
         <div id="legend-body">
+          <div id="line-mode" hidden>
+            <div class="seg" role="group" aria-label="Colour paths by">
+              <button type="button" data-color-by="role" aria-pressed="true">Role</button>
+              <button type="button" data-color-by="filament" aria-pressed="false">Filament</button>
+            </div>
+            <span id="line-hidden" class="muted"></span>
+            <button type="button" id="line-reset" class="review-link">Show all</button>
+          </div>
           <ul id="legend-list" aria-label="Line types and whole-print estimates"></ul>
           <p id="legend-note" class="muted"></p>
         </div>

@@ -286,6 +286,33 @@ test("unknown dimensions are not drawn as confident beads", async () => {
     assert.equal(jump.summary().rendering.flatHeightUnknown, 1);
 });
 
+test("packed filament slots split chains and intersect with role visibility without changing overlay colours", async () => {
+    const source = gcode([[0.2, H, [[0, 0], [1, 0], [2, 0]]]]).toString().replace("G1 X2", "T1\nG1 X2");
+    const tp = await ToolpathLayer.parse(Buffer.from(source), { frame: "bed", source: {} });
+    const data = tp.pack(0);
+    const colorOf = (_, slot) => slot === 1 ? [1, 0, 0] : [0, 1, 0];
+    const both = beads.buildBeads(data, { colorOf });
+    assert.equal(both.caps, 4);
+    assert.ok(both.mesh.color.some((v, i) => i % 3 === 1 && v === 255));
+    const hiddenFilaments = new Set([2]);
+    const filtered = beads.buildBeads(data, { colorOf, hiddenFilaments });
+    assert.equal(filtered.beads, 1);
+    assert.ok(!filtered.mesh.color.some((v, i) => i % 3 === 1 && v === 255));
+    const lines = beads.buildBeads(data, { colorOf, hiddenFilaments: new Set([1]), linesOnly: true, travel: true });
+    assert.equal(lines.lines, 1);
+    assert.ok(lines.line.color.some((v, i) => i % 3 === 1 && v === 255));
+    assert.equal(lines.travel.length, beads.buildBeads(data, { colorOf, travel: true }).travel.length);
+    const role = data.at(-1) % 32;
+    assert.equal(beads.buildBeads(data, { colorOf, hiddenFilaments, hidden: new Set([role]) }).beads, 0);
+    const map = beads.changeMap(data, data, { slotsA: hiddenFilaments });
+    assert.deepEqual([map.onlyA, map.shared, map.onlyB], [0, 1, 1]);
+    assert.equal(map.b.at(-1) % 32, beads.CHANGE_ONLY_B);
+    assert.equal(beads.segmentSlot(map.b.at(-1)), 2);
+    const samePath = data.slice();
+    samePath[samePath.length - 1] -= 128;
+    assert.equal(beads.changeMap(data, samePath).shared, 2, "a material-only change is not a spatial difference");
+});
+
 test("hidden roles, travel and the lines-only fallback follow the viewer's filters", () => {
     const data = packed([[5, 5, 0, 0, { kind: 0 }], [0, 0, 10, 0], [10, 0, 10, 10]]);
     const hidden = beads.buildBeads(data, { colorOf: grey, hidden: new Set([1]), travel: true });

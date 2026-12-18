@@ -177,6 +177,20 @@ export async function findSlices(workspace, hashes, profiles) {
 }
 
 const TOTALS = ["estimatedPrintS", "filamentWeightG", "filamentLengthMm"];
+
+function filamentDetail({ index, a, b, material, preset, headerWeightG, weightG, status }) {
+    const weight = headerWeightG?.delta != null ? headerWeightG : weightG ?? headerWeightG;
+    const name = (m) => m?.material || m?.preset?.split(" @")[0];
+    const labels = [...new Set([name(a), name(b)].filter(Boolean))];
+    const reason = { added: "Slot only in B", removed: "Slot only in A", unmatched: "Filament presets differ or are unverified" };
+    return {
+        index, material: material || labels.join(" → ") || preset?.split(" @")[0] || "Filament",
+        a: weight?.baseline ?? a?.weightG ?? a?.totalUsedG ?? null,
+        b: weight?.candidate ?? b?.weightG ?? b?.totalUsedG ?? null,
+        delta: weight?.delta ?? null, source: weight?.source ?? null, reason: weight?.reason ?? (weight ? null : reason[status]),
+    };
+}
+
 // Only list types extruded on at least one side.
 function materialDetail(block) {
     if (!block?.roles) return null;
@@ -228,6 +242,7 @@ export function compareDetail(result) {
             const t = result.totals[k];
             return [k, { a: t.baseline ?? null, b: t.candidate ?? null, delta: t.delta ?? null, percent: t.percent ?? null, reason: t.reason ?? null }];
         })),
+        ...(result.materials?.length > 1 && { filaments: result.materials.map(filamentDetail) }),
         ...(support ? { support } : {}),
         ...(auxiliary ? { auxiliary } : {}),
         ...(result.modifiers && { modifiers: result.modifiers.map(({ id, change, status, reason, inside, outside, baseline, candidate }) => ({

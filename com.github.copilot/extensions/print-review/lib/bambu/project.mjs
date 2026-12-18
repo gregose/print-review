@@ -18,6 +18,7 @@ import { readZip } from "../zip.mjs";
 import { encodeParts, indexMesh, multiply, threeMfTransform, zipStore } from "../orca/project.mjs";
 import { PRESET_META_KEYS, expandedPreset } from "./profiles.mjs";
 import { maskPositions } from "../modifiers.mjs";
+import { PROJECT_KEYS as PROJECT_LEVEL_KEYS } from "../slicer/materials.mjs";
 
 const xml = (s) => String(s).replace(/[<>&"']/g, (ch) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&apos;" })[ch]);
 
@@ -31,7 +32,7 @@ export const THUMBNAILS = {
 // Keys Bambu Studio never counts as a difference from a system preset (PresetBundle.cpp, ignore_settings_list).
 export const IGNORED_DIFFERENCE_KEYS = new Set(["inherits", "print_settings_id", "filament_settings_id", "printer_settings_id"]);
 // Project-level settings: saved in the project but in no preset, so never listed as a preset difference.
-export const PROJECT_LEVEL_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
+export { PROJECT_LEVEL_KEYS };
 
 const presetKeys = (p) => new Set(Object.keys(expandedPreset(p._config)).filter((k) => !PRESET_META_KEYS.has(k)));
 
@@ -100,19 +101,30 @@ function sliceValue(text, shape) {
     }
 }
 
-/**
- * Project settings for the input, merged as Bambu Studio's full_fff_config does (process, then machine, then
- * filaments; PresetBundle.cpp): the expanded system presets (no preset bookkeeping keys), the reviewed slice's
- * project-level keys, then the overrides, named by the system presets, `from: "project"`, with
- * different_settings_to_system listing the overrides of each preset (process, filaments, machine), as Bambu Studio
- * saves an edited system preset.
- */
+export function filamentValues(filaments, key, override) {
+    const parts = override?.split(",");
+    // Studio emits 0 for a material with no fins temperature; a missing slot must not shift its neighbour.
+    const values = filaments.map((p) => p._config[key] ?? (key === "fins_extrude_safe_temp" ? ["0"] : undefined));
+    if (!values.some(Array.isArray)) return override ?? values.at(-1);
+    if (!values.every(Array.isArray)) throw new Error(`Missing or inconsistent filament values for ${key}`);
+    if (parts && parts.length !== 1 && parts.length !== filaments.length) throw new Error(`${key} requires one value per filament`);
+    return values.flatMap((list, i) => parts ? list.map(() => parts[i] ?? parts[0]) : list);
+}
+
+// Studio merges process, machine and filament settings, but records edits
+// in process, filament and machine order (different_settings_to_system).
 export function projectSettings(presets, version, overrides = {}, sliceConfig = new Map()) {
     const settings = {};
     for (const p of [presets.process, presets.machine, ...presets.filaments]) {
         for (const [k, v] of Object.entries(expandedPreset(p._config))) if (!PRESET_META_KEYS.has(k)) settings[k] = v;
     }
-    settings.filament_colour = presets.filaments.map(() => "#00AE42");
+    const multi = presets.filaments.length > 1;
+    const keys = new Set(presets.filaments.flatMap((f) => [...presetKeys(f)]));
+    if (multi) for (const k of keys) {
+        if (k === "compatible_printers" || k === "filament_settings_id") continue;
+        settings[k] = filamentValues(presets.filaments, k);
+    }
+    settings.filament_colour = presets.filaments.map((_, i) => ["#00AE42", "#E69F00", "#0072B2", "#CC79A7"][i % 4]);
     settings.filament_ids = presets.filaments.map((f) => String(f._config.filament_id ?? ""));
     if (!sliceConfig.size) {
         settings.print_compatible_printers = presets.process.compatiblePrinters;
@@ -121,15 +133,21 @@ export function projectSettings(presets, version, overrides = {}, sliceConfig = 
     for (const [key, shape] of Object.entries(SLICE_PROJECT_KEYS)) {
         if (sliceConfig.has(key)) settings[key] = sliceValue(sliceConfig.get(key), shape);
     }
+    // Studio sizes the transition matrix from the number of nozzle multipliers.
+    // A user-supplied volume is already in mm³, so leave it unscaled.
+    if (overrides.flush_volumes_matrix) settings.flush_multiplier ??= Array(presets.machine.extruders || 1).fill("1");
     const { slots } = overrideSlots(presets, overrides);
     for (const [key, text] of Object.entries(overrides)) {
-        if (key === "filament_map") settings.filament_map = String(text).split(",").map((v) => v.trim());
+        if (key === "model_filament") continue;
+        if (key === "filament_map" || (PROJECT_LEVEL_KEYS.has(key) && key in SLICE_PROJECT_KEYS)) settings[key] = String(text).split(",").map((v) => v.trim());
+        else if (multi && keys.has(key)) settings[key] = filamentValues(presets.filaments, key, text);
         else settings[key] = projectValue(settings[key], text);
     }
     // A project lists each filament once per extruder variant it has settings for, and filament_self_index names
     // the filament of each of those entries; Bambu Studio refuses a project whose two lists differ in length.
     const variants = settings.filament_extruder_variant;
-    if (Array.isArray(variants) && presets.filaments.length === 1) settings.filament_self_index = variants.map(() => "1");
+    if (Array.isArray(variants)) settings.filament_self_index = presets.filaments.flatMap((f, i) =>
+        f._config.filament_extruder_variant.map(() => String(i + 1)));
     return {
         ...settings,
         name: "project_settings",
@@ -172,16 +190,19 @@ export function appLoadReplay(settings, presets) {
     const dropped = [];
     slots.forEach((preset, i) => {
         const keep = new Set([...IGNORED_DIFFERENCE_KEYS, ...String(entries[i] ?? "").split(";").filter(Boolean)]);
-        const later = order.slice(order.indexOf(preset) + 1).map((p) => p._config);
+        const later = order.slice(types[i] === "filament" ? i + 2 : order.indexOf(preset) + 1).map((p) => p._config);
         for (const [key, value] of Object.entries(expandedPreset(preset._config))) {
             if (PRESET_META_KEYS.has(key) || keep.has(key)) continue;
             if (!(key in settings)) {
                 dropped.push({ key, preset: preset.name, type: types[i] });
                 continue;
             }
-            if (later.some((c) => key in c)) continue;
-            if (JSON.stringify(loadedValue(settings[key])) !== JSON.stringify(loadedValue(value))) {
-                resets.push({ key, preset: preset.name, type: types[i], project: settings[key], system: value });
+            const ownSlot = types[i] === "filament" && presets.filaments.length > 1 && Array.isArray(value) && key !== "compatible_printers";
+            if (!ownSlot && later.some((c) => key in c)) continue;
+            const start = ownSlot ? presets.filaments.slice(0, i - 1).reduce((n, f) => n + (f._config[key]?.length ?? 1), 0) : 0;
+            const project = ownSlot && Array.isArray(settings[key]) ? settings[key].slice(start, start + value.length) : settings[key];
+            if (JSON.stringify(loadedValue(project)) !== JSON.stringify(loadedValue(value))) {
+                resets.push({ key, preset: preset.name, type: types[i], project, system: value });
             }
         }
     });
@@ -219,7 +240,7 @@ function modelFile(positions, modelToBed, name, generator, modifier) {
     return Buffer.from(parts.join(""), "utf8");
 }
 
-function modelSettings(name, { filamentMap, filamentMapMode, modifier, thumbnails }) {
+function modelSettings(name, { filamentMap, filamentMapMode, modelFilament = 1, modifier, thumbnails }) {
     const meta = (k, v) => `    <metadata key="${xml(k)}" value="${xml(v)}"/>\n`;
     const plate = [meta("plater_id", 1), meta("plater_name", ""), meta("locked", "false")];
     if (filamentMapMode) plate.push(meta("filament_map_mode", filamentMapMode));
@@ -234,7 +255,7 @@ function modelSettings(name, { filamentMap, filamentMapMode, modifier, thumbnail
     }
     return Buffer.from([
         '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n',
-        '  <object id="1">\n', meta("name", name), meta("extruder", 1), ...parts, "  </object>\n",
+        '  <object id="1">\n', meta("name", name), meta("extruder", modelFilament), ...parts, "  </object>\n",
         "  <plate>\n", ...plate,
         "    <model_instance>\n", "  " + meta("object_id", 1), "  " + meta("instance_id", 0), "  " + meta("identify_id", 1), "    </model_instance>\n",
         "  </plate>\n</config>\n",
@@ -267,7 +288,7 @@ export function orcaModifierProject({ model, engine, placement, presets, overrid
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>')],
         ["_rels/.rels", Buffer.from('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>')],
-        ...nativeEntries({ positions: model.positions, modelToBed: placement.modelToBed, name: "model", generator: `OrcaSlicer-${engine.version}`, modifier }),
+        ...nativeEntries({ positions: model.positions, modelToBed: placement.modelToBed, name: "model", generator: `OrcaSlicer-${engine.version}`, modifier, modelFilament: overrides.model_filament }),
         ["Metadata/project_settings.config", Buffer.from(JSON.stringify(settings))],
     ]);
 }
@@ -281,7 +302,7 @@ export function bambuInputProject({ positions, modelToBed, name, presets, appVer
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="config" ContentType="text/xml"/></Types>\n')],
         ["_rels/.rels", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/><Relationship Target="/Metadata/plate_1.png" Id="rel-2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/></Relationships>\n')],
-        ...nativeEntries({ positions, modelToBed, name, generator: `BambuStudio-${appVersion}`, modifier, thumbnails, filamentMap, filamentMapMode: overrides.filament_map_mode }),
+        ...nativeEntries({ positions, modelToBed, name, generator: `BambuStudio-${appVersion}`, modifier, thumbnails, filamentMap, filamentMapMode: overrides.filament_map_mode, modelFilament: overrides.model_filament }),
         ["Metadata/project_settings.config", Buffer.from(JSON.stringify(projectSettings(presets, presetVersion, overrides, sliceConfig), null, 4) + "\n", "utf8")],
         [THUMBNAILS.thumbnail_file, thumbnails.plate],
         [THUMBNAILS.thumbnail_no_light_file, thumbnails.noLight],
@@ -373,6 +394,10 @@ export function readBambuProject(buffer, { flatten = true } = {}) {
     }
     const plates = [];
     const ms = text("Metadata/model_settings.config") ?? "";
+    for (const obj of ms.matchAll(/<object id="(\d+)">([\s\S]*?)<\/object>/g)) {
+        const item = objects.find((o) => String(o.id) === obj[1]);
+        if (item) item.filament = obj[2].split("<part")[0].match(/<metadata\s+key="extruder"\s+value="(\d+)"/)?.[1];
+    }
     for (const p of ms.matchAll(/<plate>([\s\S]*?)<\/plate>/g)) {
         const meta = {};
         for (const m of p[1].matchAll(/<metadata\s+key="([^"]+)"\s+value="([^"]*)"\s*\/>/g)) if (!(m[1] in meta)) meta[m[1]] = m[2];

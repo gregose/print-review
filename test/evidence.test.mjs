@@ -658,6 +658,70 @@ G1 X30 E3
     assert.equal(r.auxiliary.roles.draft_shield.observed.filamentMm.status, "unavailable");
 });
 
+test("slot evidence combines estimates by ID with observed roles and keeps zero, absent and unreported amounts distinct", async (t) => {
+    const { copy } = setup(t);
+    const text = `; total filament length [mm] : 11,4\n${supportGcode({ tools: 2 }).replace("; CONFIG_BLOCK_END",
+        "; filament_map = 1,1\n; filament_settings_id = \"Body\";\"Face\"\n; CONFIG_BLOCK_END")}`;
+    const art = await readSliceArtifact(synthetic(copy, "shared", { text }));
+    art.job.profiles.filaments = [{ name: "Body" }, { name: "Face" }];
+    const stats = { summary: { filament_changes: 0, filaments: [{ id: 2, weight: 0.02, length: 5, flush: { weight: 0 } }, { id: 1, weight: 0.04, length: 12 }] } };
+    const result = { sliced_plates: [{ filaments: [{ id: 1, total_used_g: 0.04 }, { id: 2, total_used_g: 0.02 }] }] };
+    for (const raw of [{ statistics: stats }, { bambuResult: result }, {}]) {
+        const { materials, totals, tools } = metricsOf({ ...art, raw });
+        const [body, face] = materials;
+        assert.deepEqual(materials.map((m) => [m.index, m.preset, m.nozzle]), [[1, "Body", 1], [2, "Face", 1]]);
+        assert.equal(body.observed.support.filamentMm, 6);
+        assert.equal(face.observed.support_interface.weightG, grams(3, 1.27));
+        assert.equal(face.lengthMm, raw.statistics ? 5 : 4);
+        assert.equal(face.weightG, raw.statistics || raw.bambuResult ? 0.02 : null);
+        assert.equal(face.flushWeightG, raw.statistics ? 0 : null);
+        assert.equal(face.purgeWeightG, null);
+        assert.equal(totals.filamentChanges.value, raw.statistics ? 0 : null);
+        assert.deepEqual(tools.events.map((e) => e.to), [1, 0, 1, 0]);
+    }
+    const sparse = await readSliceArtifact(synthetic(copy, "sparse", {
+        text: text.replace("length [mm] : 11,4", "length [mm] : 4\n; filament: 2"),
+    }));
+    const { materials } = metricsOf({ ...sparse, job: art.job, raw: {} });
+    assert.deepEqual(materials.map((m) => m.lengthMm), [null, 4]);
+    const imported = await readSliceArtifact(synthetic(copy, "high-tool", { text: supportGcode({ tools: 2 }).replaceAll("T1 H-1", "T63 H-1") }));
+    const high = metricsOf({ ...imported, raw: {} }).materials.at(-1);
+    assert.equal(high.index, 64);
+    assert.equal(high.observed.support_interface.filamentMm, 3);
+});
+
+test("compatible cross-engine slot weights use both headers without matching distinct preset hashes", async (t) => {
+    const { copy, ctx } = setup(t);
+    const job = (name, engine, weights, face = "Face") => {
+        const text = `; filament used [g] = ${weights}\n${supportGcode({ tools: 2 }).replace("; CONFIG_BLOCK_END",
+            `; filament_settings_id = "Body";"${face}"\n; CONFIG_BLOCK_END`)}`;
+        const sliceDir = synthetic(copy, name, { engine, text });
+        const file = path.join(sliceDir, "job.json");
+        const job = JSON.parse(readFileSync(file, "utf8"));
+        job.profiles.filaments = ["Body", face].map(name => ({ name, sha256: sha(engine + name) }));
+        writeFileSync(file, JSON.stringify(job));
+        return { sliceDir };
+    };
+    const baseline = job("a", "bambu", "6.18,0.27");
+    const candidate = job("b", "orca", "6.16,0.19");
+    const report = await compareSlices({ baseline, candidate }, ctx);
+    assert.deepEqual(report.materials.map(r => r.status), ["unmatched", "unmatched"]);
+    const weights = compareDetail(report).filaments;
+    assert.deepEqual(weights.map(r => [r.index, r.a, r.b, r.delta, r.source]), [
+        [1, 6.18, 6.16, -0.02, "G-code header"], [2, 0.27, 0.19, -0.08, "G-code header"],
+    ]);
+    const changed = job("changed", "orca", "6.16,0", "Other");
+    const row = compareDetail(await compareSlices({ baseline, candidate: changed }, ctx)).filaments[1];
+    assert.deepEqual([row.a, row.b, row.delta], [0.27, 0, null]);
+    assert.match(row.reason, /presets differ/);
+    const sparse = job("sparse-a", "bambu", "0.27\n; filament: 2");
+    const partial = compareDetail(await compareSlices({ baseline: sparse, candidate }, ctx)).filaments;
+    assert.deepEqual(partial.map(r => [r.a, r.b, r.delta]), [[null, 6.16, null], [0.27, 0.19, -0.08]]);
+    assert.match(partial[0].reason, /baseline: G-code header/);
+    const same = compareDetail(await compareSlices({ baseline: candidate, candidate }, ctx)).filaments;
+    assert.deepEqual(same.map(r => r.delta), [0, 0]);
+});
+
 test("support accounting: support and interface are counted from the toolpath per tool and kept apart from the slicer's estimate", async (t) => {
     const { copy, ctx } = setup(t);
     const r = await inspectSettings({ sliceDir: synthetic(copy, "two-tools", { tools: 2 }) }, ctx);

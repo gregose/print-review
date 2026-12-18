@@ -22,8 +22,10 @@
 // A move without a stated width is a line, and one without a height is a flat ribbon at the nozzle, so
 // unknown dimensions never look like measured ones.
 
-// Floats per served segment: x0 y0 z0 x1 y1 z1, width, height, role + 32 * kind.
+// Floats per served segment: x0 y0 z0 x1 y1 z1, width, height, role + 32 * kind + 128 * tool.
 export const SEGMENT_FLOATS = 9;
+export const segmentSlot = (code) => (code >> 7) + 1;
+export const segmentKind = (code) => (code >> 5) & 3;
 export const EXTRUDE = 1;
 // Turns up to this share one mitred cross-section (its outer corner is at most 2% past the round join).
 export const MITRE_MAX_RAD = Math.PI / 8;
@@ -83,10 +85,10 @@ class Grow {
 
 /**
  * @param {Float32Array} data packed segments of one layer
- * @param {{ up?: number[], hidden?: Set<number>, colorOf: (role: number) => number[], travel?: boolean, linesOnly?: boolean }} options
+ * @param {{ up?: number[], hidden?: Set<number>, hiddenFilaments?: Set<number>, colorOf: (role: number, slot: number) => number[], travel?: boolean, linesOnly?: boolean }} options
  *   linesOnly draws every extrusion as its centre line (the viewer's fallback past its bead budget).
  */
-export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, travel = false, linesOnly = false }) {
+export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), hiddenFilaments = new Set(), colorOf, travel = false, linesOnly = false }) {
     const U = normalize(up) ?? [0, 0, 1];
     const count = Math.floor(data.length / SEGMENT_FLOATS);
     // Drawing per segment: 0 skip, 1 bead, 2 ribbon, 3 line, 4 travel.
@@ -95,14 +97,14 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
     for (let j = 0; j < count; j++) {
         const o = j * SEGMENT_FLOATS;
         const code = data[o + 8];
-        if (Math.floor(code / 32) !== EXTRUDE) {
+        if (segmentKind(code) !== EXTRUDE) {
             if (travel) {
                 draw[j] = 4;
                 travels++;
             }
             continue;
         }
-        if (hidden.has(code % 32)) continue;
+        if (hidden.has(code % 32) || hiddenFilaments.has(segmentSlot(code))) continue;
         const d = [data[o + 3] - data[o], data[o + 4] - data[o + 1], data[o + 5] - data[o + 2]];
         const w = data[o + 6], h = data[o + 7];
         if (linesOnly || !(w > 0) || !normalize(cross(d, U))) {
@@ -122,6 +124,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
         return [data[o], data[o + 1], data[o + 2]];
     };
     const role = (j) => data[j * SEGMENT_FLOATS + 8] % 32;
+    const slot = (j) => segmentSlot(data[j * SEGMENT_FLOATS + 8]);
     const same = (a, b) => Math.abs(a[0] - b[0]) <= JOIN_MM && Math.abs(a[1] - b[1]) <= JOIN_MM && Math.abs(a[2] - b[2]) <= JOIN_MM;
 
     // Chains of consecutive beads that meet end to start.
@@ -132,7 +135,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
             current = null;
             continue;
         }
-        if (current && same(P(current.at(-1), true), P(j, false))) current.push(j);
+        if (current && slot(current.at(-1)) === slot(j) && same(P(current.at(-1), true), P(j, false))) current.push(j);
         else chains.push((current = [j]));
     }
     // Link a chain to one that starts where it ends, with the same role (a seam, or a resumed path).
@@ -148,7 +151,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
     chains.forEach((c, i) => {
         const end = P(c.at(-1), true);
         for (const t of startsAt.get(key(end)) ?? []) {
-            if (prev[t] !== -1 || role(chains[t][0]) !== role(c.at(-1)) || !same(end, P(chains[t][0], false))) continue;
+            if (prev[t] !== -1 || slot(chains[t][0]) !== slot(c.at(-1)) || role(chains[t][0]) !== role(c.at(-1)) || !same(end, P(chains[t][0], false))) continue;
             next[i] = t;
             prev[t] = i;
             break;
@@ -177,9 +180,10 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
     const stats = { caps: 0, mitred: 0, swept: 0, closedLoops: 0 };
     const byte = (rgb) => rgb.map((x) => Math.max(0, Math.min(255, Math.round(x * 255))));
     const colors = new Map();
-    const colorFor = (r) => {
-        let c = colors.get(r);
-        if (!c) colors.set(r, (c = byte(colorOf(r))));
+    const colorFor = (j) => {
+        const code = data[j * SEGMENT_FLOATS + 8];
+        let c = colors.get(code);
+        if (!c) colors.set(code, (c = byte(colorOf(role(j), slot(j)))));
         return c;
     };
     const profiles = new Map();
@@ -244,7 +248,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
             const d = normalize([p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]]);
             const s = normalize(cross(d, U));
             const w = data[o + 6], h = data[o + 7];
-            return { p0, p1, d, s, w, h, role: role(j), prof: profileOf(w, h), c: colorFor(role(j)) };
+            return { p0, p1, d, s, w, h, role: role(j), prof: profileOf(w, h), c: colorFor(j) };
         });
         // Joint k is between segment k - 1 (or the last, when closed) and segment k.
         const joint = new Array(m).fill(null);
@@ -314,7 +318,7 @@ export function buildBeads(data, { up = [0, 0, 1], hidden = new Set(), colorOf, 
             travelPosition.set([x0, y0, z0, x1, y1, z1], t++ * 6);
             continue;
         }
-        const c = colorFor(role(j));
+        const c = colorFor(j);
         if (kind === 3) {
             linePosition.set([x0, y0, z0, x1, y1, z1], l * 6);
             lineColor.set([...c, ...c], l++ * 6);
@@ -355,7 +359,7 @@ function extrusionIndex(data, hidden, cell) {
     for (let j = 0; j < count; j++) {
         const o = j * SEGMENT_FLOATS;
         const code = data[o + 8];
-        if (Math.floor(code / 32) !== EXTRUDE || hidden.has(code % 32)) continue;
+        if (segmentKind(code) !== EXTRUDE || hidden(code)) continue;
         const pad = Math.max(data[o + 6] || 0.4, 0.1);
         const x0 = Math.floor((Math.min(data[o], data[o + 3]) - pad) / cell), x1 = Math.floor((Math.max(data[o], data[o + 3]) + pad) / cell);
         const y0 = Math.floor((Math.min(data[o + 1], data[o + 4]) - pad) / cell), y1 = Math.floor((Math.max(data[o + 1], data[o + 4]) + pad) / cell);
@@ -387,10 +391,9 @@ function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole, 
     for (let j = 0; j < count; j++) {
         const o = j * SEGMENT_FLOATS;
         const code = data[o + 8];
-        const kind = Math.floor(code / 32);
-        if (kind !== EXTRUDE) continue;
-        if (hidden.has(code % 32)) {
-            out[o + 8] = kind * 32 + CHANGE_HIDDEN;
+        if (segmentKind(code) !== EXTRUDE) continue;
+        if (hidden(code)) {
+            out[o + 8] = (code & ~31) + CHANGE_HIDDEN;
             continue;
         }
         const tol = Math.max(data[o + 6] || 0.4, 0.1) / 2;
@@ -405,7 +408,7 @@ function classify(data, other, hidden, otherHidden, cell, onlyRole, sharedRole, 
         }
         const shared = hits / n >= SHARED_FRACTION;
         counts[shared ? "shared" : "only"]++;
-        out[o + 8] = kind * 32 + (shared ? sharedRole : onlyRole);
+        out[o + 8] = (code & ~31) + (shared ? sharedRole : onlyRole);
     }
     return { data: out, counts };
 }
@@ -431,11 +434,13 @@ function placed(data, m) {
  * path's line width, so pass the layers nearest in print height. The copies keep each side's own coordinates.
  * Hidden line types are role indices, per side since two slices may number roles differently.
  */
-export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden, toBedA = null, toBedB = null } = {}) {
+export function changeMap(a, b, { hidden = new Set(), hiddenA = hidden, hiddenB = hidden, slotsA, slotsB, toBedA = null, toBedB = null } = {}) {
     const cell = 1;
     const pa = placed(a, toBedA), pb = placed(b, toBedB);
-    const ca = classify(pa, pb, hiddenA, hiddenB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN, a);
-    const cb = classify(pb, pa, hiddenB, hiddenA, cell, CHANGE_ONLY_B, CHANGE_BOTH, b);
+    const omitA = (code) => hiddenA.has(code % 32) || slotsA?.has(segmentSlot(code));
+    const omitB = (code) => hiddenB.has(code % 32) || slotsB?.has(segmentSlot(code));
+    const ca = classify(pa, pb, omitA, omitB, cell, CHANGE_ONLY_A, CHANGE_HIDDEN, a);
+    const cb = classify(pb, pa, omitB, omitA, cell, CHANGE_ONLY_B, CHANGE_BOTH, b);
     return { a: ca.data, b: cb.data, onlyA: ca.counts.only, onlyB: cb.counts.only, shared: cb.counts.shared };
 }
 

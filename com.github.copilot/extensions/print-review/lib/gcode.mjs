@@ -5,6 +5,7 @@
 // Feature roles are mapped to one shared vocabulary; the slicer's own name is kept too.
 
 import { StringDecoder } from "node:string_decoder";
+import { gcodeBedOffset, toolOffsets } from "./extruder-offset.mjs";
 
 export const ROLES = [
     "other", "outer_wall", "inner_wall", "overhang_wall", "sparse_infill", "solid_infill", "top_surface",
@@ -56,8 +57,8 @@ export function parseDuration(text) {
     return matched ? s : null;
 }
 
-const numberList = (text) => text.split(",").map((v) => Number(v.trim()));
-const sumList = (text) => numberList(text).filter(Number.isFinite).reduce((a, b) => a + b, 0);
+const numberList = (text) => text.split(",").map((v) => v.trim() ? Number(v) : NaN);
+const sumList = (text) => toolList(text)?.reduce((a, b) => a + b, 0) ?? null;
 // A per-filament list (one value per tool, in order) when every value is a number; otherwise null.
 const toolList = (text) => {
     const list = numberList(text);
@@ -73,7 +74,10 @@ const CONFIG_KEYS = new Set(["filament_diameter", "layer_height", "initial_layer
     "top_shell_layers", "bottom_shell_layers", "top_solid_layers", "bottom_solid_layers",
     "top_shell_thickness", "bottom_shell_thickness", "top_solid_min_thickness", "bottom_solid_min_thickness",
     "sparse_infill_density", "fill_density", "enable_support", "support_material", "extruder_offset", "filament_map",
-    "slice_closing_radius", "slicing_mode", "support_top_z_distance", "support_material_contact_distance", "raft_contact_distance"]);
+    "slice_closing_radius", "slicing_mode", "support_top_z_distance", "support_material_contact_distance", "raft_contact_distance",
+    "filament_colour", "filament_ids", "filament_map_mode", "support_filament", "support_interface_filament",
+    "support_interface_top_layers", "support_interface_bottom_layers", "support_bottom_z_distance", "support_interface_spacing",
+    "support_bottom_interface_spacing", "raft_layers"]);
 const AUX_KEYS = new Set(["raft_layers", "raft_contact_distance", "enable_support", "draft_shield", "skirt_height"]);
 
 // `T<n>` selects tool n (a virtual filament, 0-based). Slicers also emit large `T` values as firmware control
@@ -141,6 +145,10 @@ function headerField(h, text) {
         h.totalTimeSeconds = parseDuration(m[2]);
     } else if ((m = /^estimated printing time \(normal mode\) = (.+)$/.exec(text))) h.totalTimeSeconds ??= parseDuration(m[1]);
     else if ((m = /^total estimated time: (.+)$/.exec(text))) h.totalTimeSeconds ??= parseDuration(m[1]);
+    else if ((m = /^filament: (.+)$/.exec(text))) {
+        const slots = toolList(m[1]);
+        if (slots?.every((s) => Number.isInteger(s) && s > 0 && s <= 64) && new Set(slots).size === slots.length) h.filamentSlots = slots;
+    }
     else if ((m = /^filament used \[mm\] = (.+)$/.exec(text))) { h.filamentMm = sumList(m[1]); h.filamentMmByTool = toolList(m[1]); }
     else if ((m = /^total filament length \[mm\] : (.+)$/.exec(text))) { h.filamentMm ??= sumList(m[1]); h.filamentMmByTool ??= toolList(m[1]); }
     else if ((m = /^filament used \[cm3\] = (.+)$/.exec(text))) h.filamentCm3 = sumList(m[1]);
@@ -151,6 +159,13 @@ function headerField(h, text) {
     else if ((m = /^total filament (?:used|weight) \[g\] [:=] (.+)$/.exec(text))) { h.filamentG ??= sumList(m[1]); h.filamentGByTool ??= toolList(m[1]); }
     else return false;
     return true;
+}
+
+// Studio omits unused slots from the header totals; Orca can include explicit zeroes.
+export function headerAmount(header, amounts, slot, count) {
+    if (!amounts) return null;
+    if (header.filamentSlots?.length === amounts.length) return amounts[header.filamentSlots.indexOf(slot)] ?? null;
+    return amounts.length === count ? amounts[slot - 1] ?? null : null;
 }
 
 /** Header fields from the comment lines of a G-code excerpt (its first and last few KB hold them). */
@@ -508,7 +523,7 @@ function usedTools(tp) {
 
 const round = (v, d = 3) => (v === null || v === undefined || !Number.isFinite(v) ? null : Math.round(v * 10 ** d) / 10 ** d);
 
-const MODEL_ROLES = new Set(["outer_wall", "inner_wall", "overhang_wall", "sparse_infill", "solid_infill",
+export const MODEL_ROLES = new Set(["outer_wall", "inner_wall", "overhang_wall", "sparse_infill", "solid_infill",
     "top_surface", "bottom_surface", "bridge", "gap_fill", "ironing"]);
 
 // Both engines can interleave independent support layers below the first model extrusion.
@@ -631,9 +646,13 @@ export class Toolpath {
         this.toolConfig = {
             diameterMm: configList(this.config.filament_diameter, /,/),
             densityGPerCm3: configList(this.config.filament_density, /,/),
-            type: String(this.config.filament_type ?? "").split(/[;,]/).map((v) => v.trim()).filter(Boolean),
+            type: this.config.filament_type?.split(/[;,]/).map((v) => v.trim() || null) ?? [],
+            nozzle: configList(this.config.filament_map, /[,;]/),
+            colour: this.config.filament_colour?.split(/[;,]/).map((v) => /^#[\da-f]{6}$/i.test(v) ? v : null) ?? [],
         };
         this.usedTools = usedTools(this);
+        this.offsets = toolOffsets(this);
+        this.shifts = gcodeBedOffset(this).differs ? this.offsets : null;
         this.toolChanges = p.toolEvents.map((event) => ({ ...event, layer: this.layerOf(event.move) }));
         this.toolChangesDropped = p.toolEventsDropped;
         this.controlTools = Object.fromEntries([...p.controlTools].sort((a, b) => a[0] - b[0]));
@@ -705,7 +724,8 @@ export class Toolpath {
                     if (w > r.widthMm[1]) r.widthMm[1] = w;
                 }
                 for (let k = 0; k < 3; k++) {
-                    const a = this.pts[i * 3 + k], b = this.pts[i * 3 + 3 + k];
+                    const shift = this.offsets?.[this.tools[i]]?.[k] ?? 0;
+                    const a = this.pts[i * 3 + k] + shift, b = this.pts[i * 3 + 3 + k] + shift;
                     bounds.min[k] = Math.min(bounds.min[k], a, b);
                     bounds.max[k] = Math.max(bounds.max[k], a, b);
                 }
@@ -768,15 +788,18 @@ export class Toolpath {
         const len = this.length(i);
         const de = this.des[i];
         const w = this.widths[i], h = this.heights[i];
-        const area = Math.PI * (this.filamentDiameter / 2) ** 2;
+        const tool = this.tools[i];
+        const diameter = this.toolConfig.diameterMm[tool] ?? (tool === 0 ? this.filamentDiameter : null);
+        const area = diameter > 0 ? Math.PI * (diameter / 2) ** 2 : null;
         const seconds = this.moveSeconds(i);
         const bead = w > 0 && h > 0 ? (w - h) * h + Math.PI * (h / 2) ** 2 : null;
-        const expected = bead && len > 0 ? (bead * len) / area : null;
+        const expected = area && bead && len > 0 ? (bead * len) / area : null;
         return {
             move: i, gcodeLine: this.lines[i], kind: ["travel", "extrude", "wipe", "no_xy"][this.kind[i]],
             role: ROLES[this.roles[i]], tool: this.tools[i], widthMm: round(w), heightMm: round(h), feedrateMmPerMin: round(this.feeds[i], 1),
             speedMmPerS: round(this.feeds[i] / 60, 2), lengthMm: round(len, 4), filamentMm: round(de, 5),
-            volumetricFlowMm3PerS: seconds > 0 && de > 0 ? round((de * area) / seconds, 3) : null,
+            slot: tool + 1, nozzle: this.toolConfig.nozzle[tool] ?? null, material: this.toolConfig.type[tool] ?? null,
+            volumetricFlowMm3PerS: area && seconds > 0 && de > 0 ? round((de * area) / seconds, 3) : null,
             flowRatio: expected && de > 0 ? round(de / expected, 3) : null,
             fromBed: this.start(i).map((v) => round(v, 4)), toBed: this.end(i).map((v) => round(v, 4)),
         };
@@ -807,6 +830,8 @@ export function toolSummary(tp) {
     return {
         used: tp.usedTools,
         changes: changes.length + tp.toolChangesDropped,
+        events: changes.slice(0, 50),
+        ...(changes.length > 50 && { more: changes.length - 50 }),
         layersWithChanges: [...perLayer.keys()].filter((l) => l >= 0).length,
         maxChangesInOneLayer: Math.max(0, ...[...perLayer].filter(([l]) => l >= 0).map(([, n]) => n)),
         beforeFirstLayer: perLayer.get(-1) ?? 0,

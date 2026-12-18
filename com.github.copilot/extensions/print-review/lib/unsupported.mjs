@@ -6,6 +6,7 @@ import { ruleResult, finding, unavailable, UNSUPPORTED_KEYS, isUnsupportedRule }
 import { apply } from "./mesh.mjs";
 import { round } from "./measure.mjs";
 import { EXTRUDE, ROLES } from "./gcode.mjs";
+import { moveXY } from "./extruder-offset.mjs";
 import { bedRegion } from "./modifier-paths.mjs";
 
 export { UNSUPPORTED_KEYS, isUnsupportedRule };
@@ -273,9 +274,9 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
     for (const layer of layers) {
         for (let i = layer.firstMove; i < layer.endMove; i++) {
             if (kind[i] !== EXTRUDE) continue;
-            const k = i * 3;
             if (!(widths[i] > 0)) continue;
-            for (const [x, y] of [[pts[k], pts[k + 1]], [pts[k + 3], pts[k + 4]]]) {
+            const [a, b, c, d] = moveXY(data, i);
+            for (const [x, y] of [[a, b], [c, d]]) {
                 if (x < x0) x0 = x;
                 if (x > x1) x1 = x;
                 if (y < y0) y0 = y;
@@ -526,7 +527,7 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
             const top = pts[k + 5];
             if (top > bottom + ZTOL) break;
             const rank = ROLES[roles[i]] === "support_interface" ? "interface" : "support";
-            const [qx, qy] = nearestOnSegment(m[0], m[1], pts[k], pts[k + 1], pts[k + 3], pts[k + 4]);
+            const [qx, qy] = nearestOnSegment(m[0], m[1], ...moveXY(data, i));
             const distance = Math.hypot(qx - m[0], qy - m[1]) - widths[i] / 2;
             if (distance > reach) continue;
             const best = nearest[rank];
@@ -603,9 +604,10 @@ export function checkUnsupported(data, rules, { workLimit, regionLimit, region, 
             if (!(w > 0 && Number.isFinite(w))) { bad ??= "Line width unavailable"; current = null; continue; }
             if (!(h > 0 && Number.isFinite(h))) { bad ??= "Line height unavailable"; current = null; continue; }
             const k = n * 3;
-            const a = [pts[k], pts[k + 1]], b = [pts[k + 3], pts[k + 4]], z = pts[k + 5];
+            const [x, y, u, v] = moveXY(data, n);
+            const a = [x, y], b = [u, v], z = pts[k + 5];
             if (![...a, ...b, z].every(Number.isFinite)) { bad ??= "Path coordinates unavailable"; current = null; continue; }
-            const joined = previous === n - 1 && current && Math.hypot(a[0] - current.end[0], a[1] - current.end[1]) < 1e-3;
+            const joined = previous === n - 1 && current && data.tools?.[previous] === data.tools?.[n] && Math.hypot(a[0] - current.end[0], a[1] - current.end[1]) < 1e-3;
             if (!joined) chainId += 1;
             slab.add(n, name, rank, a, b, z, w, h, chainId);
             previous = n;

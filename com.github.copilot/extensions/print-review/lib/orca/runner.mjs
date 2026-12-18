@@ -19,7 +19,8 @@ import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
 import { PART_ENCODING, bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
-import { checkFilamentIndexes, checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
+import { checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
+import { PROJECT_KEYS, jobMaterials, validateMaterials } from "../slicer/materials.mjs";
 import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbox.mjs";
 import { orcaModifierProject } from "../bambu/project.mjs";
 import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
@@ -31,7 +32,7 @@ export const SCHEMA = "print-review/slice@1";
 export const DEFAULT_TIMEOUT_MS = 180_000;
 
 // Project-level keys that are not in any preset but that the CLI accepts as overrides.
-export const PROJECT_KEYS = new Set(["curr_bed_type", "filament_map", "filament_map_mode"]);
+export { PROJECT_KEYS };
 // Preset membership never authorizes templates, scripts, profile selection or CLI actions.
 export const BLOCKED_KEYS = new Set(["post_process", "filename_format", "output_filename_format", "inherits", "inherits_group",
     "include", "includes", "from", "name", "version", "different_settings_to_system", "datadir", "outputdir", "slice", "arrange", "orient"]);
@@ -86,6 +87,7 @@ export function normalizeOverrides(overrides, knownKeys, engineName = "OrcaSlice
         if (text.length > MAX_VALUE_LENGTH) throw new CanvasError("invalid_input", `overrides.${key} is longer than ${MAX_VALUE_LENGTH} characters`);
         out[key] = checkTypedSetting(key, text, engineIdOf(engineName), engineName, { raw: value, nozzle });
     }
+    if (out.model_filament === "1") delete out.model_filament;
     return out;
 }
 
@@ -96,7 +98,8 @@ export function rangeHint(reason, overrides) {
     return keys.length ? `. The slicer does not say which setting is out of range; the overrides were ${keys.map((k) => `${k}=${overrides[k]}`).join(", ")}` : "";
 }
 
-export const overrideArgs = (overrides) => Object.entries(overrides).map(([k, v]) => `--${k.replace(/_/g, "-")}=${v}`);
+export const overrideArgs = (overrides) => Object.entries(overrides).filter(([k]) => k !== "model_filament")
+    .map(([k, v]) => `--${k.replace(/_/g, "-")}=${k === "filament_colour" ? v.replaceAll(",", ";") : v}`);
 
 /**
  * Resolves and checks the presets before anything runs. Missing process/filaments default to the printer's
@@ -115,10 +118,7 @@ export function resolvePresets(catalog, { machine, process, filaments }) {
     }
     const names = filaments ?? printer.defaultFilaments.slice(0, 1);
     if (!Array.isArray(names) || names.length === 0) throw new CanvasError("invalid_input", "filaments must be a non-empty array of filament preset names");
-    if (names.length > Math.max(1, printer.extruders) && printer.extruders > 0) {
-        // Multi-material (AMS) jobs are out of scope for now: one filament per extruder.
-        throw new CanvasError("invalid_input", `${printer.name} has ${printer.extruders} extruder(s); at most that many filaments are supported`);
-    }
+    if (names.length > 16) throw new CanvasError("invalid_input", "filaments exceeds the 16 slots in the slice schema");
     const resolved = names.map((name) => {
         const f = catalog.index.filament.get(name);
         if (!f) throw new CanvasError("unknown_profile", `Unknown filament preset ${JSON.stringify(name)}; see list_presets type filament`);
@@ -138,8 +138,27 @@ export function newSliceId(now = new Date()) {
     return `${stamp}-${randomBytes(3).toString("hex")}`;
 }
 
-function userPreset(type, name, inherits, version) {
-    return JSON.stringify({ type, from: "User", name, inherits, version }, null, 1) + "\n";
+function userPreset(type, name, inherits, version, edits) {
+    return JSON.stringify({ ...edits, type, from: "User", name, inherits, version }, null, 1) + "\n";
+}
+
+// Orca treats a numeric CLI list as extruder variants of the first filament.
+// Put slot-specific values on each inherited preset, retaining its variant count.
+function filamentEdits(filaments, prepared) {
+    const edits = filaments.map(() => ({}));
+    if (filaments.length === 1) return edits;
+    for (const [key, text] of Object.entries(prepared)) {
+        if (PROJECT_KEYS.has(key) || !filaments.some((f) => Object.hasOwn(f._config, key))) continue;
+        const parts = text.split(",");
+        if (parts.length === 1) continue;
+        filaments.forEach((f, i) => {
+            const value = f._config[key];
+            const count = Array.isArray(value) ? value.length : String(value).split(",").length;
+            edits[i][key] = Array(Math.max(1, count)).fill(parts[i]);
+        });
+        delete prepared[key];
+    }
+    return edits;
 }
 
 /**
@@ -235,7 +254,7 @@ export function runSlice(job) {
     // Validation happens before queueing so bad requests fail immediately and never spawn.
     const presets = resolvePresets(job.catalog, job);
     const overrides = normalizeOverrides(job.overrides, job.catalog.keys, "OrcaSlicer", presets.machine);
-    checkFilamentIndexes(overrides, presets.filaments.length);
+    validateMaterials(presets, overrides);
     const { placement, bed } = planPlacement(job.model, presets.machine._config, overrides, job.placement);
     const ready = { ...job, presets, overrides, placement, bed };
     const modifier = resolveModifier(ready);
@@ -303,13 +322,15 @@ async function execute(job) {
         const filamentFiles = profiles.filaments.map((_, i) => path.join(userDir("filament"), `filament-${i + 1}.json`));
         await writeFile(machineFile, userPreset("machine", profiles.machine.name, profiles.machine.inherits, engine.presetVersion));
         await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits, engine.presetVersion));
-        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits, engine.presetVersion))));
+        const prepared = jobMaterials(job);
+        const edits = filamentEdits(presets.filaments, prepared);
+        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits, engine.presetVersion, edits[i]))));
 
         const input = path.join(dirs.input, "model.3mf");
-        const project = job.modifier ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        const project = job.modifier || overrides.model_filament ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
         await writeFile(input, project);
 
-        const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides, input, out: dirs.out };
+        const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides: prepared, input, out: dirs.out };
         const sandboxed = (argv) => sandboxArgs({ app: engine.path, input: dirs.input, datadir: dirs.datadir, out: dirs.out }, engine.binary, argv);
         const env = { PATH: "/usr/bin:/bin", TMPDIR: `${tmp}/`, HOME: dirs.out, LANG: "en_US.UTF-8" };
         const run = await runProcess(spawn, SANDBOX_EXEC, sandboxed(buildArgv(base)), { cwd: dirs.out, env, timeoutMs });

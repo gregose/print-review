@@ -31,6 +31,7 @@ export function analysisSummary({ rules, solid, inputHash, sliceKey }) {
 
 export { UNSUPPORTED_KEYS };
 export const isUnsupportedRule = (rule) => checkFamily(rule) === "unsupported_extrusion";
+export const isInterfaceRule = (rule) => checkFamily(rule) === "support_interface";
 
 function overlaps(first, second, frame = "boundsMm") {
     const x = first.location.heightRangeMm, y = second.location.heightRangeMm;
@@ -133,7 +134,7 @@ export function compareAnalysis(a, b, frame) {
             for (const f of y?.findings ?? []) changes.unverified.push({ b: f.id });
             continue;
         }
-        if (a.sliceKey && b.sliceKey) {
+        if (a.sliceKey && b.sliceKey && !isInterfaceRule(rule)) {
             compareSpans(x.findings, y.findings, a, b, changes, planned);
             continue;
         }
@@ -148,8 +149,11 @@ export function compareAnalysis(a, b, frame) {
         }
         // Overlapping, changed regions can split or merge. Don't claim a fix there.
         const added = [...remaining.values()];
-        for (const f of missing) (added.some((g) => overlaps(f, g)) ? changes.unverified : changes.resolved).push({ a: f.id });
-        for (const f of added) (missing.some((g) => overlaps(f, g)) ? changes.unverified : changes.new).push({ b: f.id });
+        const checked = (other, f) => !isInterfaceRule(rule) || other.observed?.patches.some((p) =>
+            p.face === f.observed.face && p.surfaceMm === f.observed.surfaceMm &&
+            overlaps(f, { location: { boundsMm: p.boundsMm } }));
+        for (const f of missing) (added.some((g) => overlaps(f, g)) || !checked(y, f) ? changes.unverified : changes.resolved).push({ a: f.id });
+        for (const f of added) (missing.some((g) => overlaps(f, g)) || !checked(x, f) ? changes.unverified : changes.new).push({ b: f.id });
     }
     return changes;
 }

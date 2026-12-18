@@ -44,7 +44,7 @@ export function replayDetail(report, inputHash, transform) {
 }
 
 function witness(t, row) {
-    if (row?.layer == null || t.offsetsDiffer) return null;
+    if (row?.layer == null) return null;
     const move = t.moveAtLine(row.line);
     if (move === null || t.tp.kind[move] !== EXTRUDE || t.tp.layerOf(move) !== row.layer) return null;
     const { from, to } = t.describeMove(move);

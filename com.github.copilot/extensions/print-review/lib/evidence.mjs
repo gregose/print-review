@@ -9,7 +9,7 @@ import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseGcode, roleOf } from "./gcode.mjs";
+import { MAX_TOOL, MODEL_ROLES, headerAmount, parseGcode, roleOf, toolSummary } from "./gcode.mjs";
 import { KEY_SETTINGS, comparisonInputs, presetRows, sliceInputs } from "./inputs.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
@@ -24,7 +24,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ARTIFACT_KINDS = new Set(["orca-statistics", "bambu-result"]);
 const MAX_ARTIFACTS = 16;
-const LIMITS = { settings: 50, features: 40, materials: 16, layers: 20, list: 50, keys: 50 };
+const LIMITS = { settings: 50, features: 40, materials: MAX_TOOL, layers: 20, list: 50, keys: 50 };
 
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const round = (v, d = 4) => (num(v) === null ? null : Math.round(v * 10 ** d) / 10 ** d);
@@ -257,19 +257,22 @@ export function metricsOf(art, { includeLayers = true } = {}) {
 
     const support = supportOf(art, { statFeatures, plate, combined });
     const auxiliary = auxiliaryOf(art, { statFeatures, plate });
-    const materials = [];
+    const reported = [];
     if (Array.isArray(s?.filaments)) {
         for (const f of s.filaments.filter(isObject).slice(0, LIMITS.materials)) {
-            materials.push({ index: num(f.id), lengthMm: round(f.length), volumeMm3: round(f.volume), weightG: round(f.weight),
+            reported.push({ index: num(f.id), lengthMm: round(f.length), volumeMm3: round(f.volume), weightG: round(f.weight),
                 modelWeightG: round(f.model?.weight), supportWeightG: combined ? null : round(f.support?.weight), primeTowerWeightG: round(f.prime_tower?.weight),
                 flushWeightG: round(f.flush?.weight), source: statsSrc });
         }
     } else if (bambuFilaments) {
         for (const f of bambuFilaments.slice(0, LIMITS.materials)) {
-            materials.push({ index: num(f.id), filamentId: boundedData(f.filament_id ?? null), mainUsedG: round(f.main_used_g), totalUsedG: round(f.total_used_g),
+            reported.push({ index: num(f.id), filamentId: boundedData(f.filament_id ?? null), mainUsedG: round(f.main_used_g), totalUsedG: round(f.total_used_g),
                 lengthMm: null, volumeMm3: null, source: resultSrc, note: "main_used_g and total_used_g are as reported; their difference is not labelled waste" });
         }
     }
+    const materials = slotRows(art, reported);
+    const tools = toolSummary(tp);
+    totals.toolChanges = metric(tools?.changes ?? 0, "G-code tool selections");
 
     const features = {};
     // Keep the engine's unsplit estimates visible, but never compare them to a support-only or skirt-only feature.
@@ -290,7 +293,32 @@ export function metricsOf(art, { includeLayers = true } = {}) {
     const statLayers = Array.isArray(stats?.layers) ? stats.layers : null;
     const layers = includeLayers ? tp.layers.map((_, i) => layerMetrics(tp, i, statLayers?.[i])) : null;
 
-    return { totals, accounting, support, auxiliary, materials, features: boundedData(features), roles, layers };
+    return { totals, accounting, support, auxiliary, materials, tools, features: boundedData(features), roles, layers };
+}
+
+function slotRows({ job, config, tp }, reported) {
+    const presets = presetRows(job, config && checkPresets(config.entries, job.profiles)).slice(2);
+    const h = tp.header;
+    const count = Math.max(presets.length, tp.toolConfig.type.length, h.filamentMmByTool?.length ?? 0, h.filamentGByTool?.length ?? 0,
+        reported.length, ...(h.filamentSlots ?? []), ...tp.usedTools.map((tool) => tool + 1));
+    if (count <= 1) return reported;
+    return Array.from({ length: Math.min(LIMITS.materials, count) }, (_, i) => {
+        const index = i + 1;
+        const f = reported.find((row) => row.index === index);
+        const header = (list) => headerAmount(h, list, index, count);
+        const lengthMm = f?.lengthMm ?? header(h.filamentMmByTool);
+        const weightG = f?.weightG ?? f?.totalUsedG ?? header(h.filamentGByTool);
+        const roles = tp.totals.tools?.[i]?.roles ?? (tp.usedTools.length === 1 && tp.usedTools[0] === i ? tp.totals.roles : {});
+        const observed = Object.fromEntries(Object.entries(roles).map(([role, r]) => [role, {
+            filamentMm: r.filamentMm, weightG: derivedMass(tp, [{ tool: i, filamentMm: r.filamentMm }]).weightG.value,
+        }]));
+        return { ...f, index, tool: i, preset: presets[i]?.used ?? presets[i]?.requested ?? null,
+            nozzle: tp.toolConfig.nozzle[i] ?? null, material: tp.toolConfig.type[i] ?? null, colour: tp.toolConfig.colour[i] ?? null,
+            lengthMm, weightG, lengthSource: f?.lengthMm != null ? f.source : lengthMm === null ? null : "G-code header",
+            weightSource: f?.weightG != null || f?.totalUsedG != null ? f.source : weightG === null ? null : "G-code header",
+            supportWeightG: f?.supportWeightG ?? null, primeTowerWeightG: f?.primeTowerWeightG ?? null,
+            flushWeightG: f?.flushWeightG ?? null, purgeWeightG: null, observed, observedSource: DERIVED };
+    });
 }
 
 function layerMetrics(tp, index, engine) {
@@ -522,6 +550,17 @@ function settingsView(art) {
     if (!art.config) return null;
     const effective = effectiveSettings(art.config.entries, overrides);
     const overrideChecks = checkOverrides(art.config.entries, overrides);
+    const assignment = overrideChecks.find((o) => o.key === "model_filament");
+    if (assignment && assignment.status === "unavailable") {
+        const slots = art.tp.usedTools.filter((tool) =>
+            Object.keys(art.tp.totals.tools?.[tool]?.roles ?? art.tp.totals.roles).some((name) => MODEL_ROLES.has(name)));
+        if (slots.length) {
+            const observed = slots.map((tool) => tool + 1).join(",");
+            const i = overrideChecks.indexOf(assignment);
+            overrideChecks[i] = { key: assignment.key, requested: assignment.requested, effective: observed,
+                source: "G-code model extrusion", status: observed === assignment.requested ? "match" : "mismatch" };
+        }
+    }
     const presets = checkPresets(art.config.entries, art.job.profiles);
     const presetList = [["machine", presets.machine], ["process", presets.process], ...presets.filaments.map((p, i) => [`filament ${i + 1}`, p])];
     const mismatches = [
@@ -573,6 +612,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
         schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine, ...local,
         requested: { profiles: art.job.profiles ?? null, overrides }, presets: view.presets, overrides: view.overrideChecks,
         mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support, auxiliary: metrics.auxiliary,
+        materials: metrics.materials, tools: metrics.tools, filamentChanges: metrics.totals.filamentChanges,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
     });
     return {
@@ -594,6 +634,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
         unavailable: boundedData(view.missing.slice(0, LIMITS.list)),
         ...(input.keys ? { keys: boundedData(keys) } : {}),
         time,
+        materials: boundedData(metrics.materials), tools: metrics.tools, filamentChanges: metrics.totals.filamentChanges,
         support: boundedData(metrics.support),
         auxiliary: boundedData(metrics.auxiliary),
         report,
@@ -1063,9 +1104,34 @@ export async function compareSlices(input, { workspace, checkout }) {
     const support = materialComparison(ma.support, mb.support);
     const auxiliary = materialComparison(ma.auxiliary, mb.auxiliary);
     const materialIndexes = [...new Set([...ma.materials, ...mb.materials].map((m) => m.index))].slice(0, LIMITS.materials);
+    const multi = ma.materials.length > 1 || mb.materials.length > 1;
+    const engineA = engineOf(a.job).id, engineB = engineOf(b.job).id;
+    const crossEngine = engineA && engineB && engineA !== engineB;
     const materials = materialIndexes.map((index) => {
         const x = ma.materials.find((m) => m.index === index), y = mb.materials.find((m) => m.index === index);
-        return { index, ...compareFields(x, y, ["lengthMm", "volumeMm3", "weightG", "modelWeightG", "supportWeightG", "primeTowerWeightG", "flushWeightG", "mainUsedG", "totalUsedG"], x?.source ?? "baseline", y?.source ?? "candidate") };
+        const identity = (row, art) => row && { preset: row.preset ?? presetRows(art.job)[index + 1]?.requested ?? null,
+            hash: art.job.profiles?.filaments?.[index - 1]?.sha256 ?? null };
+        const left = identity(x, a), right = identity(y, b);
+        // Native preset hashes and summary formats differ across engines. Compare like-labelled slots
+        // from the two G-code headers without declaring the presets or their other metrics equivalent.
+        let headerWeightG;
+        if (multi && crossEngine && x?.material && x.material === y?.material && left.preset && left.preset === right.preset) {
+            const grams = ({ tp }, rows) => metric(headerAmount(tp.header, tp.header.filamentGByTool, index, rows.length), "G-code header");
+            headerWeightG = delta(grams(a, ma.materials), grams(b, mb.materials));
+        }
+        if (multi && (!left?.preset || !isDeepStrictEqual(left, right) || (x.material && y.material && x.material !== y.material))) {
+            return { index, a: x ?? null, b: y ?? null, status: !x ? "added" : !y ? "removed" : "unmatched",
+                ...(headerWeightG && { headerWeightG }) };
+        }
+        const fields = compareFields(x, y, ["lengthMm", "volumeMm3", "weightG", "modelWeightG", "supportWeightG", "primeTowerWeightG", "flushWeightG", "mainUsedG", "totalUsedG"], x?.source ?? "baseline", y?.source ?? "candidate");
+        if (multi) {
+            fields.preset = left.preset;
+            fields.material = x.material ?? y.material;
+            if (headerWeightG) fields.headerWeightG = headerWeightG;
+            fields.lengthMm = delta(valueOf(x.lengthMm, x.lengthSource ?? x.source), valueOf(y.lengthMm, y.lengthSource ?? y.source));
+            fields.weightG = delta(valueOf(x.weightG ?? x.totalUsedG, x.weightSource ?? x.source), valueOf(y.weightG ?? y.totalUsedG, y.weightSource ?? y.source));
+        }
+        return { index, ...fields };
     });
     const featureNames = [...new Set([...Object.keys(ma.features), ...Object.keys(mb.features)])];
     const features = Object.fromEntries(featureNames.map((name) => {
@@ -1173,6 +1239,7 @@ export function sliceOverview(art) {
             filamentVolumeMm3: metrics.totals.filamentVolumeMm3,
         },
         featureTimes,
+        materials: metrics.materials, tools: metrics.tools, filamentChanges: metrics.totals.filamentChanges,
         lineMaterial,
         featureTimesSource: featureTimes.length ? Object.values(metrics.features)[0]?.source ?? null : null,
         ...(support ? { support } : {}),

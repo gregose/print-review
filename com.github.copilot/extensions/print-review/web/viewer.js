@@ -9,10 +9,10 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
-import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
+import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
-import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -965,12 +965,15 @@ function disposeToolpathLayer(slot, entry) {
 // tubes and neighbouring lines stay distinct in a top view. Layers below the current one are dimmed.
 // Travel is a thin line.
 function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
-    const colors = new Map(tp.roles.map((r) => [r.index, srgb(r.color).multiplyScalar(current ? 1 : 0.45)]));
-    for (const [role, color] of Object.entries(CHANGE_COLORS)) colors.set(Number(role), srgb(color));
+    const bySlot = tp.view.colorBy === "filament" && !hidden.has(CHANGE_HIDDEN);
+    const palette = bySlot ? displayMaterials(tp).map((m) => [m.index, rgb(slotColor(m))]) : tp.roles.map((r) => [r.index, r.color]);
+    const colors = new Map(palette.map(([key, color]) => [key, srgb(color).multiplyScalar(current ? 1 : 0.45)]));
+    if (!bySlot) for (const [role, color] of Object.entries(CHANGE_COLORS)) colors.set(Number(role), srgb(color));
     const fallback = srgb([0.6, 0.6, 0.6]).multiplyScalar(current ? 1 : 0.45);
     const built = buildBeads(data, {
         up: tp.up ?? [0, 0, 1], hidden, travel, linesOnly,
-        colorOf: (role) => (colors.get(role) ?? fallback).toArray(),
+        hiddenFilaments: new Set(tp.view.hiddenFilaments),
+        colorOf: (role, slot) => (colors.get(bySlot ? slot : role) ?? fallback).toArray(),
     });
     const group = new THREE.Group();
     if (built.mesh.index.length) {
@@ -1076,7 +1079,7 @@ async function applySlot(slot, tp, { layer, below, finished = false, budget = WI
         // A finished print has no current layer: its window is history, dimmed and without travel.
         const current = i === layer && !finished;
         // Travel only on the current layer, so a window stays readable; not in a change map.
-        wanted.set(i, { key: `${current}|${view.hidden.join()}|${view.travel && current && !changed}|${linesOnly}|${changed}`, linesOnly, current });
+        wanted.set(i, { key: `${current}|${view.hidden.join()}|${tp.view.colorBy}|${tp.view.hiddenFilaments.join()}|${view.travel && current && !changed}|${linesOnly}|${changed}`, linesOnly, current });
     }
     for (const [i, entry] of slot.shown) {
         if (wanted.get(i)?.key !== entry.key) {
@@ -1113,7 +1116,7 @@ async function overlayMaps(rail, other, layer, below) {
         for (let i = top; i > top - 8 && i >= from; i--) batch.push(i);
         await Promise.all(batch.map(async (i) => {
             const members = groups.get(i);
-            const key = `${rail.id}:${i}|${other.id}:${members.join(",")}|${view.hidden.join()}|${railIsA}`;
+            const key = `${rail.id}:${i}|${other.id}:${members.join(",")}|${view.hidden.join()}|${rail.view.hiddenFilaments.join()}|${other.view.hiddenFilaments.join()}|${railIsA}`;
             let map = changeCache.get(key);
             if (map) {
                 changeCache.delete(key);
@@ -1125,9 +1128,11 @@ async function overlayMaps(rail, other, layer, below) {
                     dother.set(d, at);
                     at += d.length;
                 }
-                map = railIsA
-                    ? changeMap(dr, dother, { hiddenA: hiddenOf(rail), hiddenB: hiddenOf(other), toBedA: rail.toBed, toBedB: other.toBed })
-                    : changeMap(dother, dr, { hiddenA: hiddenOf(other), hiddenB: hiddenOf(rail), toBedA: other.toBed, toBedB: rail.toBed });
+                const [a, b] = railIsA ? [rail, other] : [other, rail];
+                map = changeMap(railIsA ? dr : dother, railIsA ? dother : dr, {
+                    hiddenA: hiddenOf(a), hiddenB: hiddenOf(b), toBedA: a.toBed, toBedB: b.toBed,
+                    slotsA: new Set(a.view.hiddenFilaments), slotsB: new Set(b.view.hiddenFilaments),
+                });
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
@@ -2242,8 +2247,13 @@ function renderObjects() {
     const active = document.activeElement;
     if (host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
     const modifier = host.contains(active) && active.dataset.modifier;
+    const action = host.dataset.object === id && host.contains(active) && active.dataset.inspectorAction;
+    const open = host.dataset.object === id ? [...host.querySelectorAll("details[open][data-section]")].map((d) => d.dataset.section) : [];
+    host.dataset.object = id;
     host.replaceChildren(...render());
+    for (const details of host.querySelectorAll("details[data-section]")) details.open = open.includes(details.dataset.section);
     if (modifier) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === modifier)?.focus({ preventScroll: true });
+    if (action) [...host.querySelectorAll("[data-inspector-action]")].find((node) => node.dataset.inspectorAction === action)?.focus({ preventScroll: true });
 }
 
 // Removes a list item; the toast offers Undo.
@@ -2432,6 +2442,67 @@ function inspectorLink(text, open) {
     return button;
 }
 
+const slotPalette = Object.values(MODEL_COLORS);
+function slotColor({ index, colour }) {
+    if (/^#[\da-f]{6}$/i.test(colour) && Math.max(...rgb(colour)) > 0.22) return colour;
+    return slotPalette[(index - 1) % slotPalette.length];
+}
+
+const slotNumber = (text) => el("span", { class: "slot-number", text });
+const slotLabel = (number, name) => el("span", { class: "slot-label" }, slotNumber(number), el("span", { text: name }));
+
+function profileSlots(p) {
+    const o = p.overrides;
+    const model = Number(o.model_filament ?? 1);
+    const nozzle = String(o.filament_map ?? "").split(",");
+    const colours = String(o.filament_colour ?? "").split(",");
+    return el("ol", { class: "profile-slots" }, ...p.filaments.map((name, i) => {
+        const index = i + 1;
+        const roles = [];
+        if (index === model) roles.push("Model");
+        if (Number(o.enable_support) !== 0) {
+            if ((Number(o.support_filament) || model) === index && o.support_filament != null) roles.push("Support");
+            if ((Number(o.support_interface_filament) || model) === index && o.support_interface_filament != null) roles.push("Support interface");
+        }
+        return el("li", { title: name }, swatchOf(slotColor({ index, colour: colours[i] })), slotNumber(index),
+            el("span", {}, name.split(" @")[0], roles.length ? el("span", { class: "muted", text: roles.join(", ") }) : ""),
+            el("span", { class: "muted", text: nozzle[i] ? `Nozzle ${nozzle[i]}` : "Auto" }));
+    }));
+}
+
+function profileOverrides(o) {
+    const rest = { ...o };
+    for (const key of ["model_filament", "filament_map", "filament_colour"]) delete rest[key];
+    if (Number(o.enable_support) !== 0) {
+        delete rest.support_filament;
+        delete rest.support_interface_filament;
+    }
+    if (o.filament_map) delete rest.filament_map_mode;
+    const rows = [];
+    const take = (key) => { delete rest[key]; return o[key]; };
+    const pair = (a, b) => [take(a) ?? "Preset", take(b) ?? "Preset"];
+    if (o.support_top_z_distance != null || o.support_bottom_z_distance != null) {
+        rows.push(["Top / bottom gap", `${pair("support_top_z_distance", "support_bottom_z_distance").join(" / ")} mm`]);
+    }
+    if (o.support_interface_top_layers != null || o.support_interface_bottom_layers != null) {
+        const [top, bottom] = pair("support_interface_top_layers", "support_interface_bottom_layers");
+        rows.push(["Interface layers", `${top} top · ${Number(bottom) === -1 ? top : bottom} bottom`]);
+    }
+    if (o.support_interface_spacing != null) rows.push(["Interface spacing", `${take("support_interface_spacing")} mm`]);
+    if (o.enable_prime_tower != null || o.wipe_tower_x != null) {
+        const tower = take("enable_prime_tower");
+        const at = o.wipe_tower_x != null ? ` · X ${take("wipe_tower_x")} · Y ${take("wipe_tower_y")} mm` : "";
+        rows.push(["Prime tower", `${tower == null ? "Preset" : Number(tower) === 1 ? "On" : "Off"}${at}`]);
+    }
+    for (const [key, label] of [["flush_multiplier", "Flush multiplier"], ["flush_volumes_matrix", "Flush matrix"], ["flush_volumes_vector", "Flush volumes"]]) {
+        if (key in o) rows.push([label, take(key)]);
+    }
+    const more = Object.entries(rest);
+    if (!rows.length && !more.length) return [el("p", { class: "muted", text: "None beyond filament assignments" })];
+    return [rows.length ? facts(rows) : "", more.length ? el("details", { "data-section": "overrides" },
+        el("summary", { "data-inspector-action": "overrides", text: `Other overrides (${more.length})` }), facts(more)) : ""];
+}
+
 function profileInspector(p) {
     const links = p.toolpathKeys.map(sliceById);
     const names = distinctNames(links, (s) => {
@@ -2440,15 +2511,17 @@ function profileInspector(p) {
             s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     const overrides = Object.entries(p.overrides);
+    const multi = p.filaments.length > 1;
     return [
         facts([
             ["Engine", [engineName(p), p.resolution.version].filter(Boolean).join(" ")],
             ["Printer", p.machine], ["Process", p.process],
-            ...p.filaments.map((name, i) => [`Filament ${i + 1}`, name]),
+            ...(!multi ? p.filaments.map((name, i) => [`Filament ${i + 1}`, name]) : []),
             p.resolution.vendor && ["Preset source", [p.resolution.vendor, p.resolution.sourceVersion].filter(Boolean).join(" ")],
         ]),
+        ...(multi ? [heading("Filaments"), profileSlots(p)] : []),
         heading("Global overrides"),
-        overrides.length ? facts(overrides) : el("p", { class: "muted", text: "None" }),
+        ...(!overrides.length ? [el("p", { class: "muted", text: "None" })] : multi ? profileOverrides(p.overrides) : [facts(overrides)]),
         heading(`Toolpaths (${p.usageCount})`),
         ...links.map((s) => el("p", {}, inspectorLink(names.get(s), () =>
             submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))),
@@ -2552,8 +2625,8 @@ function signed(delta, format) {
     return `${value === format(0) ? "±" : delta > 0 ? "+" : "−"}${value}`;
 }
 
-function comparisonFigures({ a, b, delta, reason }, format, unit) {
-    const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: `${v} ${unit}` }) : "–";
+function comparisonFigures({ a, b, delta, reason, source }, format, unit) {
+    const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: [`${v} ${unit}`, source].filter(Boolean).join(" · ") }) : "–";
     const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
     return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
@@ -2664,13 +2737,11 @@ function comparisonInspector(c) {
                 if (rows.length) out.push(deltaTable(["", ...sideColumns()], rows));
             }
         }
-        const totals = Object.entries(d.totals ?? {});
-        if (totals.length) {
-            const formats = { estimatedPrintS: ["Print time", shortDuration, "s"], filamentWeightG: ["Filament", gramsText, "g"], filamentLengthMm: ["Length", filamentText, "mm"] };
-            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], totals.map(([key, t]) => {
-                const [label, format, unit] = formats[key];
-                return [label, ...comparisonFigures(t, format, unit)];
-            })));
+        const estimates = estimateRows(d);
+        if (estimates.length) {
+            const formats = { s: shortDuration, g: gramsText, mm: filamentText };
+            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], estimates.map(({ label, index, unit, values }) =>
+                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, formats[unit], unit)])));
         }
         for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
             if (!block) continue;
@@ -2764,6 +2835,92 @@ function abTable(c, parts) {
 
 // ---------- Toolpath inspector ----------
 
+const materialName = (m) => m.material ?? m.preset?.split(" @")[0] ?? "Filament";
+const routedName = (m) => `${materialName(m)}${m.nozzle ? ` · Nozzle ${m.nozzle}` : ""}`;
+const routedSlot = (m) => `${m.index} ${routedName(m)}`;
+
+// A single-filament job keeps the slicer's original total rather than a separate slot breakdown.
+function displayMaterials(tp) {
+    const { materials, filament, estimates } = tp.overview ?? {};
+    if (materials?.length > 1) return materials;
+    return [{ index: 1, preset: filament, lengthMm: estimates?.filamentLengthMm?.value, lengthSource: estimates?.filamentLengthMm?.source,
+        weightG: estimates?.filamentWeightG?.value, weightSource: estimates?.filamentWeightG?.source }];
+}
+
+function toolSwitches(tp, tools) {
+    if (!tools) return "0";
+    const events = tools.events.filter((e) => e.layer >= 0);
+    const layers = [...new Set(events.map((e) => e.layer))];
+    if (!layers.length) return tools.beforeFirstLayer ? `${tools.changes} · ${tools.beforeFirstLayer} before layer 1` : String(tools.changes);
+    const label = `${tools.changes} · ${layers.length > 1 ? "Layers" : "Layer"} ${layers.slice(0, 3).map((l) => l + 1).join(", ")}${layers.length > 3 || tools.more ? "…" : ""}`;
+    const jump = (next) => {
+        const index = railTp() === tp ? next : nearestLayer(railTp().layers, tp.layers[next][0]);
+        postUi({ kind: "toolpath", slice: railTp().key, layer: index, visible: true });
+        if (narrow.matches) setDrawer(false);
+    };
+    const link = inspectorLink(label, () => jump(layers[(layers.indexOf(tp.view.layer) + 1) % layers.length]));
+    link.dataset.inspectorAction = "switch";
+    const command = (e) => `${e.layer < 0 ? "Start" : `Layer ${e.layer + 1}`} · T${e.from} → T${e.to} · Line ${e.line}`;
+    link.title = tools.events.map(command).join("\n");
+    if (tools.changes <= 3 && tools.changes === layers.length) return link;
+    const details = el("details", { "data-section": "commands" }, el("summary", { "data-inspector-action": "commands", text: "By command" }));
+    for (const e of tools.events) {
+        const text = command(e);
+        const row = e.layer < 0 ? el("span", { text }) : inspectorLink(text, () => jump(e.layer));
+        row.dataset.inspectorAction = `command-${e.line}`;
+        details.append(el("p", {}, row));
+    }
+    const more = (tools.more ?? 0) + (tools.recordsDropped ?? 0);
+    if (more) details.append(el("p", { class: "muted", text: `${more} more changes` }));
+    return el("div", {}, link, details);
+}
+
+function filamentTable(materials) {
+    const table = deltaTable(["Filament", "Length", "Weight"], []);
+    table.classList.add("filament-table");
+    const amount = (value, unit, format, source) => el("td", { text: Number.isFinite(value) ? format(value) : "–",
+        title: Number.isFinite(value) ? [`${value} ${unit}`, source].filter(Boolean).join(" · ") : "Not reported" });
+    for (const m of materials) {
+        const label = el("span", { class: "slot-label", title: [m.preset, routedSlot(m)].filter(Boolean).join(" · ") },
+            swatchOf(slotColor(m)), slotNumber(m.index), materialName(m));
+        table.append(el("tr", {}, el("td", {}, label), amount(m.lengthMm, "mm", filamentText, m.lengthSource),
+            amount(m.weightG, "g", gramsText, m.weightSource)));
+        const parts = [["Model", m.modelWeightG], ["Support", m.supportWeightG], ["Prime tower", m.primeTowerWeightG],
+            ["Flush", m.flushWeightG], ["Purge", m.purgeWeightG]];
+        for (const [name, weight] of parts) {
+            if (!Number.isFinite(weight)) continue;
+            table.append(el("tr", { class: "slot-part" }, el("td", { text: name, colspan: "2" }), amount(weight, "g", gramsText, m.source)));
+        }
+    }
+    return table;
+}
+
+function interfaceFacts(slice, materials) {
+    const checks = slice.supportInterface ?? [];
+    const incomplete = checks.filter((r) => r.status !== "completed");
+    const patches = (name) => checks.find((r) => r.rule === `slice.interface${name}`)?.observed?.patches?.filter((p) => typeof p === "object") ?? [];
+    const assignment = patches("Material"), layers = patches("Layers"), contact = patches("Contact");
+    if (!incomplete.length && !assignment.length && !layers.length && !contact.length) return [];
+    const rows = [];
+    const slots = new Set(assignment.flatMap((p) => p.slots));
+    if (slots.size) rows.push(["Filament", el("div", {}, ...[...slots].map((index) =>
+        slotLabel(index, routedName(materials.find((m) => m.index === index) ?? { index }))))]);
+    const assigned = assignment[0]?.assigned;
+    if (assigned && (slots.size !== 1 || !slots.has(assigned))) rows.push(["Expected", `Filament ${assigned}`, { cls: "bad" }]);
+    for (const [i, count] of layers.entries()) {
+        const label = `${titleCase(count.face)}${layers.filter((p) => p.face === count.face).length > 1 ? ` Z ${count.surfaceMm}` : ""}`;
+        const area = contact[i];
+        if (area?.gapMm != null) rows.push([`${label} gap`, `${area.gapMm} mm${area.expectedGapMm != null && area.expectedGapMm !== area.gapMm ? ` · Expected ${area.expectedGapMm} mm` : ""}`]);
+        rows.push([`${label} layers`, `${count.count}${count.expected == null ? "" : ` of ${count.expected}`}`]);
+        if (area) rows.push([`${label} overlap`, `${fmt(area.overlapMm2, 2)}${area.targetMm2 != null ? ` of ${fmt(area.targetMm2, 2)}` : ""} mm²`,
+            { title: `Sampling difference ${area.samplingDeltaMm2} mm²` }]);
+    }
+    const remaining = checks.find((r) => r.rule === "slice.interfaceLayers")?.observed?.patches?.at(-1);
+    if (typeof remaining === "string") rows.push(["Contacts", remaining]);
+    if (incomplete.length) rows.push(["Analysis", analysisFact({ incomplete, coverage: incomplete[0].coverage }, null, { sliceKey: slice.id })]);
+    return [heading("Support interface", "gcode"), facts(rows)];
+}
+
 function toolpathInspector(tp) {
     const ov = tp.overview ?? {};
     const slice = sliceById(tp.key);
@@ -2772,6 +2929,13 @@ function toolpathInspector(tp) {
         tp.frame !== "model" ? el("p", { class: "sub", text: "Bed coordinates" }) : "",
     ];
 
+    const multi = ov.materials?.length > 1;
+    if (multi) {
+        out.push(facts([["Tool changes", toolSwitches(tp, ov.tools)],
+            ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]),
+        heading("Filament estimates", "estimate"), filamentTable(ov.materials));
+    }
+    out.push(...interfaceFacts(slice, displayMaterials(tp)));
     out.push(heading("Settings", "gcode"));
     if (ov.error) out.push(el("p", { class: "result error", text: `Toolpath details unavailable: ${ov.error}` }));
     const engine = ov.engine?.name ? [ov.engine.name, ov.engine.version].filter(Boolean).join(" ") : null;
@@ -2785,20 +2949,24 @@ function toolpathInspector(tp) {
         typeof exportEligible === "boolean" ? ["Editable 3MF", exportEligible ? "Settings supported" : "Not supported",
             exportEligible ? { title: "Bambu Studio retained these settings on a test model." } : {}] : null,
     ]));
+    const settings = [];
     if (ov.settings?.length) {
-        out.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
+        settings.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
     } else if (ov.settingsUnavailable) {
         out.push(el("p", { class: "muted", text: ov.settingsUnavailable }));
     }
     if (ov.overrides?.length) {
-        out.push(heading("Overrides", "gcode"));
-        out.push(facts(ov.overrides.map((o) => {
+        settings.push(heading("Overrides", "gcode"));
+        settings.push(facts(ov.overrides.map((o) => {
             if (o.status === "match") return [o.key, `${o.effective} ✓`, { title: `Requested ${o.requested}; the G-code has ${o.effective}` }];
             if (o.status === "mismatch") return [o.key, `asked ${o.requested}, got ${o.effective}`, { cls: "bad" }];
             return [o.key, `asked ${o.requested}; unavailable`, { cls: "na", title: o.reason ?? "" }];
         })));
     }
 
+    if (multi && settings.length) out.push(el("details", { "data-section": "settings" },
+        el("summary", { "data-inspector-action": "settings", text: `Effective settings${ov.mismatches ? ` · ${ov.mismatches} different` : ""}` }), ...settings));
+    else out.push(...settings);
     if (toolpathOnScreen() && !state.compare) out.push(...modifierFacts(slice, ov.settings));
     for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
         if (!block) continue;
@@ -3860,6 +4028,59 @@ function lineFigures({ tp, side, byRole, extra }, key, kind, paired) {
         ...cells.map((cell) => el("span", { ...cell, text: cell.text || "—" })));
 }
 
+for (const button of $("line-mode").querySelectorAll("[data-color-by]")) {
+    button.addEventListener("click", () => postUi({ kind: "toolpath", colorBy: button.dataset.colorBy }));
+}
+$("line-reset").addEventListener("click", () => postUi({ kind: "toolpath", hidden: [], hiddenFilaments: [],
+    ...(comparePlan()?.mode === "side" && { partnerFilaments: [] }) }));
+
+function filamentRows(sides) {
+    const rows = [];
+    const paired = sides.length === 2;
+    const [a, b] = sides.map(({ tp }) => displayMaterials(tp));
+    const profiles = sides.map(({ tp }) => profileById(sliceById(tp.key)?.profileId));
+    const slots = new Set([...a, ...(b ?? [])].map((m) => m.index));
+    for (const index of slots) {
+        const left = a.find((m) => m.index === index), right = b?.find((m) => m.index === index);
+        const hashes = profiles.map((p) => p?.resolution.hashes[index + 1]);
+        const match = hashes[0] && hashes[0] === hashes[1] && left?.preset && left.preset === right?.preset && left.material === right.material &&
+            left.nozzle === right.nozzle && slotColor(left) === slotColor(right);
+        const groups = match ? [[0, 1]] : [left && [0], right && [1]].filter(Boolean);
+        for (const group of groups) {
+            const m = group[0] ? right : left;
+            const prefix = paired && !match ? `${sides[group[0]].side} · ` : "";
+            const visible = group.filter((i) => !sides[i].tp.view.hiddenFilaments.includes(index));
+            const on = visible.length === group.length;
+            const label = `${prefix}${routedSlot(m)}`;
+            const button = el("button", { type: "button", "data-role": `slot-${prefix}${index}`, "aria-label": label, "aria-pressed": !on && visible.length ? "mixed" : String(on),
+                title: [label, m.preset, `T${index - 1}`].filter(Boolean).join(" · ") },
+            legendSwatch(slotColor(m)), slotLabel(index, routedName(m)));
+            for (const i of group) {
+                const slot = i ? right : left;
+                const amounts = el("span", { class: "line-figures slot-figures" }, paired ? toolpathMark(sides[i].side.toLowerCase()) : "");
+                for (const [value, format, unit, source] of [[slot.lengthMm, filamentText, "mm", slot.lengthSource], [slot.weightG, gramsText, "g", slot.weightSource]]) {
+                    amounts.append(el("span", { text: Number.isFinite(value) ? format(value) : "—",
+                        title: Number.isFinite(value) ? [`${value} ${unit}`, source ?? slot.source].filter(Boolean).join(" · ") : "Not reported" }));
+                }
+                amounts.title = [sides[i].side, ...[...amounts.children].map((cell) => cell.title)].filter(Boolean).join(" · ");
+                button.append(amounts);
+            }
+            button.addEventListener("click", () => {
+                const message = { kind: "toolpath", shown: sides[0].tp.key, partner: state.partner?.key };
+                for (const i of group) {
+                    const hidden = new Set(sides[i].tp.view.hiddenFilaments);
+                    if (on) hidden.add(index);
+                    else hidden.delete(index);
+                    message[i ? "partnerFilaments" : "hiddenFilaments"] = [...hidden];
+                }
+                postUi(message);
+            });
+            rows.push(el("li", {}, button));
+        }
+    }
+    return rows;
+}
+
 function renderLegend() {
     $("legend-toggle").setAttribute("aria-expanded", String(legendOpen));
     $("legend-body").hidden = !legendOpen;
@@ -3871,18 +4092,41 @@ function renderLegend() {
     const partner = plan?.mode === "side" ? state.partner : null;
     const sides = partner ? [legendTimes(tp, "A"), legendTimes(partner, "B")] :
         [legendTimes(tp, plan?.mode === "flip" ? plan.showing.toUpperCase() : "")];
-    const timed = sides.some((s) => s.byRole.size || s.extra.size);
+    const filament = tp.view.colorBy === "filament";
+    const multi = filament || sides.some((s) => s.tp.overview?.materials?.length > 1);
+    const hidden = sides.map((s) => s.tp.view.hiddenFilaments.length);
+    const filtered = hidden.some(Boolean) || tp.view.hidden.length > 0;
+    $("line-mode").hidden = !multi && !filtered;
+    $("line-mode").querySelector(".seg").hidden = !multi;
+    for (const button of $("line-mode").querySelectorAll("[data-color-by]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.colorBy === tp.view.colorBy));
+    }
+    const count = filament ? tp.view.hidden.length : hidden[0];
+    $("line-hidden").textContent = !filament && partner && hidden.some(Boolean) ? `Hidden slots: A ${hidden[0]} · B ${hidden[1]}`
+        : count ? `${count} ${filament ? "role" : "slot"}${count === 1 ? "" : "s"} hidden` : "";
+    $("line-reset").hidden = !filtered;
+    const timed = filament || sides.some((s) => s.byRole.size || s.extra.size);
     const list = $("legend-list");
     const active = list.contains(document.activeElement) ? document.activeElement.dataset.role : null;
     const scroll = $("legend-body").scrollTop;
     $("legend").classList.toggle("timed", timed);
+    $("legend").classList.toggle("multi", multi);
     $("legend").classList.toggle("paired", timed && Boolean(partner));
+    const lineLabel = (name, numbers = "") => multi ? slotLabel(numbers, name) : el("span", { text: name });
     const figures = (key, kind = "role") => timed ? sides.map((s) => lineFigures(s, key, kind, Boolean(partner))) : [];
     const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
-    const rows = shown.map((r) => {
+    const rows = filament ? filamentRows(sides) : shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
-        const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), title: `${on ? "Hide" : "Show"} ${roleName(r.role)}` },
-            legendSwatch(colorCss(r.color)), el("span", { text: roleName(r.role) }), ...figures(r.role));
+        const parts = multi ? sides.flatMap(({ tp, side }) => (tp.overview?.materials ?? []).filter((m) => m.observed?.[r.role])
+            .map((m) => ({ m, side, amount: m.observed[r.role] }))) : [];
+        const slots = [...new Set(parts.map(({ m }) => m.index))].sort((a, b) => a - b);
+        const name = roleName(r.role);
+        const detail = parts.map(({ m, side, amount }) => [side, routedSlot(m), filamentText(amount.filamentMm),
+            amount.weightG == null ? "—" : gramsText(amount.weightG)].filter(Boolean).join(" · "));
+        const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), "aria-label": name,
+            title: [`${on ? "Hide" : "Show"} ${name}`, ...detail].join("\n") },
+            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")), ...figures(r.role));
+        if (detail.length) button.setAttribute("aria-description", detail.join("; "));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
             if (on) hidden.add(r.role);
@@ -3893,17 +4137,18 @@ function renderLegend() {
     });
     const travelSwatch = legendSwatch(`#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`, { line: true });
     const travel = el("button", { type: "button", "data-role": "travel", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, el("span", { text: "Travel" }), ...figures("travel"));
+        travelSwatch, lineLabel("Travel"), ...(filament ? [] : figures("travel")));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
     rows.push(el("li", {}, travel));
     if (timed) {
         const names = new Set(sides.flatMap((s) => [...s.extra.keys()]));
-        for (const name of names) rows.push(el("li", { class: "time-only" }, el("span", { text: name }), ...figures(name, "extra")));
-        rows.push(el("li", { class: "print-total" }, el("span", { text: "Total" }), ...figures("total", "total")));
+        if (!filament) for (const name of names) rows.push(el("li", { class: "time-only" }, lineLabel(name), ...figures(name, "extra")));
+        rows.push(el("li", { class: "print-total" }, lineLabel("Total"), ...figures("total", "total")));
         for (const row of rows) {
             const button = row.querySelector("button");
-            if (button) button.setAttribute("aria-label", roleName(button.dataset.role));
-            (button ?? row).setAttribute("aria-description", [...row.querySelectorAll(".line-figures")].map((f) => f.title).join("; "));
+            if (button && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", button.children[1].textContent);
+            const descriptions = [...row.querySelectorAll(".line-figures")].map((f) => f.title);
+            (button ?? row).setAttribute("aria-description", [button?.getAttribute("aria-description"), ...descriptions].filter(Boolean).join("; "));
         }
     }
     list.replaceChildren(...rows);
@@ -4026,7 +4271,8 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
     if (!lit) return anchor.toArray();
     const bounds = new THREE.Box3(new THREE.Vector3(...location.boundsMm.min), new THREE.Vector3(...location.boundsMm.max));
     // A span's bounds are its centreline: half a bead keeps the neighbouring beads out.
-    const radius = observed.widthMm !== undefined ? observed.widthMm / 4 : Math.max(observed.modelWidthMm, observed.plannedWidthMm) / 2;
+    const contact = checkFamily(a.analysis.rule) === "support_interface";
+    const radius = contact ? 0 : observed.widthMm !== undefined ? observed.widthMm / 4 : Math.max(observed.modelWidthMm, observed.plannedWidthMm) / 2;
     bounds.expandByScalar(radius);
     const draw = (points, dashed) => {
         if (!points.length) return;
@@ -4056,20 +4302,26 @@ function sliceMarkup(a, layer, tp, add, color, lit) {
         object.renderOrder = 1000;
         add(object);
     };
-    const section = cutSegments(layers.get(layer.id).positions, up, z - tp.toBed[11]);
+    const surface = contact && observed.surfaceMm != null ? observed.surfaceMm + (observed.face === "top" ? 0.001 : -0.001) : z;
+    const section = cutSegments(layers.get(layer.id).positions, up, surface - tp.toBed[11]);
     const outline = [];
     for (let i = 0; i < section.length; i += 6) {
         const p = new THREE.Vector3().fromArray(section, i), q = new THREE.Vector3().fromArray(section, i + 3);
+        if (contact) {
+            p.addScaledVector(up, z - surface);
+            q.addScaledVector(up, z - surface);
+        }
         if (bounds.intersectsBox(new THREE.Box3().setFromPoints([p, q]))) outline.push(p, q);
     }
     draw(outline, true);
     const data = toolpathData.get(`${tp.id}:${index}`);
     if (data) {
-        const roles = new Set(tp.roles.filter(({ role }) => observed.roles.includes(role) && !state.toolpath.view.hidden.includes(role)).map((r) => r.index));
+        const selected = contact ? [observed.slots.length ? "support_interface" : "support"] : observed.roles;
+        const roles = new Set(tp.roles.filter(({ role }) => selected.includes(role) && !state.toolpath.view.hidden.includes(role)).map((r) => r.index));
         const edges = [];
         for (let i = 0; i < data.length; i += SEGMENT_FLOATS) {
             const code = data[i + 8];
-            if ((code >> 5) !== EXTRUDE || !roles.has(code % 32)) continue;
+            if (segmentKind(code) !== EXTRUDE || !roles.has(code % 32) || tp.view.hiddenFilaments.includes(segmentSlot(code))) continue;
             const p = new THREE.Vector3().fromArray(data, i).addScaledVector(up, -height / 2);
             const q = new THREE.Vector3().fromArray(data, i + 3).addScaledVector(up, -height / 2);
             const r = data[i + 6] / 2;
@@ -5239,6 +5491,14 @@ function analysisDetails(a, text, grouped) {
         const [lo, hi] = location.layerRange;
         if (!slice?.parent || (slice.featureSurvival && slice.featureSurvival.inputHash !== inputHash)) values.push("Toolpath unavailable");
         values.push(lo === hi ? `Layer ${lo + 1}` : `Layers ${lo + 1}–${hi + 1}`);
+        if (checkFamily(a.analysis.rule) === "support_interface") {
+            if (observed.slots.length) values.push(`Filament ${observed.slots.join(", ")}`);
+            if (observed.surfaceMm != null) values.push(`Face Z ${observed.surfaceMm} mm`);
+            if (observed.overlapMm2 != null) values.push(`Overlap ${fmt(observed.overlapMm2, 2)}${observed.targetMm2 ? ` of ${fmt(observed.targetMm2, 2)}` : ""} mm²`);
+            if (location.moves.length) values.push(`Line ${location.moves[0].line}`);
+            text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
+            return;
+        }
         const coverage = isUnsupported(a.analysis.rule);
         if (a.id !== selectedFinding) {
             values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);

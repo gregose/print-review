@@ -5,7 +5,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { checkFilamentIndexes, typedSettingsFor } from "../typed-settings.mjs";
+import { typedSettingsFor } from "../typed-settings.mjs";
+import { PROJECT_KEYS, materialSizes, validateMaterials } from "./materials.mjs";
 import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
 import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
 import { localCandidate, supportScopes } from "../modifiers.mjs";
@@ -38,7 +39,7 @@ async function probe(job, run, specs, plate) {
         return config.entries;
     };
     try {
-        const keys = new Set(job.catalog.keys);
+        const keys = new Set([...job.catalog.keys, ...PROJECT_KEYS]);
         const defaults = await read({}, keys);
         const samples = {};
         for (const spec of specs) {
@@ -63,35 +64,45 @@ async function probe(job, run, specs, plate) {
 // catalogFor gives each signed app/binary/profile stamp its own catalog. Coalesce concurrent
 // probes, and forget failures so an incompatible preset or transient failure cannot poison the cache.
 const probes = new WeakMap();
+const probeKey = ({ machine, process, filaments }) => JSON.stringify([machine.name, process.name, ...filaments.map((f) => f.name)]);
+const projectKeys = ({ machine, process, filaments }) =>
+    new Set([...PROJECT_KEYS, ...[machine, process, ...filaments].flatMap((p) => Object.keys(p._config))]);
 
 // A save validates the request, but must not start a settings probe.
-export async function profileKeys(engine, catalog, printer) {
-    return probes.get(catalog) ?? new Set([...catalog.keys, ...typedSettingsFor(engine.id, printer).map((s) => s.key)]);
+export async function profileKeys(engine, catalog, presets) {
+    if (engine.id === "bambu" && presets.filaments.length > 1) return projectKeys(presets);
+    return probes.get(catalog)?.get(probeKey(presets)) ?? new Set([...catalog.keys, ...typedSettingsFor(engine.id, presets.machine).map((s) => s.key)]);
 }
 
 async function verifiedKeys(engine, catalog, { machine, process, filaments }, specs, { run, spawn, timeoutMs, verify }) {
-    if (engine.id === "bambu" && filaments.length !== 1) throw new CanvasError("invalid_input", "Bambu Studio slicing takes exactly one filament");
-    let pending = probes.get(catalog);
+    // Native Studio projects can only mark edits of the selected system presets.
+    if (engine.id === "bambu" && filaments.length > 1) {
+        return projectKeys({ machine, process, filaments });
+    }
+    let cache = probes.get(catalog);
+    if (!cache) probes.set(catalog, cache = new Map());
+    const key = probeKey({ machine, process, filaments });
+    let pending = cache.get(key);
     if (!pending) {
         // The CLI defaults to Cool Plate, unsupported by e.g. PETG. Never change the user's actual slice.
         const plate = ["Cool Plate", "Textured PEI Plate", "High Temp Plate", "Engineering Plate", "Supertack Plate"].find((name) =>
             filaments.every((f) => Number(String(f._config[plateTemperatureKey(name)]).split(",")[0]) > 0));
         pending = probe({ engine, catalog, machine: machine.name, process: process.name, filaments: filaments.map((f) => f.name),
             spawn, timeoutMs, verify }, run, specs, plate);
-        probes.set(catalog, pending);
-        pending.catch(() => probes.delete(catalog));
+        cache.set(key, pending);
+        pending.catch(() => cache.delete(key));
     }
     return pending;
 }
 
 export async function tuningCatalog(engine, catalog, input, tools) {
     const specs = typedSettingsFor(engine.id, catalog.index.machine.get(input.machine));
-    const missing = new Set(specs.filter(({ key }) => !catalog.keys.has(key)).map(({ key }) => key));
+    const missing = new Set(specs.filter(({ key }) => !catalog.keys.has(key) && !PROJECT_KEYS.has(key)).map(({ key }) => key));
     if (!Object.keys(input.overrides ?? {}).some((k) => missing.has(k.replace(/-/g, "_")))) return catalog;
     // Reject bad input before even the probe runs. The actual job still checks the verified keys.
     const presets = resolvePresets(catalog, input);
     const values = normalizeOverrides(input.overrides, new Set([...catalog.keys, ...missing]), engine.name, presets.machine);
-    checkFilamentIndexes(values, presets.filaments.length);
+    validateMaterials(presets, values);
     return { ...catalog, keys: await verifiedKeys(engine, catalog, presets, specs, tools) };
 }
 
@@ -100,6 +111,7 @@ export async function listSettings(engine, catalog, input, tools) {
     if (!["global", "object", "height", "volume"].includes(scope)) throw new CanvasError("invalid_input", "Expected global, object, height or volume scope");
     const presets = resolvePresets(catalog, input);
     const { machine, process, filaments } = presets;
+    const sizes = materialSizes(presets);
     const specs = typedSettingsFor(engine.id, machine);
     const keys = scope === "global" ? await verifiedKeys(engine, catalog, presets, specs, tools) : catalog.keys;
     const { search = "", offset = 0, limit = 100 } = input;
@@ -109,11 +121,12 @@ export async function listSettings(engine, catalog, input, tools) {
         const values = filaments.map((f) => f._config[key] ?? null);
         const presetValue = values.some((v) => v !== null) ? (values.length === 1 ? values[0] : values)
             : process._config[key] ?? machine._config[key] ?? null;
-        const source = catalog.keys.has(key) ? "preset" : keys.has(key) ? "probe" : null;
-        const max = spec.unit === "tool" ? filaments.length : spec.max;
+        const source = PROJECT_KEYS.has(key) ? "project" : !keys.has(key) ? null : catalog.keys.has(key) ? "preset" : "probe";
+        const max = spec.unit === "tool" ? filaments.length : key === "filament_map" ? machine.extruders : spec.max;
         const item = { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, presetValue };
         if (scope === "global") return { ...item, supported: source !== null, source,
-            ...(input.scope && { exportEligible: engine.id === "bambu" && source === "preset" }) };
+            ...(sizes[key] && { entries: sizes[key] }),
+            ...((input.scope || filaments.length > 1) && { exportEligible: engine.id === "bambu" && (source === "preset" || source === "project") }) };
         if (localCandidate(scope, key, keys)) return item;
         return { ...item, supported: false, status: "unsupported", exportEligible: false, reason: `${key} is not supported at ${scope} scope` };
     });

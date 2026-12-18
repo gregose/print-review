@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import test from "node:test";
-import { comparisonMeta, findingRows, layerParts, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+import { comparisonMeta, estimateRows, findingRows, layerParts, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
 
 // The cavity review's sides, as `status.comparisons[].sides` reports them.
 const side = (over = {}) => ({
@@ -120,6 +120,26 @@ test("unverified preset contents do not hide effective changes", () => {
         ["  Infill pattern", "grid | gyroid"],
         ["Unverified", "Preset contents"],
     ]);
+});
+
+test("only changed filament slots appear inside the Slice profile, including a removed slot", () => {
+    const a = side({ filaments: ["Body", "Interface", "Interface"] });
+    const b = side({ filaments: ["Body", "Soluble"] });
+    const parts = sideParts(toolpath(a, b, ["filaments"], { changes: [{ key: "preset_setting", a: 1, b: 2 }] }));
+    assert.deepEqual(rows(parts).slice(3), [["  Filament 2", "Interface | Soluble"], ["  Filament 3", "Interface | –"]]);
+});
+
+test("Estimates puts repeated materials under the weight total, retaining zero and unavailable differences", () => {
+    const totals = { filamentLengthMm: {}, estimatedPrintS: {}, filamentWeightG: { a: 2, b: 1.5, delta: -0.5 } };
+    const filaments = [{ index: 1, material: "PLA", a: 2, b: 1.5, delta: -0.5 },
+        { index: 2, material: "PLA", a: 0, b: null, delta: null, reason: "Slot only in A" }];
+    const rows = estimateRows({ totals, filaments });
+    assert.deepEqual(rows.map(r => [r.index, r.label, r.unit]), [
+        [undefined, "Print time", "s"], [undefined, "Filament", "g"], [1, "PLA", "g"], [2, "PLA", "g"], [undefined, "Length", "mm"],
+    ]);
+    assert.deepEqual(rows.slice(2, 4).map(r => r.values), filaments);
+    assert.deepEqual(estimateRows({ totals }).map(r => r.label), ["Print time", "Filament", "Length"]);
+    assert.deepEqual(estimateRows({ unavailable: "Changed toolpath" }), []);
 });
 
 test("with the same presets, a different engine still lists every setting that differs", () => {

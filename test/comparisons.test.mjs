@@ -391,6 +391,30 @@ test("the inspector identifies request-only changes and the first unpaired heigh
     assert.equal(pair.currentLayer, undefined);
 });
 
+test("the rail shares role filters and colour mode but retains each side's filament selection across Flip and restart", async (t) => {
+    const ws = cubeWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "slot-filters", { files: [ws.cube] });
+    const { url } = await api.open(ctx);
+    const { id } = await api.act(ctx, "compare", { op: "add", kind: "toolpath", a: "slice:base", b: "slice:walls4", show: true });
+    await api.act(ctx, "compare", { op: "show", id, mode: "side" });
+    await api.act(ctx, "set_view", { toolpath: { colorBy: "filament", hidden: ["support"], hiddenFilaments: [1] } });
+    const filter = { kind: "toolpath", shown: "slice:base", partner: "slice:walls4", partnerFilaments: [] };
+    assert.ok((await post(url, filter)).ok);
+    await api.act(ctx, "compare", { op: "show", id, mode: "flip", showing: "b" });
+    assert.equal((await post(url, filter)).ok, false, "a late panel action cannot filter the wrong side");
+    const second = await provider(t);
+    const restored = ctxFor(ws.dir, "slot-filters", {});
+    await second.open(restored);
+    for (const showing of ["b", "a"]) {
+        await second.act(restored, "compare", { op: "show", id, mode: "flip", showing });
+        const { toolpath } = await second.act(restored, "status");
+        assert.equal(toolpath.view.colorBy, "filament");
+        assert.deepEqual(toolpath.view.hidden, ["support"]);
+        assert.deepEqual(toolpath.view.hiddenFilaments, showing === "a" ? [1] : []);
+    }
+});
+
 test("a toolpath overlay opens on every layer up to the shown one, and the lower handle narrows it", async (t) => {
     const ws = cubeWorkspace(t);
     const api = await provider(t);

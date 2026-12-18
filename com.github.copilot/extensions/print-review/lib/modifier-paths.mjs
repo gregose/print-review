@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Single-slice evidence, not an attribution of changes to a setting.
 import { EXTRUDE, ROLES } from "./gcode.mjs";
-import { gcodeBedOffset, parseExtruderOffsets, translationXY } from "./extruder-offset.mjs";
+import { gcodeBedOffset, moveXY, offsetProblem, translationXY } from "./extruder-offset.mjs";
 import { maskPositions } from "./mask-geometry.mjs";
 import { apply, invertRigid, multiply, placementRotation } from "./orca/project.mjs";
 
@@ -186,7 +186,7 @@ function pointSegment(px, py, ax, ay, bx, by) {
     return Math.hypot(px - ax - t * ex, py - ay - t * ey);
 }
 
-function segmentDistance(ax, ay, bx, by, cx, cy, dx, dy) {
+export function segmentDistance(ax, ay, bx, by, cx, cy, dx, dy) {
     const side = (px, py, qx, qy, rx, ry) => (qx - px) * (ry - py) - (qy - py) * (rx - px);
     const d1 = side(ax, ay, bx, by, cx, cy), d2 = side(ax, ay, bx, by, dx, dy);
     const d3 = side(cx, cy, dx, dy, ax, ay), d4 = side(cx, cy, dx, dy, bx, by);
@@ -346,19 +346,19 @@ export function containsPoint(target, modelPoint, bedMidZ, positions) {
     return regions.get(key).contains(...modelPoint);
 }
 
-function unavailable(tp, placement, differs) {
+function unavailable(tp, placement) {
     const m = placement?.bedToModel;
     if (m?.length !== 16 || !m.every(Number.isFinite) ||
         multiply(m, invertRigid(m)).some((v, i) => Math.abs(v - identity[i]) > 1e-5)) return "Rigid placement unavailable";
-    if (differs) return "Extruder offsets differ";
-    if (tp.config.extruder_offset && !parseExtruderOffsets(tp.config.extruder_offset)) return "Extruder offset unavailable";
+    const problem = offsetProblem(tp);
+    if (problem) return problem;
     if (!tp.markers.layerMarkers || !tp.layers.length) return "Layer schedule unavailable";
     if (!tp.markers.featureMarkers) return "Line types unavailable";
     if (tp.config.spiral_mode === "1" || tp.config.spiral_vase === "1") return "Continuous Z extrusion";
     if (Number(tp.config.raft_layers) > 0) return "Object bottom above raft unverified";
     const { layers, maxZ, filamentMm } = tp.header;
     if ((layers != null && tp.layers.length !== layers) || (maxZ != null && Math.abs(tp.layers.at(-1).z - maxZ) > Z_TOL) ||
-        (filamentMm != null && Math.abs(tp.totals.filamentMm - filamentMm) > Math.max(0.01, filamentMm * 0.001))) {
+        (tp.usedTools.length <= 1 && filamentMm != null && Math.abs(tp.totals.filamentMm - filamentMm) > Math.max(0.01, filamentMm * 0.001))) {
         return "Incomplete G-code or header mismatch";
     }
 }
@@ -453,7 +453,7 @@ function sparseWindow(tp, transform, region, [cx, cy], sample, tolerance) {
     const crossings = [];
     for (let i = layer.firstMove; i < layer.endMove; i++) {
         if (tp.kind[i] !== EXTRUDE) continue;
-        const k = 3 * i, x = tp.pts[k], y = tp.pts[k + 1], dx = tp.pts[k + 3] - x, dy = tp.pts[k + 4] - y;
+        const [x, y, u, v] = moveXY(tp, i), dx = u - x, dy = v - y;
         if (ROLES[tp.roles[i]] !== "sparse_infill") {
             if (clip(planes, x, y, z, dx, dy, tp.widths[i] / 2)) return null;
             continue;
@@ -487,7 +487,7 @@ function roofSample(tp, region, transform) {
             if (tp.kind[i] !== EXTRUDE || ROLES[tp.roles[i]] !== "bridge") continue;
             const z = mm(layer.z - tp.heights[i]);
             if (z <= 0 || z < region.range[0] || z > region.range[1]) continue;
-            const k = 3 * i, x = tp.pts[k], y = tp.pts[k + 1], dx = tp.pts[k + 3] - x, dy = tp.pts[k + 4] - y;
+            const [x, y, u, v] = moveXY(tp, i), dx = u - x, dy = v - y;
             const cut = longest(region.cuts(x, y, z, dx, dy));
             if (!cut) continue;
             const [lo, hi] = cut, span = Math.hypot(dx, dy) * (hi - lo);
@@ -512,14 +512,15 @@ function roofCrossing(roof, x, y, dx, dy, width, lo, hi) {
 }
 
 export function observeModifier(tp, placement, modifier, positions = maskPositions(modifier)) {
-    const { offset, differs } = gcodeBedOffset(tp);
+    const { offset: common, differs } = gcodeBedOffset(tp);
+    const offset = differs ? [0, 0] : common;
     const { target, requested = {}, overrides = {} } = modifier;
     const band = target.shape === "height", mask = modifier.kind !== "settings";
     const coverage = { checked: 0, total: tp.layers.length, excluded: 0, boundaryMoves: 0 };
     const result = { status: "unavailable", coverage, layers: null, at: null,
         heightRangeMm: modifier.heightRangeMm ?? (band ? [target.fromMm, target.toMm] : null),
         inside: totals(null), outside: totals(null), wallPasses: null, outsideWallPasses: null };
-    const reason = unavailable(tp, placement, differs);
+    const reason = unavailable(tp, placement);
     if (reason) return { ...result, reason };
     const transform = multiply(placement.bedToModel, translationXY(offset));
     const region = !band && maskRegion(target, transform, positions);
@@ -537,7 +538,6 @@ export function observeModifier(tp, placement, modifier, positions = maskPositio
     const samples = {}, inside = totals(0), outside = totals(0), witnesses = {};
     let previousZ = 0, gap;
     const nearer = (p, z) => !p || Math.abs(z - middle) < Math.abs(p.zMm - middle);
-    const { pts } = tp;
     for (const layer of tp.layers) {
         const slabInfo = slab(tp, layer, previousZ);
         if (slabInfo.reason) { gap = slabInfo.reason; break; }
@@ -554,8 +554,8 @@ export function observeModifier(tp, placement, modifier, positions = maskPositio
                 if (schedule.expectedMm && Math.abs(object.heightMm - schedule.expectedMm) > Z_TOL) {
                     schedule.mismatches++;
                     if (!schedule.firstMismatch) {
-                        const k = object.move * 3;
-                        const point = witness(tp, transform, layer, object.move, (pts[k] + pts[k + 3]) / 2, (pts[k + 1] + pts[k + 4]) / 2, mid);
+                        const [x, y, u, v] = moveXY(tp, object.move);
+                        const point = witness(tp, transform, layer, object.move, (x + u) / 2, (y + v) / 2, mid);
                         schedule.firstMismatch = { ...object, ...point };
                     }
                 }
@@ -572,7 +572,7 @@ export function observeModifier(tp, placement, modifier, positions = maskPositio
             const z = aux ? mm(layer.z - tp.heights[i] / 2) : mid;
             const projected = roof && aux && layer.z <= roof.z + Z_TOL;
             const section = projected ? roof.z : z;
-            const k = i * 3, x = pts[k], y = pts[k + 1], dx = pts[k + 3] - x, dy = pts[k + 4] - y;
+            const [x, y, u, v] = moveXY(tp, i), dx = u - x, dy = v - y;
             const length = Math.hypot(dx, dy), width = tp.widths[i];
             const eligible = band ? inBand(target, z) : section >= low && section <= high && !(roof && aux && !projected);
             const cuts = !eligible ? [] : band ? [[0, 1]] : region.cuts(x, y, section, dx, dy);

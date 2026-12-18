@@ -7,9 +7,9 @@ import { readFile, lstat, open } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, summarizeHeader } from "./gcode.mjs";
+import { parseGcode, ROLES, ROLE_COLORS, EXTRUDE, TRAVEL, WIPE, MAX_TOOL, summarizeHeader } from "./gcode.mjs";
 import { readZip } from "./zip.mjs";
-import { gcodeBedOffset, translationXY } from "./extruder-offset.mjs";
+import { gcodeBedOffset, moveXY, translationXY } from "./extruder-offset.mjs";
 import { apply } from "./mesh.mjs";
 import { readRecordedModifier } from "./modifiers.mjs";
 export { apply };
@@ -20,7 +20,7 @@ const MAX_GCODE_BYTES = 1024 * 1024 * 1024;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const MAX_WINDOW_LAYERS = 200;
 const MAX_BEAD_HEIGHT = 2;
-// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, height, role + 32 * kind.
+// Floats per served segment: x0 y0 z0 x1 y1 z1 (model coordinates), width, height, role + 32 * kind + 128 * tool.
 // Width and height are the slicer's nominal bead size in mm; 0 means the G-code doesn't state it.
 export const SEGMENT_FLOATS = 9;
 
@@ -229,9 +229,9 @@ export class ToolpathLayer {
         // G-code is written as bed - extruder offset; `transform` maps the bed to the model, so G-code reaches
         // the model through the offset first. `inverse` is then model to G-code and `bedPlacement` model to bed.
         const { offset, differs } = gcodeBedOffset(tp);
-        this.gcodeOffset = offset;
+        this.gcodeOffset = differs ? [0, 0] : offset;
         this.offsetsDiffer = differs;
-        this.shifted = offset[0] !== 0 || offset[1] !== 0;
+        this.shifted = !differs && (offset[0] !== 0 || offset[1] !== 0);
         this.bedPlacement = invertAffine(transform ?? IDENTITY);
         this.transform = this.shifted ? multiply(transform ?? IDENTITY, translationXY(offset)) : transform ?? IDENTITY;
         this.inverse = invertAffine(this.transform);
@@ -247,7 +247,7 @@ export class ToolpathLayer {
             ? { normal: this.up, offset: this.inverse[11] } : null;
         this.slice = slice ?? null;
         this.sliceInfo = sliceInfo ?? null;
-        this.view = { layer: 0, below: 0, hidden: [], travel: false, syncSection: false, visible: true };
+        this.view = { layer: 0, below: 0, hidden: [], colorBy: "role", hiddenFilaments: [], travel: false, syncSection: false, visible: true };
         // Read-only slice summary and matching compare reports for the inspector (set by the scene).
         this.overview = null;
         this.compares = [];
@@ -320,7 +320,8 @@ export class ToolpathLayer {
         const bedMax = [-Infinity, -Infinity, -Infinity];
         for (let i = first; i < tp.moves; i++) {
             if (tp.kind[i] !== EXTRUDE) continue;
-            for (const p of [tp.start(i), tp.end(i)]) {
+            const [x, y, u, v] = moveXY(tp, i);
+            for (const p of [[x, y, tp.pts[i * 3 + 2]], [u, v, tp.pts[i * 3 + 5]]]) {
                 const q = apply(this.transform, p);
                 const b = [p[0] + this.gcodeOffset[0], p[1] + this.gcodeOffset[1], p[2]];
                 for (let k = 0; k < 3; k++) {
@@ -367,9 +368,10 @@ export class ToolpathLayer {
         for (let i = layer.firstMove; i < layer.endMove; i++) {
             const kind = tp.kind[i];
             if (kind > WIPE) continue;
+            const shift = tp.shifts?.[tp.tools[i]];
             for (let s = 0; s < 2; s++) {
                 const k = (i + s) * 3;
-                const x = p[k], y = p[k + 1], z = p[k + 2];
+                const x = p[k] + (shift?.[0] ?? 0), y = p[k + 1] + (shift?.[1] ?? 0), z = p[k + 2];
                 out[o++] = m[0] * x + m[1] * y + m[2] * z + m[3];
                 out[o++] = m[4] * x + m[5] * y + m[6] * z + m[7];
                 out[o++] = m[8] * x + m[9] * y + m[10] * z + m[11];
@@ -377,7 +379,7 @@ export class ToolpathLayer {
             const w = tp.widths[i];
             out[o++] = w > 0 && Number.isFinite(w) ? w : 0;
             out[o++] = this.moveHeight(i, layer);
-            out[o++] = tp.roles[i] + 32 * kind;
+            out[o++] = tp.roles[i] + 32 * kind + 128 * tp.tools[i];
         }
         return out;
     }
@@ -406,6 +408,16 @@ export class ToolpathLayer {
                 throw new CanvasError("input_invalid", `hidden must list roles from: ${ROLES.join(", ")}`);
             }
             view.hidden = [...new Set(input.hidden)];
+        }
+        if (input.colorBy !== undefined) {
+            if (!["role", "filament"].includes(input.colorBy)) throw new CanvasError("input_invalid", "colorBy must be role or filament");
+            view.colorBy = input.colorBy;
+        }
+        if (input.hiddenFilaments !== undefined) {
+            if (!Array.isArray(input.hiddenFilaments) || !input.hiddenFilaments.every((s) => Number.isInteger(s) && s >= 1 && s <= MAX_TOOL)) {
+                throw new CanvasError("input_invalid", `hiddenFilaments must list filament slots from 1 to ${MAX_TOOL}`);
+            }
+            view.hiddenFilaments = [...new Set(input.hiddenFilaments)];
         }
         if (input.travel !== undefined) {
             if (typeof input.travel !== "boolean") throw new CanvasError("input_invalid", "travel must be true or false");
@@ -446,8 +458,13 @@ export class ToolpathLayer {
     layerStats(index) {
         const stats = this.tp.layerStats(index);
         const z = this.layerZ(index);
+        const materials = this.overview?.materials;
         return {
             ...stats,
+            ...(materials?.length > 1 && { materials: materials.filter((m) => stats.tools ? stats.tools[m.tool] :
+                this.tp.usedTools.includes(m.tool) && stats.extrusionMoves).map(({ index, tool, nozzle, material, preset }) =>
+                ({ slot: index, tool, nozzle, material, preset })) }),
+            toolChanges: this.tp.toolChanges.filter((e) => e.layer === index && e.from !== null).slice(0, 50),
             zMm: round(z.bedZ),
             modelTopZMm: this.frame === "model" && this.alignedZ ? round(z.topZ) : undefined,
             slicePlaneZMm: this.frame === "model" && this.alignedZ ? round(z.slicePlaneZ) : undefined,
@@ -466,7 +483,8 @@ export class ToolpathLayer {
         for (let i = layer.firstMove; i < layer.endMove; i++) {
             const kind = tp.kind[i];
             if (!(kind === EXTRUDE || (includeTravel && (kind === TRAVEL || kind === WIPE)))) continue;
-            const a = tp.start(i), b = tp.end(i);
+            const [x, y, u, v] = moveXY(tp, i);
+            const a = [x, y, tp.pts[3 * i + 2]], b = [u, v, tp.pts[3 * i + 5]];
             const d = segmentDistance(q, a, b);
             if (d < bestD) {
                 bestD = d;
@@ -479,14 +497,15 @@ export class ToolpathLayer {
     describeMove(i) {
         const info = this.tp.inspect(i);
         const { fromBed: gcodeFrom, toBed: gcodeTo } = info;
-        const [dx, dy] = this.gcodeOffset;
+        const [dx, dy] = this.tp.offsets?.[info.tool] ?? this.gcodeOffset;
         const onBed = (p) => [round(p[0] + dx, 4), round(p[1] + dy, 4), p[2]];
         return {
             ...info,
-            ...(this.shifted ? { fromBed: onBed(gcodeFrom), toBed: onBed(gcodeTo), fromGcode: gcodeFrom, toGcode: gcodeTo, extruderOffsetMm: this.gcodeOffset } : {}),
+            preset: this.overview?.materials?.find((m) => m.index === info.slot)?.preset ?? null,
+            ...(this.shifted || this.offsetsDiffer ? { fromBed: onBed(gcodeFrom), toBed: onBed(gcodeTo), fromGcode: gcodeFrom, toGcode: gcodeTo, extruderOffsetMm: [dx, dy] } : {}),
             layer: this.tp.layerOf(i),
-            from: apply(this.transform, gcodeFrom).map((v) => round(v, 4)),
-            to: apply(this.transform, gcodeTo).map((v) => round(v, 4)),
+            from: apply(this.transform, this.offsetsDiffer ? onBed(gcodeFrom) : gcodeFrom).map((v) => round(v, 4)),
+            to: apply(this.transform, this.offsetsDiffer ? onBed(gcodeTo) : gcodeTo).map((v) => round(v, 4)),
             frame: this.frame,
         };
     }
@@ -516,7 +535,8 @@ export class ToolpathLayer {
             frame: this.frame,
             coordinates: this.coordinatesNote(),
             ...(this.shifted ? { extruderOffsetMm: this.gcodeOffset } : {}),
-            ...(this.offsetsDiffer ? { extruderOffsetNote: "The tools that extrude use extruders with different offsets; positions use the first tool's." } : {}),
+            ...(this.offsetsDiffer ? { toolOffsetsMm: tp.offsets } : {}),
+            ...(this.overview?.materials && { materials: this.overview.materials, filamentChanges: this.overview.filamentChanges }),
             sectionAlignment: this.frame === "model" && !this.alignedZ
                 ? this.printPlane ? "linked sections follow bed Z in model coordinates" : "the transform does not preserve print height in mm" : undefined,
             layers: tp.layers.length,
@@ -534,7 +554,7 @@ export class ToolpathLayer {
             },
             checks: {
                 layers: compare(tp.layers.length, h.layers, 0),
-                filamentMm: compare(totals.filamentMm, h.filamentMm, Math.max(0.01, h.filamentMm * 0.001)),
+                filamentMm: tp.usedTools.length > 1 ? null : compare(totals.filamentMm, h.filamentMm, Math.max(0.01, h.filamentMm * 0.001)),
                 maxZ: compare(tp.layers.at(-1).z ?? 0, h.maxZ, 0.001),
             },
             slicerTimeSeconds: { model: h.modelTimeSeconds, total: h.totalTimeSeconds },
@@ -546,6 +566,7 @@ export class ToolpathLayer {
     }
 
     coordinatesNote() {
+        if (this.offsetsDiffer) return `Per-tool extruder offsets applied in the bed frame${this.frame === "model" ? " before placement" : ""}`;
         const bed = this.shifted ? "G-code coordinates plus the extruder offset" : "bed coordinates as written in the G-code";
         return this.frame === "model" ? `model coordinates (${this.shifted ? bed : "bed coordinates"} mapped through the placement)` : `${this.shifted ? `bed coordinates (${bed})` : bed} (no placement given)`;
     }

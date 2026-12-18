@@ -87,6 +87,8 @@ Earlier versions were not tagged.
   the right.
 
 ### Fixed
+- Panning, zooming or opening a saved Review view no longer clips the model when the
+  orbit target is outside it, including after hiding a distant toolpath.
 - OrcaSlicer slices show the selected printer, process and filament preset names instead of
   generated wrapper names.
 - Bambu Studio exports of off-centre models verify. Parts are written as Bambu Studio saves them,

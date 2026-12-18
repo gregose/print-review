@@ -11,6 +11,7 @@ import { installedBuild } from "./lib/build.mjs";
 import { isDeepStrictEqual } from "node:util";
 import { exportProject, listProfiles, slice } from "./lib/slicing.mjs";
 import { compareSlices, inspectSettings } from "./lib/evidence.mjs";
+import { isTrial } from "./lib/trials.mjs";
 
 // instanceId -> promise of a started Review. The promise is stored before the first await so
 // overlapping opens share one server and an early onClose can still find it.
@@ -103,8 +104,8 @@ const actionHandlers = {
     save_review: async (ctx) => (await review(ctx)).run((r) => r.saveReview(ctx.input, workingDirectory(ctx))),
     load_gcode: async (ctx) => (await review(ctx)).run((r) => r.loadGcode(ctx.input, workingDirectory(ctx))),
     goto_layer: async (ctx) => (await review(ctx)).run((r) => r.gotoLayer(ctx.input)),
-    layer_stats: async (ctx) => (await review(ctx)).run((r) => r.layerStats(ctx.input)),
-    inspect_path: async (ctx) => (await review(ctx)).run((r) => r.inspectPath(ctx.input)),
+    layer_stats: async (ctx) => (await review(ctx)).inspectJob(ctx.input, (r, layer) => r.layerStats(ctx.input, layer)),
+    inspect_path: async (ctx) => (await review(ctx)).inspectJob(ctx.input, (r, layer) => r.inspectPath(ctx.input, layer)),
     set_visibility: async (ctx) => (await review(ctx)).run((r) => r.setVisibility(ctx.input)),
     compare: async (ctx) => {
         const entry = await review(ctx);
@@ -134,6 +135,7 @@ const actionHandlers = {
         const result = await slice(request, { workspace: workspaceOf(ctx), checkout, ...options,
             resolveSource: (input, sha) => entry.run((r) => r.modifierSource(input, sha)),
             resolveRegion: (input, sha) => entry.run((r) => r.regionModifier(input, sha)) });
+        if (result.trial) return result;
         await entry.run(async (r) => {
             await r.refreshCatalogue();
             // The reused Region stays on the Model even if this result is removed. The job alone also derives it.
@@ -158,22 +160,29 @@ const actionHandlers = {
     inspect_settings: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
+        if (ctx.input.trial || isTrial(ctx.input)) {
+            const target = ctx.input.toolpathKey === undefined ? undefined : await entry.run((r) => r.jobTarget(ctx.input));
+            return inspectSettings({ ...ctx.input, trial: true }, { workspace: workspaceOf(ctx), checkout, target });
+        }
         return inspectSettings(await entry.run((r) => r.jobReference(ctx.input)), { workspace: workspaceOf(ctx), checkout });
     },
     compare_slices: async (ctx) => {
         const entry = await review(ctx);
         const checkout = await entry.checkout(ctx.input.checkout, workingDirectory(ctx));
-        const { show, summary, ...input } = ctx.input;
-        await entry.run(async (r) => {
-            input.baseline = await r.jobReference(input.baseline);
-            input.candidate = await r.jobReference(input.candidate);
-        });
-        const report = await compareSlices(input, { workspace: workspaceOf(ctx), checkout });
-        // Listed as a toolpath comparison in the panel; a listing failure is not the compare's.
+        const { show, summary, share } = ctx.input;
+        const { input, targets } = await entry.run((r) => r.comparisonRequest(ctx.input));
+        const report = await compareSlices(input, { workspace: workspaceOf(ctx), checkout, targets });
+        if (input.trial) return report;
+        // Ordinary reports stand alone; explicit sharing also requires a durable listing.
         const comparisonId = await entry.run(async (r) => {
             await r.refreshCompares();
-            return r.registerSliceCompare(input, report, workingDirectory(ctx), { show, summary });
-        }).catch(() => null);
+            const id = await r.registerSliceCompare(input, report, workingDirectory(ctx), { show, summary });
+            if (share && (!id || r.sceneSaveError)) throw new CanvasError("share_failed", r.sceneSaveError ?? "Could not register the comparison");
+            return id;
+        }).catch((error) => {
+            if (share) throw error;
+            return null;
+        });
         if (!comparisonId) return report;
         const sides = await entry.run((r) => {
             const pair = r.comparisons.find((c) => c.id === comparisonId);

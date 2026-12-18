@@ -162,7 +162,7 @@ async function firstLogLine(file) {
  * statistics.json). The G-code must be a plain file name inside the folder and match job.json's sha256.
  */
 export async function readSliceFolder(dir) {
-    const { value: job, sha256: jobSha256 } = await readJsonBytes(path.join(dir, "job.json"), "job.json");
+    const { value: job, sha256: jobSha256, bytes: jobBytes } = await readJsonBytes(path.join(dir, "job.json"), "job.json");
     if (!job || typeof job !== "object" || (job.schema !== undefined && job.schema !== SLICE_SCHEMA)) {
         throw new CanvasError("slice_invalid", `job.json has schema ${JSON.stringify(job?.schema ?? null)}, not ${SLICE_SCHEMA}`);
     }
@@ -215,7 +215,7 @@ export async function readSliceFolder(dir) {
     }
     const modifier = await readRecordedModifier(dir, job);
     if (modifier && (!transform || !job.placement.modelToBed)) throw new CanvasError("slice_invalid", "Modifier placement is missing");
-    return { job, jobSha256, file, buffer, sha256, transform, placementCheck, statistics, modifier };
+    return { job, jobSha256, jobBytes, file, buffer, sha256, transform, placementCheck, statistics, modifier };
 }
 
 let nextId = 0;

@@ -69,7 +69,7 @@ and check `status` before relying on the current view.
 | `save_region` | Save a Region on the loaded model without slicing: a `target` (optionally with `source`), or a `toolpathKey` with a local modifier. Give `regionId` and `name` to rename. Returns `regionId`, label and the span on the selected placement. |
 | `slice` | Slice a loaded `version` or one STL in `files`. Give `profileId` or inline `machine`, optional `engine`, `process`, `filaments` and `overrides`. Use `placementId` or `placement` to override the selected pose. A modifier takes `regionId` or `target`. Returns `toolpathKey`, `profileId`, `regionId` with a Region, `sliceId` and artifacts. |
 | `inspect_settings` | A toolpath's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `toolpathKey`, `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
-| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
+| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Normally requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check `comparisonId` and `status`. For unlisted comparisons see [Trials](#trials). |
 | `export_project` | Export a reviewed Bambu Studio toolpath (`toolpathKey`, `sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the toolpath's recorded path) and `bambustudio`. See below. |
 | `set_visibility` | Show or hide scene objects, as the eye buttons in **Inspect → Model** do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `model` (its `key`), `regions` (with `span` or `spanError` on the selected placement), `sliceProfiles`, `toolpaths`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
@@ -246,6 +246,16 @@ this model and these presets, not that a setting is always ignored. Multiple cha
 The check excludes comments and blank lines. It needs controlled, verified inputs and presets,
 complete config blocks and toolpaths, a changed request and matching overrides on both sides.
 Quote the reason when unavailable.
+
+### Trials
+
+To investigate without changing the user's canvas, add `trial: true` to `slice` and retain its `toolpathKey`. The job stays in this session outside catalogue discovery. Its settings and modifiers don't add a shared profile or Region. Use the key, not the artifact path or bare job ID.
+
+Pass `toolpathKey` to `layer_stats` and `inspect_path` for a saved job or trial. Both return the key, `jobSha256`, `gcodeSha256` and `frame` (`model` or `bed`) without loading the job or running checks. Give a zero-based `layer` for statistics or a specific layer pick. Targeted reads default to layer 0 for statistics and `nearestLayer: false`; `at` otherwise uses the nearest layer. Omit the key to inspect the active toolpath as usual.
+
+`inspect_settings` and `compare_slices` automatically keep reports separate when given a trial key. For shared inputs only, add `trial: true` to keep a report separate. A trial comparison runs no Review checks and has no `comparisonId`. `show: false` alone lists an ordinary comparison without opening it.
+
+To share just the chosen pair, call `compare_slices` again with `{"baseline":{"toolpathKey":"<shared or trial key>"},"candidate":{"toolpathKey":"<trial key>"},"share":true}`. Give two distinct session jobs, at least one a trial, in the intended order. Keep `show` off unless the user wants to switch views. Reuse the returned `comparisonId` in a reply link or saved view. The shared copies keep their original job and G-code bytes. Retry with the same keys.
 
 ### Regions
 
@@ -521,8 +531,7 @@ fails and says so.
 
 ## Settings and comparison
 
-`inspect_settings` and `compare_slices` read toolpath artifacts without re-slicing.
-`compare_slices` also registers a comparison and can open it with `show: true`.
+`inspect_settings` and `compare_slices` read toolpath artifacts without re-slicing. Outside [Trials](#trials), `compare_slices` also requests a listing and can open it with `show: true`.
 
 - **Name both sides.** Read `sides.a` and `sides.b` on `compare_slices`, `compare` or
   `status.comparisons`. Give the version and global settings or process for each toolpath. Include

@@ -1700,6 +1700,7 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Exact saved job or trial key. Reads without loading or running checks. Defaults to layer 0 when targeted."},
                             "layer": {
                                 "type": "integer",
                                 "minimum": 0
@@ -1714,6 +1715,7 @@
                         "type": "object",
                         "additionalProperties": false,
                         "properties": {
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Exact saved job or trial key. Reads without loading or running checks. With nearestLayer false the targeted default is layer 0."},
                             "at": {
                                 "type": "array",
                                 "minItems": 3,
@@ -1958,6 +1960,7 @@
                             { "not": { "required": ["placement", "placementId"] } }
                         ],
                         "properties": {
+                            "trial": {"type":"boolean","description":"Keep the job outside the shared catalogue and Review. Use its toolpathKey for reads and compare_slices; share a chosen comparison with share: true."},
                             "version": { "type": "string", "minLength": 1, "description": "Loaded Version ID instead of files." },
                             "profileId": { "type": "string", "minLength": 1, "description": "Session Slice profile instead of inline settings." },
                             "placementId": { "type": "string", "minLength": 1, "description": "Placement ID on this Version instead of placement." },
@@ -2702,7 +2705,8 @@
                         "additionalProperties": false,
                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                         "properties": {
-                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                            "trial": {"type":"boolean","description":"Save the report outside shared discovery. Automatic for a trial key."},
+                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job key from status.toolpaths or trial key from slice."},
                             "sliceId": {
                                 "type": "string",
                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
@@ -2738,6 +2742,8 @@
                             "candidate"
                         ],
                         "properties": {
+                            "trial": {"type":"boolean","description":"Keep the report outside shared discovery, without listing, opening or analyzing the jobs. Automatic with a trial key unless sharing. show: false alone lists a shared pair."},
+                            "share": {"type":"boolean","description":"Publish this ordered pair using two session toolpathKeys, at least one a trial. Copies selected trials into durable job storage, registers the comparison and runs normal Review checks."},
                             "baseline": {
                                 "oneOf": [
                                     {
@@ -2750,7 +2756,7 @@
                                         "additionalProperties": false,
                                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
-                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job or trial key."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
@@ -2775,7 +2781,7 @@
                                         "additionalProperties": false,
                                         "oneOf": [{"required":["sliceId"]},{"required":["sliceDir"]},{"required":["toolpathKey"]}],
                                         "properties": {
-                                            "toolpathKey": {"type":"string","minLength":1,"description":"Key from status.toolpaths."},
+                                            "toolpathKey": {"type":"string","minLength":1,"description":"Saved job or trial key."},
                                             "sliceId": {
                                                 "type": "string",
                                                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"

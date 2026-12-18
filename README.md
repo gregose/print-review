@@ -207,6 +207,8 @@ This ordinary A1 toolpath came from Bambu Studio's command line, which caps acce
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or toolpaths and can include a short summary.
 
+Ask your agent to try several settings in the background and share only the comparison you want to inspect. Trial jobs and reports stay in the session, outside Inspect and Review. Sharing copies the chosen jobs into the catalogue and runs the usual checks without switching your view.
+
 Choose **Note**, then pick a point or **Use current view**. Write the note and choose **Post note**. In **Review**, use **Reply** on a note or finding to continue on the same number without moving the view. Ask your agent in chat to read and reply to that number. **Resolve** and **Reopen** change its status separately.
 
 Choose **Attach** in a reply to share the current view, a Version, a comparison or a numbered item's saved view. Open a link beneath a reply to inspect it. **Back to #1** returns to that discussion, including your working view and draft. The number matches the discussion. A changed or missing target stays named in the reply.

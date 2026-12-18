@@ -3,7 +3,7 @@
 // the real extension entry point and the panel's own messages.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -219,6 +219,92 @@ test("Toolpath keys resolve the same jobs and cross-panel profile names leave th
     const stale = await act("status");
     assert.equal(stale.toolpaths.find((s) => s.id === a.id).binding.state, "stale");
     assert.deepEqual(stale.comparisons.find((c) => c.id === pair.id).changedInputs, []);
+});
+
+test("trial reports stay out of both panels and only the selected jobs become durable on share", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const shared = path.join(dir, "files", "print-review");
+    const trials = path.join(dir, "print-review-trials", "files", "print-review");
+    const makeTrial = (name) => {
+        const folder = path.join(trials, "slices", name);
+        cpSync(path.join(shared, "slices", "walls4"), folder, { recursive: true });
+        const file = path.join(folder, "job.json");
+        const bytes = JSON.stringify({ ...JSON.parse(readFileSync(file)), sliceId: name });
+        writeFileSync(file, bytes);
+        return { toolpathKey: `trial:${name}:${createHash("sha256").update(bytes).digest("hex")}` };
+    };
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "main", { files: [cube] });
+    const other = ctxFor(dir, "other", ctx.input);
+    const { url } = await api.open(ctx);
+    await api.open(other);
+    const act = (name, input) => api.act(ctx, name, input);
+    const baseline = { toolpathKey: "slice:base" };
+    await act("load_gcode", { ...baseline, layer: 3, below: 2 });
+    await act("analyze", baseline);
+    await automaticResult(api, other);
+    const candidate = makeTrial("selected"), alternate = makeTrial("other");
+    const state = async () => (await fetch(`${url}state`)).json();
+    const before = await state();
+    const original = await api.act(other, "status");
+    const listing = readdirSync(shared);
+    const settings = await act("inspect_settings", candidate);
+    assert.equal(settings.effective.groups.layers.wall_loops.source, "override");
+    const reports = [settings, await act("inspect_settings", { ...baseline, trial: true }),
+        await act("compare_slices", { baseline, candidate, show: false }),
+        await act("compare_slices", { baseline: alternate, candidate }),
+        await act("compare_slices", { baseline: "base", candidate: "walls4", trial: true })];
+    for (const report of reports) {
+        assert.equal(report.trial, true);
+        assert.equal(report.comparisonId, undefined);
+        assert.equal(path.dirname(path.join(dir, report.report.path)), path.join(trials, "reports"));
+        assert.ok(readFileSync(path.join(dir, report.report.path)).length);
+    }
+    await assert.rejects(act("compare_slices", { baseline, candidate, show: true }), { code: "input_invalid" });
+    await assert.rejects(act("compare_slices", { baseline, candidate, trial: true, share: true }), { code: "input_invalid" });
+    const alternateFile = path.join(trials, "slices", "other", "job.json");
+    writeFileSync(alternateFile, `${readFileSync(alternateFile)}\n`);
+    await assert.rejects(act("compare_slices", { baseline: candidate, candidate: alternate, share: true }), { code: "slice_mismatch" });
+    await assert.rejects(act("inspect_settings", alternate), { code: "slice_mismatch" });
+    await assert.rejects(act("inspect_path", { ...alternate, move: 1 }), { code: "slice_mismatch" });
+    assert.deepEqual(readdirSync(path.join(shared, "slices")).sort(), ["base", "walls4"]);
+    const pick = await act("inspect_path", { ...candidate, move: 1 });
+    const stats = await act("layer_stats", { ...candidate, layer: 2 });
+    assert.equal(pick.jobSha256, settings.slice.jobSha256);
+    assert.equal(stats.gcodeSha256, settings.slice.gcode.sha256);
+    assert.deepEqual(await state(), before);
+    assert.deepEqual(readdirSync(shared), listing);
+    const peer = await api.act(other, "status");
+    for (const key of ["toolpaths", "sliceProfiles", "regions", "comparisons"]) assert.deepEqual(peer[key], original[key]);
+    const reopened = await provider(t);
+    await reopened.open(ctx);
+    assert.deepEqual((await reopened.act(ctx, "status")).toolpaths.map((s) => s.id), before.slices.map((s) => s.id));
+    const share = () => reopened.act(ctx, "compare_slices", { baseline, candidate, share: true });
+    const [pair, again] = await Promise.all([share(), share()]);
+    assert.ok(pair.comparisonId);
+    assert.equal(again.comparisonId, pair.comparisonId);
+    assert.deepEqual(again.report, pair.report);
+    const chosen = path.join(shared, "slices", "selected");
+    assert.deepEqual(readdirSync(path.join(shared, "slices")).sort(), ["base", "selected", "walls4"]);
+    assert.equal((await reopened.act(ctx, "status")).comparisons.length, 1);
+    for (const file of ["job.json", "plate_1.gcode", "statistics.json"]) {
+        assert.deepEqual(readFileSync(path.join(chosen, file)), readFileSync(path.join(trials, "slices", "selected", file)));
+    }
+    const gcode = path.join(chosen, "plate_1.gcode");
+    const bytes = readFileSync(gcode);
+    writeFileSync(gcode, "changed");
+    await assert.rejects(share(), { code: "slice_mismatch" });
+    assert.equal(readFileSync(gcode, "utf8"), "changed");
+    writeFileSync(gcode, bytes);
+    renameSync(trials, path.join(dir, "archived"));
+    const fresh = await provider(t);
+    await fresh.open(ctx);
+    const pairView = await fresh.act(ctx, "compare", { op: "show", id: pair.comparisonId });
+    assert.equal(pairView.subject.gcode.b, stats.gcodeSha256);
+    const published = { toolpathKey: "slice:selected" };
+    await fresh.act(ctx, "load_gcode", published);
+    assert.deepEqual(await fresh.act(ctx, "layer_stats", { ...published, layer: 2 }), { ...stats, ...published });
+    await assert.rejects(fresh.act(ctx, "layer_stats", candidate), { code: "file_not_found" });
 });
 
 test("raw G-code retains its label and has no inferred profile or settings changes", async (t) => {
@@ -722,6 +808,13 @@ test("Feature survival follows a slice through Review, the linked rail, comparis
     const report = await act("compare_slices", { baseline: "missing", candidate: "wide" });
     assert.deepEqual(report.findingChanges.resolved, [{ a: row.id }]);
     assert.equal((await state()).toolpath, null);
+    const cold = await provider(t);
+    const witnessContext = ctxFor(dir, "witness", ctx.input);
+    const reopenedPanel = await cold.open(witnessContext);
+    await cold.act(witnessContext, "select_review_item", { itemId: row.itemId });
+    const witness = await (await fetch(`${reopenedPanel.url}state`)).json();
+    assert.equal(witness.toolpath.key, sliceKey);
+    assert.equal(witness.toolpath.view.layer, row.analysis.location.layer);
     await act("load_gcode", { slice: "missing", layer: 2, below: 2 });
     await act("section", { axis: "x", position: 0.1, measure: false });
     await act("select_review_item", { itemId: row.itemId });
@@ -773,6 +866,32 @@ function poseWorkspace(t) {
     writeLayeredSlice(ws.dir, "tipped", { n: 127, h: 0.2, modelSha: sha, modelToBed: [1, 0, 0, 95, 0, c, -s, 95, 0, s, c, 5, 0, 0, 0, 1] });
     return ws;
 }
+
+test("targeted reads match a tilted foreground job and revalidate it even while cached", async (t) => {
+    const { dir, cube } = poseWorkspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(dir, "targets", { files: [cube] });
+    await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    await act("load_gcode", { slice: "upright", layer: 4 });
+    const target = { toolpathKey: "slice:tipped" };
+    const pick = await act("inspect_path", { ...target, at: [2, 3, 0.2] });
+    const stats = await act("layer_stats", { ...target, layer: 2 });
+    assert.equal(pick.frame, "model");
+    assert.equal((await act("status")).toolpaths.find((s) => s.id === target.toolpathKey).featureSurvival, undefined);
+    await act("load_gcode", { ...target, layer: 2 });
+    const binding = { ...target, frame: "model", jobSha256: pick.jobSha256, gcodeSha256: pick.gcodeSha256 };
+    assert.deepEqual(stats, { ...await act("layer_stats"), ...binding });
+    assert.deepEqual(pick, { ...await act("inspect_path", { at: [2, 3, 0.2] }), ...binding });
+    await act("load_gcode", { slice: "upright", layer: 4 });
+    const folder = path.join(dir, "files", "print-review", "slices", "tipped");
+    const job = path.join(folder, "job.json");
+    writeFileSync(job, `${readFileSync(job)}\n`);
+    await assert.rejects(act("layer_stats", target), { code: "slice_mismatch" });
+    renameSync(folder, `${folder}-old`);
+    await assert.rejects(act("inspect_path", { ...target, move: 0 }), { code: "file_not_found" });
+    assert.equal((await act("layer_stats")).layer, 4);
+});
 
 test("a slice from a printer with an extruder offset overlays the model it was placed from", async (t) => {
     const ws = cubeWorkspace(t);

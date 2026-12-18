@@ -61,6 +61,7 @@ com.github.copilot/extensions/print-review/
   lib/typed-settings.mjs                    # typed override ranges, units and enums by engine
   lib/slicer/tuning.mjs                     # verified setting discovery and inherited values
   lib/evidence.mjs                          # inspect_settings and compare_slices, metrics, reports
+  lib/trials.mjs                            # session trial storage, job bindings and explicit publication
   lib/inputs.mjs                            # preset names, toolpath inputs and comparison summaries
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
@@ -952,6 +953,8 @@ was 77,589,264 bytes. A job at the work limit runs about two minutes. Retry doub
 
 ### Toolpaths
 
+Targeted `layer_stats` and `inspect_path` snapshot a saved job or trial `toolpathKey` on the scene queue, then parse the job independently with the foreground reader and recorded placement. They verify job and G-code hashes even for cached jobs, report the coordinate frame and never register the path or start checks. Untargeted reads use the active toolpath.
+
 `lib/gcode.mjs` parses G-code as a stream into typed arrays (about 34 bytes per move), so a 40 MB
 file with about a million moves parses in a little over a second. It reads both marker dialects
 (Bambu/Orca `; CHANGE_LAYER`, `; Z_HEIGHT:`, `; LAYER_HEIGHT:`, `; FEATURE:`, `; LINE_WIDTH:`, and
@@ -1330,6 +1333,10 @@ extrusion region budget. Exhaustion keeps partial results, marks the check Inter
 the existing Retry path. No separate model-size or elapsed-time limit is applied.
 
 #### Slice profiles and Toolpaths
+
+With `trial: true`, `slice` uses `print-review-trials/files/print-review/slices/` under the session workspace. It skips shared profile storage, Region retention, catalogue refresh and panel updates. The returned trial key binds the job ID and exact header hash; the header binds the G-code and recorded artifacts. `inspect_settings` and `compare_slices` use the parallel trial reports directory for trial keys or an explicit `trial: true`. Trial comparisons skip listing and analysis. `show: false` controls navigation only.
+
+`compare_slices` with `share: true` takes two session job keys including at least one trial. It stages the selected validated bytes outside discovery, publishes complete job folders under the ordinary slice IDs, then uses the shared report, comparison and Review paths. Existing destinations must match. A retry reuses the report, ordered pair and numbered witnesses. Opening a saved witness validates the analysis identity of the parsed job, including when its paths were not yet loaded.
 
 `list_presets` and `list_profiles` use the same schema and handler for installed choices.
 `status.sliceProfiles[]` lists session recipes. `save_slice_profile` resolves an inline setup

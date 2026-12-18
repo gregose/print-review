@@ -22,6 +22,7 @@ import { findSlices, jobHeader, compareDetail, tidyChanges, sliceLabel, slicePre
 import { regionLabel, restoredInputs, sliceInputs } from "./inputs.mjs";
 import { profileFromJob, profileLabel, readProfiles, resolutionChanges, storeProfile, watchProfiles } from "./slice-profiles.mjs";
 import { resolveProfile, setupFields } from "./slicing.mjs";
+import { checkJobTarget, isTrial, trialTarget } from "./trials.mjs";
 import { checkTarget, editableModifier, maskMesh, maskPositions, readModifierMask, readRecordedModifier, regionSpan, resolveRegion } from "./modifiers.mjs";
 import { MASK } from "./mask-geometry.mjs";
 import { MASK_FILE, positionsSha256 } from "./masks.mjs";
@@ -1126,7 +1127,7 @@ export class Review {
         return profile;
     }
 
-    async boundToolpath(key, requireJob = false) {
+    async savedToolpath(key) {
         let entry = this.slices.get(key);
         if (!entry && typeof key === "string" && key.startsWith("slice:") && SLICE_ID.test(key.slice(6)) && this.workspacePath) {
             const slice = key.slice(6);
@@ -1135,6 +1136,11 @@ export class Review {
             if (header) entry = { key, dir, spec: { slice }, profile: profileFromJob(header.job), jobSha256: header.jobSha256 };
         }
         if (!entry) throw new CanvasError("not_found", "Unknown Toolpath key");
+        return entry;
+    }
+
+    async boundToolpath(key, requireJob = false) {
+        const entry = await this.savedToolpath(key);
         const mismatch = () => {
             entry.stale = true;
             throw new CanvasError("slice_mismatch", "Toolpath changed since it was listed");
@@ -1153,12 +1159,50 @@ export class Review {
         return entry;
     }
 
+    async jobTarget(ref) {
+        if (ref.sliceId !== undefined || ref.sliceDir !== undefined) throw new CanvasError("input_invalid", "Give only one Toolpath reference");
+        const key = ref.toolpathKey;
+        if (isTrial(ref)) return trialTarget(this.workspacePath, key);
+        const entry = await this.savedToolpath(key);
+        if (!entry.dir || entry.spec.replay) throw new CanvasError("input_invalid", "This Toolpath has no saved job");
+        return { key, dir: entry.dir, folder: entry.spec.slice ? `slices/${entry.spec.slice}` : entry.dir, sliceId: entry.spec.slice, plate: entry.spec.plate,
+            jobSha256: entry.jobSha256, gcodeSha256: entry.gcodeSha256 };
+    }
+
     async jobReference(ref) {
         if (ref?.toolpathKey === undefined) return ref;
         const { toolpathKey, ...rest } = ref;
         if (rest.sliceId !== undefined || rest.sliceDir !== undefined) throw new CanvasError("input_invalid", "Give only one Toolpath reference");
         const entry = await this.boundToolpath(toolpathKey, true);
         return entry.spec.slice ? { ...rest, sliceId: entry.spec.slice } : { ...rest, sliceDir: entry.dir };
+    }
+
+    async comparisonRequest({ baseline, candidate, trial, share, show, checkout }) {
+        const hasTrial = isTrial(baseline) || isTrial(candidate);
+        if (share && (!hasTrial || trial)) throw new CanvasError("input_invalid", "Share a trial pair without trial: true");
+        if (!hasTrial && !trial) {
+            return { input: { baseline: await this.jobReference(baseline), candidate: await this.jobReference(candidate), checkout } };
+        }
+        if (!share && show) throw new CanvasError("input_invalid", "Share the trial before opening it");
+        const target = (ref) => ref?.toolpathKey === undefined ? undefined : this.jobTarget(ref);
+        const a = await target(baseline), b = await target(candidate);
+        const targets = { baseline: a, candidate: b };
+        if (!share) return { input: { baseline, candidate, trial: true }, targets };
+        if (!a?.sliceId || !b?.sliceId || a.sliceId === b.sliceId) {
+            throw new CanvasError("input_invalid", "Share two distinct session jobs by toolpathKey");
+        }
+        if (this.sceneHold) throw new CanvasError("scene_unavailable", this.sceneHold.reason);
+        const pair = this.comparisons.find((c) => c.kind === "toolpath" && c.a === `slice:${a.sliceId}` && c.b === `slice:${b.sliceId}`);
+        for (const [side, job] of [["a", a], ["b", b]]) {
+            const key = `slice:${job.sliceId}`;
+            const known = this.slices.get(key);
+            const binding = pair?.detail?.bindings?.[side];
+            if (this.dismissedSlices.has(key)) throw new CanvasError("not_found", "The selected job was removed");
+            if ((known?.jobSha256 && known.jobSha256 !== job.jobSha256) || (binding?.job && binding.job !== job.jobSha256)) {
+                throw new CanvasError("slice_mismatch", "Job ID already in use");
+            }
+        }
+        return { input: { baseline: { sliceId: a.sliceId }, candidate: { sliceId: b.sliceId }, share: true }, targets };
     }
 
     catalogueStatus(renderer = false) {
@@ -1716,7 +1760,8 @@ export class Review {
             const e = this.slices.get(entry.analysis.sliceKey);
             if (!e || !this.sliceParent(e)) throw new CanvasError("not_found", "Toolpath unavailable");
             const t = await this.ensureSlice(e.key);
-            if (e.analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Toolpath changed");
+            // A cold load replaces the catalogue entry with the parsed job and its analysis identity.
+            if (this.slices.get(t.key).analysis?.inputHash !== entry.analysis.inputHash) throw new CanvasError("slice_mismatch", "Toolpath changed");
             // Generated modifier views locate the witness, not a user-chosen material.
             if (saved && entry.analysis.rule === "slice.modifier") saved = { ...saved, translucent: before.translucent };
             const pair = this.comparePair();
@@ -2205,6 +2250,10 @@ export class Review {
         for (const [key, side] of [[a, result.baseline], [b, result.candidate]]) {
             const entry = this.slices.get(key);
             const header = await jobHeader(entry.dir);
+            if (input.share && (header?.jobSha256 !== side.jobSha256 || entry.stale ||
+                (entry.jobSha256 && entry.jobSha256 !== side.jobSha256))) {
+                throw new CanvasError("slice_mismatch", "The selected job changed before sharing");
+            }
             if (header && header.jobSha256 === side.jobSha256) {
                 Object.assign(entry, { profile: profileFromJob(header.job), jobSha256: header.jobSha256,
                     gcodeSha256: side.gcode?.sha256, localModifier: boundedData(header.job.modifiers?.[0]) });
@@ -2212,8 +2261,9 @@ export class Review {
         }
         this.slices.get(a).inputs = result.sides.a;
         this.slices.get(b).inputs = result.sides.b;
+        const existing = input.share && this.comparisons.find((c) => c.kind === "toolpath" && c.a === a && c.b === b);
         const c = this.addComparison({ kind: "toolpath", a, b, by: "agent", report: result.report?.path ?? null, detail: compareDetail(result),
-            inputs: inputSummary(result), summary: cleanSummary(summary) });
+            inputs: inputSummary(result), summary: existing ? undefined : cleanSummary(summary) });
         if (show) await this.openCompare(c, {});
         else {
             await this.checkPair(c);
@@ -3713,18 +3763,8 @@ export class Review {
 
     // ---------- Toolpaths ----------
 
-    // Loads G-code from a file (.gcode or .gcode.3mf), a slice artifact in the session workspace
-    // (slice) or a job folder elsewhere (sliceDir). Replaces any loaded toolpath; models stay.
-    async loadGcode(input, workingDirectory, { activate = true, incoming, expectedKey, legacyAnalysis } = {}) {
-        if (input.toolpathKey !== undefined) {
-            const { toolpathKey, ...options } = input;
-            if (["file", "slice", "sliceDir", "transform", "plate"].some((k) => options[k] !== undefined)) {
-                throw new CanvasError("input_invalid", "Give toolpathKey or a new source");
-            }
-            const entry = await this.boundToolpath(toolpathKey);
-            expectedKey = entry.key;
-            input = { ...entry.spec, ...options, checkout: entry.spec.checkout };
-        }
+    // Parsing and material attribution are shared with targeted reads. Only loadGcode publishes a layer.
+    async readToolpath(input, workingDirectory, target) {
         const given = ["file", "slice", "sliceDir"].filter((key) => input[key] !== undefined);
         if (given.length !== 1) throw new CanvasError("input_invalid", "Give exactly one of file, slice or sliceDir");
         if (input.transform !== undefined && input.file === undefined) {
@@ -3762,6 +3802,7 @@ export class Review {
                 shown = input.sliceDir;
             }
             const read = await readSliceFolder(dir);
+            checkJobTarget(target, read);
             recorded = read.modifier;
             jobSha256 = read.jobSha256;
             ({ buffer, transform } = read);
@@ -3817,6 +3858,22 @@ export class Review {
         } catch (error) {
             layer.overview = { error: boundedData(String(error?.message ?? error)) };
         }
+        return { layer, root, job, sliceDir, label, named };
+    }
+
+    async loadGcode(input, workingDirectory, { activate = true, incoming, expectedKey, legacyAnalysis } = {}) {
+        if (input.toolpathKey !== undefined) {
+            const { toolpathKey, ...options } = input;
+            if (["file", "slice", "sliceDir", "transform", "plate"].some((k) => options[k] !== undefined)) {
+                throw new CanvasError("input_invalid", "Give toolpathKey or a new source");
+            }
+            const entry = await this.boundToolpath(toolpathKey);
+            expectedKey = entry.key;
+            input = { ...entry.spec, ...options, checkout: entry.spec.checkout };
+        }
+        const { layer, root, job, sliceDir, label, named } = await this.readToolpath(input, workingDirectory);
+        const { source, slice, jobSha256 } = layer;
+        const replay = input.replay;
         layer.compares = replay ? [] : await compareSummaries(this.workspacePath, source.sha256, slice?.modifierDigest, jobSha256);
         if (replay) {
             layer.overview.estimates = {
@@ -4003,8 +4060,15 @@ export class Review {
         };
     }
 
-    layerStats(input = {}) {
-        const t = this.requireToolpath();
+    async inspectJob(input, inspect) {
+        if (input.toolpathKey === undefined) return this.run(inspect);
+        const target = await this.run((r) => r.jobTarget(input));
+        const { layer } = await this.readToolpath({ sliceDir: target.dir, plate: target.plate }, this.workingDirectory, target);
+        return { ...inspect(this, layer), toolpathKey: target.key, jobSha256: layer.jobSha256, ...(layer.plateHash && { plateSha256: layer.plateHash }),
+            gcodeSha256: layer.source.sha256, frame: layer.frame };
+    }
+
+    layerStats(input = {}, t = this.requireToolpath()) {
         const index = input.layer ?? t.view.layer;
         if (!Number.isInteger(index) || index < 0 || index >= t.tp.layers.length) {
             throw new CanvasError("layer_out_of_range", `layer must be an integer from 0 to ${t.tp.layers.length - 1}`);
@@ -4012,8 +4076,7 @@ export class Review {
         return { ...t.layerStats(index), layers: t.tp.layers.length, notice: TOOLPATH_NOTICE };
     }
 
-    inspectPath(input) {
-        const t = this.requireToolpath();
+    inspectPath(input, t = this.requireToolpath()) {
         const picks = ["at", "line", "move"].filter((key) => input[key] !== undefined);
         if (picks.length !== 1) throw new CanvasError("input_invalid", "Give one of at, line or move");
         let move;

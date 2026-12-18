@@ -188,6 +188,30 @@ test("Subject comes from the check's result, the saved pair, the measurement, th
     assert.equal(matchesFinding({ subject: items[2].subject, createdBy: "agent" }, { subject: items[2].subject, status: "open" }, true), false);
 });
 
+test("Subject choices never read the same: a shared comparison title takes its change line, then its sides", async () => {
+    const { subjectChoices, subjectLabels } = await import("../com.github.copilot/extensions/print-review/web/review.js");
+    // A note on each of two comparisons whose sides have the same names, as c1 and c4 in the cavity review.
+    const pair = (a, b) => ({ type: "toolpathComparison", a: `slice:${a}`, b: `slice:${b}` });
+    const notes = [{ subject: pair("836c3c", "72cf98") }, { subject: pair("8df28a", "45ba50") }, { subject: pair("8df28a", "76bc8b") },
+        { subject: { type: "toolpath", key: "slice:836c3c" } }];
+    const title = "Original · Walls 2 → Smaller cavity · Walls 2";
+    const names = {
+        "slice:836c3c": { label: title, detail: `${title} · Toolpath · Geometry changed, settings controlled`, ref: "836c3c → 72cf98" },
+        "slice:8df28a": { label: title, detail: `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4`, ref: "8df28a → 45ba50" },
+    };
+    const name = (s) => s.type === "toolpath" ? { label: title, ref: "836c3c" }
+        : s.b === "slice:76bc8b" ? { ...names["slice:8df28a"], ref: "8df28a → 76bc8b" } : names[s.a];
+    const subjects = subjectChoices(notes).flatMap(([, list]) => list);
+    const labels = [...subjectLabels(subjects, name).values()];
+    assert.deepEqual(labels, [
+        title,
+        `${title} · Toolpath · Geometry changed, settings controlled`,
+        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 45ba50`,
+        `${title} · Toolpath · Geometry + Print Z 5–10 mm · Local walls 3 → 4 · 8df28a → 76bc8b`,
+    ]);
+    assert.equal(new Set(labels.slice(1)).size, 3);
+});
+
 test("a prepared view measures the requested version; navigation and Back survive restart independently of edits and colors", async (t) => {
     const workspacePath = tempDir(t);
     const panel = () => {

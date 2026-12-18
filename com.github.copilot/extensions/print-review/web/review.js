@@ -405,6 +405,21 @@ export function subjectChoices(items, selected) {
     return Object.keys(SUBJECT_TYPES).map((type) => [type, [...choices.values()].filter((s) => s.type === type)]).filter(([, list]) => list.length);
 }
 
+// One name per Subject. `name(s)` gives { label, detail, ref }: names that collide within a type take their
+// detail (a comparison's change line), then their short reference, so no two choices read the same.
+export function subjectLabels(subjects, name) {
+    const entries = subjects.map((s) => ({ key: subjectKey(s), type: s.type, ...name(s) }));
+    const clashes = (text) => {
+        const counts = new Map();
+        for (const e of entries) counts.set(`${e.type}\n${text(e)}`, (counts.get(`${e.type}\n${text(e)}`) ?? 0) + 1);
+        return (e) => counts.get(`${e.type}\n${text(e)}`) > 1;
+    };
+    const shared = clashes((e) => e.label);
+    const fuller = (e) => (shared(e) && e.detail ? e.detail : e.label);
+    const still = clashes(fuller);
+    return new Map(entries.map((e) => [e.key, still(e) && e.ref ? `${fuller(e)} · ${e.ref}` : fuller(e)]));
+}
+
 // One predicate for the panel and list_findings. Measurements match directly only on Subject, Source and
 // Kind: they have no status, severity, rule, category or decision.
 export function matchesFinding(a, { status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {

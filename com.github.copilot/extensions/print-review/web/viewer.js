@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    SUBJECT_TYPES, subjectChoices, subjectKey,
+    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { materialOverlay, maskContact } from "./overlay.js";
@@ -5262,7 +5262,7 @@ function measureText(m) {
 }
 
 function analysisDetails(a, text, grouped) {
-    const { label, inputHash, observed } = a.analysis;
+    const { inputHash, observed } = a.analysis;
     const changes = comparePlan()?.c.findingChanges;
     const { sliceKey, location } = a.analysis;
     if (a.analysis.rule === "export.extrusion") {
@@ -5271,7 +5271,7 @@ function analysisDetails(a, text, grouped) {
         text.append(el("span", { class: "in-compare", text: lines.join(" · ") }));
         return;
     }
-    let source = `${sliceKey ? checkName(a.analysis.rule) : "Mesh integrity"} · ${label}`;
+    let source = `${sliceKey ? checkName(a.analysis.rule) : "Mesh integrity"} · ${analysisName(a)}`;
     if (changes) {
         for (const type of CHANGE_TYPES) {
             const link = changes[type].find((x) => x.a === a.id || x.b === a.id);
@@ -5414,41 +5414,53 @@ for (const [key, label] of filterFields) {
         : el("label", {}, label, select));
 }
 
-// Subject names reuse the side names of the Model tab: Version names, Toolpath inputs and comparison titles.
-const toolpathInputs = (sl) => [inputName(sl, sl.inputs), sl.inputs?.region, sl.inputs?.local].filter(Boolean).join(" · ");
+// Subject names: each Toolpath's name from status, Version names and comparison titles. Review rows use
+// the same names; an analysis whose Subject is no longer listed keeps the label it was stored with.
 const earlierGcode = (bound, current) => bound && current && bound !== current ? `Earlier G-code ${bound.slice(0, 7)}` : null;
-function subjectNames(subjects) {
+const keyRef = (key) => String(key).replace(/^slice:/, "").split("-").pop();
+let subjectNaming = new Map();
+function nameSubjects(subjects) {
     const keys = new Set(subjects.flatMap((s) => s.type === "toolpath" ? [s.key] : s.type === "toolpathComparison" ? [s.a, s.b] : []));
-    const toolpaths = sliceNames([...keys].map(sliceById).filter(Boolean), false, toolpathInputs);
+    const toolpaths = sliceNames([...keys].map(sliceById).filter(Boolean), false, (sl) => sl.name ?? sl.label);
     const toolpath = (key, gcode) => {
         const sl = sliceById(key);
-        if (!sl) return `Toolpath unavailable · ${String(key).replace(/^slice:/, "")}`;
-        return [toolpaths.get(sl), earlierGcode(gcode, sl.binding?.gcode)].filter(Boolean).join(" · ");
+        if (!sl) return { label: `Toolpath unavailable · ${keyRef(key)}`, resolved: false };
+        return { label: [toolpaths.get(sl), earlierGcode(gcode, sl.binding?.gcode)].filter(Boolean).join(" · "), resolved: true };
     };
     const version = (sha) => {
         const layer = [...versionsOf(), ...otherModels()].find((l) => l.info.source.sha256 === sha);
-        return layer ? versionName(layer) : `Version unavailable · ${String(sha).slice(0, 7)}`;
+        return layer ? { label: versionName(layer), resolved: true } : { label: `Version unavailable · ${String(sha).slice(0, 7)}`, resolved: false };
     };
     const pair = (s) => state.comparisons?.find((c) => c.subject?.type === s.type && c.subject.a === s.a && (c.subject.b ?? null) === (s.b ?? null));
-    const names = new Map();
+    const info = new Map();
     for (const s of subjects) {
-        let label;
-        if (s.type === "version") label = version(s.sha256);
-        else if (s.type === "toolpath") label = toolpath(s.key, s.gcode);
-        else if (s.type === "modelSet") label = state.title || SUBJECT_TYPES.modelSet;
+        let n;
+        if (s.type === "version") n = { ...version(s.sha256), ref: String(s.sha256).slice(0, 7) };
+        else if (s.type === "toolpath") n = { ...toolpath(s.key, s.gcode), ref: keyRef(s.key) };
+        else if (s.type === "modelSet") n = { label: state.title || SUBJECT_TYPES.modelSet, resolved: true };
         else {
             const c = pair(s);
-            const side = (k) => s.type === "geometryComparison" ? version(s[k]) : toolpath(s[k], s.gcode?.[k]);
+            const geometry = s.type === "geometryComparison";
+            const ref = [s.a, s.b].filter(Boolean).map((k) => geometry ? String(k).slice(0, 7) : keyRef(k)).join(" → ");
             const changed = c && ["a", "b"].map((k) => earlierGcode(s.gcode?.[k], c.subject.gcode?.[k])).find(Boolean);
-            label = c && !changed ? comparisonName(c) : s.b ? `${side("a")} → ${side("b")}` : side("a");
+            if (c && !changed) n = { label: comparisonName(c), detail: comparisonTitle(c), resolved: true, ref };
+            else {
+                const [a, b] = [s.a, s.b].map((k) => k && (geometry ? version(k) : toolpath(k, s.gcode?.[k === s.a ? "a" : "b"])));
+                n = { label: b ? `${a.label} → ${b.label}` : a.label, resolved: a.resolved && (!b || b.resolved), ref };
+            }
         }
-        names.set(subjectKey(s), label);
+        info.set(subjectKey(s), n);
     }
-    return names;
+    const labels = subjectLabels(subjects, (s) => info.get(subjectKey(s)));
+    subjectNaming = new Map([...info].map(([key, n]) => [key, { label: labels.get(key), resolved: n.resolved }]));
 }
+const analysisName = (a) => {
+    const n = a.subject && subjectNaming.get(subjectKey(a.subject));
+    return n?.resolved ? n.label : a.analysis.label;
+};
 
 function showSubject(select, groups) {
-    const names = subjectNames(groups.flatMap(([, list]) => list));
+    const names = new Map(groups.flatMap(([, list]) => list).map((s) => [subjectKey(s), subjectNaming.get(subjectKey(s))?.label]));
     subjectsByKey.clear();
     const signature = JSON.stringify(groups.map(([type, list]) => [type, list.map((s) => [subjectKey(s), names.get(subjectKey(s))])]));
     if (signature !== select.dataset.choices) {
@@ -5525,7 +5537,8 @@ function applyFilters(annotations, measurements) {
 
 function featureGroup(key, members, shown) {
     const open = !collapsedFeatures.has(key);
-    const { label, inputHash, location } = members[0].analysis;
+    const { inputHash, location } = members[0].analysis;
+    const label = analysisName(members[0]);
     const [x, y] = location.at;
     const count = shown.filter((a) => matchesFinding(a, filters)).length;
     const head = el("button", { type: "button", class: "feature-head", "aria-expanded": String(open) },
@@ -5583,6 +5596,8 @@ function measurementRow(m, notes, filtering, direct) {
 function renderReview() {
     const measurements = state?.measurements ?? [];
     const annotations = state?.annotations ?? [];
+    const subjects = new Map([...annotations, ...measurements, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
+    nameSubjects([...subjects.values()]);
     const total = measurements.length + annotations.length;
     $("review-count").textContent = total ? String(total) : "";
     const byMeasurement = new Map();

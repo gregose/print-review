@@ -1397,6 +1397,15 @@ export class Review {
         return resolveRegion(r.target, this.defaultCheckout, read);
     }
 
+    // A Toolpath's name in status, the Subject filter and its analyses: its Version, then the Toolpath name of
+    // the Model tab (Slice profile, Region label and local settings).
+    toolpathName(e, layer = this.sliceMatch(e).layer, profile = this.profiles().get(e.profile?.profileId)) {
+        const i = e.inputs ?? {};
+        const version = layer && layer.info.source.sha256 === i.sha256 ? layer.label : i.version ?? i.sha256?.slice(0, 7) ?? e.label;
+        const input = e.spec?.replay ? "Re-slice" : `${version} · ${(profile && profileLabel(profile)) ?? i.profile ?? "Profile not recorded"}`;
+        return [input, i.region, i.local].filter(Boolean).join(" · ");
+    }
+
     // Slices in list order, with the version each was sliced from (by input hash) when it is loaded.
     sliceStatus(profiles = this.profiles(), regionIds = this.regionIndex().byKey) {
         return [...this.slices.values()].map((e) => {
@@ -1409,6 +1418,7 @@ export class Review {
             return {
                 id: e.key,
                 toolpathKey: e.key,
+                name: this.toolpathName(e, match.layer, profile),
                 subject: toolpathSubject(e.key, e.gcodeSha256),
                 version: match.layer?.id ?? null,
                 profileId: profile?.profileId ?? null,
@@ -2017,7 +2027,7 @@ export class Review {
                 report: path.relative(this.workspacePath, path.join(outDir, "export.json")),
                 summary: `Standalone re-slice · Extrusion ${detail.differences.status.replace("_", " ")}` });
             const result = replayFindings(c, left, right, report.differences.standalone.extrusion);
-            this.doc.recordAnalysis(result, this.slices.get(a).label, (item) => replayView(this, c, left, right, item));
+            this.doc.recordAnalysis(result, this.toolpathName(this.slices.get(a)), (item) => replayView(this, c, left, right, item));
             await this.saveSession();
             this.changed();
             await this.persistScene();
@@ -2762,7 +2772,7 @@ export class Review {
             e.analysis = result;
             e.check = null;
             if (retry) this.doc.deepChecks.add(inputHash);
-            const added = this.doc.recordAnalysis(result, e.label, (evidence) => analysisView(this, parent, evidence, t));
+            const added = this.doc.recordAnalysis(result, this.toolpathName(e), (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added || retry) await this.saveSession();
         }));
@@ -2791,7 +2801,7 @@ export class Review {
         job.done = this.workerTail.then((result) => this.run(async () => {
             if (!result || !current()) return null;
             const scoped = { ...result, rules: result.rules.filter((r) => isUnsupportedRule(r.rule)) };
-            const added = this.doc.recordAnalysis(scoped, entry.label, (evidence) => analysisView(this, parent, evidence, t));
+            const added = this.doc.recordAnalysis(scoped, this.toolpathName(entry), (evidence) => analysisView(this, parent, evidence, t));
             this.changed();
             if (added) await this.saveSession();
             return scoped;

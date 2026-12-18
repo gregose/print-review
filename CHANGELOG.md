@@ -59,6 +59,9 @@ Earlier versions were not tagged.
   either side. **Kind** adds **Measurement**. Earlier reviews keep their numbers, items and views.
   `status` gives a `subject` for each version, toolpath and comparison, and `list_findings` takes
   it as `subject` and accepts `kind: "measurement"`. `inputHash` still selects automated findings.
+  Review rows name the Version or Toolpath a check analysed as the Subject filter does, such as
+  **Feature survival · Original · Walls 2 · Print Z 5–10 mm · Walls 3**. Each toolpath in
+  `status` has that `name`.
 - Removing a comparison moves its notes to the model set and takes the comparison out of their
   saved view. Undo restores both.
 

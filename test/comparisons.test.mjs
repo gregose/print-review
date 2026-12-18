@@ -558,6 +558,9 @@ test("Feature survival follows a slice through Review, the linked rail, comparis
     const [row] = (await act("list_findings", query)).annotations;
     const listed = (await act("status")).slices.find((s) => s.id === sliceKey);
     assert.equal(listed.featureSurvival.inputHash, featureSurvival.inputHash);
+    // The finding names the Toolpath as status and the Subject filter do.
+    assert.equal(row.analysis.label, listed.name);
+    assert.match(listed.name, /^rib\.stl · /);
     assert.equal(row.no, lost.no);
     assert.equal(row.visible, false);
     assert.equal(row.analysis.sliceKey, sliceKey);

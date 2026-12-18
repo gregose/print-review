@@ -381,7 +381,13 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   The panel order is Needs decision, Subject, Source, Rule, Kind, Status, Minimum severity.
   Subject is one select grouped by type, listing only types with items; each option is one
   result or ordered pair, and its value is the subject's stable reference, never its label.
-  The selected Subject wraps on a full-width line and stays listed with no matches. Source reads the original `createdBy` (with earlier
+  The selected Subject wraps on a full-width line and stays listed with no matches. Choices
+  take each Toolpath's `name` from `status`, Version names and comparison titles; when two
+  choices of a type read the same, they add the comparison's change line, then their short
+  references. Analysis rows and feature group headers use the same Subject names, and fall back
+  to the stored `analysis.label` only when the Subject is no longer listed. New analyses store
+  the Toolpath's `name` (Version, Slice profile, Region label and local settings) as
+  `analysis.label`. Source reads the original `createdBy` (with earlier
   "maintainer" and "you" read as user) and, for automated checks, the family of
   `analysis.rule`; editing an item doesn't change it. The panel offers Source instead of
   Category: Any, User or agent, User, Agent, Automated, then the check families present in the

@@ -573,6 +573,11 @@ Panel messages posted to `/ui` (a JSON object with `kind`) that concern the revi
   then checks the original evidence. The saved reply contains no draft or signature.
   When deleting a discussion, the panel sends `lastReplyId` alongside `input: {remove}`.
   The provider checks the latest saved reply under the write lock before deleting.
+- Only the viewer sends `post_choice`, with `itemId`, `replyId`, optional `text` and
+  `choice: {revision, previous, optionId}`. Use `decision.revision` and `decision.lastChoiceId`
+  (initially null). To withdraw, replace `optionId` with `withdraw: true`. The provider checks
+  both revisions against the saved question under the reply lock. Retry with the same request.
+  A `question` event updates edited options in other panels without replacing local drafts.
 - A coded failure (for example a circle that isn't round) is HTTP 400 `{error, code}`, such as
   `{error: "Not a circle", code: "not_a_circle"}`.
 
@@ -1263,10 +1268,19 @@ discussion's Subject and view intact. `select_review_item` takes the parent `ite
 and zero-based `linkIndex` to open a link. `review_back` returns directly to that discussion
 even after intervening item selections. The renderer keeps drafts, caret and focus locally.
 
-**Needs decision** selects only open annotations with `decision.options`. Each named
-option has a distinct role and a version bound to its exact source and content. Related
-items use `decision.evidence` (Review item IDs), separate from the annotation's own
-number and count. Resolving or withdrawing the ask leaves the evidence intact.
+**Needs decision** selects open questions without a current `decision.answer`. Each option
+has a distinct role and name. Supply either `version` or `toolpathKey` on every option.
+The provider derives `optionId` from the Version source and SHA-256 or the saved Toolpath key,
+G-code SHA-256 and applicable job and plate hashes, independent of display order and naming.
+`decision.evidence` holds related Review item IDs. Following one returns to the same draft with Back.
+
+Questions with at least two alternatives offer **Choose…** alongside **Reply**. Nothing is
+preselected. Each explicit choice appends a user reply with `choice.option` (the exact named
+binding) and optional `text`. Withdrawal appends `choice.withdraw: true`. `list_findings`
+derives `decision.answer` from the latest such reply, including its author, timestamp, note and
+binding. Resolution, ordinary replies and export are independent of the answer. A question
+with a current choice keeps its wording and options. Earlier choices stay in `replies` even
+after withdrawal. The renderer retains an unposted draft on stale or failed writes.
 `list_findings` with `scope: "session"` joins the session's saved reviews to matching
 canvas records by model set, versions and ordered comparison. It reports the canvas title,
 instance and number even when no renderer is attached; a missing association has a null
@@ -1289,9 +1303,9 @@ version, toolpath and comparison; `list_findings` returns it on every item. A Su
 G-code matches only items bound to the same G-code, so an item never moves to a replacement file
 under the same key; a Subject without `gcode` means the result listed now. `list_findings`
 reports `not_found` for a Subject no item or listed result has and `slice_mismatch` for a binding
-that matches neither. Removing a comparison moves its items without replies to the model set
-and drops the comparison from their saved view; Undo restores both. Discussions keep their
-original Subject and view.
+that matches neither. Removing a comparison moves ordinary findings without replies to the model
+set and drops the comparison from their saved view; Undo restores both. Questions and discussions
+keep their original Subject and view.
 `list_findings` keeps the separate `measurements` list unfiltered unless `itemId`, `subject` or
 `kind: "measurement"` is given; then measurements follow the direct-match rules above and carry
 `type: "measurement"`, apart from their measurement `kind`. `includeMeasurements: false` still

@@ -5,7 +5,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth,
+    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth, hasAlternatives,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
 import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
@@ -1612,15 +1612,19 @@ function geometryVersion(c, side) {
 function sideOption(c, side) {
     if (c.id !== state.compare?.id) return;
     const layer = layers.get(c[side])?.layer;
+    const binding = sliceById(c[side])?.binding;
     const question = state.annotations.find((a) => a.id === selectedFinding && a.comparisonId === c.id);
-    return question?.decision?.options.find((o) => o.version.source === layer?.sourceKey);
+    return question?.decision?.options.find((o) => o.version
+        ? o.version.source === layer?.sourceKey && o.version.sha256 === layer.info.source.sha256
+        : o.toolpath.key === c[side] && o.toolpath.sha256 === binding?.gcode
+            && (!o.toolpath.jobSha256 || o.toolpath.jobSha256 === binding.job));
 }
 
 function sideName(c, side) {
+    const option = sideOption(c, side);
+    if (option) return option.role.toLowerCase() === side ? option.name : `${option.role}: ${option.name}`;
     if (c.detail?.origin === "re-slice" && side === "b") return "Re-slice";
     if (c.kind === "geometry") {
-        const option = sideOption(c, side);
-        if (option) return `${option.role}: ${option.name}`;
         const name = geometryVersion(c, side), other = side === "a" ? "b" : "a";
         return name === geometryVersion(c, other) ? `${name} · ${shortHash(c.sides[side], c.sides[other])}` : name;
     }
@@ -3119,7 +3123,7 @@ function geometryName(c, side, suffix = "") {
     const version = geometryVersion(c, side);
     const option = sideOption(c, side);
     const name = version + suffix;
-    if (!option) return name;
+    if (!option || (option.name === version && option.role.toLowerCase() === side)) return name;
     return `${name} · ${option.role}${option.name === version ? "" : `: ${option.name}`}`;
 }
 
@@ -5313,14 +5317,15 @@ let composing = null;
 
 function decisionFields() {
     const plan = comparePlan();
-    const models = plan?.kind === "geometry" ? [plan.a, plan.b].map((id) => state.layers.find((l) => l.id === id))
+    const jobs = plan?.kind === "toolpath";
+    const targets = plan ? [plan.a, plan.b].map((id) => jobs ? sliceById(id) : state.layers.find((l) => l.id === id)).filter(Boolean)
         : versionsOf().filter(layerShown);
-    if (!models.length && baseModel()) models.push(baseModel());
-    const rows = models.map((model, i) => {
-        const label = model.versionName ?? model.label;
+    if (!jobs && !targets.length && baseModel()) targets.push(baseModel());
+    const rows = targets.map((model, i) => {
+        const label = jobs ? model.name ?? model.label : model.versionName ?? model.label;
         const role = i === 0 ? "Current" : i === 1 ? "Alternative" : "";
-        const row = el("div", { class: "option", "data-version": model.id },
-            el("span", { text: `${versionName(model)} · ${model.info.source.sha256.slice(0, 7)}` }),
+        const row = el("div", { class: "option", [jobs ? "data-toolpath" : "data-version"]: model.id },
+            el("span", { text: jobs ? `${model.label} · ${model.binding.gcode?.slice(0, 7) ?? model.id}` : `${versionName(model)} · ${model.info.source.sha256.slice(0, 7)}` }),
             el("input", { type: "text", placeholder: "Role", value: role, "aria-label": `Role for ${label}` }),
             el("input", { type: "text", placeholder: "Option", value: label, "aria-label": `Option for ${label}` }));
         return row;
@@ -5409,7 +5414,8 @@ $("composer").addEventListener("submit", async (event) => {
     if ($("note-decision").checked) {
         const options = [...$("decision-fields").querySelectorAll(".option")].map((row) => {
             const [role, name] = row.querySelectorAll("input");
-            return { role: role.value, name: name.value, version: row.dataset.version };
+            const target = row.dataset.toolpath ? { toolpathKey: row.dataset.toolpath } : { version: row.dataset.version };
+            return { role: role.value, name: name.value, ...target };
         });
         const evidence = [...$("decision-fields").querySelectorAll("input:checked")].map((item) => item.value);
         input.decision = { options, evidence };
@@ -5614,8 +5620,8 @@ function analysisDetails(a, text, grouped) {
 let openThread;
 const replyDrafts = new Map();
 const threadReturns = new Map();
-const threadKey = ({ itemId, replyId, linkIndex }) => `${itemId}-${replyId}-${linkIndex}`;
-const hasDraft = (draft) => draft?.text || draft?.links.length || draft?.preparing;
+const threadKey = ({ itemId, replyId, linkIndex, evidenceId }) => evidenceId ? `${itemId}-${evidenceId}` : `${itemId}-${replyId}-${linkIndex}`;
+const hasDraft = (draft) => draft?.choice || draft?.text || draft?.links.length || draft?.preparing;
 
 // Keep editing state in this renderer. A reply arriving while away must not
 // replace the draft or send its text, selection or focus to other panels.
@@ -5686,7 +5692,11 @@ function appendReplies(list, itemId, replies) {
             el("strong", { text: authorName(reply.createdBy) }), " ",
             el("time", { class: "muted", datetime: reply.createdAt, title: date.toLocaleString(),
                 text: date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
-            el("p", { text: reply.text }));
+            reply.choice ? el("p", { class: "choice-record" }, el("strong", {
+                text: reply.choice.withdraw ? "Choice withdrawn" : `Chose ${reply.choice.option.name}`,
+                ...(reply.choice.option && { title: optionSource(reply.choice.option) }),
+            })) : "",
+            reply.text ? el("p", { text: reply.text }) : "");
         list.append(row);
         if (!reply.links) continue;
         const links = el("div", { class: "reply-links" });
@@ -5717,10 +5727,15 @@ function appendReplies(list, itemId, replies) {
     }
 }
 
-function updateReplies({ itemId, replies }) {
+function updateReplies({ itemId, replies, decision }) {
     const a = state.annotations.find((item) => item.itemId === itemId);
     if (!a) return;
     a.replies = replies;
+    if (decision) {
+        a.decision = decision;
+        renderReview();
+        return;
+    }
     refreshDelete(a);
     const list = $(`replies-${itemId}`);
     if (list) {
@@ -5760,6 +5775,85 @@ function attachmentPicker(itemId, add) {
     return select;
 }
 
+function optionSource(option) {
+    const { version, toolpath } = option;
+    return version ? `${version.label} · ${version.sha256}` : `${toolpath.key} · ${toolpath.plateHash ?? toolpath.sha256}`;
+}
+
+function choiceForm(a, draft, list) {
+    const { itemId, no } = a;
+    const choice = draft.choice;
+    const group = el("div", { class: "choice-options", role: "radiogroup", "aria-label": `Choose for item ${no}` });
+    const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000,
+        placeholder: "Condition or note (optional)", "aria-label": `Condition or note for item ${no}` });
+    field.value = choice.text;
+    field.readOnly = Boolean(draft.pending);
+    const stale = choice.revision !== a.decision?.revision || (choice.previous !== a.decision.lastChoiceId
+        && choice.attempt?.replyId !== a.decision.lastChoiceId);
+    const error = el("p", { role: "alert", text: stale ? "The question or choice changed. Cancel to review it." : choice.error ?? "" });
+    const cancel = el("button", { type: "button", class: "review-link", text: "Cancel choice" });
+    const post = el("button", { type: "button", class: "primary", id: `post-choice-${itemId}` });
+    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, group, field, error,
+        el("div", { class: "composer-row" }, cancel, el("span", { class: "spacer" }), post));
+    const refresh = () => {
+        cancel.disabled = Boolean(draft.pending);
+        post.disabled = Boolean(draft.pending || stale || !choice.selected);
+        post.textContent = draft.pending ? "Posting…" : choice.selected === "withdraw" ? "Withdraw choice" : "Post choice";
+    };
+    const radio = (value, name, title) => {
+        const input = el("input", { type: "radio", name: "option", value, id: `option-${itemId}-${value}` });
+        input.checked = choice.selected === value;
+        input.disabled = Boolean(draft.pending || stale);
+        input.addEventListener("change", () => {
+            choice.selected = value;
+            choice.error = error.textContent = "";
+            refresh();
+        });
+        group.append(el("label", { class: "check-line", title }, input, name));
+    };
+    for (const option of choice.options) radio(option.optionId, option.name, optionSource(option));
+    if (choice.canWithdraw) radio("withdraw", "Withdraw my choice", "Keep the choice history");
+    field.addEventListener("input", () => { choice.text = field.value; });
+    const close = () => {
+        delete draft.choice;
+        renderReview();
+        $(`reply-${itemId}`)?.focus();
+    };
+    cancel.addEventListener("click", close);
+    form.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || draft.pending) return;
+        event.stopPropagation();
+        close();
+    });
+    form.addEventListener("submit", (event) => event.preventDefault());
+    post.addEventListener("click", async () => {
+        if (!choice.selected || draft.pending) return;
+        const { revision, previous, selected } = choice;
+        const text = choice.text.trim();
+        if (choice.attempt?.selected !== selected || choice.attempt.text !== text) {
+            choice.attempt = { selected, text, replyId: crypto.randomUUID() };
+        }
+        const { replyId } = choice.attempt;
+        const target = selected === "withdraw" ? { withdraw: true } : { optionId: selected };
+        draft.pending = true;
+        choice.error = "";
+        renderReview();
+        try {
+            const result = await postAction({ kind: "post_choice", itemId, replyId, text, choice: { revision, previous, ...target } });
+            if (result?.replyId !== replyId) throw new Error("Could not confirm the choice. Try again.");
+            delete draft.choice;
+        } catch (failure) {
+            choice.error = failure.message;
+        } finally {
+            draft.pending = false;
+            renderReview();
+            if (openThread === itemId && activeTab === "review") $(`reply-${itemId}`)?.focus({ preventScroll: true });
+        }
+    });
+    refresh();
+    return form;
+}
+
 function conversation(a) {
     const { itemId, no, replies = [] } = a;
     if (openThread !== itemId) {
@@ -5777,6 +5871,7 @@ function conversation(a) {
     const list = el("ul", { id: `replies-${itemId}`, role: "log", "aria-label": `Replies to item ${no}` });
     appendReplies(list, itemId, replies);
     const draft = replyDrafts.get(itemId) ?? { text: "", links: [] };
+    if (draft.choice) return choiceForm(a, draft, list);
     const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000, placeholder: "Write a reply…",
         "aria-label": `Reply to item ${no}`, "aria-keyshortcuts": "Meta+Enter Control+Enter" });
     const send = el("button", { type: "submit", id: `send-${itemId}`, class: "primary" });
@@ -5797,8 +5892,22 @@ function conversation(a) {
             refresh($(`conversation-${itemId}`) ?? form);
         }
     });
+    const actions = el("div", { class: "composer-row" }, picker, el("span", { class: "spacer" }), send);
+    if (hasAlternatives(a.decision)) {
+        const choose = el("button", { type: "button", class: "review-link", text: a.decision.answer ? "Change choice…" : "Choose…" });
+        choose.addEventListener("click", () => {
+            if (draft.pending || draft.preparing) return;
+            const { options, revision, lastChoiceId, answer } = a.decision;
+            draft.choice = { options, revision, previous: lastChoiceId, canWithdraw: Boolean(answer), text: "" };
+            replyDrafts.set(itemId, draft);
+            $(`delete-question-${itemId}`)?.remove();
+            renderReview();
+            $(`conversation-${itemId}`).querySelector("input[type=radio]").focus();
+        });
+        actions.insertBefore(choose, send);
+    }
     const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field,
-        el("div", { class: "draft-links" }), error, el("div", { class: "composer-row" }, picker, el("span", { class: "spacer" }), send));
+        el("div", { class: "draft-links" }), error, actions);
     function refresh(current = form) {
         const submit = current.querySelector("button[type=submit]");
         const input = current.querySelector("textarea");
@@ -5808,6 +5917,8 @@ function conversation(a) {
         submit.setAttribute("aria-disabled", String(Boolean(draft.pending || draft.preparing) || !draft.text.trim()));
         const select = current.querySelector("select");
         select.disabled = Boolean(draft.pending || draft.preparing);
+        const choose = current.querySelector(".composer-row > .review-link");
+        if (choose) choose.disabled = select.disabled;
         select.options[0].textContent = draft.preparing ? "Attaching…" : "Attach…";
         current.querySelector(".draft-links").replaceChildren(...draft.links.map(({ label, detail }, i) => {
             const remove = iconButton("close", `Remove ${label}`, () => {
@@ -5886,15 +5997,17 @@ function noteLine(a, grouped = false) {
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
         el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("strong", { text: authorName(a.createdBy) }),
             el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
-            el("span", { text: a.decision && a.status === "open" ? "Needs decision"
+            el("span", { text: a.decision && a.status === "open" ? (a.decision.answer ? "Question" : "Needs decision")
                 : a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
         el("span", { class: "opening", text: a.text }),
         c && !a.decision && !(grouped && a.analysis?.rule === "export.extrusion")
             ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
     for (const option of a.decision?.options ?? []) {
-        text.append(el("span", { class: "option", title: `${option.version.label} · ${option.version.sha256}` },
+        text.append(el("span", { class: "option", title: optionSource(option) },
             `${option.role}: `, el("strong", { text: option.name })));
     }
+    if (a.decision?.answer) text.append(el("strong", { class: "choice-record", title: optionSource(a.decision.answer),
+        text: `Your choice: ${a.decision.answer.name}` }));
     text.id = `finding-${a.id}`;
     if (a.analysis) analysisDetails(a, text, grouped);
     if (!matchesFinding(a, filters)) text.prepend(el("span", { class: "review-context", text: "Outside filter" }));
@@ -5916,8 +6029,9 @@ function evidenceLinks(a) {
             links.append(el("span", { class: "muted", text: "Evidence unavailable" }));
             continue;
         }
-        const link = el("button", { type: "button", class: "review-link", text: `${entry.no} · ${entry.text ?? measureText(entry)}` });
-        link.addEventListener("click", () => selectFinding(entry.id));
+        const link = el("button", { type: "button", class: "review-link", id: `evidence-${a.itemId}-${id}`, text: `${entry.no} · ${entry.text ?? measureText(entry)}` });
+        link.addEventListener("click", () => postAction({ kind: "select_review_item", itemId: id, questionId: a.itemId,
+            panel: panelPosition() }).catch((error) => showToast(error.message, true)));
         links.append(link);
     }
     return links;
@@ -6071,6 +6185,7 @@ function applyFilters(annotations, measurements) {
     $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${count} ${count === 1 ? "match" : "matches"}`;
     const included = new Set(matched.map((a) => a.id));
     if (selectedFinding) included.add(selectedFinding);
+    if (hasDraft(replyDrafts.get(openThread))) included.add(annotations.find((a) => a.itemId === openThread)?.id);
     return { annotations: annotations.filter((a) => included.has(a.id)), direct };
 }
 
@@ -6386,6 +6501,13 @@ function connect() {
             enqueue(() => (latestState === message.state ? applyState(message.state, message.origin === viewId) : undefined));
         }
         else if (message.type === "replies") enqueue(() => updateReplies(message));
+        else if (message.type === "question") enqueue(() => {
+            const item = state.annotations.find((a) => a.itemId === message.itemId);
+            if (!item) return;
+            item.text = message.text;
+            item.decision = message.decision;
+            renderReview();
+        });
         else if (message.type === "screenshot") enqueue(() => answerScreenshot(message));
     };
     events.onerror = () => {

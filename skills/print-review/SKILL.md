@@ -48,7 +48,7 @@ and check `status` before relying on the current view.
 | `place` | Preview the model on the bed before slicing. Give `placement` to create or reuse a pose, or `id` from `status.placements` to select one. Optional `version` is a loaded version id. Returns the active placement, including its `options` and preview matrix `toBed`. Hides paths without modifying them or the STL. |
 | `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (classify both solids) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId` and `material`; optional `summary` is one line saying what B tests. |
 | `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: toolpath keys), optional `show` and `summary` (one line saying what B tests). Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). Use `retry: true` to rerun an interrupted Overlay. `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
-| `remove` | Remove an added version, custom placement, other model, toolpath (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached toolpath, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or toolpath also removes its comparisons; findings without replies move to the model. Discussions keep their Subject and view. The panel offers Undo. Source and toolpath files stay on disk. |
+| `remove` | Remove an added version, custom placement, other model, toolpath (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached toolpath, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or toolpath also removes its comparisons. Questions and discussions keep their Subject and view; other findings move to the model. The panel offers Undo. Source and toolpath files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed toolpath is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `set_view` | Move the shared camera, choose `translucent` (false for Solid), or set the display together. `status.view` reports the saved inputs. |
@@ -726,8 +726,16 @@ For decisions, read `status` and `list_findings` first. Create related close-ups
 Use `annotate` with the short question as `text`, a `view`, `show: false`, and e.g.
 `decision: {"options":[{"role":"Current","name":"Trimmed taper","version":"<version ID>"},{"role":"Alternative","name":"Curved arch","version":"<other version ID>"}],"evidence":["<related itemId>"]}`.
 Use `measurementId` for a question about a measurement and `comparisonId` for a pair.
-Read back the option roles, version hashes and number. Resolve with `status: "resolved"`
-or withdraw a superseded ask with `decision: null`.
+For a Toolpath comparison use `toolpathKey` instead of `version` in both options, using the
+keys from `status.toolpaths`. Give each option a distinct role and name. Read back the option
+IDs, source bindings and question number. Only the user posts a choice in Review.
+
+Read `list_findings` by `itemId` for `decision.answer` (author, optional `text`, option name,
+`optionId` and exact `version` or `toolpath`). Match `toolpath.key` and `toolpath.sha256`,
+not the displayed side or model alone. Read `replies[].choice` for the history, including
+withdrawals. An ordinary reply, the visible side and `status: "resolved"` are not answers.
+Withdraw an unanswered ask with `decision: null`. Ask a new question for different alternatives
+once the user has chosen.
 
 Find open questions with `list_findings` and `{"scope":"session","needsDecision":true,"includeMeasurements":false}`.
 Hand off `canvas.title`, `no` and the question together, e.g. **Rear · 17 — Which counterbore shape?**

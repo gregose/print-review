@@ -6,6 +6,7 @@ import { MODEL_COLORS, PRESETS } from "../web/review.js";
 import { isInterfaceRule } from "./analysis.mjs";
 import { AXES } from "./stl.mjs";
 import { MAX_WINDOW_LAYERS } from "./toolpath.mjs";
+import { identifiedOption } from "./review.mjs";
 
 const invalid = (message) => { throw new CanvasError("input_invalid", message); };
 const missing = (message) => { throw new CanvasError("view_unavailable", message); };
@@ -72,21 +73,34 @@ export function bindDecision(scene, decision, view, editing) {
         !evidence.every((id) => items.some((item) => item.itemId === id && item.id !== editing))) {
         invalid("Choose related Review items from this canvas.");
     }
-    const roles = new Set();
+    const roles = new Set(), names = new Set();
     const bound = options.map((option) => {
-        const { version, role, name } = option ?? {};
+        const { version, toolpathKey, role, name } = option ?? {};
         if (typeof name !== "string" || !name.trim() || typeof role !== "string" || !role.trim()) invalid("Name the option and its role.");
         const key = role.trim().toLowerCase();
         if (roles.has(key)) invalid("Give each option a distinct role.");
         roles.add(key);
+        const label = name.trim().toLowerCase();
+        if (names.has(label)) invalid("Give each option a distinct name.");
+        names.add(label);
+        const optionName = { role: role.trim(), name: name.trim() };
+        if (toolpathKey !== undefined) {
+            const path = [view.toolpath, view.partner].find((p) => p && p.key === toolpathKey);
+            if (version !== undefined || !path?.sha256 || view.compare?.kind !== "toolpath") invalid("Choose a Toolpath in the saved comparison.");
+            const { key, sha256, jobSha256, plateHash } = path;
+            return identifiedOption({ ...optionName, toolpath: { key, sha256, ...(jobSha256 && { jobSha256 }), ...(plateHash && { plateHash }) } });
+        }
         const matches = scene.versions().filter((l) => l.id === version || l.label === version);
         const [layer] = matches;
         if (matches.length !== 1 || !view.models.some((m) => same(layer, m)) ||
             (view.compare?.kind === "geometry" && ![view.compare.a, view.compare.b].includes(layer.info.source.sha256))) {
             invalid("Choose a version in the decision view by ID or unique label.");
         }
-        return { role: role.trim(), name: name.trim(), version: ref(layer) };
+        return identifiedOption({ ...optionName, version: ref(layer) });
     });
+    if (new Set(bound.map((o) => o.optionId)).size !== bound.length || bound.some((o) => Boolean(o.version) !== Boolean(bound[0].version))) {
+        invalid("Choose distinct Versions or distinct Toolpaths.");
+    }
     return { options: bound, evidence };
 }
 

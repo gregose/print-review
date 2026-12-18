@@ -607,6 +607,43 @@ test("overlapping replies keep both authors and the linked note through a stale 
     assert.equal(annotations[0].measurementId, m.id);
 });
 
+test("choice changes keep the previous answer on failure and serialize competing edits", async (t) => {
+    const workspace = tempDir(t);
+    const r = await open(t, workspace);
+    const files = [path.join(fixtures, "tube.stl")];
+    await r.load({ version: true, files });
+    const options = [{ name: "Flat", role: "Current", version: "wall-ladder.stl" }, { name: "Round", role: "New", version: "tube.stl" }];
+    const { itemId, id } = await r.annotate({ text: "Which profile?", decision: { options } });
+    const other = await open(t, workspace);
+    await other.load({ version: true, files });
+    const read = () => r.listFindings({ itemId }).annotations[0];
+    const { revision, options: [a, b] } = read().decision;
+    const post = (panel, replyId, previous, optionId) => panel.handleUi({ kind: "post_choice", itemId,
+        replyId, choice: { revision, previous, optionId } });
+    await post(r, "first", null, a.optionId);
+    const before = read();
+    const checkout = tempDir(t);
+    execFileSync("git", ["init", "-q", checkout]);
+    const exported = await r.saveReview({ to: "checkout", checkout });
+    const copy = JSON.parse(readFileSync(path.join(checkout, exported.path)));
+    assert.deepEqual(copy.annotations.find((q) => q.itemId === itemId).replies, before.replies);
+    assert.deepEqual(read(), before);
+    r.doc.workspacePath = r.doc.sessionFile;
+    await assert.rejects(post(r, "next", "first", b.optionId), { code: "save_failed" });
+    r.doc.workspacePath = workspace;
+    assert.deepEqual(read(), before);
+    await assert.rejects(other.annotate({ id, text: "Changed?" }), { code: "discussion_changed" });
+    const attempts = await Promise.allSettled([post(r, "next", "first", b.optionId), post(other, "later", "first", b.optionId)]);
+    const receipts = attempts.filter((a) => a.status === "fulfilled");
+    assert.equal(receipts.length, 1);
+    assert.equal(attempts.find((a) => a.status === "rejected").reason.code, "discussion_changed");
+    await other.annotate({ id, status: "resolved" });
+    const restored = (await open(t, workspace)).listFindings({ itemId }).annotations[0];
+    assert.equal(restored.decision.answer.optionId, b.optionId);
+    assert.deepEqual(restored.replies.map((r) => r.replyId), ["first", receipts[0].value.replyId]);
+    assert.equal(restored.text, "Which profile?");
+});
+
 test("draft snapshots belong to their renderer and discussion, not the latest attachments", async (t) => {
     const panel = await open(t, tempDir(t));
     const { itemId } = await panel.annotate({ text: "Check the base." });

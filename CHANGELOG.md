@@ -8,6 +8,8 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Review** questions support explicit choices between named Versions or Toolpaths.
+  Each choice, change and withdrawal stays in the discussion with its author and optional note.
 - **Review** replies can link to saved views, Versions, comparisons, measurements and findings.
   Open the link to inspect the evidence, then return to the same discussion and draft with one Back.
 - **Multi-material support interfaces** in Bambu Studio and OrcaSlicer. Assign filament slots

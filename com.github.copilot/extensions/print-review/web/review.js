@@ -435,6 +435,13 @@ export function subjectLabels(subjects, name) {
     return new Map(entries.map((e) => [e.key, still(e) && e.ref ? `${fuller(e)} · ${e.ref}` : fuller(e)]));
 }
 
+// Earlier questions allowed several roles for the same Version or name.
+export function hasAlternatives(decision) {
+    const options = decision?.options ?? [];
+    return options.length > 1 && new Set(options.map((o) => o.optionId)).size === options.length
+        && new Set(options.map((o) => o.name.toLowerCase())).size === options.length;
+}
+
 // One predicate for the panel and list_findings. Measurements match directly only on Subject, Source and
 // Kind: they have no status, severity, rule, category or decision.
 export function matchesFinding(a, { itemId, status, severity, kind, inputHash, rule, category, source, needsDecision, subject }, measurement = false) {
@@ -443,7 +450,7 @@ export function matchesFinding(a, { itemId, status, severity, kind, inputHash, r
         return !needsDecision && !status && !severity && !rule && !inputHash && !category && (!kind || kind === "measurement")
             && (!source || matchesSource(a, source)) && (!subject || sameSubject(a.subject, subject));
     }
-    return (!needsDecision || (a.decision && a.status === "open"))
+    return (!needsDecision || (a.decision && !a.decision.answer && a.status === "open"))
         && (!status || a.status === status) && (!kind || a.kind === kind)
         && (!severity || SEVERITIES.indexOf(a.severity) >= SEVERITIES.indexOf(severity))
         && (!rule || a.analysis?.rule === rule) && (!inputHash || a.analysis?.inputHash === inputHash)

@@ -188,6 +188,43 @@ test("session decisions locate closed panels by permanent item ID and bind their
     assert.deepEqual((await second.act(directory, "list_findings", query)).annotations.map((a) => a.itemId), [floor.itemId]);
 });
 
+test("geometry choices reject edited questions and retain the posted binding across close and reopen", async (t) => {
+    const ws = workspace(t);
+    const api = await provider(t);
+    const ctx = ctxFor(ws.dir, "shape", { files: [ws.ladder] });
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const { versions: [a, b] } = await act("load", { files: [ws.tube], version: true });
+    const pair = await act("compare", { op: "add", kind: "geometry", a: a.id, b: b.id });
+    const options = [{ role: "Current", name: "Flat", version: a.id }, { role: "Alternative", name: "Round", version: b.id }];
+    const { itemId, id } = await act("annotate", { text: "Which shape?", comparisonId: pair.id, decision: { options } });
+    const read = async () => (await act("list_findings", { itemId })).annotations[0].decision;
+    const original = await read();
+    const optionId = original.options[1].optionId;
+    const choose = async (revision) => (await fetch(`${url}ui`, { method: "POST", body: JSON.stringify({
+        kind: "post_choice", replyId: "shape", itemId, choice: { optionId, revision, previous: null },
+    }) })).json();
+    await act("annotate", { id, decision: { options: [{ ...options[1], name: "Cylinder" }, options[0]] } });
+    const current = await read();
+    assert.equal(current.options[0].optionId, optionId);
+    assert.equal((await choose(original.revision)).code, "discussion_changed");
+    const originalBytes = readFileSync(ws.tube);
+    copyFileSync(ws.ladder, ws.tube);
+    assert.equal((await choose(current.revision)).code, "view_unavailable");
+    writeFileSync(ws.tube, originalBytes);
+    assert.equal((await read()).answer, undefined);
+    assert.equal((await choose(current.revision)).replyId, "shape");
+    await api.close(ctx);
+    const directory = ctxFor(ws.dir, "reader", {});
+    await api.open(directory);
+    const { annotations: [saved] } = await api.act(directory, "list_findings", { scope: "session", itemId });
+    assert.equal(saved.decision.answer.name, "Cylinder");
+    assert.equal(saved.decision.answer.version.sha256, b.sha256);
+    assert.equal(saved.replies[0].choice.option.optionId, optionId);
+    await api.open(ctxFor(ws.dir, "shape", {}));
+    assert.deepEqual((await read()).answer, saved.decision.answer);
+});
+
 test("session read finds a closed panel's note; a reply on resume preserves a resolved question without an answer", async (t) => {
     const ws = workspace(t);
     const api = await provider(t);

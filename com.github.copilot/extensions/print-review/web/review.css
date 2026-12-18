@@ -151,6 +151,10 @@ form.conversation { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6
 .draft-links:empty, .back-number { display: none; }
 .draft-links > div { display: flex; align-items: center; justify-content: space-between; gap: 4px; overflow-wrap: anywhere; }
 .draft-links button { flex: none; }
+.choice-options { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+.choice-options label { min-height: 28px; overflow-wrap: anywhere; cursor: pointer; }
+.choice-options input { margin: 0; flex: none; accent-color: var(--accent); }
+.choice-record { color: var(--accent); overflow-wrap: anywhere; }
 .sev-line strong { color: var(--fg); }
 .delete-question { padding-block: 6px; }
 .delete-question .composer-row { margin-top: 6px; }

@@ -236,6 +236,64 @@ test("raw G-code retains its label and has no inferred profile or settings chang
     assert.deepEqual(pair.unknownInputs, ["comparison inputs"]);
 });
 
+test("a user chooses an exact job independently of the displayed side and can change or withdraw it", async (t) => {
+    const { dir, cube } = cubeWorkspace(t);
+    const ctx = ctxFor(dir, "jobs", { files: [cube] });
+    const api = await provider(t);
+    const { url } = await api.open(ctx);
+    const act = (name, input) => api.act(ctx, name, input);
+    const pair = await act("compare", { op: "add", kind: "toolpath", a: "base", b: "walls4" });
+    const options = [{ role: "Original", name: "Standard", toolpathKey: "slice:base" },
+        { role: "Alternative", name: "Extra wall", toolpathKey: "slice:walls4" }];
+    const { id, itemId } = await act("annotate", { text: "Which walls?", decision: { options },
+        view: { compare: { id: pair.id, mode: "flip", showing: "b" } } });
+    const read = async () => (await act("list_findings", { itemId })).annotations[0];
+    await act("select_review_item", { itemId });
+    const before = (await act("status")).view;
+    assert.equal(before.compare.showing, "b");
+    const { revision, options: [a, b] } = (await read()).decision;
+    assert.notEqual(a.optionId, b.optionId);
+    const choose = async (replyId, previous, optionId, text = "") => {
+        const choice = { revision, previous, ...(optionId ? { optionId } : { withdraw: true }) };
+        return (await post(url, { kind: "post_choice", itemId, replyId, choice, text })).json();
+    };
+    await act("annotate", { itemId, text: "Check the bridge first." });
+    await act("annotate", { id, status: "resolved" });
+    assert.equal((await read()).decision.answer, undefined);
+    await act("annotate", { id, status: "open" });
+    await assert.rejects(act("annotate", { itemId, text: "Pretend", choice: { optionId: a.optionId } }), { code: "input_invalid" });
+    const first = () => choose("first", null, a.optionId, "Keep the interface.");
+    assert.equal((await first()).replyId, "first");
+    assert.equal((await first()).replyId, "first");
+    assert.deepEqual((await act("status")).view, before);
+    const answer = (await read()).decision.answer;
+    assert.equal(answer.createdBy, "user");
+    assert.equal(answer.text, "Keep the interface.");
+    assert.equal(answer.toolpath.key, "slice:base");
+    assert.equal(answer.toolpath.sha256, pair.subject.gcode.a);
+    assert.ok(answer.toolpath.jobSha256);
+    assert.equal((await act("list_findings", { needsDecision: true })).annotations.length, 0);
+    await assert.rejects(act("annotate", { id, decision: null }), { code: "discussion_changed" });
+    await act("compare", { op: "show", id: pair.id, mode: "flip", showing: "a" });
+    await act("compare", { op: "show", id: pair.id, mode: "flip", showing: "b" });
+    await act("annotate", { id, status: "resolved" });
+    await act("annotate", { itemId, text: "Another note." });
+    assert.deepEqual((await read()).decision.answer, answer);
+    assert.equal((await choose("stale", null, b.optionId)).code, "discussion_changed");
+    assert.equal((await choose("second", "first", b.optionId)).replyId, "second");
+    assert.equal((await read()).decision.answer.toolpath.sha256, pair.subject.gcode.b);
+    const folder = path.join(dir, "files", "print-review", "slices", "base");
+    const job = JSON.parse(readFileSync(path.join(folder, "job.json")));
+    writeFileSync(path.join(folder, job.gcode.file), "; replaced");
+    assert.equal((await choose("changed", "second", a.optionId)).code, "view_unavailable");
+    assert.equal((await read()).decision.answer.replyId, "second");
+    assert.equal((await choose("withdraw", "second")).replyId, "withdraw");
+    const saved = await read();
+    assert.equal(saved.decision.answer, undefined);
+    assert.deepEqual(saved.replies.filter((r) => r.choice).map((r) => r.choice.option?.name ?? "withdrawn"),
+        ["Standard", "Extra wall", "withdrawn"]);
+});
+
 test("reply links require ordered jobs and actual G-code, and removing a pair preserves the discussion", async (t) => {
     const { dir, cube } = cubeWorkspace(t);
     const ctx = ctxFor(dir, "linked", { files: [cube] });

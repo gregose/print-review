@@ -59,7 +59,9 @@ If **Auto** snaps both Distance picks to one edge, check the two marked endpoint
 
 Use **Review → Filter** to combine Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
 
-Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
+Mark a note **Needs decision** to ask a question with named options and related evidence. **Review → Filter → Needs decision** shows unanswered open questions.
+
+Use **Reply** to discuss the question. To pick a Version or Toolpath, select **Choose…**, pick by name, add an optional condition and select **Post choice**. You can inspect evidence and come back before posting. **Change choice…** lets you change or withdraw your choice; the earlier entries stay in the discussion. Resolving the question changes its status, not your choice.
 
 **Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. **Geometry → Integrity** counts the findings. In **Review**, filter by the version's **Subject** and select a numbered row to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 

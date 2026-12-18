@@ -16,7 +16,7 @@ import { InstanceServer, newId } from "./server.mjs";
 import { BUILD } from "./build.mjs";
 import { replayDetail, replayFindings, replayIdentity, replayRows } from "./bambu/replay.mjs";
 import { buildIndex, MeasureError, sectionMeasure } from "./measure.mjs";
-import { ReviewDocument, REVIEW_SCHEMA, findingList, withSubjects, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
+import { ReviewDocument, REVIEW_SCHEMA, decisionOf, findingList, withSubjects, runMeasurement, publicResult, compactOverlay, lineFor, writeJson, slug, SEVERITIES, STATUSES, headlineFor, attribution } from "./review.mjs";
 import { readSliceOverview, compareSummaries, compareSlices, currentLayerDelta } from "./evidence.mjs";
 import { findSlices, jobHeader, compareDetail, tidyChanges, sliceLabel, slicePreset, modifierLabel } from "./catalogue.mjs";
 import { regionLabel, restoredInputs, sliceInputs } from "./inputs.mjs";
@@ -229,8 +229,14 @@ export class Review {
                     ...(result.existing ? { existing: result.existing } : {}) }));
         }
         if (message.kind === "annotate") {
-            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, message))
+            const { noteId, lastReplyId } = message;
+            return this.run((r) => r.annotate(message.input ?? {}, "user", message.capture, { noteId, lastReplyId }))
                 .then(({ id, removed, no, itemId, replyId }) => ({ id: id ?? removed, no, itemId, replyId }));
+        }
+        if (message.kind === "post_choice") {
+            const { itemId, replyId, text = "", choice } = message;
+            if (!itemId || !replyId || !choice || typeof choice !== "object") throw new CanvasError("input_invalid", "Choose a named option.");
+            return this.run((r) => r.annotate({ itemId, replyId, text }, "user", undefined, { choice }));
         }
         if (message.kind === "annotation") {
             return this.run(async () => {
@@ -1601,7 +1607,7 @@ export class Review {
         return this.history.findLast((step) => step.thread);
     }
 
-    async navigate(itemId, { capture, panel, contextual = false, replyId, linkIndex } = {}) {
+    async navigate(itemId, { capture, panel, contextual = false, replyId, linkIndex, questionId } = {}) {
         const back = itemId === null;
         const linked = replyId !== undefined || linkIndex !== undefined;
         if (linked && (back || typeof replyId !== "string" || !Number.isInteger(linkIndex) || linkIndex < 0)) {
@@ -1613,6 +1619,11 @@ export class Review {
         if (!back && (!itemId || !entry)) throw new CanvasError("not_found", "This Review item is unavailable.");
         const before = captureView(this, this.captureCamera(capture));
         const previous = { view: before, selected: this.navigation.selected, reveal: this.navigation.reveal, panel };
+        if (questionId && !back) {
+            const question = this.doc.annotations.find((a) => a.itemId === questionId);
+            if (!question?.decision?.evidence.includes(itemId)) throw new CanvasError("view_unavailable", "Evidence unavailable");
+            previous.thread = { itemId: questionId, no: question.no, evidenceId: itemId };
+        }
         let prepared;
         if (linked) {
             const doc = await this.doc.readSaved();
@@ -1635,6 +1646,7 @@ export class Review {
         const legacy = !saved;
         if (!back && !linked && entry.decision) {
             for (const { version, name } of entry.decision.options) {
+                if (!version) continue;
                 if (!this.versions().some((l) => l.sourceKey === version.source && l.info.source.sha256 === version.sha256)) {
                     throw new CanvasError("view_unavailable", `Version unavailable: ${name} (${version.sha256.slice(0, 7)})`);
                 }
@@ -1667,12 +1679,12 @@ export class Review {
             saved = (await prepareView(this, { input: { compare, camera } })).view;
         }
         prepared ??= await prepareView(this, { saved });
-        if (!back && !linked && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
+        if (!back && !previous.thread && this.navigation.selected === entry.id && sameView(before, prepared.view)) return { itemId, no: entry.no };
         applyView(this, prepared);
         if (back) this.history.splice(this.history.indexOf(last));
         else this.history.push(previous);
         this.navigation = { version: this.navigation.version + 1, selected: entry?.id ?? null,
-            ...(linked && { linked: true }), ...(back && last.thread && { thread: last.thread }),
+            ...(previous.thread && { linked: true }), ...(back && last.thread && { thread: last.thread }),
             reveal: back ? last.reveal : true, panel: back ? last.panel : undefined, back };
         if (legacy) {
             // The framed view is made now, so it doesn't say what the item reviewed.
@@ -2234,7 +2246,7 @@ export class Review {
                     const own = sameSubject(subjectOf(a, this.subjectContext()), pair);
                     undo.findings.push({ id: a.id, comparisonId: c.id, subject: a.subject, view: a.view });
                     a.comparisonId = null;
-                    if (!own || a.replies?.length) continue;
+                    if (!own || a.replies?.length || a.decision) continue;
                     a.subject = { type: "modelSet", reviewKey: this.doc.key };
                     if (a.view?.compare) {
                         const toolpath = a.view.toolpath && this.slices.has(a.view.toolpath.key) ? a.view.toolpath : null;
@@ -2916,10 +2928,10 @@ export class Review {
                 unsupportedExtrusion: entry.analysis ? numbered(scoped ?? entry.analysis, (r) => isUnsupportedRule(r.rule)) : null }) };
     }
 
-    async saveSession(removal) {
+    async saveSession(removal, edit) {
         try {
             this.doc.placements = this.placementRecords();
-            await this.doc.persist(removal);
+            await this.doc.persist(removal, edit);
             this.saveError = null;
         } catch (error) {
             if (error.code === "discussion_changed") return { saved: false, conflict: error };
@@ -3057,7 +3069,7 @@ export class Review {
         };
     }
 
-    async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId } = {}) {
+    async annotate({ view, ...input }, createdBy = "agent", capture, { noteId, lastReplyId, choice } = {}) {
         if (!this.layers.length) throw new CanvasError("scene_empty", "Load a mesh before annotating");
         if (input.itemId !== undefined || input.replyId !== undefined || input.links !== undefined) {
             if (view !== undefined || noteId !== undefined || Object.keys(input).some((k) => !["itemId", "text", "replyId", "links"].includes(k))) {
@@ -3065,7 +3077,7 @@ export class Review {
             }
             let result;
             try {
-                result = await this.doc.reply(input, createdBy, async (links, doc) => {
+                const bindLinks = async (links, doc) => {
                     if (!Array.isArray(links) || !links.length) throw new CanvasError("input_invalid", "Give at least one link.");
                     const bound = [];
                     for (const spec of links) {
@@ -3078,7 +3090,14 @@ export class Review {
                         }
                     }
                     return bound;
-                });
+                };
+                const verifyChoice = async (parent, doc) => {
+                    // Check all alternatives, including Versions hidden in the question's view.
+                    const models = parent.view.models.map((m) => parent.decision.options.some((o) =>
+                        o.version && o.version.source === m.source && o.version.sha256 === m.sha256) ? { ...m, visible: true } : m);
+                    await prepareReplyView(this, { view: { ...parent.view, models } }, doc);
+                };
+                result = await this.doc.reply(input, createdBy, { bindLinks, choice, verifyChoice });
             } catch (error) {
                 if (error instanceof CanvasError) throw error;
                 if (error instanceof MeasureError) throw new CanvasError(error.code, error.message);
@@ -3092,7 +3111,8 @@ export class Review {
                 const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
                 if (!parent) continue;
                 parent.replies = replies;
-                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies: describeReplies(replies, panel.doc, panel) });
+                panel.server.broadcast({ type: "replies", itemId: result.itemId, replies: describeReplies(replies, panel.doc, panel),
+                    ...(choice && { decision: decisionOf(parent) }) });
             }
             return receipt;
         }
@@ -3140,7 +3160,8 @@ export class Review {
         }
         if (saved) result.subject = subjectOf(result, this.subjectContext());
         if (noteId) result.itemId = noteId;
-        const { saved: stored, conflict } = await this.saveSession(removal);
+        const edit = before && (input.decision !== undefined || input.text !== undefined) ? before : undefined;
+        const { saved: stored, conflict } = await this.saveSession(removal, edit);
         if (conflict || this.saveError) {
             if (saved) {
                 this.doc.annotations = this.doc.annotations.filter((a) => a !== result);
@@ -3154,12 +3175,23 @@ export class Review {
                 this.doc.dismissedFindings.delete(input.remove);
             }
             if (conflict) {
-                this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: describeReplies(entry.replies ?? [], this.doc, this) });
+                if (entry) this.server.broadcast({ type: "replies", itemId: entry.itemId, replies: describeReplies(entry.replies ?? [], this.doc, this) });
                 throw new CanvasError(conflict.code, conflict.message);
             }
             throw new CanvasError("save_failed", "Could not save the review.");
         }
         if (input.show !== undefined && input.id) this.dismissHighlight(input.id);
+        if (stored && edit && (edit.decision || result.decision)) {
+            for (const panel of reviewPanels) {
+                if (panel === this || panel.doc.sessionFile !== this.doc.sessionFile) continue;
+                const parent = panel.doc.annotations.find((a) => a.itemId === result.itemId);
+                if (!parent) continue;
+                parent.text = result.text;
+                if (result.decision) parent.decision = result.decision;
+                else delete parent.decision;
+                panel.server.broadcast({ type: "question", itemId: parent.itemId, text: parent.text, decision: decisionOf(parent) });
+            }
+        }
         if (saved && createdBy === "user") {
             this.navigation = { version: this.navigation.version + 1, selected: result.id, reveal: false, created: true };
             await this.persistScene();
@@ -3307,6 +3339,7 @@ export class Review {
                     }
                     const canvas = { title: panel?.title ?? doc.title, instanceId: panel?.instanceId ?? null, reviewKey: doc.key };
                     const item = { ...entry, subject: subjectOf(entry, context), canvas };
+                    if (entry.decision) item.decision = decisionOf(entry);
                     if (item.replies) item.replies = describeReplies(item.replies, doc, panel);
                     items[kind].push(item);
                 }

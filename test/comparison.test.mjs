@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MIT
+import assert from "node:assert/strict";
+import test from "node:test";
+import { comparisonMeta, findingRows, layerParts, sideParts } from "../com.github.copilot/extensions/print-review/web/comparison.js";
+
+// The cavity review's sides, as `status.comparisons[].sides` reports them.
+const side = (over = {}) => ({
+    version: "Original", sha256: "fa8c9e5677dd9c8e", engine: "OrcaSlicer 2.5.3", printer: "Prusa MK4S 0.4 nozzle",
+    process: "0.20mm SPEED @MK4S 0.4", filaments: ["Generic PETG @Prusa MK4S"], profile: "Walls 2", overrides: { wall_loops: "2" },
+    placement: "Upright · X100 Y90 mm", region: null, operation: null, localSettings: {}, centerMm: null, axis: null, local: null, ...over,
+});
+const smaller = { version: "Smaller cavity", sha256: "1aec239d5af8b2c1" };
+// The server's input checks; `unverified` maps a check name to its reason.
+const checks = (different = [], unverified = {}) => ["model", "placement", "engine", "machine preset", "process preset", "filament presets",
+    "preset contents", "profile source", "A evidence", "B evidence", "overrides", "effective settings", "local settings"].map((name) => ({ name,
+    status: different.includes(name) ? "different" : name in unverified ? "unverified" : "same", ...(name in unverified && { reason: unverified[name] }) }));
+const toolpath = (a, b, inputs, detail = {}) => ({ kind: "toolpath", sides: { a, b }, changedInputs: inputs, unknownInputs: [], detail });
+const rows = (parts) => parts.map(({ label, a, b, span, sub, changed }) =>
+    [sub ? `  ${label}` : label, span ?? (changed ? `${a} | ${b}` : a === b ? `${a} (both)` : `${a} | ${b} (unchanged)`)]);
+
+test("the list meta names the parts that differ, without the kind", () => {
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry"])), "Version differs");
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "global settings"])), "Version and Slice profile differ");
+    assert.equal(comparisonMeta(toolpath(side(), side(smaller), ["geometry", "local settings"])), "Version and Local modifier differ");
+    assert.equal(comparisonMeta({ ...toolpath(side(), side(), ["bed position", "engine", "printer", "process", "filaments", "preset source",
+        "global settings", "effective settings"]), unknownInputs: ["preset contents"] }), "Placement and Slice profile differ · Unverified: preset contents");
+    assert.equal(comparisonMeta(toolpath(side(), side(), [])), "Same inputs");
+    assert.equal(comparisonMeta({ kind: "geometry", b: "v-smaller" }), "Two versions");
+});
+
+test("shared parts show once; a changed Slice profile lists the settings that differ inside it", () => {
+    const c3 = toolpath(side(), side({ ...smaller, profile: "Walls 4", overrides: { wall_loops: "4" } }), ["geometry", "global settings"],
+        { checks: checks(["model", "overrides", "effective settings"]), changes: [{ key: "wall_loops", a: "2", b: "4", label: "Walls" }] });
+    assert.deepEqual(rows(sideParts(c3)), [
+        ["Version", "Original | Smaller cavity"],
+        ["Placement", "Upright · X100 Y90 mm (both)"],
+        ["Slice profile", "Walls 2 | Walls 4"],
+        ["  Walls", "2 | 4"],
+    ]);
+    assert.equal(sideParts(c3).at(-1).title, "wall_loops");
+});
+
+test("the Version row uses the displayed names, falling back to recorded inputs for unmatched toolpaths", () => {
+    const tee = side({ version: "tee.stl" });
+    const pair = toolpath(tee, side({ ...tee, engine: "Bambu Studio" }), ["engine"]);
+    assert.deepEqual(rows(sideParts(pair, { a: "Original", b: "Original" }))[0], ["Version", "Original (both)"]);
+    const revision = toolpath(tee, side(smaller), ["geometry"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Original" }))[0], ["Version", "Original | Smaller cavity"]);
+    assert.deepEqual(rows(sideParts(revision, { a: "Lid", b: "Lid" }))[0], ["Version", "Lid · fa8c9e5 | Lid · 1aec239"]);
+    const replay = toolpath(tee, {}, [], { origin: "re-slice" });
+    assert.deepEqual(rows(sideParts(replay, { a: "Original" }))[0], ["Version", "Original (both)"]);
+});
+
+test("a Local modifier both sides share shows once, then the local settings that differ", () => {
+    const local = (walls, over = {}) => ({ region: "Print Z 5–10 mm", operation: "settings", localSettings: { wall_loops: walls }, local: `Walls ${walls}`, ...over });
+    const c4 = toolpath(side(local("3")), side({ ...smaller, ...local("4") }), ["geometry", "local settings"], { checks: checks(["model", "local settings"]) });
+    assert.deepEqual(rows(sideParts(c4)).slice(2), [
+        ["Slice profile", "Walls 2 (both)"],
+        ["Local modifier", "Print Z 5–10 mm (both)"],
+        ["  Walls", "3 | 4"],
+    ]);
+    const moved = toolpath(side(local("3", { region: "Box", centerMm: [10, 10, 4] })), side(local("3", { region: "Box", operation: "support_blocker",
+        localSettings: {}, centerMm: [10, 12, 4] })), ["region", "local operation", "local settings"], { checks: checks() });
+    assert.deepEqual(rows(sideParts(moved)).slice(3), [
+        ["Local modifier", "Box · at 10, 10, 4 mm | Box · at 10, 12, 4 mm"],
+        ["  Kind", "Settings | Support blocker"],
+        ["  Walls", "3 | –"],
+    ]);
+});
+
+test("when the presets differ, only the profiles' own overrides are listed, and unverified checks close the table", () => {
+    const h2d = side({ engine: "Bambu Studio 02.09.02.62", printer: "Bambu Lab H2D 0.4 nozzle", process: "0.20mm Standard @BBL H2D",
+        filaments: ["Generic PETG @BBL H2D"], profile: "H2D PETG", placement: "Upright · X175 Y160 mm",
+        overrides: { wall_loops: "2", curr_bed_type: "Textured PEI Plate", filament_map: [1] } });
+    const changes = [{ key: "curr_bed_type", a: "Cool Plate", b: "Textured PEI Plate", label: "Plate" },
+        ...Array.from({ length: 11 }, (_, i) => ({ key: `preset_${i}`, a: i, b: i + 1, label: `Preset value ${i}` }))];
+    const c6 = toolpath(side(), h2d, ["bed position", "engine", "printer", "process", "filaments", "preset source"],
+        { checks: checks(["placement", "engine", "machine preset", "process preset", "filament presets", "profile source"],
+            { "B evidence": "process preset unverified" }), changes });
+    const parts = sideParts(c6);
+    assert.deepEqual(rows(parts), [
+        ["Version", "Original (both)"],
+        ["Placement", "Upright · X100 Y90 mm | Upright · X175 Y160 mm"],
+        ["Slice profile", "Walls 2 | H2D PETG"],
+        ["  Engine", "OrcaSlicer 2.5.3 | Bambu Studio 02.09.02.62"],
+        ["  Printer", "Prusa MK4S 0.4 nozzle | Bambu Lab H2D 0.4 nozzle"],
+        ["  Process", "0.20mm SPEED @MK4S 0.4 | 0.20mm Standard @BBL H2D"],
+        ["  Filament", "Generic PETG @Prusa MK4S | Generic PETG @BBL H2D"],
+        ["  Preset source", "Differs"],
+        ["  Plate", "Preset | Textured PEI Plate"],
+        ["  Filament map", "Preset | 1"],
+        ["Unverified", "B evidence"],
+    ]);
+    assert.equal(parts.at(-1).title, "B evidence: process preset unverified");
+});
+
+test("same-named presets with different contents show the preset change and only differing overrides", () => {
+    const changes = [{ key: "sparse_infill_pattern", a: "grid", b: "gyroid", label: "Infill pattern" }];
+    const c = toolpath(side(), side({ overrides: { wall_loops: "2", enable_support: true } }),
+        ["preset contents", "global settings", "effective settings"],
+        { checks: checks(["preset contents", "overrides", "effective settings"]), changes });
+    assert.deepEqual(rows(sideParts(c)).slice(2), [
+        ["Slice profile", "Walls 2 | Walls 2"],
+        ["  Preset contents", "Differ"],
+        ["  Enable support", "Preset | true"],
+    ]);
+    const restored = toolpath(side(), side(), ["preset contents"], { differs: ["preset contents"] });
+    assert.deepEqual(rows(sideParts(restored)).slice(2), [
+        ["Slice profile", "Walls 2 | Walls 2"],
+        ["  Preset contents", "Differ"],
+    ]);
+});
+
+test("unverified preset contents do not hide effective changes", () => {
+    const parts = sideParts(toolpath(side(), side(), ["effective settings"], {
+        checks: checks(["effective settings"], { "preset contents": "only one toolpath records expanded preset hashes" }),
+        changes: [{ key: "sparse_infill_pattern", a: "grid", b: "gyroid", label: "Infill pattern" }],
+    }));
+    assert.deepEqual(rows(parts).slice(3), [
+        ["  Infill pattern", "grid | gyroid"],
+        ["Unverified", "Preset contents"],
+    ]);
+});
+
+test("with the same presets, a different engine still lists every setting that differs", () => {
+    const changes = [{ key: "sparse_infill_pattern", a: "grid", b: "gyroid", label: "Infill pattern" },
+        { key: "wall_loops", a: "2", b: "4", label: "Walls", requested: true }];
+    const parts = sideParts(toolpath(side(), side({ engine: "OrcaSlicer 2.5.2" }), ["engine", "effective settings"], { checks: checks(["engine"]), changes }));
+    assert.deepEqual(rows(parts).slice(2), [
+        ["Slice profile", "Walls 2 | Walls 2"],
+        ["  Engine", "OrcaSlicer 2.5.3 | OrcaSlicer 2.5.2"],
+        ["  Infill pattern", "grid | gyroid"],
+        ["  Walls (requested)", "2 | 4"],
+    ]);
+});
+
+test("a re-slice keeps the reviewed inputs and lists the settings the exported project changed", () => {
+    const reviewed = side({ engine: "Bambu Studio 02.09.02.62", printer: "Bambu Lab H2D 0.4 nozzle", profile: "H2D PETG" });
+    // The re-sliced G-code has no job, so its side carries only what the reviewed side lends it.
+    const c = { ...toolpath(reviewed, { version: "Original", sha256: reviewed.sha256, label: "Re-slice" }, ["effective settings"],
+        { origin: "re-slice", changes: [{ key: "wipe_tower_x", a: "165", b: "15", label: "Wipe tower X" }] }) };
+    assert.deepEqual(rows(sideParts(c)), [
+        ["Version", "Original (both)"],
+        ["Placement", "Upright · X100 Y90 mm (both)"],
+        ["Slice profile", "H2D PETG | Exported project"],
+        ["  Wipe tower X", "165 | 15"],
+    ]);
+});
+
+test("a value only one side recorded is shown as not recorded, never as a difference", () => {
+    const unrecorded = { version: "Smaller cavity", sha256: "1aec239d5af8b2c1", label: "Walls 2" };
+    assert.deepEqual(rows(sideParts({ ...toolpath(side(), unrecorded, []), unknownInputs: ["comparison inputs"] })), [
+        ["Version", "Original | Smaller cavity"],
+        ["Placement", "Upright · X100 Y90 mm | Not recorded (unchanged)"],
+        ["Slice profile", "Walls 2 | Not recorded (unchanged)"],
+    ]);
+    // Plain G-code has no model either.
+    const gcode = { ...toolpath(side(), { label: "part.gcode" }, []), unknownInputs: ["comparison inputs"],
+        detail: { unavailable: "One of the two is plain G-code" } };
+    assert.deepEqual(rows(sideParts(gcode)), [
+        ["Version", "Original | Not recorded (unchanged)"],
+        ["Placement", "Upright · X100 Y90 mm | Not recorded (unchanged)"],
+        ["Slice profile", "Walls 2 | Not recorded (unchanged)"],
+        ["Unavailable", "One of the two is plain G-code"],
+    ]);
+});
+
+test("a Placement whose label differs counts as changed even without its check", () => {
+    const parts = sideParts(toolpath(side(), side({ placement: "On side · X100 Y90 mm" }), ["orientation"]));
+    assert.deepEqual(rows(parts)[1], ["Placement", "Upright · X100 Y90 mm | On side · X100 Y90 mm"]);
+});
+
+test("finding changes list only the kinds that have any, then the checks not compared", () => {
+    const none = { resolved: [], remaining: [], new: [], unverified: [], incomplete: [] };
+    assert.deepEqual(findingRows(none), [["Changes", "None", null]]);
+    assert.deepEqual(findingRows({ ...none, remaining: [{}], incomplete: ["slice.feature_survival"] }),
+        [["Remaining", "1", null], ["Not compared", "Feature survival", null]]);
+    assert.deepEqual(findingRows({ ...none, unverified: Array(13).fill({ reason: "region absent in B" }),
+        incomplete: ["slice.feature_survival", "slice.unsupportedSpan", "slice.unanchored", "slice.modifier"] }),
+    [["Unverified", "13", "Region absent in B"], ["Not compared", "Feature survival, Unsupported extrusion, Modifiers", null]]);
+});
+
+test("layer facts span both sides; a schedule mismatch shows each side's layer", () => {
+    assert.deepEqual(rows(layerParts({ changedAmounts: 59, firstChange: { index: 10 } }, { index: 75, nextZMm: 15.4 })),
+        [["Changed", "59 layers"], ["Next change", "15.4 mm"]]);
+    assert.deepEqual(rows(layerParts({ firstMismatch: { index: 100, baseline: null, candidate: { zMm: 20.2, heightMm: 0.2 } } }, null)),
+        [["Schedules differ", "From layer 101"], ["Layer 101", "Finished | 20.2 mm"]]);
+});

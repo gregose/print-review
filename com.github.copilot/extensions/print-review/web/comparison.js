@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MIT
+// What the Compare list and a comparison's inspector say about its two sides, in the parts a Toolpath is
+// made of: Version, Placement, Slice profile and Local modifier. Kept free of the DOM so the rules can be
+// tested on their own.
+import { CHECK_FAMILIES, checkFamily, regionCaption } from "./review.js";
+
+const titleCase = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const fmt = (value, digits = 2) => Number.isFinite(value) ? Number(value.toFixed(digits)).toString() : String(value);
+const settingName = (key) => titleCase(key.replaceAll("_", " "));
+
+// A setting value with its unit, unless the slicer already wrote one ("15%").
+export const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
+
+// The local settings a Region's modifier can set, with their labels and units.
+export const LOCAL_SETTINGS = { wall_loops: ["Walls", ""], sparse_infill_density: ["Infill", "%"], layer_height: ["Layer height", " mm"] };
+export const localValue = (v, unit) => String(v).endsWith(unit) ? String(v) : `${v}${unit}`;
+
+// Two Versions named alike are told apart by the shortest SHA-256 prefix (at least 7) that differs.
+export function shortHash(side, other) {
+    const hash = side.sha256;
+    if (!hash) return null;
+    const length = Math.max(7, 1 + [...hash].findIndex((ch, i) => ch !== other.sha256?.[i]));
+    return hash.slice(0, length);
+}
+
+export const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
+export const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
+
+const PART_OF = { geometry: "Version", placement: "Placement", orientation: "Placement", "bed position": "Placement",
+    engine: "Slice profile", printer: "Slice profile", process: "Slice profile", filaments: "Slice profile", "preset source": "Slice profile",
+    "preset contents": "Slice profile", "global settings": "Slice profile", "effective settings": "Slice profile", region: "Local modifier", "local operation": "Local modifier", "local settings": "Local modifier" };
+const PART_ORDER = ["Version", "Placement", "Slice profile", "Local modifier"];
+// What differs between the two sides, in the parts a Toolpath is made of. The list row's icon gives the kind.
+export function comparisonMeta(c) {
+    if (c.kind === "geometry") return c.b ? "Two versions" : "Diff report";
+    const parts = [...new Set(c.changedInputs.map((n) => PART_OF[n] ?? titleCase(n)))].sort((x, y) => PART_ORDER.indexOf(x) - PART_ORDER.indexOf(y));
+    const differ = parts.length ? `${parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0]} differ${parts.length > 1 ? "" : "s"}` : "";
+    const missing = c.unknownInputs.length ? `Unverified: ${c.unknownInputs.join(", ")}` : "";
+    return [differ || (!missing && "Same inputs"), missing].filter(Boolean).join(" · ");
+}
+
+// The comparison's two sides, one part per row: Version, Placement, Slice profile and any Local modifier.
+// A part both sides share has the same value on both. A part that differs is followed by what differs
+// inside it. A value one side didn't record never counts as a difference. Checks that couldn't be
+// verified close the list. A Geometry comparison names its Versions.
+export function sideParts(c, versions = {}) {
+    const parts = [];
+    const part = (label, a, b, { sub = false, changed } = {}) => {
+        if (a == null && b == null) return;
+        parts.push({ label, a: a ?? "None", b: b ?? "None", sub, changed: changed ?? (a !== b) });
+    };
+    if (c.kind === "geometry") {
+        part("Version", versions.a ?? c.labels?.a, c.b ? versions.b ?? c.labels?.b : "Diff report", { changed: true });
+        return parts;
+    }
+    // A re-slice is the exported project sliced again at the reviewed placement: A's inputs, its own settings.
+    const reslice = c.detail?.origin === "re-slice";
+    const a = { ...c.sides.a, version: versions.a ?? c.sides.a.version };
+    const b = reslice ? { ...a, label: c.sides.b.label, profile: "Exported project" }
+        : { ...c.sides.b, version: versions.b ?? c.sides.b.version };
+    const recorded = (x, y) => x == null && y == null ? [x, y] : [x ?? "Not recorded", y ?? "Not recorded"];
+    const checks = Object.fromEntries((c.detail?.checks ?? []).map((k) => [k.name, k]));
+    const version = (s, o) => s.version && s.version === o.version && s.sha256 !== o.sha256 ? `${s.version} · ${shortHash(s, o)}` : s.version;
+    part("Version", ...recorded(version(a, b), version(b, a)), { changed: a.sha256 != null && b.sha256 != null && a.sha256 !== b.sha256 });
+    part("Placement", ...recorded(a.placement, b.placement), { changed: (a.placement != null && b.placement != null && a.placement !== b.placement)
+        || checks.placement?.status === "different" });
+    if (a.placement === b.placement && checks.placement?.status === "different" && a.modelToBed && b.modelToBed) {
+        const origin = (s) => [3, 7, 11].map((i) => fmt(s.modelToBed[i], 3)).join(", ") + " mm";
+        part("Model origin", origin(a), origin(b), { sub: true });
+    }
+    const inside = [];
+    const add = (label, x, y, key) => { if (x !== y) inside.push({ label, a: x ?? "–", b: y ?? "–", sub: true, changed: true, ...(key && { title: key }) }); };
+    const known = (label, x, y) => { if (x != null && y != null) add(label, x, y); };
+    known("Engine", a.engine, b.engine);
+    known("Printer", a.printer, b.printer);
+    known("Process", a.process, b.process);
+    known("Filament", a.filaments?.join(", "), b.filaments?.join(", "));
+    const differs = (check, input) => checks[check] ? checks[check].status === "different" : c.changedInputs.includes(input);
+    const sourceDiffers = differs("profile source", "preset source");
+    const contentsDiffer = differs("preset contents", "preset contents");
+    const namesDiffer = inside.some((r) => ["Printer", "Process", "Filament"].includes(r.label));
+    if (sourceDiffers) inside.push({ label: "Preset source", sub: true, changed: true, span: checks["profile source"]?.reason ?? "Differs" });
+    if (contentsDiffer && !namesDiffer && !sourceDiffers) inside.push({ label: "Preset contents", sub: true, changed: true, span: "Differ" });
+    // Different presets make most settings differ, so list the overrides that differ. Same presets: every difference.
+    const presetsDiffer = namesDiffer || sourceDiffers || contentsDiffer;
+    const changes = c.detail?.changes ?? [];
+    const value = (v, unit) => v == null ? "–" : withUnit(v, unit);
+    if (presetsDiffer) {
+        const label = (key) => changes.find((ch) => ch.key === key)?.label ?? settingName(key);
+        const own = (s, key) => s.overrides?.[key] == null ? "Preset" : [s.overrides[key]].flat().join(", ");
+        for (const key of new Set([...Object.keys(a.overrides ?? {}), ...Object.keys(b.overrides ?? {})])) add(label(key), own(a, key), own(b, key), key);
+    } else {
+        // A requested change is what the jobs asked for where the G-code shows no difference.
+        for (const ch of changes) add(`${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}`, value(ch.a, ch.unit), value(ch.b, ch.unit), ch.key);
+    }
+    part("Slice profile", a.profile ?? "Not recorded", b.profile ?? "Not recorded",
+        { changed: (a.profile != null && b.profile != null && a.profile !== b.profile) || inside.length > 0 });
+    parts.push(...inside);
+    if (a.region || b.region || a.local || b.local) {
+        // A Region that kept its name but moved shows where each side's is.
+        const moved = a.region === b.region && c.changedInputs.includes("region");
+        const caption = (s) => s.region && [regionCaption({ name: s.regionName, label: s.region }),
+            moved && s.centerMm && `at ${s.centerMm.join(", ")} mm`, moved && s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
+        part("Local modifier", caption(a), caption(b), { changed: caption(a) !== caption(b) || c.changedInputs.includes("region") });
+        const operation = (s) => titleCase(String(s.operation ?? "none").replace("_", " "));
+        if (operation(a) !== operation(b)) parts.push({ label: "Kind", a: operation(a), b: operation(b), sub: true, changed: true });
+        for (const key of new Set([...Object.keys(a.localSettings ?? {}), ...Object.keys(b.localSettings ?? {})])) {
+            const [label, unit] = LOCAL_SETTINGS[key] ?? [settingName(key), ""];
+            const v = (s) => s.localSettings?.[key] == null ? "–" : localValue(s.localSettings[key], unit);
+            if (v(a) !== v(b)) parts.push({ label, a: v(a), b: v(b), sub: true, changed: true, title: key });
+        }
+    }
+    const unverified = (c.detail?.checks ?? []).filter((k) => k.status === "unverified" || k.status === "unavailable");
+    if (unverified.length) parts.push({ label: "Unverified", span: unverified.map((k) => titleCase(k.name)).join(", "), changed: true, note: true,
+        title: unverified.map((k) => `${titleCase(k.name)}${k.reason ? `: ${k.reason}` : ""}`).join("\n") });
+    if (c.detail?.unavailable) parts.push({ label: "Unavailable", span: c.detail.unavailable, changed: true, note: true });
+    return parts;
+}
+
+// Finding changes between the sides: a row for each kind that has any, then the checks whose findings
+// couldn't be matched across the sides. The reasons a finding is unverified go in that row's title.
+export function findingRows(changes) {
+    const rows = [];
+    const reasons = [...new Set(changes.unverified.flatMap(({ reason }) => reason ? [reason[0].toUpperCase() + reason.slice(1)] : []))];
+    for (const k of CHANGE_TYPES) {
+        if (changes[k].length) rows.push([titleCase(k), String(changes[k].length), k === "unverified" && reasons.length ? reasons.join("\n") : null]);
+    }
+    if (!rows.length) rows.push(["Changes", "None", null]);
+    if (changes.incomplete.length) rows.push(["Not compared", [...new Set(changes.incomplete.map(checkName))].join(", "), null]);
+    return rows;
+}
+
+// The pair's layer facts span both columns; a layer where the schedules part shows each side.
+export function layerParts(layers, current) {
+    const mismatch = layers?.firstMismatch;
+    if (mismatch) {
+        const { index, baseline, candidate } = mismatch;
+        const thickness = baseline && candidate && baseline.zMm === candidate.zMm;
+        const at = (l) => {
+            if (!l) return "Finished";
+            const mm = thickness ? l.heightMm : l.zMm;
+            return Number.isFinite(mm) ? `${fmt(mm, 4)} mm` : "Unknown";
+        };
+        return [{ label: thickness ? "Thickness differs" : "Schedules differ", span: `From layer ${index + 1}`, changed: true },
+            { label: `Layer ${index + 1}`, a: at(baseline), b: at(candidate), changed: true }];
+    }
+    if (!current) return [];
+    const count = layers.changedAmounts;
+    const first = current.index < layers.firstChange?.index;
+    return [{ label: "Changed", span: count ? `${count} layers` : "None", changed: true },
+        current.nextZMm !== null && { label: first ? "First change" : "Next change", span: `${fmt(current.nextZMm, 4)} mm`, changed: true }].filter(Boolean);
+}

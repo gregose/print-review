@@ -39,6 +39,8 @@ com.github.copilot/extensions/print-review/
   lib/review.mjs                            # measure dispatcher and the review file
   lib/views.mjs                             # capture, prepare and restore Review views
   web/review.js                             # view presets, colors, Review filters, mask contours and orbit
+  web/panel.js                              # side panel tabs, per-tab selection and what a new scene selects
+  web/comparison.js                         # comparison sides by part, list meta, finding and layer rows
   web/translucent.js                        # model walls and modifier glass
   web/overlay.js                            # material regions, shared lighting and mask contact
   web/grip.js                               # Section chevron direction and projected drag motion
@@ -261,28 +263,48 @@ The 3D view is the main surface; everything else is arranged the way slicers and
   no link mark.
   The plane cuts models only, never a toolpath. In a toolpath comparison the shared rail drives
   a linked section, and an unlinked one keeps its plane, even though the model and section controls are hidden.
+- **Panel tabs:** **Model**, **Profiles**, **Compare** and **Review**, one per kind of top-level
+  object in the data model. **Model** lists what the model owns: its Versions, their Placements, the
+  Toolpaths those scope and its Regions. Slice profiles are reused across Versions and comparisons pair
+  two Versions or two Toolpaths, so each has its own tab. **Profiles** shows once a Slice profile (or
+  a profile error) exists; **Compare** once a comparison exists or one can be made from two Versions
+  or two Toolpaths. Model and Review always show. Labels carry counts (**Profiles 2**, **Compare 4**,
+  **Review 28**). With a review's counts (2 profiles, 4 comparisons, 28 Review items) the four tabs
+  measured 282 px of the 287 px inside the 300 px panel's tab bar; a narrower drawer scrolls the bar
+  sideways. Arrow keys,
+  Home and End move across the shown tabs. The tab rules (`tabOf`, `visibleTabs`, `pruneSelection`,
+  `restorePanel`, `followScene`) are in `web/panel.js`.
+- **Selection and the inspector:** selecting a row in Model, Profiles or Compare pins the type
+  and row at the top of the tab. **‹** sits beside the type (**Version**, **Other model**,
+  **Toolpath**, **Region**, **Slice profile**, **Toolpath comparison** or **Geometry comparison**).
+  The full-width row sits below the type. The inspector replaces the rest of the list and starts
+  with the selected object's details.
+  **‹**, or clicking the pinned row, returns to the list at the scroll it was left at, with focus on
+  the row that was open. Each tab keeps its own selection, so switching tabs and back keeps it. A row
+  whose object is hidden is shown first, then opened. Eyes, placement choices, colour swatches and
+  remove buttons act without selecting. How each path selects:
+  - **A list row:** drills in, as above.
+  - **A link in an inspector:** opens the object in the tab that lists it. A toolpath's **Slice
+    profile** opens Profiles, its **Local modifier** opens the Region in Model, and the Toolpaths
+    links of a Region or Slice profile show that toolpath and open it in Model. The tab it came from
+    keeps its selection.
+  - **A Local modifier in the view:** opens Model on that toolpath with **Modifiers** in view; in a
+    narrow viewport the drawer opens.
+  - **A Review item or numbered pin:** the Review tab stays open with the item in view. Its Subject
+    (a toolpath, Version or comparison) becomes the owning tab's selection without leaving Review.
+  - **An agent's change:** a toolpath it shows, a Version or Placement it chooses with no toolpath
+    shown, or a comparison it opens, opens in its tab. The panel doesn't move keyboard focus or open a
+    closed narrow drawer. Each state broadcast names the view whose control made the change
+    (`origin`), so a change from this view's own controls never switches tabs.
+  Inspectors don't link to Review items. The Review list and its Subject filter lead there.
 - **Model tab:** one model per canvas. The model heads the list (name and size, flush left, not a
-  row): it can't change once loaded. With nothing selected (click a selected row again to clear it)
-  the inspector shows the model. In order:
+  row): it can't change once loaded. In order:
   - **Versions** (+ Add version: a git ref or a file in the checkout, compared with the shown version
     when it differs), the base version always first: show/hide one at a time. In a geometry
     comparison the eyes are hidden and the color swatches remain editable.
     The current version expands by default. Disclosure doesn't
     switch versions. A check marks the active placement; **+ Add placement** is the last child
     even with just Upright. Selecting a placement shows that model without paths.
-  - **Regions:** one collapsible list with a count, shared by every version of the model. A row
-    shows the label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
-    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**), after the name when it has one
-    (**Lid · Box 20 × 20 × 5 mm**), over the versions its
-    toolpaths come from, **No toolpaths** or **Mask unavailable**. The inspector heading, the
-    toolpath's **Local modifier** link, comparison cells and the view label use the same caption
-    (`status.regions[].title`). Selecting one highlights it in the
-    view: a volume outline in model coordinates, or a Print Z slab across the shown placement. The
-    inspector has a single name field, the frame and dimensions, the Print Z span on the selected
-    version and placement (or the span error) and links to matching toolpaths across versions.
-    A toolpath's **Local modifier** links back to its Region.
-  - **Slice profiles:** one collapsible session list with a count. Selecting a recipe changes
-    only the inspector. A single name field edits the alias. Links open its toolpaths across versions.
   - **Toolpaths:** a version and placement label above a flat, full-width list for that selection,
     including when empty. Unassociated G-code appears under **No matching placement**.
     A unique content match from another source names that source here. It has a `parent`
@@ -295,31 +317,72 @@ The 3D view is the main surface; everything else is arranged the way slicers and
     filament come from the parsed toolpath; a toolpath not parsed now (at most
     three toolpaths are kept) shows the `estimates` read when the folder was listed: statistics.json's
     summary time, else the G-code footer's estimated time, and the footer's filament grams, else
-    statistics.json's weight.
-  - **Comparisons** (+ New comparison) stay global. Either picker can choose any listed toolpath, labelled
-    with version, global settings or process, local modifier, placement and engine, or any version for
-    geometry. Browsing never removes a toolpath. Rows show both sides in order, the kind and all changed
-    inputs. The inspector names the author and shows shared and differing inputs before the deltas.
-    Selecting a row opens it and Exit closes it, so its leading slot stays empty. Removing asks nothing and offers Undo in the toast; the agent sees the removal in
-    `status`.
+    statistics.json's weight. A toolpath opened from a link outside the version and placement shown
+    is pinned on its own.
+  - **Regions:** one collapsible list with a count, shared by every version of the model. A row
+    shows the label (**Box 20 × 12 × 4 mm**, **Cylinder Ø12 × 8 mm**, **Sphere Ø6 mm**,
+    **STL mask · Rib · 18 × 7 × 5 mm**, **Print Z 5–10 mm**), after the name when it has one
+    (**Lid · Box 20 × 20 × 5 mm**), over the versions its
+    toolpaths come from, **No toolpaths** or **Mask unavailable**. The pinned row, the
+    toolpath's **Local modifier** link, comparison cells and the view label use the same caption
+    (`status.regions[].title`). Selecting one highlights it in the
+    view: a volume outline in model coordinates, or a Print Z slab across the shown placement. The
+    inspector shows the frame and dimensions, the Print Z span on the selected
+    version and placement (or the span error) and links to matching toolpaths across versions.
+    Regions are named by the agent (`save_region` with `regionId` and `name`); the panel shows the name.
   - **Other models:** files `load` was given that aren't versions of the model (a warning says so).
+- **Profiles tab:** the session's Slice profiles. Selecting one changes only the panel. Its inspector
+  shows the engine, printer, process and filament presets, global overrides and links to its toolpaths
+  across versions. Names come from the agent (`save_slice_profile` with `profileId` and `name`); the
+  panel shows them.
+- **Compare tab:** **Comparisons** (+ New comparison). Either picker can choose any listed toolpath,
+  labelled with version, global settings or process, local modifier, placement and engine, or any
+  version for geometry. Browsing never removes a toolpath. Rows show both sides in order, then which
+  parts differ (**Version and Slice profile differ**) and any unverified inputs; the icon gives the kind.
+  Selecting a row opens it and pins it; Exit closes it and the inspector stays.
+  **‹** goes back to the list without closing the comparison. Removing asks nothing
+  and offers Undo in the toast; the agent sees the removal in `status`.
+- **Lists and inspectors:**
   What a person adds in the panel (measurements, notes, comparisons, versions) is recorded as by
   `user`; reviews saved with `maintainer` or `you` read back as `user`.
   While a comparison is open, the other kind's rows are dimmed and inert (toolpaths during a geometry
   comparison, versions during a toolpath one).
   The lists share one row layout (optional eye or toolpath tag, a 16 px swatch or icon column, name
   over details, a fixed trailing trash column; no trash on the base version or default Upright).
+  Rows without an eye or tag start with the icon, both in the list and when pinned.
   `remove` accepts a placement id only if no toolpath is attached, even hidden or unparsed.
   Removing an active choice selects Upright on that version. Undo restores the placement.
   Neither operation changes the source or toolpath files.
-  The inspector shows the selection: the model's STL geometry (size, lowest point, volume,
-  triangles, integrity) and source; a toolpath's read-only overview (engine, presets used against requested, key
-  settings, overrides, modifiers and support material by line type; unavailable
-  values say so); or a comparison
-  with its summary, numbered findings, estimates A/B/Δ, support material A/B/Δ and settings that differ (toolpath) or
-  volumes and the diff report quoted as reported (geometry). Settings that differ use the overview's readable
-  labels (the slicer key in the tooltip) and leave out bookkeeping such as preset names and
-  `different_settings_to_system`.
+  The inspector shows the selection: a Version's STL geometry (size, lowest point, volume,
+  triangles, integrity with its finding count) and source; a toolpath's read-only overview (engine,
+  presets used against requested, key settings, overrides, modifiers and support material by line
+  type; unavailable values say so); or a comparison (below). Each section has a semibold heading
+  with its source (**G-code**, **Slicer estimate**, **STL**) right-aligned
+  in muted text, over label and value rows.
+- **Comparison inspector:** an **Agent** or **User** pill sits beside the type above the pinned
+  row. The agent's `summary` goes below the row. One table gives A and B for each part
+  of a Toolpath: **Version**, **Placement**, **Slice profile** and, when either side has one, **Local
+  modifier**. The list and table use the loaded Version's name when its ID and hash match the
+  Toolpath's parent and recorded input; otherwise they use the recorded name.
+  A part both sides share shows its value once across both columns. A part that differs is
+  followed by what differs inside it: engine, printer, process, filament and preset source, then
+  settings. With the same presets every differing setting is listed, marking one the jobs requested
+  without a G-code difference **(requested)**. When preset names, sources or contents differ, the
+  setting rows show only differing overrides. **Preset contents** identifies a change even when
+  the names and source match. A re-slice keeps the
+  reviewed side's inputs; its Slice profile is **Exported project**, followed by the settings the
+  re-slice changed. A value only one side recorded reads **Not recorded** and isn't a change. A Region that kept its name but moved shows where
+  each side's is. An **Unverified** row closes the table, naming the checks that couldn't be verified
+  (reasons in its tooltip). A geometry comparison's table has its two Versions. Then **Findings**
+  (nonzero resolved, remaining, new and unverified counts, or **Changes · None**, and **Not compared**
+  checks), **Estimates** and **Support material** as A, B and a neutral Δ (– when unavailable), and
+  **Layers**: changed layers and the next change, or the first layer where the schedules differ with
+  each side's height. Geometry comparisons show **Volumes (mm³)** or the diff report's **Result**.
+  Setting rows use the overview's readable labels with the slicer key in the tooltip, and leave out
+  bookkeeping such as preset names and `different_settings_to_system` (a re-slice lists it as **Preset
+  edit marker**). Hashes, job IDs and the input
+  checks are in each side's tag tooltip and in `status.comparisons[].detail`. The rules are in
+  `web/comparison.js`; the label column is shared by every section so values line up.
 - **Geometry comparisons:** A and B indicate order. Each version keeps its own color,
   including for removed material (A) and added material (B). Reversing the pair swaps
   the letters, not the colors. Only the letter ink adjusts for contrast. The letter and
@@ -531,7 +594,7 @@ versions. A missing candidate or invalid solid gives `unavailable` with a reason
 gives `a`, `b` and `both`, each with `triangles` and `volumeMm3`. These are exclusive A,
 exclusive B and their solid intersection. In **Volumes (mm³)** the inspector shows each
 version's source volume under **Total** and its exclusive volume under **Only here**.
-**Both** gives the intersection and **Difference (B − A)** compares the totals. The
+**Both** gives the intersection and **Δ** compares the totals (B − A). The
 inspector shows available columns and keeps any supplied report separate. Only a
 computed empty region reads zero.
 

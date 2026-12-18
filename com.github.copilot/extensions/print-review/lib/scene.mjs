@@ -2,6 +2,7 @@
 // Scene state for one canvas instance: layers, diff report, section and camera.
 // External diff report format: docs/development.md.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { lstat, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
@@ -34,6 +35,9 @@ import { PRESETS, SIDE_RGB, SUBJECT_REFS, comparisonSubject, rgb, sameSubject, s
 import { analysisView, applyView, assignColor, bindDecision, cameraPose, captureView, modelColor, prepareView, replayView, sameView } from "./views.mjs";
 
 const CAMERAS = Object.keys(PRESETS);
+// The view whose own control made a change. State broadcasts carry it as `origin`, so that view keeps its
+// tab while other views follow an agent's change. Agent actions run outside it.
+const uiOrigin = new AsyncLocalStorage();
 const mm4 = (v) => Math.round(v * 1e4) / 1e4;
 const inputSummary = ({ sides, changedInputs, unknownInputs, changeLabel }) => ({ sides, changedInputs, unknownInputs, changeLabel });
 const VISUAL_NOTICE = "Overlay compares the two STL solids in model coordinates.";
@@ -170,6 +174,10 @@ export class Review {
     // Changes made with the panel's own controls, so status and screenshots match what the user sees.
     // Returns a JSON-able result for measure/annotate so the page can show errors and results.
     handleUi(message) {
+        return uiOrigin.run(typeof message.view === "string" ? message.view : null, () => this.applyUi(message));
+    }
+
+    applyUi(message) {
         if (message.kind === "replay_rows") {
             return replayRows(this.workspacePath, this.comparisons.find((c) => c.detail?.inputHash === message.inputHash), message.field);
         }
@@ -319,12 +327,6 @@ export class Review {
                 return undefined;
             });
         }
-        if (message.kind === "rename_profile") {
-            return this.run(() => this.saveProfile({ profileId: message.profileId, name: message.name }));
-        }
-        if (message.kind === "rename_region") {
-            return this.run(() => this.saveRegion({ regionId: message.regionId, name: message.name }));
-        }
         if (message.kind === "show_slice") {
             return this.run(async () => {
                 if (typeof message.id !== "string" || typeof message.visible !== "boolean") throw new Error("bad toolpath update");
@@ -409,7 +411,7 @@ export class Review {
         this.version++;
         if (fit || camera) this.view = { preset: camera ?? this.view.preset, version: this.view.version + 1, translucent: this.view.translucent };
         if (this.navigation.selected && !this.reviewItem(this.navigation.selected)) this.navigation.selected = null;
-        this.server.broadcast({ type: "state", state: this.publicState() });
+        this.server.broadcast({ type: "state", state: this.publicState(), origin: uiOrigin.getStore() ?? null });
         return sync;
     }
 

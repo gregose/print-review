@@ -8,6 +8,8 @@ import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFind
     SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
+import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
+import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
 import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
@@ -1177,7 +1179,7 @@ async function applyToolpath() {
 let frameKind = null;
 let gridKey = "";
 
-async function applyState(next) {
+async function applyState(next, local = false) {
     const previous = state;
     const navigate = next.navigation.version !== previous?.navigation.version;
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
@@ -1193,13 +1195,22 @@ async function applyState(next) {
     if (panel) {
         expanded.clear();
         for (const id of panel.expanded) expanded.add(id);
-        showTab(panel.tab);
+        const restored = restorePanel(panel, next);
+        Object.assign(selected, restored.selected);
+        showTab(restored.tab, false);
         if (narrow.matches) setDrawer(panel.drawer);
     } else if (navigate && selectedFinding && !next.navigation.created && !next.navigation.back) {
         const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
         if (parent) expanded.add(parent);
-        showTab("review");
+        showTab("review", false);
         if (narrow.matches) setDrawer(false);
+    }
+    if (!panel) {
+        // An agent's change opens its tab on the object; Review navigation selects it quietly.
+        const follow = followScene(previous, next, { local });
+        if (follow.scene !== undefined) selected.scene = follow.scene;
+        if (follow.compare !== undefined) selected.compare = follow.compare;
+        if (follow.tab) showTab(follow.tab, false);
     }
     if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
@@ -1215,7 +1226,6 @@ async function applyState(next) {
         stopPlaneDrag();
         localSection = null;
     } else if (!planeDrag && !slider.matches(":active")) localSection = null;
-    if (switched && !next.compare) selectedId = next.toolpath?.view.visible ? next.toolpath.key : "model";
     const wanted = new Set(next.layers.map((layer) => layer.id));
     if (snapCheck && (navigate || switched || !wanted.has(snapCheck.input.from.layer))) clearSnapCheck();
     if (overlay && (!comparePlan()?.c.material || next.layers.some((l) => !layers.has(l.id)))) {
@@ -1262,10 +1272,13 @@ async function applyState(next) {
     applySection();
     renderOverlays();
     renderPanels();
+    if (pendingSelect && tabOf(pendingSelect, next)) selectObject(pendingSelect);
     placeColor();
     if (focusedColor && document.activeElement === document.body) colorButton(focusedColor)?.focus({ preventScroll: true });
-    if (panel) $(`panel-${panel.tab}`).scrollTop = panel.scroll;
-    else if (navigate && selectedFinding && !next.navigation.created) {
+    if (panel) {
+        $(`panel-${activeTab}`).scrollTop = activeTab === panel.tab ? panel.scroll : 0;
+        scrollPending = false;
+    } else if (navigate && selectedFinding && !next.navigation.created) {
         document.getElementById(`finding-${selectedFinding}`)?.scrollIntoView({ block: "nearest" });
     }
     let fitted = false;
@@ -1425,10 +1438,13 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 
 // ---------- Panel state ----------
 
-// "model" (the base model row), a version, other model, toolpath or comparison id.
-let selectedId = "model";
+// Each list tab's selected object, or null when the tab shows its list. activeTab is the open tab.
+const selected = { scene: null, profiles: null, compare: null };
+let activeTab = "scene";
+// Scroll positions kept per tab: its list, and the selected object's inspector.
+const listScroll = {}, drillScroll = {};
+let scrollPending = false;
 const expandedVersions = new Set();
-let lastOpenCompare = null;
 const expanded = new Set();
 let localBelow = null;
 
@@ -1538,10 +1554,14 @@ function versionName(layer) {
 const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
 const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
+function inputVersion(sl, inputs) {
+    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
+    return version ? versionName(version) : inputs?.version;
+}
+
 function inputName(sl, inputs) {
     if (sl?.origin === "re-slice") return "Re-slice";
-    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
-    const name = version ? versionName(version) : inputs?.version ?? inputs?.sha256?.slice(0, 7);
+    const name = inputVersion(sl, inputs) ?? inputs?.sha256?.slice(0, 7);
     return [name ?? sl?.label ?? inputs?.label, sl?.profileLabel ?? inputs?.profile ?? "Profile not recorded"].join(" · ");
 }
 
@@ -1549,13 +1569,6 @@ function sliceSource(sl) {
     const i = sl.inputs;
     const local = i?.operation === "settings" && i.local ? `Local ${i.local.toLowerCase()}` : i?.local;
     return [inputName(sl, i), i?.region, local, slicePlacement(sl)?.label ?? i?.placement, i?.engine ?? sl.engine].filter(Boolean).join(" · ");
-}
-
-function shortHash(side, other) {
-    const hash = side.sha256;
-    if (!hash) return null;
-    const length = Math.max(7, 1 + [...hash].findIndex((ch, i) => ch !== other.sha256?.[i]));
-    return hash.slice(0, length);
 }
 
 function geometryVersion(c, side) {
@@ -1598,14 +1611,7 @@ function modifierTitle(c, slice) {
     const other = sliceById(slice.id === c.a ? c.b : c.a);
     return other?.modifiers?.[0]?.title === m.title && slice.mask && other.mask && other.mask !== slice.mask ? `${m.title} · ${slice.mask}` : m.title;
 }
-// A setting value with its unit, unless the slicer already wrote one ("15%").
-const withUnit = (value, unit) => (unit && /^-?\d+(\.\d+)?$/.test(String(value)) ? `${value} ${unit}` : String(value));
-function comparisonMeta(c) {
-    if (c.kind === "geometry") return c.b ? "Geometry · Two versions" : "Geometry · Diff report";
-    const missing = c.unknownInputs.length ? `Unverified: ${c.unknownInputs.join(", ")}` : "";
-    return ["Toolpath", c.changeLabel || (!missing && "No input changes"), missing].filter(Boolean).join(" · ");
-}
-const comparisonTitle = (c) => `${comparisonName(c)} · ${comparisonMeta(c)}`;
+const comparisonTitle = (c) => `${comparisonName(c)} · ${KIND_NAMES[c.kind]} · ${comparisonMeta(c)}`;
 
 // Measurements and notes keep the number they were given when made, in the list and on screen.
 function pinNo(id) {
@@ -1688,9 +1694,9 @@ function onFlipSide(view) {
 function selectFinding(id) {
     const entry = state.annotations.find((a) => a.id === id) ?? state.measurements.find((m) => m.id === id);
     if (!entry) return showToast("This Review item is unavailable.", true);
-    const tab = $("panel-review").hidden ? "scene" : "review";
+    const tab = activeTab;
     const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
-        scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded] };
+        scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
     // Re-selecting the same pin at the same camera causes no scene update.
     if (entry.measurementId && id === selectedFinding && !expanded.has(entry.measurementId)) {
         expanded.add(entry.measurementId);
@@ -1701,34 +1707,57 @@ function selectFinding(id) {
     postAction({ kind: "select_review_item", itemId: entry.itemId, panel }).catch((error) => showToast(error.message, true));
 }
 
+// An object this view just made is selected once the state that lists it arrives.
+let pendingSelect = null;
+
+// Opens an object's tab with its row pinned above its inspector. The tab it came from keeps its own selection.
 function selectObject(id) {
-    const region = regionById(id) ?? regionById(selectedId);
-    selectedId = id;
+    const tab = tabOf(id, state);
+    pendingSelect = tab ? null : id;
+    if (!tab) return;
+    const region = regionById(id) ?? regionById(selected.scene);
+    if (activeTab === tab && !selected[tab]) listScroll[tab] = $(`panel-${tab}`).scrollTop;
+    selected[tab] = id;
+    drillScroll[tab] = 0;
+    showTab(tab, false);
     renderObjects();
-    renderInspector();
     renderSectionCard();
     if (region) renderOverlays();
+    $(`panel-${tab}`).scrollTop = 0;
+    scrollPending = false;
+}
+
+// Back to the tab's list, at the place it was left, with focus on the row that was open.
+function clearSelection(tab = activeTab) {
+    pendingSelect = null;
+    const id = selected[tab];
+    if (!id) return;
+    const region = regionById(id);
+    selected[tab] = null;
+    renderObjects();
+    renderSectionCard();
+    if (region) renderOverlays();
+    $(`panel-${tab}`).scrollTop = listScroll[tab] ?? 0;
+    [...$("tree").querySelectorAll(".row-item")].find((row) => row.dataset.id === id)?.querySelector(".select")?.focus({ preventScroll: true });
 }
 
 // ---------- Top bar and panels ----------
 
-function knownIds() {
-    return new Set(["model", ...state.layers.map((l) => l.id), ...state.sliceProfiles.map((p) => p.profileId), ...regionsOf().map((r) => r.regionId),
-        ...(state.slices ?? []).map((s) => s.id), ...(state.comparisons ?? []).map((c) => c.id)]);
+function renderTabs() {
+    const shown = visibleTabs(state);
+    for (const tab of PANEL_TABS) $(`tab-${tab}`).hidden = !shown.includes(tab);
+    $("profiles-count").textContent = state.sliceProfiles.length ? String(state.sliceProfiles.length) : "";
+    $("compare-count").textContent = state.comparisons?.length ? String(state.comparisons.length) : "";
+    if (!shown.includes(activeTab)) showTab("scene", false);
 }
 
 function renderPanels() {
     $("title").textContent = state.title;
     document.title = state.title;
-    // A comparison that opens (an agent's on arrival, or one picked here) becomes the selection.
-    const openId = state.compare?.id ?? null;
-    if (openId && openId !== lastOpenCompare) selectedId = openId;
-    lastOpenCompare = openId;
-    if (!knownIds().has(selectedId)) selectedId = openId ?? "model";
+    Object.assign(selected, pruneSelection(selected, state));
+    renderTabs();
     renderObjects();
-    // Don't rebuild the inspector under a field the user is editing.
-    const active = document.activeElement;
-    if (!(active && $("inspector").contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName))) renderInspector();
+    if (scrollPending) restoreScroll(activeTab);
     renderReview();
     renderToolbar();
     renderToolpathOverlays();
@@ -1768,21 +1797,23 @@ function eyeButton(label, on, onClick) {
 
 // One row shape for every list: optional eye or slice tag, swatch, name, meta, remove.
 // An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead = el("span", { class: "icon-space" }), swatch, name, meta, disclosure, remove, onOpen, title }) {
-    const selected = id === selectedId;
-    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${selected ? " selected" : ""}${inert ? " inert" : ""}` });
+function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
+    const tab = tabOf(id, state);
+    const isSelected = Boolean(tab) && selected[tab] === id;
+    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${isSelected ? " selected" : ""}${inert ? " inert" : ""}` });
+    row.dataset.id = id;
     if (inert) {
         row.inert = true;
         title = `${title ?? name} (not part of the open comparison)`;
     }
-    const select = el("button", { type: "button", class: "select", "aria-current": String(selected), title: title ?? name });
+    const select = el("button", { type: "button", class: "select", "aria-current": String(isSelected), title: title ?? name });
     const slot = el("span", { class: "slot" }, swatch ?? "");
     const layer = !inert && !comparingToolpaths() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
     if (!layer) select.append(slot);
     select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
-    // Clicking the selected row again clears the selection, back to the model.
+    // Clicking the pinned row again goes back to the list. A hidden object is shown before it opens.
     select.addEventListener("click", () => {
-        if (selected && !onOpen) return selectObject("model");
+        if (isSelected) return clearSelection(tab);
         if (onOpen?.() === false) return;
         selectObject(id);
     });
@@ -1983,7 +2014,7 @@ function sliceSwatch() {
 
 function sliceSideTag(plan, id) {
     const side = plan.a === id ? "a" : plan.b === id ? "b" : null;
-    if (!side) return el("span", { class: "icon-space" });
+    if (!side) return null;
     const flip = plan.mode === "flip";
     const tag = el("button", { type: "button", class: `tag-ab ${side}`, text: side.toUpperCase(), "aria-pressed": String(!flip || plan.showing === side),
         title: flip ? `Show ${side.toUpperCase()}` : `${side.toUpperCase()} in this comparison` });
@@ -2009,7 +2040,7 @@ function versionBranch(v, plan) {
         disclosure.setAttribute("aria-expanded", String(!choices.hidden));
     }
     reflectDisclosure();
-    const show = (visible) => submit({ kind: "show_version", id: v.id, visible }, () => selectObject(v.id));
+    const show = (visible, then) => submit({ kind: "show_version", id: v.id, visible }, then);
     const geometry = plan?.kind === "geometry";
     const side = geometry && [plan.a, plan.b].includes(v.id);
     const row = rowItem({ id: v.id, disclosure, off: geometry ? !side : !v.visible, inert: plan?.kind === "toolpath",
@@ -2018,7 +2049,7 @@ function versionBranch(v, plan) {
         name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
         onOpen: () => {
             if (plan || (v.visible && state.placement.version === v.id)) return;
-            show(true);
+            show(true, () => selectObject(v.id));
             return false;
         },
         remove: v === baseModel() ? null : { title: `Remove version ${name}`, fn: () => removeItem(v.id, name) } });
@@ -2027,7 +2058,7 @@ function versionBranch(v, plan) {
         const title = `Show ${name} in ${p.label} without toolpaths`;
         const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), "aria-label": title, title },
             el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
-        button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }, () => selectObject(v.id)));
+        button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }));
         const remove = p.default ? null : { title: `Remove placement ${p.label} from ${name}`, fn: () => removeItem(p.id, p.label),
             reason: p.removable ? null : "Remove its toolpaths first" };
         choices.append(el("li", { class: "pose-row" }, button, removeControl(remove)));
@@ -2044,7 +2075,6 @@ function sliceScope(version, placement) {
         el("span", { text: name }), " › ", el("span", { text: placement.label }));
 }
 
-let profilesCollapsed = false;
 let regionsCollapsed = false;
 
 function regionRows() {
@@ -2066,90 +2096,27 @@ function regionRows() {
     return [el("li", { class: "group-head" }, disclosure, el("span", { text: `Regions (${regions.length})` })), ...rows];
 }
 
+// Profiles tab: the session's Slice profiles, reused across Versions.
 function profileRows() {
-    const profiles = state.sliceProfiles;
-    if (!profiles.length) return [];
+    const rows = [listHead("Slice profiles")];
+    if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
     const names = profileNames();
-    const rows = profiles.map((p) => {
+    for (const p of state.sliceProfiles) {
         const title = [p.label, engineName(p), p.machine, p.process, ...p.filaments].join("\n");
         const row = rowItem({ id: p.profileId, swatch: icon("profile"), name: names.get(p), meta: profileCaption(p), title });
         row.classList.add("profile-entry");
         row.querySelector(".select").setAttribute("aria-description", title);
-        row.hidden = profilesCollapsed;
-        return row;
-    });
-    const disclosure = iconButton("down", "Slice profiles", () => {
-        profilesCollapsed = !profilesCollapsed;
-        disclosure.setAttribute("aria-expanded", String(!profilesCollapsed));
-        for (const row of rows) row.hidden = profilesCollapsed;
-    }, { class: "icon disclosure", "aria-expanded": String(!profilesCollapsed) });
-    return [el("li", { class: "group-head" }, disclosure, el("span", { text: `Slice profiles (${profiles.length})` })), ...rows];
-}
-
-function renderObjects() {
-    const list = $("tree");
-    const base = baseModel();
-    const slices = state?.slices ?? [];
-    if (!base && !slices.length && !otherModels().length && !state.sliceProfiles.length && !state.profileError && !regionsOf().length && !state.regionError) {
-        list.replaceChildren(el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" })));
-        return;
-    }
-    const plan = comparePlan();
-    const rows = [];
-    // The model is fixed once loaded, so it heads the list as a plain title. With nothing else
-    // selected the inspector shows it.
-    if (base) {
-        const shown = versionsOf().find((v) => v.visible) ?? base;
-        rows.push(el("li", { class: "model-row" }, el("div", { class: "model-head", title: String(base.info.source.path ?? base.label) },
-            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }))));
-    }
-
-    const versions = versionsOf();
-    rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
-    for (const v of versions) rows.push(versionBranch(v, plan));
-    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
-    rows.push(...regionRows());
-    if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
-    rows.push(...profileRows());
-
-    // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
-    const comparing = plan?.kind === "toolpath";
-    const current = versions.find((v) => v.id === state.placement?.version);
-    const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
-        : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
-    const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
-    rows.push(listHead("Toolpaths"));
-    if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
-    else if (current) rows.push(sliceScope(current, state.placement));
-    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No toolpaths" }));
-    const catalogue = [...listed, ...unassigned];
-    const names = sliceNames(catalogue, comparing);
-    for (const sl of catalogue) {
-        if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
-        const figures = printFigures(sl.estimates).map(figure);
-        const values = figures.map((f) => f.text).filter(Boolean);
-        const title = [sl.placementError, sliceSource(sl), sl.engine, sl.preset, sl.sliceId, ...figures.map((f) => f.title)].filter(Boolean).join("\n");
-        const meta = values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
-        const show = (visible) => submit({ kind: "show_slice", id: sl.id, visible }, () => selectObject(visible ? sl.id : "model"));
-        const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
-            lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${names.get(sl)}`, sl.shown, () => show(!sl.shown)),
-            swatch: sliceSwatch(), name: sl.matchedSource ? `${names.get(sl)} · from ${sl.matchedSource}` : names.get(sl), meta, title,
-            onOpen: () => {
-                if (plan || sl.shown) return;
-                show(true);
-                return false;
-            },
-            remove: { title: `Remove toolpath ${sliceSource(sl)}`, fn: () => removeItem(sl.id, names.get(sl)) } });
-        row.classList.add("slice-entry");
-        row.querySelector(".select").setAttribute("aria-description", title);
         rows.push(row);
     }
+    return rows;
+}
 
-    // Comparisons come last: they're made from two versions or two slices.
+// Compare tab: pairs of Versions or Toolpaths.
+function comparisonRows() {
     const comparisons = state.comparisons ?? [];
-    const canCompare = versionsOf().length > 1 || slices.length > 1;
-    rows.push(listHead("Comparisons", { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
-        disabledTitle: "Needs two versions or two toolpaths" }));
+    const canCompare = versionsOf().length > 1 || (state.slices?.length ?? 0) > 1;
+    const rows = [listHead("Comparisons", { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
+        disabledTitle: "Needs two versions or two toolpaths" })];
     if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
@@ -2165,6 +2132,69 @@ function renderObjects() {
         row.classList.add("comparison-entry");
         rows.push(row);
     }
+    return rows;
+}
+
+function sliceRow(sl, names, plan) {
+    const comparing = plan?.kind === "toolpath";
+    const figures = printFigures(sl.estimates).map(figure);
+    const values = figures.map((f) => f.text).filter(Boolean);
+    const title = [sl.placementError, sliceSource(sl), sl.engine, sl.preset, sl.sliceId, ...figures.map((f) => f.title)].filter(Boolean).join("\n");
+    const meta = values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
+    const show = (visible, then) => submit({ kind: "show_slice", id: sl.id, visible }, then);
+    const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
+        lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${names.get(sl)}`, sl.shown, () => show(!sl.shown)),
+        swatch: sliceSwatch(), name: sl.matchedSource ? `${names.get(sl)} · from ${sl.matchedSource}` : names.get(sl), meta, title,
+        onOpen: () => {
+            if (plan || sl.shown) return;
+            show(true, () => selectObject(sl.id));
+            return false;
+        },
+        remove: { title: `Remove toolpath ${sliceSource(sl)}`, fn: () => removeItem(sl.id, names.get(sl)) } });
+    row.classList.add("slice-entry");
+    row.querySelector(".select").setAttribute("aria-description", title);
+    return row;
+}
+
+// Model tab: the model, its Versions and Placements, the Toolpaths they scope, Regions and other models.
+function modelRows() {
+    const base = baseModel();
+    const slices = state.slices ?? [];
+    if (!base && !slices.length && !otherModels().length && !regionsOf().length && !state.regionError) {
+        return [el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" }))];
+    }
+    const plan = comparePlan();
+    const rows = [];
+    // The model is fixed once loaded, so it heads the list as a plain title.
+    if (base) {
+        const shown = versionsOf().find((v) => v.visible) ?? base;
+        rows.push(el("li", { class: "model-row" }, el("div", { class: "model-head", title: String(base.info.source.path ?? base.label) },
+            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }))));
+    }
+
+    const versions = versionsOf();
+    rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
+    for (const v of versions) rows.push(versionBranch(v, plan));
+
+    // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
+    const comparing = plan?.kind === "toolpath";
+    const current = versions.find((v) => v.id === state.placement?.version);
+    const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
+        : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
+    const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
+    rows.push(listHead("Toolpaths"));
+    if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
+    else if (current) rows.push(sliceScope(current, state.placement));
+    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No toolpaths" }));
+    const catalogue = [...listed, ...unassigned];
+    const names = sliceNames(catalogue, comparing);
+    for (const sl of catalogue) {
+        if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
+        rows.push(sliceRow(sl, names, plan));
+    }
+
+    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
+    rows.push(...regionRows());
 
     const others = otherModels();
     if (others.length) {
@@ -2174,7 +2204,46 @@ function renderObjects() {
                 swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove model ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
         }
     }
-    list.replaceChildren(...rows);
+    return rows;
+}
+
+const LIST_LABELS = { scene: "Model, versions, placements, toolpaths and regions", profiles: "Slice profiles", compare: "Comparisons" };
+const LIST_NAMES = { scene: "Model", profiles: "Slice profiles", compare: "Comparisons" };
+
+// The open tab's list or, with an object selected, its row pinned above the inspector.
+function renderObjects() {
+    if (!state || !LIST_TABS.includes(activeTab)) return;
+    const list = $("tree");
+    const tab = activeTab;
+    const rows = tab === "profiles" ? profileRows() : tab === "compare" ? comparisonRows() : modelRows();
+    const id = selected[tab];
+    let row = id ? rows.flatMap((node) => [node, ...node.querySelectorAll(".row-item")]).find((node) => node.dataset?.id === id) : null;
+    // A Toolpath opened from a link may sit outside the Version and Placement the list shows.
+    if (!row && sliceById(id)) row = sliceRow(sliceById(id), sliceNames([sliceById(id)], false), comparePlan());
+    list.setAttribute("aria-label", row ? `${LIST_NAMES[tab]}: selected` : LIST_LABELS[tab]);
+    list.classList.toggle("drilled", Boolean(row));
+    const host = $("inspector");
+    host.hidden = !row;
+    host.classList.toggle("comparison", Boolean(row) && tab === "compare");
+    if (!row) {
+        host.replaceChildren();
+        return list.replaceChildren(...rows);
+    }
+    row.querySelector(":scope > .disclosure")?.remove();
+    const pinned = el("div", { class: row.className });
+    pinned.dataset.id = row.dataset.id;
+    pinned.inert = row.inert;
+    pinned.append(...row.childNodes);
+    const back = iconButton("down", `Back to ${LIST_NAMES[tab]}`, () => clearSelection(tab), { class: "icon back" });
+    const { kind, pill, render } = inspectorFor(id);
+    const title = el("h2", { class: "group-head" }, el("span", { text: kind }), pill ? el("span", { class: "pill", text: pill }) : "");
+    list.replaceChildren(el("li", { class: "pinned" }, el("div", { class: "pin-head" }, back, title), pinned));
+
+    const active = document.activeElement;
+    if (host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
+    const modifier = host.contains(active) && active.dataset.modifier;
+    host.replaceChildren(...render());
+    if (modifier) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === modifier)?.focus({ preventScroll: true });
 }
 
 // Removes a list item; the toast offers Undo.
@@ -2192,43 +2261,26 @@ async function removeItem(id, name) {
 
 // ---------- Inspectors ----------
 
-function renderInspector() {
-    const host = $("inspector");
-    const active = host.contains(document.activeElement) && document.activeElement.dataset.modifier;
-    const id = selectedId;
-    const layer = id === "model" ? versionsOf().find((v) => v.visible) ?? baseModel() : state.layers.find((l) => l.id === id);
-    const slice = sliceById(id);
-    const profile = profileById(id);
-    const region = regionById(id);
+// The type above the pinned row and the facts below it describe the same selection.
+function inspectorFor(id) {
     const comparison = comparisonById(id);
-    host.classList.toggle("slice-facts", Boolean(slice));
-    if (comparison) host.replaceChildren(...comparisonInspector(comparison));
-    else if (profile) host.replaceChildren(...profileInspector(profile));
-    else if (region) host.replaceChildren(...regionInspector(region));
-    else if (slice) host.replaceChildren(...sliceInspector(slice));
-    else if (layer) host.replaceChildren(...modelInspector(layer));
-    else host.replaceChildren();
-    if (active) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === active)?.focus({ preventScroll: true });
-}
-
-function reviewLink(text, match) {
-    const row = state.annotations.find(match);
-    if (!row) return el("span", { text });
-    const link = el("button", { type: "button", class: "review-link", text: `${text} ›` });
-    link.addEventListener("click", () => {
-        showTab("review");
-        const button = $(`finding-${row.id}`);
-        if (button && !button.closest("[hidden]")) button.focus();
-        else selectFinding(row.id);
-    });
-    return link;
+    if (comparison) return { kind: `${KIND_NAMES[comparison.kind]} comparison`, pill: comparison.by === "agent" ? "Agent" : "User",
+        render: () => comparisonInspector(comparison) };
+    const profile = profileById(id);
+    if (profile) return { kind: "Slice profile", render: () => profileInspector(profile) };
+    const region = regionById(id);
+    if (region) return { kind: "Region", render: () => regionInspector(region) };
+    const slice = sliceById(id);
+    if (slice) return { kind: "Toolpath", render: () => sliceInspector(slice) };
+    const layer = state.layers.find((l) => l.id === id);
+    return { kind: layer.group === "other" ? "Other model" : "Version", render: () => modelInspector(layer) };
 }
 
 function analysisFact(summary, inputHash, input) {
     if (!summary) return "Not checked";
     const { findings, incomplete, coverage } = summary;
     const slot = el("div", { class: "integrity", role: "status" });
-    if (findings) slot.append(reviewLink(`${findings} finding${findings === 1 ? "" : "s"}`, (a) => a.analysis?.inputHash === inputHash && a.analysis.rule !== "slice.modifier" && !isUnsupported(a.analysis.rule)));
+    if (findings) slot.append(el("span", { text: `${findings} finding${findings === 1 ? "" : "s"}` }));
     if (!incomplete.length && !findings) slot.append("No findings");
     const pending = incomplete.some((r) => r.status === "pending");
     const interrupted = incomplete.find((r) => r.status === "interrupted");
@@ -2262,8 +2314,6 @@ function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;
     const source = layer.info.source;
     return [
-        el("h2", { text: layer.label }),
-        el("p", { class: "sub", text: layer.group === "other" ? "Other model" : versionName(layer) }),
         heading("Geometry", "stl"),
         facts([
             ["Size", `${size.map((v) => fmt(v)).join(" × ")} mm`],
@@ -2316,13 +2366,12 @@ function modifierFacts(slice, settings) {
     const { target, observed, requested } = m;
     const name = regionName(m);
     const changes = [], summary = [];
-    for (const [key, label, unit] of [["wall_loops", "Walls", ""], ["sparse_infill_density", "Infill", "%"], ["layer_height", "Layer height", " mm"]]) {
+    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
         const value = requested[key];
         if (value == null) continue;
         const base = settings?.find((s) => s.key === key)?.value;
-        const display = (v) => String(v).endsWith(unit) ? String(v) : `${v}${unit}`;
-        changes.push([label, base == null ? "–" : display(base), display(value)]);
-        summary.push(`${display(value)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
+        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
+        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
     }
     const id = `${slice.id}:modifier:${m.id}`;
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
@@ -2372,13 +2421,11 @@ function modifierFacts(slice, settings) {
         const status = statuses[observed?.status] ?? "Toolpaths unverified";
         details.append(el("p", { role: "status", text: observed?.reason ? `${status}: ${observed.reason}` : status }));
     }
-    const match = (a) => a.analysis?.sliceKey === slice.id && a.analysis.inputHash === slice.featureSurvival?.inputHash && a.analysis.rule === "slice.modifier";
-    const finding = state.annotations.find(match);
-    if (finding) details.append(reviewLink(`Review #${pinNo(finding.id)}`, match));
     return [el("section", { class: "modifier-section" }, heading(`Modifiers (${slice.modifiers.length})`),
         el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
 }
 
+// Opens a related object in the tab that lists it.
 function inspectorLink(text, open) {
     const button = el("button", { type: "button", class: "review-link", text: `${text} ›` });
     button.addEventListener("click", open);
@@ -2386,17 +2433,6 @@ function inspectorLink(text, open) {
 }
 
 function profileInspector(p) {
-    const field = el("input", { type: "text", value: p.name ?? "", placeholder: p.label, "aria-label": "Slice profile name" });
-    field.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") field.value = p.name ?? "";
-        if (event.key === "Enter" || event.key === "Escape") field.blur();
-    });
-    field.addEventListener("change", () => {
-        if (field.value.trim() !== (p.name ?? "")) {
-            postAction({ kind: "rename_profile", profileId: p.profileId, name: field.value.trim() })
-                .catch((error) => { field.value = p.name ?? ""; showToast(error.message, true); });
-        }
-    });
     const links = p.toolpathKeys.map(sliceById);
     const names = distinctNames(links, (s) => {
         const version = versionsOf().find((v) => v.id === s.parent);
@@ -2405,8 +2441,6 @@ function profileInspector(p) {
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     const overrides = Object.entries(p.overrides);
     return [
-        el("h2", { text: "Slice profile" }),
-        el("label", { class: "field profile-name" }, el("span", { text: "Name" }), field),
         facts([
             ["Engine", [engineName(p), p.resolution.version].filter(Boolean).join(" ")],
             ["Printer", p.machine], ["Process", p.process],
@@ -2446,17 +2480,6 @@ function regionFacts(r) {
 }
 
 function regionInspector(r) {
-    const field = el("input", { type: "text", value: r.name ?? "", placeholder: r.label, "aria-label": "Region name" });
-    field.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") field.value = r.name ?? "";
-        if (event.key === "Enter" || event.key === "Escape") field.blur();
-    });
-    field.addEventListener("change", () => {
-        if (field.value.trim() !== (r.name ?? "")) {
-            postAction({ kind: "rename_region", regionId: r.regionId, name: field.value.trim() })
-                .catch((error) => { field.value = r.name ?? ""; showToast(error.message, true); });
-        }
-    });
     const version = versionsOf().find((v) => v.id === state.placement?.version);
     const scope = version && `${versionName(version)} › ${state.placement.label}`;
     const links = r.toolpathKeys.map(sliceById).filter(Boolean);
@@ -2465,9 +2488,6 @@ function regionInspector(r) {
         return [v ? versionName(v) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement, s.profileLabel, s.inputs?.local].filter(Boolean).join(" · ");
     }, [(s) => s.engine], (s) => s.id.slice(-7));
     return [
-        el("h2", { text: regionCaption(r) }),
-        el("p", { class: "sub", text: "Region" }),
-        el("label", { class: "field profile-name" }, el("span", { text: "Name" }), field),
         facts(regionFacts(r)),
         scope && heading(scope),
         scope && (r.span ? facts([["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]])
@@ -2487,26 +2507,20 @@ function sliceInspector(slice) {
     const placement = slicePlacement(slice);
     const center = placement?.options.center;
     const pose = center && !inputs?.placement?.includes(" mm") ? placement.label : inputs?.placement ?? placement?.label;
-    const header = [el("h2", { text: toolpathName(slice) }), facts([
+    const header = [facts([
         ["Version", version ? versionName(version) : inputs?.version ?? "Not recorded"],
         ["Placement", pose ?? "Not recorded"],
-        ["Slice profile", profile ? inspectorLink(profileNames().get(profile), () => {
-            profilesCollapsed = false;
-            selectObject(profile.profileId);
-        }) : inputs ? "Preset not recorded" : "Profile not recorded"],
+        ["Slice profile", profile ? inspectorLink(profileNames().get(profile), () => selectObject(profile.profileId)) : inputs ? "Preset not recorded" : "Profile not recorded"],
         slice.resolutionChanges?.length && ["Different", slice.resolutionChanges.join(", ")],
         slice.binding.state === "stale" && ["Job", "Changed since listing"],
         inputs?.operation && ["Local modifier", regionById(slice.regionId)
-            ? el("span", {}, inspectorLink(regionCaption(regionById(slice.regionId)), () => {
-                regionsCollapsed = false;
-                selectObject(slice.regionId);
-            }), inputs.local ? ` · ${inputs.local}` : "")
+            ? el("span", {}, inspectorLink(regionCaption(regionById(slice.regionId)), () => selectObject(slice.regionId)), inputs.local ? ` · ${inputs.local}` : "")
             : [inputs.region, inputs.local].filter(Boolean).join(" · ")],
     ]), note];
     if (tp) return [...header, ...toolpathInspector(tp)];
     return [
         ...header,
-        el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") || "Toolpath" }),
+        slice.preset || slice.engine ? el("p", { class: "sub", text: [slice.preset, slice.engine].filter(Boolean).join(" · ") }) : "",
         facts([
             slice.createdAt ? ["Sliced", new Date(slice.createdAt).toLocaleString()] : null,
             slice.sliceId ? ["Folder", `slices/${slice.sliceId}`, { cls: "mono" }] : null,
@@ -2516,37 +2530,14 @@ function sliceInspector(slice) {
     ];
 }
 
-const CHANGE_TYPES = ["resolved", "remaining", "new", "unverified"];
 const isUnsupported = (rule) => checkFamily(rule) === "unsupported_extrusion";
-const checkName = (rule) => rule.startsWith("mesh.") ? rule.slice(5) : CHECK_FAMILIES[checkFamily(rule)] ?? rule;
 
 function findingsFor(id) {
     const items = (state.annotations ?? []).filter((a) => a.comparisonId === id);
     const changes = comparisonById(id)?.findingChanges;
-    const out = [];
-    if (changes) {
-        const labels = CHANGE_TYPES.filter((k) => k !== "unverified" || changes[k].length).map((k) => `${changes[k].length} ${k}`);
-        const ids = new Set(CHANGE_TYPES.flatMap((k) => changes[k].flatMap(({ a, b }) => [a, b])));
-        out.push(reviewLink(labels.join(" · "), (a) => ids.has(a.id)));
-        if (changes.incomplete.length) {
-            const checks = [...new Set(changes.incomplete.map(checkName))];
-            out.push(el("p", { class: "muted", text: `Unverified: ${checks.join(", ")}` }));
-        }
-        const reasons = [...new Set(changes.unverified.flatMap(({ reason }) => reason ? [reason[0].toUpperCase() + reason.slice(1)] : []))];
-        if (reasons.length) out.push(el("p", { class: "muted", text: reasons.join(" · ") }));
-    }
-    if (!items.length && !out.length) return [];
-    const list = el("ol", { class: "findings" });
-    for (const a of items) {
-        const no = pinNo(a.id);
-        const replay = a.analysis?.rule === "export.extrusion";
-        const action = replay ? el("button", { type: "button", class: "review-link", text: a.text }) : el("span", { class: "what", text: a.text });
-        if (replay) action.addEventListener("click", () => selectFinding(a.id));
-        list.append(el("li", {}, no ? el("span", { class: "pin-no", text: String(no) }) : el("span", { class: "pin-space" }),
-            a.kind === "finding" ? el("span", { class: "sev-line" }, el("span", { class: `sev-dot ${a.severity}`, "aria-hidden": "true" }), el("span", { text: titleCase(a.severity) })) : "",
-            action));
-    }
-    return [heading(changes ? "Findings" : `Findings (${items.length})`), ...out, ...(items.length ? [list] : [])];
+    const rows = changes ? findingRows(changes).map(([label, value, title]) => [label, value, title ? { title, describe: true } : {}])
+        : items.length ? [["Review items", String(items.length)]] : [];
+    return rows.length ? [heading("Findings"), facts(rows)] : [];
 }
 
 function deltaTable(columns, rows) {
@@ -2564,8 +2555,7 @@ function signed(delta, format) {
 function comparisonFigures({ a, b, delta, reason }, format, unit) {
     const value = (v) => Number.isFinite(v) ? el("span", { text: format(v), title: `${v} ${unit}` }) : "–";
     const text = Number.isFinite(a) && Number.isFinite(b) ? signed(delta, format) : "";
-    return [value(a), value(b), el("span", { class: text.startsWith("+") ? "up" : text.startsWith("−") ? "down" : "",
-        text: text || "Unavailable", title: text ? `${delta} ${unit}` : reason ?? "" })];
+    return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
 
 function replayDifferences(c) {
@@ -2624,66 +2614,38 @@ function geometryVolumes(c) {
     const totals = c.volumesMm3;
     const material = c.material?.status === "completed" ? c.material : null;
     if (!totals && !material) return [];
-    const head = heading("Volumes", "stl");
-    head.querySelector("h3").append(el("span", { class: "volume-unit", text: " (mm³)" }));
-    const columns = ["Version"];
-    if (totals) columns.push("Total");
-    if (material) columns.push("Only here");
-    const body = el("tbody");
-    const table = el("table", { class: "volumes", "aria-label": "Volumes in cubic millimeters" },
-        el("thead", {}, el("tr", {}, ...columns.map((text) => el("th", { scope: "col", text })))), body);
-    const reasons = [];
-    for (const side of ["a", "b"]) {
-        const letter = side.toUpperCase();
-        const label = el("span", { class: "volume-version" }, el("span", { text: `${letter} - ` }), geometryText(geometryVersion(c, side)));
-        const row = el("tr", {}, el("th", { scope: "row" }, label));
-        if (totals) {
-            row.append(el("td", { text: volumeAmount(totals[side]) }));
-            const reason = totals[`reason${letter}`];
-            if (!Number.isFinite(totals[side]) && reason) reasons.push(el("p", { class: "muted", text: `${letter}: ${reason}` }));
-        }
-        if (material) row.append(el("td", { text: volumeAmount(material[side]?.volumeMm3) }));
-        body.append(row);
-    }
-    const results = [];
-    if (material) results.push(["Both", volumeAmount(material.both?.volumeMm3)]);
-    if (totals) results.push(["Difference (B − A)", signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "Unavailable"]);
-    const summary = facts(results);
-    summary.classList.add("volume-summary");
-    return [head, table, summary, ...reasons];
+    const head = heading("Volumes (mm³)", "stl");
+    const rows = [];
+    if (totals) rows.push(["Total", volumeAmount(totals.a), volumeAmount(totals.b), signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "–"]);
+    if (material) rows.push(["Only here", volumeAmount(material.a?.volumeMm3), volumeAmount(material.b?.volumeMm3), ""]);
+    const table = deltaTable(["", sideMark(c, "a"), sideMark(c, "b"), "Δ"], rows);
+    if (material) table.append(el("tr", {}, el("td", { text: "Both" }), el("td", { colspan: "2", text: volumeAmount(material.both?.volumeMm3) }), el("td")));
+    const reasons = ["a", "b"].flatMap((side) => {
+        const letter = side.toUpperCase(), reason = totals?.[`reason${letter}`];
+        return totals && !Number.isFinite(totals[side]) && reason ? [[`${letter} volume`, reason]] : [];
+    });
+    return [head, table, ...(reasons.length ? [facts(reasons)] : [])];
 }
 
 function comparisonInspector(c) {
-    const byline = el("p", { class: "sub sides" }, el("span", { text: c.by === "agent" ? "By the agent" : "By the user" }));
-    if (c.kind === "toolpath") byline.append(sideLabel(c, "a"), sideLabel(c, "b"));
+    const version = (side) => c.kind === "geometry" ? geometryVersion(c, side) : inputVersion(sliceById(c[side]), c.sides[side]);
     const out = [
-        el("h2", { text: `${KIND_NAMES[c.kind]} comparison` }),
-        byline,
-        ...comparisonFacts(c),
-        c.summary ? el("p", { class: "summary", text: c.summary }) : "",
+        c.summary ? el("p", { class: "description", text: c.summary }) : "",
+        abTable(c, sideParts(c, { a: version("a"), b: c.b && version("b") })),
         ...findingsFor(c.id),
     ];
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
         const sideColumns = () => [toolpathMark("a"), toolpathMark("b")];
-        if (d.origin === "re-slice") out.push(el("p", { class: "status", text: "Bambu Studio re-sliced the exported project at the reviewed placement." }));
-        if (d.unavailable) out.push(el("p", { class: "muted", text: d.unavailable }));
-        if (d.comparability) {
-            const title = d.checks?.map(({ name, status, reason }) => `${titleCase(name)}: ${status}${reason ? ` (${reason})` : ""}`).join("\n")
-                || d.meaning || d.comparability;
-            out.push(el("p", { class: "status", title, "aria-description": title, text: d.meaning || d.comparability }));
-        }
-        if (d.modifiers?.length) {
-            out.push(heading("Modifiers", "gcode"));
-            for (const r of d.modifiers) {
+        const measured = (d.modifiers ?? []).filter((r) => r.inside);
+        if (measured.length) {
+            out.push(heading("Local modifier", "gcode"));
+            for (const r of measured) {
                 const key = r.change === "removed" ? c.a : c.b;
                 const slice = sliceById(key);
                 const before = r.change === "changed" && sliceById(c.a);
                 const titles = [before && modifierTitle(c, before), modifierTitle(c, slice) ?? slice?.settingsLabel ?? r.id];
-                out.push(el("span", { text: titles.filter(Boolean).join(" → ") }));
-                const side = r.change === "removed" ? "A" : r.change === "added" ? "B" : "A/B";
-                out.push(el("p", { class: "sub", text: [side, titleCase(r.change), !d.models && (r.reason ?? r.status)].filter(Boolean).join(" · ") }));
-                if (!r.inside) continue;
+                if (measured.length > 1) out.push(el("p", { text: titles.filter(Boolean).join(" → ") }));
                 const rows = [];
                 const add = (name, a, b, format = fmt) => {
                     const text = (v) => Number.isFinite(v) ? format(v) : "–";
@@ -2716,11 +2678,8 @@ function comparisonInspector(c) {
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
-        if (d.changes?.length || d.resets?.length) {
-            out.push(heading("Settings that differ", d.resets?.length || d.changes?.some((r) => r.requested) ? "report" : "gcode"));
-            if (d.changes.length) out.push(deltaTable(["Setting", ...sideColumns()], d.changes.map((ch) => [
-                el("span", { title: ch.key, text: `${ch.label ?? ch.key}${ch.requested ? " (requested)" : ""}` }), withUnit(ch.a, ch.unit), withUnit(ch.b, ch.unit)])));
-            if (d.resets?.length) out.push(deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
+        if (d.resets?.length) {
+            out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
         if (c.layers && state.toolpath && state.partner) {
@@ -2730,22 +2689,19 @@ function comparisonInspector(c) {
                 if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
                 return `${i + 1} · ${fmt(tp.layers[i][0], 4)} mm`;
             };
-            const rows = facts([["a", ta], ["b", tb]].map(([side, tp]) => {
-                const { text, title } = layerChange(c.currentLayer, side);
-                return [toolpathMark(side), [z(side, tp, c.layers[side]), text].filter(Boolean).join(" · "), { title, describe: Boolean(title) }];
-            }));
-            rows.classList.add("comparison-layers");
-            out.push(heading(layerHeading(d.layers, c.currentLayer), "gcode"), rows);
+            const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
+            const parts = [...layerParts(d.layers, c.currentLayer), { label: "Current", a: z("a", ta, c.layers.a), b: z("b", tb, c.layers.b) }];
+            if (ca.text || cb.text) parts.push({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
+            out.push(heading("Layers", "gcode"), abTable(c, parts));
         }
         if (d.differences) out.push(...replayDifferences(c));
-        if (c.report) out.push(heading("Report", "report"), el("p", { class: "mono small", text: c.report }));
         return out;
     }
     out.push(...geometryVolumes(c));
     const diff = c.diffReport;
     if (diff?.mode === "report") {
         const report = diff.report;
-        const rows = [];
+        const rows = [["Status", report.status ?? "Missing"]];
         if (report.reason !== undefined) rows.push(["Reason", String(report.reason)]);
         for (const key of ["net_boolean_volume_delta_mm3", "surface_area_delta_mm2", "tolerance_mm3", "byte_identical"]) {
             if (report[key] !== undefined) rows.push([key, typeof report[key] === "number" ? fmt(report[key], 4) : String(report[key])]);
@@ -2755,29 +2711,9 @@ function comparisonInspector(c) {
             const hash = diff.inputHashCheck[role];
             if (hash !== "match") rows.push([`${titleCase(role)} hash`, hash, hash === "MISMATCH" ? { cls: "bad" } : {}]);
         }
-        out.push(heading("Diff report", "diff"), el("p", { class: "status warn", text: `Status: ${report.status ?? "(missing)"}` }), facts(rows));
-        if (c.report) out.push(el("p", { class: "mono small", text: c.report }));
+        out.push(heading("Result", "diff"), facts(rows));
     }
     return out;
-}
-
-function layerHeading(layers, current) {
-    const mismatch = layers?.firstMismatch;
-    if (mismatch) {
-        const { index, baseline, candidate } = mismatch;
-        const thickness = baseline && candidate && baseline.zMm === candidate.zMm;
-        const at = (l) => {
-            if (!l) return "finished";
-            const mm = thickness ? l.heightMm : l.zMm;
-            return Number.isFinite(mm) ? `${fmt(mm, 4)} mm` : "unknown";
-        };
-        return `${thickness ? "Thickness differs" : "Schedules differ"} at layer ${index + 1}: A ${at(baseline)}, B ${at(candidate)}`;
-    }
-    if (!current) return "Current layer";
-    const count = layers.changedAmounts;
-    const first = current.index < layers.firstChange?.index;
-    const next = current.nextZMm === null ? "" : ` · ${first ? "first" : "next"} ${fmt(current.nextZMm, 4)} mm`;
-    return `Current layer · ${count ? `${count} changed` : "Path and filament totals match"}${next}`;
 }
 
 function layerChange(current, side) {
@@ -2795,47 +2731,35 @@ function layerChange(current, side) {
     return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
 }
 
-function comparisonFacts(c) {
-    if (c.kind !== "toolpath" || !c.detail?.comparability) return [];
-    const { a, b } = c.sides;
-    const shared = [], different = [];
-    const field = (label, value) => {
-        const left = value(a), right = value(b);
-        if (left && left === right) shared.push([label, left]);
-        else if (left || right) different.push([label, left || "–", right || "–"]);
-    };
-    field("Version", (s) => shortHash(s, s === a ? b : a));
-    if (a.placement !== b.placement || !c.changedInputs.includes("placement")) field("Placement", (s) => s.placement);
-    else if (a.modelToBed && b.modelToBed) {
-        const origin = (s) => [3, 7, 11].map((i) => fmt(s.modelToBed[i], 3)).join(", ") + " mm";
-        if (origin(a) !== origin(b)) field("Model origin", origin);
+function sideTitle(c, side) {
+    if (c.kind === "geometry") {
+        const layer = layers.get(c[side])?.layer;
+        return [geometryVersion(c, side), layer?.info.source.sha256].filter(Boolean).join("\n");
     }
-    field("Engine", (s) => s.engine);
-    field("Printer", (s) => s.printer);
-    field("Process", (s) => s.process);
-    field("Filament", (s) => s.filaments?.join(", "));
-    field("Region", (s) => {
-        const region = s.region && regionCaption({ name: s.regionName, label: s.region });
-        if (a.region !== b.region || !c.changedInputs.includes("region")) return region;
-        return [region, s.centerMm && `at ${s.centerMm.join(", ")} mm`, s.axis && `axis ${s.axis.join(", ")}`].filter(Boolean).join(" · ");
-    });
-    field("Local", (s) => s.local);
-    const out = [el("p", { class: "status", text: comparisonMeta(c) })];
-    for (const check of c.detail.checks ?? []) {
-        if (check.status === "unverified" && check.reason) out.push(el("p", { class: "muted", text: `${check.name}: ${check.reason}` }));
+    const slice = sliceById(c[side]);
+    return slice ? [sliceSource(slice), slice.preset, c.sides[side].sha256, slice.sliceId].filter(Boolean).join("\n") : sideName(c, side);
+}
+
+function sideMark(c, side) {
+    const mark = toolpathMark(side);
+    mark.title = sideTitle(c, side);
+    return mark;
+}
+
+// One table for anything shown per side: a value both sides share spans both columns, muted.
+function abTable(c, parts) {
+    const table = el("table", { class: "sides" }, el("tr", {}, el("th", {}), el("th", { scope: "col" }, sideMark(c, "a")), el("th", { scope: "col" }, sideMark(c, "b"))));
+    for (const p of parts) {
+        const changed = p.changed ?? p.a !== p.b;
+        const row = el("tr", { class: [p.sub && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
+            el("th", { scope: "row", text: p.label }));
+        // A value only one side recorded splits the row without counting as a change.
+        const muted = changed ? "" : "same";
+        if (p.span || (!changed && p.a === p.b)) row.append(el("td", { colspan: "2", class: muted, text: p.span ?? p.a }));
+        else row.append(el("td", { class: muted, text: p.a }), el("td", { class: muted, text: p.b }));
+        table.append(row);
     }
-    if (different.length) {
-        const table = deltaTable(["", toolpathMark("a"), toolpathMark("b")], different);
-        table.classList.add("inputs");
-        out.push(table);
-    }
-    if (shared.length) out.push(heading("Shared"), facts(shared));
-    const refs = ["a", "b"].map((key) => {
-        const side = c.sides[key], slice = sliceById(c[key]);
-        return [key.toUpperCase(), [side.version, slice?.label, slice?.sliceId ?? side.sliceId].filter(Boolean).join(" · ")];
-    });
-    out.push(el("details", {}, el("summary", { text: "Toolpath sources" }), facts(refs)));
-    return out;
+    return table;
 }
 
 // ---------- Toolpath inspector ----------
@@ -3220,10 +3144,7 @@ function placementPop(d) {
         const placement = d.face ? { faceNormal: values.slice(0, 3), rotateZDeg: values[3] }
             : { rotateXDeg: values[0], rotateYDeg: values[1], rotateZDeg: values[2] };
         if (center.every(Number.isFinite)) placement.center = center;
-        submit({ kind: "place", version: d.version, placement }, () => {
-            closePop();
-            selectObject("model");
-        });
+        submit({ kind: "place", version: d.version, placement }, closePop);
     };
     rows.push(popFoot("Place", add, !version));
     return rows;
@@ -3329,20 +3250,49 @@ function setDrawer(open) {
 $("drawer-toggle").addEventListener("click", () => setDrawer(!document.body.classList.contains("drawer-open")));
 narrow.addEventListener("change", () => setDrawer(false));
 
-function showTab(name) {
-    if (name !== "scene") highlightModifier(false);
-    for (const [tab, panel] of [["tab-scene", "panel-scene"], ["tab-review", "panel-review"]]) {
-        const on = tab === `tab-${name}`;
-        $(tab).setAttribute("aria-selected", String(on));
-        $(tab).tabIndex = on ? 0 : -1;
-        $(panel).hidden = !on;
-    }
+// Each list tab keeps its scroll for its list and for its selected object's inspector.
+function rememberScroll(tab) {
+    if (LIST_TABS.includes(tab)) (selected[tab] ? drillScroll : listScroll)[tab] = $(`panel-${tab}`).scrollTop;
 }
-for (const name of ["scene", "review"]) $(`tab-${name}`).addEventListener("click", () => showTab(name));
-for (const tab of ["tab-scene", "tab-review"]) {
-    $(tab).addEventListener("keydown", (event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        const next = tab === "tab-scene" ? "review" : "scene";
+
+function restoreScroll(tab) {
+    if (LIST_TABS.includes(tab)) $(`panel-${tab}`).scrollTop = (selected[tab] ? drillScroll : listScroll)[tab] ?? 0;
+    scrollPending = false;
+}
+
+// The list tabs share one list and one inspector, which move to the open tab.
+function showTab(name, render = true) {
+    if (state && !visibleTabs(state).includes(name)) name = "scene";
+    const changed = name !== activeTab;
+    if (changed) rememberScroll(activeTab);
+    if (name !== "scene") highlightModifier(false);
+    activeTab = name;
+    for (const tab of PANEL_TABS) {
+        const on = tab === name;
+        $(`tab-${tab}`).setAttribute("aria-selected", String(on));
+        $(`tab-${tab}`).tabIndex = on ? 0 : -1;
+        $(`panel-${tab}`).hidden = !on;
+    }
+    if (LIST_TABS.includes(name)) $(`panel-${name}`).append($("tree"), $("inspector"));
+    if (render && state && changed) {
+        renderObjects();
+        renderSectionCard();
+        restoreScroll(name);
+    } else if (changed) scrollPending = true;
+}
+for (const name of PANEL_TABS) {
+    const tab = $(`tab-${name}`);
+    tab.addEventListener("click", () => {
+        pendingSelect = null;
+        showTab(name);
+    });
+    tab.addEventListener("keydown", (event) => {
+        const shown = visibleTabs(state);
+        const at = shown.indexOf(name);
+        const next = { ArrowLeft: shown[(at + shown.length - 1) % shown.length], ArrowRight: shown[(at + 1) % shown.length],
+            Home: shown[0], End: shown.at(-1) }[event.key];
+        if (!next) return;
+        event.preventDefault();
         showTab(next);
         $(`tab-${next}`).focus();
     });
@@ -4376,7 +4326,7 @@ function disposeRegion() {
 
 function drawRegion(items) {
     regionOutline = null;
-    const r = regionById(selectedId);
+    const r = regionById(selected.scene);
     if (!r?.mesh) disposeRegion();
     const parent = layers.get(toolpathOnScreen() ? state.toolpath.parent : state?.placement?.version);
     if (!r || !r.available || state.compare || !parent) return;
@@ -5211,7 +5161,6 @@ glCanvas.addEventListener("pointerup", (event) => {
         if (hitModifier(event)) {
             const slice = sliceById(state.toolpath.key);
             chooseRegion(slice, slice.modifiers[0]);
-            showTab("scene");
             selectObject(slice.id);
             if (narrow.matches) setDrawer(true);
             $("inspector").querySelector(".modifier-section")?.scrollIntoView({ block: "nearest" });
@@ -5840,7 +5789,7 @@ function connect() {
         if (message.type === "state") {
             // Skip states superseded while a large mesh was still loading.
             latestState = message.state;
-            enqueue(() => (latestState === message.state ? applyState(message.state) : undefined));
+            enqueue(() => (latestState === message.state ? applyState(message.state, message.origin === viewId) : undefined));
         }
         else if (message.type === "screenshot") enqueue(() => answerScreenshot(message));
     };

@@ -46,8 +46,8 @@ and check `status` before relying on the current view.
 |---|---|
 | `load` | Load `files` (`replace` defaults to true) and fit the view. The first file is the model. With `version: true`, add the files as versions of the loaded model instead (another git ref or file of the same part); a version whose centre is far from the model's gets a frame warning. Returns bounds in mm and any `warnings`. |
 | `place` | Preview the model on the bed before slicing. Give `placement` to create or reuse a pose, or `id` from `status.placements` to select one. Optional `version` is a loaded version id. Returns the active placement, including its `options` and preview matrix `toBed`. Hides paths without modifying them or the STL. |
-| `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (classify both solids) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId` and `material`; optional `summary` is one line for the user. |
-| `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: toolpath keys), optional `show` and `summary`. Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). Use `retry: true` to rerun an interrupted Overlay. `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
+| `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (classify both solids) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId` and `material`; optional `summary` is one line saying what B tests. |
+| `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: toolpath keys), optional `show` and `summary` (one line saying what B tests). Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). Use `retry: true` to rerun an interrupted Overlay. `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
 | `remove` | Remove an added version, custom placement, other model, toolpath (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached toolpath, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or toolpath also removes its comparisons; findings on those move to the model. The panel offers Undo. Source and toolpath files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed toolpath is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
@@ -69,7 +69,7 @@ and check `status` before relying on the current view.
 | `save_region` | Save a Region on the loaded model without slicing: a `target` (optionally with `source`), or a `toolpathKey` with a local modifier. Give `regionId` and `name` to rename. Returns `regionId`, label and the span on the selected placement. |
 | `slice` | Slice a loaded `version` or one STL in `files`. Give `profileId` or inline `machine`, optional `engine`, `process`, `filaments` and `overrides`. Use `placementId` or `placement` to override the selected pose. A modifier takes `regionId` or `target`. Returns `toolpathKey`, `profileId`, `regionId` with a Region, `sliceId` and artifacts. |
 | `inspect_settings` | A toolpath's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `toolpathKey`, `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
-| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line. Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
+| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
 | `export_project` | Export a reviewed Bambu Studio toolpath (`toolpathKey`, `sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the toolpath's recorded path) and `bambustudio`. See below. |
 | `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `model` (its `key`), `regions` (with `span` or `spanError` on the selected placement), `sliceProfiles`, `toolpaths`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
@@ -202,8 +202,8 @@ or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 
 Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile**
 holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful
-job supplies one automatically. Select it under **Model → Slice profiles** to name it and open linked
-toolpaths. A name change leaves the ID and saved jobs intact. Different settings make a new profile.
+job supplies one automatically. The user sees it under **Profiles**, with links to its toolpaths. Name it
+with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
 
 To compare two versions with the same setup, call `slice` once per `version` with the same `profileId`.
 Choose each version's placement separately and pass any local modifier on that call. On `profile_changed`,
@@ -491,7 +491,9 @@ fails and says so.
 - **Name both sides.** Read `sides.a` and `sides.b` on `compare_slices`, `compare` or
   `status.comparisons`. Give the version and global settings or process for each toolpath. Include
   every `changedInputs` dimension and identify `unknownInputs` separately. `changeLabel` describes
-  the change; `summary` is the supplied note. Distinguish global walls from local walls in a
+  the change. `summary` is the line below the pinned comparison row: say what B tests, such as
+  **Local wall count from 5 to 10 mm** or **Bambu Studio on the H2D**. The panel's table already names
+  each side's Version and Slice profile, so don't repeat them. Distinguish global walls from local walls in a
   **Print Z** range. Use the inherited printer, process and filament names for OrcaSlicer wrappers.
 - **Requested and effective are separate.** `requested` is `job.json` (the presets and overrides asked
   for). `effective` comes from the G-code config block. Use `settings.effect` to check the commands.
@@ -561,7 +563,7 @@ A canvas reviews one model. Expand a version under **Versions** without switchin
 **+ Add placement** is below that version's choices, even when it only has Upright. Selecting
 a placement shows that pose and filters **Toolpaths**, which names the version and placement.
 Unmatched G-code and the two sides of an open toolpath comparison have separate labels.
-**Comparisons** stays global: either side can be any saved toolpath across placements and versions
+**Compare** lists every comparison: either side can be any saved toolpath across placements and versions
 for toolpaths, or any loaded version for geometry in the original STL frame. The user
 adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
 one the user removed unless asked. To hand over a review, add the comparison that matters with
@@ -572,7 +574,7 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
 - **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
   `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for material unique
   to A, unique to B and shared by both (ice blue). In **Volumes**, **Only here** is
-  the exclusive volume and **Difference (B − A)** compares the two **Total** values.
+  the exclusive volume and **Δ** compares the two **Total** values (B − A).
   These come from the two STLs,
   with or without a diff report. An enclosed version has zero exclusive volume.
   Diagonal stripes distinguish separate depths. Use **Section** to inspect the boundary.

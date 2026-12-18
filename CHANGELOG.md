@@ -9,12 +9,12 @@ Earlier versions were not tagged.
 
 ### Added
 - **Slice profiles** share printer, process, ordered filaments and global overrides across versions
-  in the session. Name a setup in Model or with `save_slice_profile`, then reuse its `profileId`
-  with `slice`. Saved toolpaths keep their original settings.
+  in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`.
+  **Profiles** lists them. Saved toolpaths keep their original settings.
 - **Regions** list where local changes apply, once per model and shared by all its versions. A
   volume (box, cylinder, sphere or STL mask) follows the model in every placement; a **Print Z**
   range stays at the same height above the bed. Earlier jobs supply their Regions. Select one in
-  Model to see it in the view, name it and open its toolpaths. A name leads the shape and size, as
+  Model to see it in the view and open its toolpaths. A name leads the shape and size, as
   in **Lid · Box 20 × 20 × 5 mm**. Save one with `save_region`, then
   pass its `regionId` to `slice` or `analyze`. STL masks are pinned with the Region.
 - Slicing modifiers accept a sphere or a closed STL mask in the model's own coordinates, with the
@@ -44,8 +44,7 @@ Earlier versions were not tagged.
 - **Toolpaths** replaces **Slices** in Model. `status` lists `toolpaths` and `sliceProfiles`.
   `list_presets` discovers installed presets and settings; `list_profiles` remains an alias.
 - **Comparisons** shows both versions and their settings, including when geometry, placement,
-  presets and local settings change together. The inspector groups shared inputs and compares
-  differences side by side.
+  presets and local settings change together.
 - The modifier detail and toolpath names say **Print Z** for height ranges, as in
   **Print Z 5–10 mm · Walls 4**. A range above the placed model reports
   **Print Z ends at 10 mm; this placement is 8 mm tall.** A Print Z endpoint taken from a section
@@ -64,6 +63,24 @@ Earlier versions were not tagged.
   `status` has that `name`.
 - Removing a comparison moves its notes to the model set and takes the comparison out of their
   saved view. Undo restores both.
+- The panel has a tab for each kind of top-level object: **Model** (Versions, Placements, Toolpaths
+  and Regions), **Profiles**, **Compare** and **Review**. Profiles and Compare show once they have
+  content. Selecting a row pins its type above it and shows its inspector below. **‹** beside the
+  type returns to the list. Profiles and Compare rows start at the same edge in both views.
+  A link opens the related object in its own tab; a toolpath, version or comparison the
+  agent shows opens in its tab. Inspectors no longer link to Review items; use Review's Subject
+  filter. Slice profile and Region names are set by the agent.
+- Review groups indent nested items to the group's label, and the guide ends at the last one.
+- A comparison shows **Agent** or **User** beside its type and the `summary` below the pinned row.
+  The list and inspector use the same Version names. One table gives A and B for each part
+  (Version, Placement, Slice profile and any Local modifier): a part
+  both sides share shows once, and a changed part lists what changed inside it. When the presets
+  differ, only the overrides are listed. An **Unverified** row names checks that couldn't be
+  verified. Findings, Estimates, Support material and Layers follow with a neutral Δ. Compare rows say
+  which parts differ, as in **Version and Slice profile differ**. Hashes, job IDs and the input checks
+  stay in `status`.
+- Every inspector uses the same section headings, with the source (G-code, Slicer estimate, STL) on
+  the right.
 
 ### Fixed
 - OrcaSlicer slices show the selected printer, process and filament preset names instead of

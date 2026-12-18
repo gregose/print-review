@@ -52,6 +52,28 @@ test("a replaced model cannot receive a previous worker's findings", async (t) =
     assert.deepEqual(review.doc.annotations, []);
 });
 
+test("state broadcasts name the view whose control made the change; panel renames are gone", async (t) => {
+    const dir = tempDir(t);
+    const file = path.join(dir, "cube.stl");
+    writeFileSync(file, binaryStl(boxTriangles()));
+    const review = await new Review({ workspacePath: dir }).start();
+    t.after(() => review.close());
+    await review.run(() => review.load({ files: [file] }, dir));
+    // Load returns on the first topology result; let the check deliver its last update before listening.
+    await review.workerTail;
+    await review.queue;
+    const sent = [];
+    review.server.broadcast = (message) => sent.push(message);
+    await review.handleUi({ kind: "rendering", translucent: true, view: "panel-a" });
+    // The same change as an agent action, queued outside any view.
+    await review.run(() => review.setRendering(false));
+    await review.handleUi({ kind: "rendering", translucent: true });
+    assert.deepEqual(sent.filter((m) => m.type === "state").map((m) => m.origin), ["panel-a", null, null]);
+    for (const message of [{ kind: "rename_profile", profileId: "p", name: "Control" }, { kind: "rename_region", regionId: "r", name: "Lid" }]) {
+        await assert.rejects(Promise.resolve().then(() => review.handleUi({ ...message, view: "panel-a" })), /unknown update/);
+    }
+});
+
 test("a worker startup failure is interrupted, and the inspector can retry", async (t) => {
     const dir = tempDir(t);
     const file = path.join(dir, "cube.stl");

@@ -124,12 +124,17 @@
   <aside id="side" aria-label="Model and review">
     <div class="tabs" role="tablist" aria-label="Panel">
       <button type="button" role="tab" id="tab-scene" aria-controls="panel-scene" aria-selected="true">Model</button>
+      <button type="button" role="tab" id="tab-profiles" aria-controls="panel-profiles" aria-selected="false" tabindex="-1" hidden>Profiles <span id="profiles-count" class="count"></span></button>
+      <button type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false" tabindex="-1" hidden>Compare <span id="compare-count" class="count"></span></button>
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>
     </div>
+    <!-- One list and one inspector move to the open tab. Selecting a row pins it above its inspector. -->
     <section id="panel-scene" role="tabpanel" aria-labelledby="tab-scene">
-      <ul id="tree" aria-label="Model, versions, placements, Slice profiles, toolpaths and comparisons"></ul>
-      <div id="inspector"></div>
+      <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
+      <div id="inspector" hidden></div>
     </section>
+    <section id="panel-profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden></section>
+    <section id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden></section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
       <div id="review-empty" class="empty"></div>
       <div class="review-tools">

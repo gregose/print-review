@@ -185,7 +185,7 @@ test("Toolpath keys resolve the same jobs and cross-panel profile names leave th
     const api = await provider(t);
     const ctx = ctxFor(dir, "profiles", { files: [cube] });
     const other = ctxFor(dir, "alternate", {});
-    const { url } = await api.open(ctx);
+    await api.open(ctx);
     await api.open(other);
     const act = (name, input) => api.act(ctx, name, input);
     const { toolpaths, slices, sliceProfiles } = await act("status");
@@ -198,7 +198,7 @@ test("Toolpath keys resolve the same jobs and cross-panel profile names leave th
     assert.equal(loaded.profileId, a.profileId);
     await act("goto_layer", { ...baseline, layer: 3 });
     const before = await act("status");
-    assert.ok((await post(url, { kind: "rename_profile", profileId: a.profileId, name: "Control" })).ok);
+    assert.deepEqual((await act("save_slice_profile", { profileId: a.profileId, name: "Control" })).profileId, a.profileId);
     assert.equal((await api.act(other, "status")).sliceProfiles.find((p) => p.profileId === a.profileId).label, "Control");
     assert.deepEqual((await act("status")).toolpath, before.toolpath);
     assert.equal((await act("analyze", { ...baseline, deep: false })).version, a.version);

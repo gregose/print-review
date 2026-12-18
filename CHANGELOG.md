@@ -20,9 +20,7 @@ Earlier versions were not tagged.
   to the model, support and interface, including slots that share a nozzle. Inspect tool changes,
   colour paths by filament and compare grams per slot. **Review** checks interface material,
   layer count and contact. Editable Bambu Studio exports verify slot assignments and replay.
-- **Slice profiles** share printer, process, ordered filaments and global overrides across versions
-  in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`.
-  **Profiles** lists them. Saved toolpaths keep their original settings.
+- **Slice profiles** share printer, process, ordered filaments and global overrides across versions in the session. Name a setup with `save_slice_profile`, then reuse its `profileId` with `slice`. Browse **Inspect → Catalogue → Slice profiles** without changing the job on screen. Saved toolpaths keep their original settings.
 - **Regions** list where local changes apply, once per model and shared by all its versions. A
   volume (box, cylinder, sphere or STL mask) follows the model in every placement; a **Print Z**
   range stays at the same height above the bed. Earlier jobs supply their Regions. Select one in
@@ -62,35 +60,11 @@ Earlier versions were not tagged.
   **Print Z ends at 10 mm; this placement is 8 mm tall.** A Print Z endpoint taken from a section
   can be reused in any placement.
 - STL mask labels read **STL mask · <file> · <size> mm**.
-- **Review → Filter** replaces Category with **Source**: user or agent, user, agent, all
-  automated checks, or one check family present in the review. Source is who created an item,
-  not who last edited it. `list_findings` takes the same `source` and keeps `category`.
-- **Review → Filter** replaces Input with **Subject**: the Version, Toolpath, Geometry comparison
-  or Toolpath comparison an item reviewed. A comparison's notes are found by the pair, not by
-  either side. **Kind** adds **Measurement**. Earlier reviews keep their numbers, items and views.
-  `status` gives a `subject` for each version, toolpath and comparison, and `list_findings` takes
-  it as `subject` and accepts `kind: "measurement"`. `inputHash` still selects automated findings.
-  Review rows name the Version or Toolpath a check analysed as the Subject filter does, such as
-  **Feature survival · Original · Walls 2 · Print Z 5–10 mm · Walls 3**. Each toolpath in
-  `status` has that `name`.
-- Removing a comparison moves its notes to the model set and takes the comparison out of their
-  saved view. Undo restores both.
-- The panel has a tab for each kind of top-level object: **Model** (Versions, Placements, Toolpaths
-  and Regions), **Profiles**, **Compare** and **Review**. Profiles and Compare show once they have
-  content. Selecting a row pins its type above it and shows its inspector below. **‹** beside the
-  type returns to the list. Profiles and Compare rows start at the same edge in both views.
-  A link opens the related object in its own tab; a toolpath, version or comparison the
-  agent shows opens in its tab. Inspectors no longer link to Review items; use Review's Subject
-  filter. Slice profile and Region names are set by the agent.
-- Review groups indent nested items to the group's label, and the guide ends at the last one.
-- A comparison shows **Agent** or **User** beside its type and the `summary` below the pinned row.
-  The list and inspector use the same Version names. One table gives A and B for each part
-  (Version, Placement, Slice profile and any Local modifier): a part
-  both sides share shows once, and a changed part lists what changed inside it. When the presets
-  differ, only the overrides are listed. An **Unverified** row names checks that couldn't be
-  verified. Findings, Estimates, Support material and Layers follow with a neutral Δ. Compare rows say
-  which parts differ, as in **Version and Slice profile differ**. Hashes, job IDs and the input checks
-  stay in `status`.
+- **Review → All items → Filter** replaces Category with **Source**: user or agent, user, agent, all automated checks, or one check family present in the review. Source is who created an item, not who last edited it. `list_findings` takes the same `source` and keeps `category`.
+- **Subject** replaces Input: the Version, Toolpath, Geometry comparison or Toolpath comparison an item reviewed. A comparison's notes belong to the pair. **Kind** adds **Measurement**. Earlier reviews keep their numbers, items and views. `status` gives a `subject` for each version, toolpath and comparison. `list_findings` accepts that `subject` and `kind: "measurement"`. `inputHash` still selects automated findings.
+- Removing a comparison preserves the Subject and saved view of questions and discussions. Other findings move to the model. Undo restores the comparison. Unavailable links stay named.
+- **Review** and **Inspect** are the two top-level destinations. A fresh model opens in Inspect; a selected discussion opens in Review. Browse Versions, Placements, Toolpaths and Regions under **Inspect → Catalogue → Model**. The agent can name Slice profiles and Regions.
+- A comparison shows its author and summary. Shared inputs appear once. Aligned A and B columns show what differs in the Version, Placement, Slice profile and any Local modifier. **Unverified** identifies incomplete checks. On a toolpath pair, **Layers** shows available layer evidence before whole-job estimates and support. Differences are B minus A. Hashes, job IDs and input checks remain in `status`.
 - Every inspector uses the same section headings, with the source (G-code, Slicer estimate, STL) on
   the right.
 

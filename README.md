@@ -6,13 +6,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-25796A" alt="MIT license"></a>
 </p>
 
-**[Install print-review](#quick-start)** to open an STL in a shared GitHub Copilot canvas. Ask your agent to check a tight fit, try a different orientation or show where your slicer adds support.
+**[Install print-review](#quick-start)** to review an STL with your agent in a shared GitHub Copilot canvas. Pin a question in **Review**, follow a reply into **Inspect** to check a measurement or compare toolpaths, then go back to the same discussion and draft.
 
-> Which way should I print this to use less support? Show me both orientations side by side.
+While you inspect the part, your agent can try settings and orientations without moving your view or filling the catalogue with trial jobs. Ask it to share just the comparison that matters.
 
-![Upright and tilted Copilot toolpaths at layer 61. Green tree supports branch up to the goggles and earpieces. The inspector compares print time, filament and support.](docs/images/toolpath-comparison.png)
+> Try tilting the model −45° about X in the background. Which orientation uses less support? Share the upright and tilted toolpaths side by side.
 
-**Print it upright.** Tilting the mascot −45° about X adds long support branches under the goggles. Upright uses **0.12 g less support** and cuts **24 seconds** from OrcaSlicer's time estimate.
+![Upright and tilted Copilot toolpaths through layer 61 at 12.2 mm. Inspect shows 0.33 g of green tree supports upright versus 0.45 g tilted, and print estimates of 13m 18s versus 13m 37s.](docs/images/toolpath-comparison.png)
+
+**Print it upright.** For this model and setup, the upright toolpath uses **0.12 g less support** and cuts **19 seconds** from OrcaSlicer's time estimate.
 
 ## Quick start
 
@@ -77,7 +79,7 @@ Use **Reply** to discuss the question. To pick a Version or Toolpath, select **C
 
 > Open `copilot.stl`. Measure across the earpieces and pin the overall dimensions. Slice it upright in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 58 and link the Z section so I can see the walls and infill.
 
-![Copilot with an 18.22 mm measurement across the earpieces and colored extrusion paths on the section above the goggles.](docs/images/model-measurement.png)
+![An 18.22 mm span across the earpieces and colored paths on the linked section. Layer 58 ends at Print Z 11.6 mm; Cut Z is 11.5 mm. Review shows both measurements.](docs/images/model-measurement.png)
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
@@ -93,7 +95,7 @@ With a matching placed toolpath visible, the layer rail moves the linked Z cut. 
 
 > Keep `copilot.stl` upright and add a second placement tilted −45° about X. Show me which parts touch the bed.
 
-Ask your agent to prepare orientations. Under **Inspect → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
+Ask your agent to prepare orientations. Under **Inspect → Catalogue → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
 
 ### Slice
 
@@ -105,9 +107,9 @@ Ask your agent to find compatible printer, nozzle, process and filament presets.
 
 Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
 
-> Slice both placements in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Show the paths side by side through 12.2 mm.
+> Slice upright in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Try the tilt as a trial with the same settings. Compare support and time, then share the pair through 12.2 mm.
 
-In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
+In the opening example, the G-code accounts for **0.33 g of support upright** and **0.45 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.62 g respectively, including support. Only the tilted job continues past layer 72. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
 **Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
 
@@ -117,11 +119,11 @@ In a comparison, **Estimates** shows each slot's weight below **Filament**. The 
 
 **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** filters paths by slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**. **Inspect** shows estimates per slot.
 
-In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
+In **Review → All items → Filter**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
 
 > Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
 
-On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA layers and OrcaSlicer placed one. Both reached the underside at Z 10 mm. Select the Toolpath as the **Subject** in **Review** and filter by **Support interface** to inspect differences.
+On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA interface layers and OrcaSlicer placed one. Open **Inspect → Layers** on the pair. At **Difference** (9.8 mm), Studio prints interface and OrcaSlicer prints support. At **Contact** (10.0 mm), both print interface.
 
 **Feature survival** shows which features made it into a placed toolpath. Select the toolpath to see the finding count below **Layers**. In **Review**, filter by the toolpath's **Subject** and choose a numbered row to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
@@ -139,11 +141,13 @@ Toolpaths of a revised design compare by print height: a finding is **resolved**
 
 ### Compare
 
-> Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.
+> Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a question on the wider earpiece so I can choose between Original and Extended.
 
-![Geometry Overlay shows the teal baseline, the violet earpiece extension and its numbered clearance note.](docs/images/geometry-comparison.png)
+![Review question 35 beside the teal original and violet earpiece extension. A reply asks for the width. The agent links Compare shapes and Show width, with Reply and Choose available.](docs/images/geometry-comparison.png)
 
-**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline and the [report's added material](docs/development.md#diff-report-format) in the two versions' **Auto** colors.
+**The extension takes the width from 18.22 to 20.22 mm.** Both [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces, so **Overlay** uses the [report's added material](docs/development.md#diff-report-format) rather than a calculated solid difference.
+
+In question **#35**, open **Compare shapes** to see the versions side by side or **Show width** to inspect measurement **#36**. **Back to #35** restores your draft. The question stays unanswered until you post a choice.
 
 **A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it any time in **Model → Versions**. In **Flip**, choose a version or press **Space** to switch.
 
@@ -167,9 +171,9 @@ Check the available settings, units and ranges for the installed presets. An ove
 
 Ask for one height range, box, cylinder, sphere or STL mask per toolpath. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
 
-> Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain toolpath.
+> Use `masks/crown-mask.stl` to raise the infill in the head to 40%. Show the mask and paths on layer 45 with the section linked.
 
-**Model → Regions** lists where local changes apply, once for the model and shared by all its versions. A box, cylinder, sphere or STL mask follows the model in every placement. A **Print Z** range is measured from the bed, so it stays at the same height whatever the placement. Select a Region to see it in the view, name it, check its Print Z span on the selected placement or open the toolpaths that use it.
+**Model → Regions** lists where local changes apply, once for the model and shared by all its versions. A box, cylinder, sphere or STL mask follows the model in every placement. A **Print Z** range is measured from the bed, so it stays at the same height whatever the placement. Select a Region to see it in the view, check its Print Z span on the selected placement or open the toolpaths that use it. Ask your agent to name it.
 
 > Use the Print Z 5–10 mm Region on both the original and the smaller cavity, with three walls on one and four on the other.
 
@@ -183,13 +187,13 @@ Boxes, cylinders, spheres and STL masks appear as a glass shell with rings at pr
 
 The model keeps its own eye, color and **Solid** or **Translucent** setting. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
 
-![A blue glass shell and contour rings show the ellipsoid crown-mask.stl over the Copilot mascot's head. Section is linked at layer 45, 9 mm. Red crosshatch paths are closer together inside the dashed ring. Modifiers shows a 14 × 12 × 7 mm mask with 3,968 triangles over layers 41–72 and 15% global versus 40% local infill.](docs/images/modifier-mask.png)
+![A blue ellipsoid marks the crown mask above layer 45 at Print Z 9 mm and Cut Z 8.9 mm. Inspect shows a 14 × 12 × 7 mm mask over layers 41–72 with 15% global and 40% local infill.](docs/images/modifier-mask.png)
 
 **Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 
 ### Export
 
-> Keep the five-wall reinforcement from 4 to 8 mm. Export that toolpath as an editable Bambu Studio project.
+> Slice the original upright in Bambu Studio for a Bambu Lab A1 with a 0.4 mm nozzle, 0.20mm Standard, Bambu PETG HF and High Temp Plate. Export the project and check what changes when Studio re-slices it.
 
 Bambu Studio writes an editable `.3mf` and re-slices the project on its own. The plugin automatically checks the settings, placement, toolpaths and estimates against the reviewed toolpath without moving your view. Settings discovered only by a sample toolpath work for slicing but can't be saved as project overrides.
 
@@ -199,9 +203,9 @@ If verification fails, the project and `export.json` stay in the session. Your a
 
 When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
 
-![Comparisons opens an ordinary upright A1 toolpath of the Copilot mascot (A) against Bambu Studio's re-slice of its project (B). Extrusion unchanged, 16m 30s against 16m 25s. Settings that differ ends with X, Y and travel acceleration: 6000 on A, 12000, 12000 and 9000 on B.](docs/images/export-differences.png)
+![All 72 layers of the upright A1 re-slice. Inspect reports unchanged extrusion, different effective acceleration limits and estimates of 16m 30s for the reviewed job and 16m 25s for the project.](docs/images/export-differences.png)
 
-This ordinary A1 toolpath came from Bambu Studio's command line, which caps acceleration on the A1, A1 mini and A2L. The project keeps the printer's own limits, as the app does, so the re-slice is estimated 5 s faster. Extrusion is unchanged. The drying lists differ because a project keeps each filament's full lists. A modifier toolpath is sliced from a project, so the five-wall export above verifies.
+**This export failed verification.** Extrusion was unchanged, but Bambu Studio's command line capped X, Y and travel acceleration at 6,000 mm/s². The project kept the A1 limits of 12,000 mm/s² for X and Y and 9,000 mm/s² for travel. The standalone re-slice changed the acceleration command and cut five seconds from the estimate. The project also kept the full filament drying lists.
 
 ## Working with your agent
 

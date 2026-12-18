@@ -50,30 +50,17 @@ exceed the automatic containment budget. **Retry** completes with 2,304,000 mm³
 
 ## Export differences
 
-Download and check the [original Copilot STL](#prepare-the-model-and-the-comparison)
-below. In a fresh **Copilot · Re-slice review** panel, slice it upright with automatic
-centring and no modifiers in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`,
-`0.20mm Standard @BBL A1`, `Bambu PETG HF @BBL A1` and `High Temp Plate`. Export the slice
-as an editable 3MF.
+Download and check the [original Copilot STL](#prepare-the-model-and-the-comparison) below. In a fresh **Copilot · Re-slice review** panel, slice it upright with automatic centring and no modifiers in Bambu Studio 02.09.02.62. Use `Bambu Lab A1 0.4 nozzle`, `0.20mm Standard @BBL A1`, `Bambu PETG HF @BBL A1` and `curr_bed_type: "High Temp Plate"`. Pass the reviewed `toolpathKey` to `export_project`.
 
-All three stages report **Extrusion unchanged**. The command line capped the reviewed slice's
-X, Y and travel acceleration at 6000 mm/s². The project keeps the A1's 12000 and 9000, so the
-`M201` line, the three acceleration values and the estimate (16m 30s, then 16m 25s) differ. The
-five `filament_dev_*` drying lists also differ: a project keeps each filament's full lists. In one
-of six runs Bambu Studio also changed 11 extrusion moves. Export again if extrusion differs.
+Check `export.json`, starting with the standalone re-slice. This export failed verification. All three stages reported **Extrusion unchanged**, but the reviewed job capped X, Y and travel acceleration at 6000 mm/s². The project kept 12000 for X and Y and 9000 for travel. The `M201` command and the estimate (16m 30s versus 16m 25s) changed. The five `filament_dev_*` drying lists also differ because the project keeps the full lists. If the outcome changes, use the actual result in the capture and caption.
 
-In **Inspect → Catalogue → Comparisons**, open the original job against **Re-slice** with **Flip** on B and show all 72 layers (0.2–14.4 mm). Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `50`. Fold the **Role** key and scroll **Inspect** until **Settings that differ** ends at the bottom of the panel. Capture the whole dark 1280 × 1000 panel as `export-differences.png`.
+In **Inspect → Catalogue → Comparisons**, open the recorded job against **Re-slice** with **Flip** on B. Use `goto_layer` with `height: 14.4` and `below: 100` to show all 72 layers. Set the camera target to `[9.15,3,6.6]`, direction `[-0.27,-1,0.46]` and distance `54`. Fold **Role** and leave **Inspect** at the top with the standalone result, effective settings and both estimates visible. Capture the whole dark 1240 × 1110 panel as `docs/images/export-differences.png`.
 
 ## Prepare the model and the comparison
 
-Use the current build in a fresh session, with an empty review and the dark theme. Check
-`status.provider.build` against the checkout. Capture the **whole panel** for the
-README and just the **viewport** for the gallery. Both include controls that the `screenshot`
-action omits.
+Use the current build in a fresh session with an empty review and the dark theme. Check `status.provider.build` against the checkout. Capture the **whole panel** for the README and just the **viewport** for the gallery. Both include controls that the `screenshot` action omits.
 
-The examples use [Copilot by Martin Woodward](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl)
-under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Keep all STLs, reports
-and slice jobs outside the checkout. From the repository root, in one shell:
+The examples use [Copilot by Martin Woodward](https://github.com/martinwoodward/octoprints/blob/d5c2b0d7807463a1a559c8f97f907ceaaf3426fe/models/copilot/copilot.stl) under [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/). Keep all STLs, reports and slice jobs outside the checkout. From the repository root, in one shell:
 
 ```sh
 work=$(mktemp -d)
@@ -82,11 +69,7 @@ curl -fsS "https://raw.githubusercontent.com/martinwoodward/octoprints/$rev/mode
 echo "26dad79fa9c74ff682e72f46619460d75f6d73d51c71677723a629dd9c3c6dde  $work/copilot.stl" | shasum -a 256 -c -
 ```
 
-Stop on a hash mismatch. The following Node command uses the repository's STL reader and
-writer. It stretches one earpiece by up to 2 mm, keeping Y, Z and all vertices at or below
-X = 16.5 mm unchanged. For this outward-facing patch, the new faces and the reversed old
-faces meet along an unchanged rim and enclose the added material. This shortcut is specific
-to the pinned mesh. The canvas reads the [supplied report](development.md#diff-report-format).
+Stop on a hash mismatch. The following Node command uses the repository's STL reader and writer. It stretches one earpiece by up to 2 mm, keeping Y, Z and all vertices at or below X = 16.5 mm unchanged. For this outward-facing patch, the new faces and the reversed old faces meet along an unchanged rim and enclose the added material. This shortcut is specific to the pinned mesh. The canvas reads the [supplied report](development.md#diff-report-format).
 
 ```sh
 node --input-type=module - "$work" <<'JS'
@@ -119,8 +102,7 @@ writeFileSync(join(dir, "diff", "report.json"), JSON.stringify({ inputs }));
 JS
 ```
 
-For the modifier screenshot, write an ellipsoid mask over the head in the model's own STL
-coordinates. It stretches the plugin's 3,968-triangle unit sphere:
+For the modifier screenshot, write an ellipsoid mask over the head in the model's own STL coordinates. It stretches the plugin's 3,968-triangle unit sphere:
 
 ```sh
 mkdir "$work/masks"
@@ -142,7 +124,7 @@ echo "487e820ed37fdaafec8749bc6d417580bffe723e9ab6f6a89c5350745d8069ad  $work/ma
 
 ## Slice the original twice
 
-Use the installed OrcaSlicer on macOS (2.5.3 for these captures). Check the exact preset names with `list_profiles`. Load `copilot.stl`, select **Upright**, and slice. Then use `place` to rotate by **−45° about X** and slice the same file again. Leave XY on automatic centring. Use these inputs for both runs, adding `files` with the original STL:
+Use the installed OrcaSlicer on macOS (2.5.3 for these captures). Check the exact preset names with `list_presets`. Load `copilot.stl` in **Copilot · Print orientation** and slice it upright. Add `files` with the same original STL to both requests and leave XY on automatic centring:
 
 ```json
 {
@@ -160,21 +142,20 @@ Use the installed OrcaSlicer on macOS (2.5.3 for these captures). Check the exac
 }
 ```
 
-Keep both slice IDs. Check the recorded rotations and `inspect_settings` for mismatches.
-Use the actual new figures if profiles, layer schedules or estimates change.
+1. Retain the returned `toolpathKey` as A. Check `inspect_settings` for mismatches. Use `load_gcode` to show A at `layer: 57`, `below: 0`, `syncSection: true`. Wait for its checks and record the catalogue and Review numbers.
+2. Repeat `slice` with `{"placement":{"rotateXDeg":-45},"trial":true}` added to the same request. This creates B without changing the shared placement. Pass B's exact trial key to `inspect_settings` and to `layer_stats` with `layer: 60`. Check the returned job and G-code hashes, model frame and Print Z (12.2 mm here).
+3. Call `compare_slices` with `{"baseline":{"toolpathKey":"<A>"},"candidate":{"toolpathKey":"<B>"}}`. Confirm `pose comparison`, `trial: true` and no `comparisonId`. Read the support delta from `support.total.observed.weightG.delta` and the estimate delta from `totals.estimatedPrintS.delta`. Refresh and reopen the same panel. A should still be on layer 58, with no trial job, profile, comparison or new Review items. `show: false` alone lists an ordinary shared comparison.
+4. Repeat the comparison with `share: true` and a summary based on the measured deltas. Here it was “Upright: 0.12 g less support, 19 s faster.” Check that repeating the request returns the same comparison. Reopen it from **Inspect → Catalogue → Comparisons** and verify both bindings against the original job and G-code hashes. The saved pair uses the shared copies, not the trial directory.
 
 ## Frame the captures
 
-Check the interaction before capturing: start a reply, open **Inspect**, then choose **Measure → Circle** and the named side of a geometry pair. Pick a rim. Use **Back to pair**, then **Back to #** and attach the measurement. At narrow widths, reduce the sheet and confirm the question, both flanges and both layer grips remain accessible in their respective views.
+Use a fresh review for each example. Set the panel size at 100% zoom and device scale 1 before framing. Use **Solid** and **Auto** model colors. Once the viewer is attached, use `set_view` with the camera values below and `zoom: 1`. Frame the part before saving an item so its number returns to that view. For example:
 
-Use a fresh review for each shot with the same slice jobs. Set the viewport before opening the
-view, at 100% zoom and device scale 1. Choose **View → Front** after loading the scene.
-For regular model shots use **Solid** and **Auto** on the version swatch. To show an inner
-feature, switch to **Translucent** without moving the camera. Frame the part before recording
-an item so selecting its Review number restores the shot.
-The framing below uses CSS pixels from the panel's top left. Drag with the left button to
-orbit, scroll to zoom, then drag with the right button to pan. Wheel values are pixel
-`deltaY` (negative zooms in). Adjust framing if the controls move in a later release.
+```json
+{"camera":{"target":[9.15,2.9,7.5],"direction":[0.275,-0.8363,0.4743],"distance":34.5,"zoom":1}}
+```
+
+For the gallery's pointer coordinates, start at **View → Front**. Drag with the left button to orbit, scroll to zoom and drag with the right button to pan. Coordinates are CSS pixels from the panel's top left. Negative wheel `deltaY` zooms in.
 
 ### Extensions gallery
 
@@ -190,55 +171,21 @@ The gallery reads this file from the pinned revision. Keep `assets/logo.png` as 
 
 ### README screenshots
 
-1. **`docs/images/model-measurement.png`** — 1280 × 754, title **Copilot · Layer inspection**.
-   Load the original and show the upright slice at index 57, `below: 0`, `syncSection: true`.
-   Wait for **Mesh integrity** and **Feature survival**. Orbit from (450, 340) by (−36, 56),
-   wheel −520, pan by (85, −10). Measure `distance` from `[0.04284882, 4.49295521, 5.49276018]`
-   to `[18.26684952, 4.49295521, 5.49276018]` in STL coordinates, then `extents`. Select
-   **18.22 mm** in **Review**. Check the outlined endpoints and line, the label's Distance
-   and Add note icons, layer 58 at 11.6 mm, the linked 11.5 mm cut and alignment of the
-   colored walls with the mesh.
-   Linked Z shows no Section slider. The original's intersecting faces prevent a solid volume.
-2. **`docs/images/geometry-comparison.png`** — 1280 × 754, title **Copilot · Earpiece clearance**.
-   Run `diff` with `copilot.stl` as baseline, `copilot-earpiece.stl` as candidate and `diff`
-   as `diffDir`. Check both `inputHashCheck` values are `match`. In **Overlay**, orbit from
-   (470, 340) by (−38, 25), wheel +60, pan by (0, −8). Use `annotate` with the returned
-   `comparisonId` at `[20.26685, 3.574955, 5.56276]`: “The earpiece extends 2 mm farther.
-   Check clearance on this side.” Choose **Review → All items → Filter → Kind → Note**, then close
-   Filter. Leave both version swatches on **Auto**. Check **A - Baseline** and
-   **B - copilot-earpiece.stl · Added** in the key, with the letters on the versions'
-   colors and the outlined **× Exit** button on the right. Both inputs have intersecting
-   faces, so the supplied mesh shows the extension and the key gives the reason
-   classification is unavailable.
-3. **`docs/images/toolpath-comparison.png`** — 1600 × 965, title **Copilot · Print orientation**.
-   Load the original and use `compare_slices` with upright as baseline, tilted as candidate, `show: true` and a one-line summary of the result from `support.total.observed.weightG.delta` and `totals.estimatedPrintS.delta`: “Upright: 0.12 g less support, 24s faster.” Confirm `pose comparison` and **Side by side**. Set `goto_layer` to `height: 12.2`, `below: 100` to include all layers up to 61. Open the pair in **Inspect** and choose **Fit**. Expand **Role** and check the swatches through **Travel**. Fold the key before framing the parts.
-   Wait for Feature survival on both slices. Check **A - Upright** and **B - X −45°**, the
-   outlined **× Exit**, both slice estimates and both green support bases. Match the A/B marks
-   in **Estimates**, **Support material** and **Layers** to the panes. Print time should
-   show 13m 16s, 13m 40s and +24s; support should show 0.32 g, 0.44 g and +0.12 g.
+1. **`docs/images/toolpath-comparison.png`** — 1440 × 824, **Copilot · Print orientation**. Open the [shared pair](#slice-the-original-twice) in **Side by side**. Use `goto_layer` with `height: 12.2`, `below: 100` for layers 1–61. Set target `[9.15,2.7,6.3]`, direction `[0.32,-0.85,0.425]`, distance `81`. Fold **Role**. Wait for both jobs' checks. Keep both green bases visible and **Inspect** at the top. At layer 73 only B continues. The captured estimates are 13m 18s and 13m 37s, with 1.46 g and 1.62 g of filament. Support calculated from G-code is 0.33 g and 0.45 g.
+2. **`docs/images/model-measurement.png`** — 1130 × 754, **Copilot · Layer inspection**. Load the original and the upright job at `layer: 57`, `below: 0`, `syncSection: true`. Wait for checks. Use the [example camera](#frame-the-captures). Measure `distance` from `[0.04284882,4.49295521,5.49276018]` to `[18.26684952,4.49295521,5.49276018]` in STL coordinates with `label: "Earpiece span"`, then measure `extents`. Select **18.22 mm**. Open **Review → All items → Filter → Kind → Measurement**, then close Filter. Check both endpoints, the 18.22 × 15.60 × 14.42 mm size, Print Z 11.6 mm and Cut Z 11.5 mm. Intersecting faces prevent a solid volume.
+3. **`docs/images/geometry-comparison.png`** — 1090 × 748, **Copilot · Earpiece clearance**. Follow [the exchange below](#earpiece-exchange). Keep the pinned question, the two replies and both links visible beside **Overlay**.
+4. **`docs/images/modifier-mask.png`** — 1200 × 790, **Copilot · Denser head**. Slice the original upright in OrcaSlicer with the same machine, process and filament, `overrides: {"layer_height":0.2}` and no support settings. Add `modifiers: [{"id":"crown","kind":"settings","target":{"shape":"mesh","file":"<work>/masks/crown-mask.stl"},"overrides":{"sparse_infill_density":"40%"}}]`. Verify `observed` over layers 41–72 in `inspect_settings`. Load the job. Use `goto_layer` with `modifier: "crown"`, then `height: 9`, `below: 0`, `syncSection: true`. Set target `[9.15,3.35,9.7]`, direction `[1,-1,0.85]`, distance `37`. Fold **Role**. Scroll **Inspect** to the bottom and move the pointer off the mask. Check the blue shell and dashed ring at Cut Z 8.9 mm, layer 45 at Print Z 9 mm and **Infill** at 15% global and 40% local.
+5. **`docs/images/export-differences.png`** — use the [standalone Studio replay](#export-differences).
 
-4. **`docs/images/modifier-mask.png`** — 1280 × 860, title **Copilot · Denser head**.
-   Slice the original upright once more in OrcaSlicer with the same machine, process and
-   filament, `overrides: {"layer_height": 0.2}` and no support settings. Add
-   `modifiers: [{"id": "crown", "kind": "settings", "target": {"shape": "mesh", "file":
-   "<work>/masks/crown-mask.stl"}, "overrides": {"sparse_infill_density": "40%"}}]`. Check
-   that `inspect_settings` reports the modifier `observed` over layers 41–72. Load the slice.
-   Use dark mode and **Solid**. Use `set_view` with camera target `[9.15,3.35,9.7]`,
-   direction `[1,-1,0.85]` and distance `37`.
-   Then use `goto_layer` with `modifier: "crown"`, followed by `height: 9`, `below: 0` and `syncSection: true`. Fold the **Role** key. Scroll the toolpath in **Inspect** until **Modifiers** ends at the bottom of the panel. Move the pointer off the mask and its row to clear the contact tint.
-   Check layer 45 at 9 mm, the linked 8.9 mm cut, the blue glass shell and rings below the
-   **crown-mask.stl** label, the denser crosshatch inside the short dashed ring, and
-   **Infill 15% → 40%**.
+### Earpiece exchange
+
+1. Run `diff` with `copilot.stl` labelled **Original**, `copilot-earpiece.stl` labelled **Extended** and `diff` as `diffDir`. Check both `diff.inputHashCheck` values are `match`. The intersecting faces prevent solid classification. **Overlay** shows the supplied addition in violet against the teal original. Set target `[10.173,3.301,8.458]`, direction `[0.3211,-0.9214,0.2188]`, distance `34.637`.
+2. Use `annotate` with the returned `comparisonId`, `at: [20.26685,3.574955,5.56276]` and “Which earpiece fits the case?” Give `decision.options` the roles A and B, names Original and Extended and their respective `version` IDs from `status`. Open the question with `select_review_item`. Use the actual item numbers throughout; the capture has 34 mesh findings before the question.
+3. In **Review**, reply “How wide is it with the extension?” Ask the agent to measure `extents` on `layer: "Extended"` with `show: false`. Check the width against the original. Reply with `annotate` on the question's `itemId`: “20.22 mm across, up from 18.22 mm. The extra 2 mm is all on the right.” Supply `links: [{"label":"Compare shapes","view":{"compare":{"id":"<comparisonId>","mode":"side"}}},{"label":"Show width","itemId":"<measurement itemId>"}]`. Keep the choice open. Reopen the panel and check the exchange.
+4. In a separate run, start a draft and open **Compare shapes**. Choose **Measure → Distance → B · Extended** and pick two points. Use **Back to pair** and **Back to #35**, then **Attach** the new measurement and post the reply. Verify the draft selection returns before posting and the link reopens the measurement afterward. On a narrow panel, reduce the sheet to check the question and model stay visible. Check both layer grips in the orientation example.
 
 ## Before publishing
 
-- Wait for all paths and labels to render. Capture each PNG without browser
-  chrome or desktop. Inspect each at full size, including panel titles, paths, tooltips and
-  report links. Check PNG metadata too. Exclude account names, hostnames, local paths,
-  addresses, tokens and session IDs. Reframe and recapture if any are visible.
-- Check the [README](../README.md) version badge, prompts, alt text, measurements, layer heights, weights
-  and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots)
-  current, including the source revision, checksum, edits and license for each model and
-  derived screenshot.
-- Review the staged filenames and PNG sizes. Keep the model, comparison data, browser profile
-  and slicer output outside the checkout.
+- Wait for all paths and labels to render. Capture each PNG without browser chrome or desktop. Inspect each at full size and at README width, including panel titles, paths, tooltips and report links. Check PNG metadata too. Exclude account names, hostnames, local paths, addresses, tokens and session IDs. Reframe and recapture if any are visible.
+- Check the [README](../README.md) version badge, prompts, alt text, measurements, layer heights, weights and slicer version against the new images. Keep [credits and changes](../THIRD_PARTY_NOTICES.md#readme-example-screenshots) current, including the source revision, checksum, edits and license for each model and derived screenshot.
+- Review the staged filenames and PNG sizes. Keep the model, comparison data, browser profile and slicer output outside the checkout.

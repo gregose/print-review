@@ -1350,8 +1350,11 @@ anything runs.
 **Run.** Each run gets a fresh temp folder that is the working directory, `TMPDIR`, `--outputdir`
 and `--datadir`. The datadir holds copies of only the needed vendor caches plus the filament library,
 and generated `from: User` presets that `inherit` the chosen system presets. Overrides are validated
-against preset and verified tuning keys (plus `curr_bed_type`, `filament_map`, `filament_map_mode`),
-passed as kebab-case `--key=value` arguments. Scripts, G-code templates, profile inputs and output
+against preset keys, verified tuning keys and `PROJECT_KEYS` in `lib/slicer/materials.mjs` (plate,
+model filament, nozzle routing, colours, tower position and flushing). A non-default model slot
+goes in the 3MF object metadata. Per-slot filament settings go on each inherited preset, repeated
+across its nozzle variants. Other overrides use kebab-case `--key=value` arguments.
+Scripts, G-code templates, profile inputs and output
 renaming are refused even if listed in presets. The model
 is written as a one-object 3MF with an explicit build transform (in the part encoding described under
 **Project export**) and sliced with `--arrange 0

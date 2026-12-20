@@ -25,6 +25,7 @@ import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbo
 import { orcaModifierProject } from "../bambu/project.mjs";
 import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetHash } from "../slice-profiles.mjs";
+import { readConfigBlock } from "../settings.mjs";
 
 export { SANDBOX_PROFILE };
 
@@ -348,7 +349,7 @@ async function execute(job) {
         }));
 
         const input = path.join(dirs.input, "model.3mf");
-        const project = job.modifier || overrides.model_filament ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        const project = job.modifier || overrides.model_filament ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model", job.buildPlate);
         await writeFile(input, project);
 
         const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides: prepared, input, out: dirs.out };
@@ -377,6 +378,7 @@ async function execute(job) {
                 source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
             },
             overrides,
+            buildPlate: job.buildPlate,
             placement,
             encoding: PART_ENCODING,
             gcode: null,
@@ -411,11 +413,17 @@ async function execute(job) {
             let why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
             why += rangeHint(why, overrides);
             if (/Plate \d+: .* does not support filament/.test(why) && !overrides.curr_bed_type) {
-                why += ". Choose the build plate with overrides.curr_bed_type, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
+                why += ". Choose a compatible plate with buildPlate for filament calibration or overrides.curr_bed_type for ordinary slices, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
             }
             throw new CanvasError("slice_failed", `OrcaSlicer failed (${reason})${why}. Details: ${path.join(artifactDir, "orca.log")}`);
         }
 
+        if (job.buildPlate) {
+            const config = readConfigBlock(gcode);
+            if (!config?.closed || config.truncated || config.malformed || config.conflict || config.entries.get("curr_bed_type") !== job.buildPlate) {
+                throw new CanvasError("preset_unverified", `G-code does not confirm the selected build plate: ${job.buildPlate}`);
+            }
+        }
         const statistics = await readFile(path.join(dirs.out, "plate_1.statistics.json")).catch(() => null);
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);

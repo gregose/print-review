@@ -50,7 +50,7 @@ export function profileFromJob(job) {
     const overrides = recordedOverrides(job.overrides);
     if (!overrides) return null;
     const slots = [p.machine, p.process, ...p.filaments];
-    if (!slots.every(object) || p.filaments.some((f) => f.patch)) return null;
+    if (!slots.every(object) || job.buildPlate !== undefined || p.filaments.some((f) => f.patch)) return null;
     const names = engine === "orca" ? presetRows(job).map((r) => r.requested) : slots.map((s) => text(s.name));
     if (names.length !== slots.length || !names.every(Boolean)) return null;
     const [machine, process, ...filaments] = names;

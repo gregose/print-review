@@ -16,6 +16,7 @@ import { fakeApp, writeOpc, writeProfiles, FIXTURE_PROFILES } from "./support/or
 await import("./support/register.mjs");
 const lib = "../com.github.copilot/extensions/print-review/lib";
 const { readOpc } = await import(`${lib}/orca/opc.mjs`);
+const { readZip } = await import(`${lib}/zip.mjs`);
 const { evaluateCondition } = await import(`${lib}/orca/condition.mjs`);
 const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${lib}/orca/catalog.mjs`);
 const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
@@ -625,6 +626,38 @@ G1 X10 E2
         { ...tools, spawn, request: { files: [model] } });
     return { ...tools, file, info, bytes, calls, spawn, update, save };
 }
+
+test("filament calibration keeps the build plate in each project, not in the preset or CLI overrides", async (t) => {
+    const buildPlate = "Textured PEI Plate";
+    const tools = await calibration(t, (n, file, staged) => `${staged.filament_flow_ratio[0]}\n; curr_bed_type = ${buildPlate}`);
+    const { update, save, calls, file, bytes, machine, model } = tools;
+    const input = { machine, files: [model], filaments: [update.source], trial: true, buildPlate };
+    for (const extra of [{ trial: false }, { engine: "bambu" }, { overrides: { curr_bed_type: "Cool Plate" } }, { modifiers: [] }]) {
+        await assert.rejects(slice({ ...input, ...extra }, tools), { code: "invalid_input" });
+    }
+    await assert.rejects(save({ ...update, buildPlate: "unknown" }), { code: "invalid_input" });
+    assert.equal(calls.length, 0);
+    const baseline = await slice(input, tools);
+    assert.equal(baseline.profileId, undefined);
+    assert.equal(baseline.buildPlate, buildPlate);
+    assert.deepEqual(baseline.overrides, {});
+    const saved = await save({ ...update, buildPlate });
+    assert.equal(saved.verification.buildPlate, buildPlate);
+    assert.equal(calls.length, 4);
+    for (const { input, args } of calls) {
+        assert.deepEqual(JSON.parse(readZip(input).get("Metadata/project_settings.config")()), { curr_bed_type: buildPlate });
+        assert.ok(!args.some((a) => a.startsWith("--curr-bed-type")));
+    }
+    assert.deepEqual(JSON.parse(readFileSync(file)), { ...JSON.parse(bytes), filament_flow_ratio: ["1.01"] });
+});
+
+test("a different plate on fresh replay rolls the filament back", async (t) => {
+    const { save, update, file, bytes, calls } = await calibration(t, (n, file, staged) =>
+        `${staged.filament_flow_ratio[0]}\n; curr_bed_type = ${n === 3 ? "Cool Plate" : "Textured PEI Plate"}`);
+    await assert.rejects(save({ ...update, buildPlate: "Textured PEI Plate" }), { code: "preset_unverified", message: /rolled back.*build plate/ });
+    assert.equal(calls.length, 3);
+    assert.deepEqual(readFileSync(file), bytes);
+});
 
 test("native patch trials and saves follow the named nozzle and keep the other row, inheritance and metadata", async (t) => {
     const standard = "Direct Drive Standard", highFlow = "Direct Drive High Flow";

@@ -107,7 +107,7 @@ Print review lists the active OrcaSlicer account's local filaments alongside fac
 
 > Save 1.03 as a new OrcaSlicer filament named Matte PLA tuned. Re-slice without the override and show me the comparison.
 
-> On my H2D, try enabling pressure advance and setting K to 0.027 for Standard only. Keep High Flow unchanged. Compare the commands before saving.
+> On my H2D with 0.4 mm nozzles and a Textured PEI Plate, try enabling pressure advance at K 0.027 for Standard only on my PETG preset. Keep both High Flow variants unchanged. Compare the commands before saving.
 
 Your agent can read the local and inherited settings for each nozzle variant, try a patch in isolation and update the existing filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. The result separates values saved in the preset from those OrcaSlicer reported for the active nozzle. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
 

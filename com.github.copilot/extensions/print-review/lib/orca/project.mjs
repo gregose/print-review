@@ -287,11 +287,12 @@ export function zipStore(files) {
 }
 
 /** A minimal one-object, one-plate 3MF for `positions` (model coordinates) placed by `modelToBed`. */
-export function build3mf(positions, modelToBed, name = "model") {
+export function build3mf(positions, modelToBed, name = "model", buildPlate) {
     const { parts: [part], item } = encodeParts([positions], modelToBed);
     return zipStore([
         ["[Content_Types].xml", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>\n')],
         ["_rels/.rels", Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>\n')],
         ["3D/3dmodel.model", modelXml(part.local, threeMfTransform(item), name)],
+        ...(buildPlate ? [["Metadata/project_settings.config", Buffer.from(JSON.stringify({ curr_bed_type: buildPlate }))]] : []),
     ]);
 }

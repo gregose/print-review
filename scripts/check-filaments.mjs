@@ -177,6 +177,8 @@ test("signed OrcaSlicer: calibrate and replay a disposable local filament", asyn
     assert.deepEqual(JSON.parse(readFileSync(file)).filament_flush_temp_fast, ["220"]);
     t.diagnostic("H2D Standard emitted M900 K0.027 on trial and fresh replay. High Flow emitted M900 K0.039 before, during and after. Inherited fields, parent, enum, string, numeric and persistence-only edits verified.");
 
+    await checkPetg(t, { act, save, dir, version, files, workspace: ctx({}).session.workspacePath, checkout: ctx({}).workingDirectory });
+
     const account = "fixture-account";
     const originalDefault = readFileSync(file);
     const accountDir = path.join(rootDir, "user", account, "filament");
@@ -240,3 +242,66 @@ test("signed OrcaSlicer: calibrate and replay a disposable local filament", asyn
     assert.deepEqual(factoryHashes(), original);
     t.diagnostic("Verified local saves, account create and update markers, isolated trials, paired backups, conflict recovery, inheritance, refreshed Slice profile and unchanged factory caches");
 });
+
+async function checkPetg(t, { act, save, dir, version, files, workspace, checkout }) {
+    const printer = { machine: "Bambu Lab H2D 0.4 nozzle", process: "0.20mm Standard @BBL H2D" };
+    const buildPlate = "Textured PEI Plate";
+    const source = "Generic PETG @BBL H2D";
+    const name = "Calibration PETG";
+    const read = (id) => act("list_presets", { ...printer, type: "setting", scope: "filament", filaments: [id], limit: 200 });
+    const { variants } = await read(source);
+    const nozzles = ["Standard", "High Flow", "E3D High Flow"];
+    assert.deepEqual(variants, nozzles.map((n) => `Direct Drive ${n}`));
+    const created = await save({ ...printer, buildPlate, op: "create", source, name, settings: {
+        enable_pressure_advance: ["0", "1", "1"], pressure_advance: ["0.02", "0.039", "0.048"],
+    } });
+    const file = path.join(dir, `${name}.json`);
+    const original = readFileSync(file);
+    assert.equal(JSON.parse(original).inherits, source);
+    const { presetId } = created.preset;
+    const before = await read(presetId);
+    assert.deepEqual(before.variants, variants);
+    const standard = variants.indexOf("Direct Drive Standard");
+    const edit = (key, value) => before.settings.find((f) => f.key === key).presetValue.with(standard, value);
+    const patch = { enable_pressure_advance: edit("enable_pressure_advance", "1"), pressure_advance: edit("pressure_advance", "0.027") };
+    assert.deepEqual(patch, { enable_pressure_advance: ["1", "1", "1"], pressure_advance: ["0.027", "0.039", "0.048"] });
+    const job = { ...printer, buildPlate, filaments: [presetId], trial: true };
+    const check = async (phase) => {
+        const extra = phase === "trial" ? { expectedSha256: before.sha256, filamentPatch: patch } : {};
+        for (const [i, nozzle] of nozzles.entries()) {
+            const result = i === standard ? await act("slice", { ...job, version, ...extra }) :
+                await slice({ ...job, files, ...extra }, { workspace, checkout, detect: ENGINES.orca.detect,
+                    spawn: (bin, args, options) => spawn(bin, args.toSpliced(args.indexOf("--slice"), 0, `--nozzle-volume-type=${nozzle},${nozzle}`), options) });
+            const gcode = readFileSync(path.join(result.artifact.path, "plate_1.gcode"), "utf8");
+            const inspection = await act("inspect_settings", { toolpathKey: result.toolpathKey, trial: true,
+                keys: ["curr_bed_type", "filament_extruder_variant", "enable_pressure_advance", "pressure_advance", "filament_flow_ratio"] });
+            assert.equal(inspection.requested.buildPlate, buildPlate);
+            assert.deepEqual(inspection.requested.overrides, {});
+            if (phase !== "trial") assert.ok(!inspection.requested.profiles.filaments[0].patch);
+            const { keys } = inspection;
+            assert.equal(keys.curr_bed_type.source, "project");
+            assert.equal(keys.curr_bed_type.value, buildPlate);
+            assert.equal(keys.filament_extruder_variant.value, variants[i]);
+            assert.equal(keys.filament_flow_ratio.value, 0.95);
+            const disabled = i === standard && phase === "baseline";
+            assert.equal(keys.enable_pressure_advance.value, disabled ? 0 : 1);
+            assert.equal(keys.pressure_advance.value, disabled ? 0.02 : Number(patch.pressure_advance[i]));
+            const commands = new Set([...gcode.matchAll(/^M900 K([\d.]+)\b/gm)].map((m) => Number(m[1])));
+            assert.deepEqual([...commands], disabled ? [] : [Number(patch.pressure_advance[i])]);
+        }
+    };
+    await check("baseline");
+    await check("trial");
+    assert.deepEqual(readFileSync(file), original);
+    const saved = await save({ ...printer, buildPlate, op: "update", source: presetId, expectedSha256: before.sha256, settings: patch });
+    assert.equal(saved.verification.selected, variants[standard]);
+    assert.equal(saved.verification.commands, "changed");
+    assert.deepEqual(saved.verification.m900K, { baseline: [], candidate: [0.027] });
+    assert.equal(saved.verification.buildPlate, buildPlate);
+    assert.deepEqual(readFileSync(path.join(dir, saved.backup.file)), original);
+    assert.deepEqual(JSON.parse(readFileSync(file)), { ...JSON.parse(original), ...patch });
+    const untouched = (fields) => fields.settings.filter((f) => !Object.hasOwn(patch, f.key));
+    assert.deepEqual(untouched(await read(presetId)), untouched(before));
+    await check("replay");
+    t.diagnostic("H2D 0.4 mm Generic PETG on Textured PEI: Standard went from disabled to M900 K0.027. High Flow K0.039 and E3D High Flow K0.048 held before, during and after the edit.");
+}

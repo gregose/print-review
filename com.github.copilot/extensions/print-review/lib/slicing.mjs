@@ -124,6 +124,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
             : `Sliced by ${engineLabel}.`,
         profiles: record.profiles,
         overrides: record.overrides,
+        ...(record.buildPlate && { buildPlate: record.buildPlate }),
         layers: header.layers ?? s.layer_count ?? null,
         maxZ: header.maxZ ?? null,
         timeS: round(s.time, 1),
@@ -179,6 +180,7 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
 }
 
 export const setupFields = ["engine", "machine", "process", "filaments", "overrides"];
+const orcaPlates = new Set(["Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Textured Cool Plate", "Supertack Plate"]);
 
 export async function resolveProfile(input, { detect, profile, refresh = false } = {}) {
     if (profile) {
@@ -211,10 +213,16 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     if (input.profileId !== undefined && profile?.profileId !== input.profileId) throw new CanvasError("not_found", "Unknown Slice profile");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
-    if (input.filamentPatch !== undefined || input.expectedSha256 !== undefined) {
-        if (!input.trial || input.filamentPatch === undefined || input.filaments?.length !== 1 || profile ||
+    if (input.expectedSha256 !== undefined && input.filamentPatch === undefined) {
+        throw new CanvasError("invalid_input", "expectedSha256 requires a filamentPatch");
+    }
+    if (input.filamentPatch !== undefined || input.buildPlate !== undefined) {
+        if (!input.trial || input.filaments?.length !== 1 || profile ||
             input.overrides !== undefined || input.modifiers !== undefined || (input.engine ?? "orca") !== "orca") {
-            throw new CanvasError("invalid_input", "Use filamentPatch in an OrcaSlicer trial with one filament and no overrides or modifiers");
+            throw new CanvasError("invalid_input", "Use buildPlate or filamentPatch in an OrcaSlicer trial with one filament and no overrides or modifiers");
+        }
+        if (input.buildPlate !== undefined && !orcaPlates.has(input.buildPlate)) {
+            throw new CanvasError("invalid_input", "Choose an OrcaSlicer build plate, for example Textured PEI Plate");
         }
     }
     const setup = await resolveProfile(input, { detect, profile });
@@ -259,6 +267,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         process: input.process,
         filaments: input.filaments,
         filamentPatch: patch,
+        buildPlate: input.buildPlate,
         overrides: input.overrides,
         modifiers,
         checkLocal: (presets, modifier) => probe(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
@@ -290,7 +299,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
             await validateInactiveRows(job, selected.run, summary.filamentPatch);
         }
     } else shareJobProfile(workspace, resolved);
-    return { ...summary, toolpathKey, ...(!patch && { profileId: resolved.profileId }), ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
+    return { ...summary, toolpathKey, ...(!patch && !input.buildPlate && { profileId: resolved.profileId }), ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };
@@ -305,11 +314,11 @@ async function inspectFilament(settings, tools) {
 
 /** Validate in isolation before publication, then replay from disk without a patch or overrides. */
 export async function saveFilamentPreset(input, { request, ...tools }) {
-    const { machine, process, orcaslicer, settings } = input;
+    const { machine, process, orcaslicer, settings, buildPlate } = input;
     const detect = tools.detect ?? ENGINES.orca.detect;
     const engine = await detect({ location: orcaslicer });
     const factory = await catalogFor(engine);
-    const job = (preset) => ({ files: request.files, placement: request.placement, machine, process, orcaslicer,
+    const job = (preset) => ({ files: request.files, placement: request.placement, machine, process, orcaslicer, buildPlate,
         filaments: [preset.local?.presetId ?? preset.name], trial: true });
     const run = async (preset) => {
         const result = await slice(job(preset), tools);
@@ -343,11 +352,12 @@ export async function saveFilamentPreset(input, { request, ...tools }) {
         const targets = { baseline: before.target, candidate: candidate.target };
         const compared = await compareSlices({ trial: true, baseline: before.target.key, candidate: candidate.target.key }, { ...tools, targets });
         const required = ["model", "placement", "engine", "machine preset", "process preset", "profile source"];
+        if (buildPlate) required.push("build plate");
         if (compared.settings.status !== "compared" || !required.every((name) => compared.comparability.checks.some((c) => c.name === name && c.status === "same")) ||
             ["machine", "process"].some((key) => before.profiles[key].sha256 !== candidate.profiles[key].sha256)) {
             throw new CanvasError("preset_unverified", "The model, placement, slicer or printer setup changed during verification");
         }
-        return { verified: true, changes, ...evidence, commands: compared.settings.commands, m900K: compared.settings.m900K, baseline: before.target.key,
+        return { verified: true, changes, ...evidence, ...(buildPlate && { buildPlate }), commands: compared.settings.commands, m900K: compared.settings.m900K, baseline: before.target.key,
             trial: preview.toolpathKey, candidate: candidate.target.key,
             inspection: candidate.inspection.report, comparison: compared.report, kind: compared.comparability.kind };
     } });

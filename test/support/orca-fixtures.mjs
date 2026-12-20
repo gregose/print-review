@@ -90,7 +90,7 @@ export function writeOpc({ vendor, version = "1.0.0", entries, models = [] }) {
             w.list(e.includes ?? [], (x) => w.str(x));
             w.str("");
             w.str(e.instantiation ?? "true");
-            w.str("");
+            w.str(e.settingId ?? "");
             w.str("");
             w.list([], () => {});
         }

@@ -93,6 +93,7 @@ export function filamentRecord(vendor, { entry, config }) {
         compatiblePrints: list(config.compatible_prints),
         compatiblePrintsCondition: config.compatible_prints_condition || "",
         excludedFrom: [],
+        _settingId: entry.settingId,
         _config: config,
     };
 }

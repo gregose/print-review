@@ -3,7 +3,7 @@
 // argv and override guards, placement, app detection, and the runner and actions against a fake engine.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
@@ -469,13 +469,16 @@ async function sliceSetup(t) {
     return { root, engine, workspace, model, detect: async () => engine };
 }
 
-async function filamentSetup(t) {
+async function filamentSetup(t, folder = "default") {
     const tools = await sliceSetup(t);
     const presets = structuredClone(FIXTURE_PROFILES);
     Object.assign(presets.OrcaFilamentLibrary.filament[0].config, { filament_flow_ratio: "1", nozzle_temperature: "215" });
+    presets.Acme.filament[0].settingId = "AcmeFactoryPLA";
     writeProfiles(tools.engine.profilesDir, presets);
-    const dir = path.join(tools.root, "Library", "Application Support", "OrcaSlicer", "user", "default", "filament");
+    const store = path.join(tools.root, "Library", "Application Support", "OrcaSlicer");
+    const dir = path.join(store, "user", folder, "filament");
     mkdirSync(path.join(dir, "base"), { recursive: true });
+    if (folder !== "default") writeFileSync(path.join(store, "OrcaSlicer.conf"), JSON.stringify({ app: { preset_folder: folder, sync_user_preset: "false" } }));
     const put = (name, values, base = false) => {
         const file = path.join(dir, base ? "base" : "", `${name}.json`);
         writeFileSync(file, JSON.stringify({ name, from: "User", version: "2.5.3.0", ...values }));
@@ -578,12 +581,14 @@ test("local slots are isolated from trials, and saved Slice profiles pin the exa
     assert.equal(fake.calls.length, 2);
 });
 
-async function calibration(t, onSlice = () => {}) {
-    const tools = await filamentSetup(t);
-    const { machine, model, list, put } = tools;
+async function calibration(t, onSlice = () => {}, account) {
+    const tools = await filamentSetup(t, account?.folder);
+    const { machine, model, list, put, dir } = tools;
     const original = { inherits: "Acme PLA", compatible_prints: ["0.20mm Acme"], filament_flow_ratio: ["0.96"],
         nozzle_temperature: ["218"], filament_settings_id: ["Matte"], filament_notes: "Batch 4", custom_metadata: { value: 37 } };
     const file = put("Matte", original);
+    const info = path.join(dir, "Matte.info");
+    if (account?.metadata) writeFileSync(info, account.metadata);
     const bytes = readFileSync(file);
     const { presets: [preset], storeId } = await list({ search: "Matte" });
     const { spawn, calls } = fakeEngine((argv, n) => {
@@ -615,12 +620,14 @@ G1 X10 E2
     const update = { op: "update", source: preset.presetId, expectedSha256: preset.sha256 };
     const save = (input) => saveFilamentPreset({ machine, storeId, settings: { filament_flow_ratio: 1.01 }, ...input },
         { ...tools, spawn, request: { files: [model] } });
-    return { ...tools, file, bytes, calls, update, save };
+    return { ...tools, file, info, bytes, calls, update, save };
 }
 
 test("saving a local calibration preserves all other fields, backs up exact bytes and verifies by reloading without overrides", async (t) => {
-    const { dir, file, bytes, calls, save, update, list } = await calibration(t);
+    const { dir, file, info, bytes, calls, save, update, list } = await calibration(t);
     const saved = await save(update);
+    assert.equal(saved.sync.status, "local");
+    assert.ok(!existsSync(info));
     assert.deepEqual(readFileSync(path.join(dir, saved.backup.file)), bytes);
     assert.equal(saved.backup.target, "Matte.json");
     assert.equal(saved.backup.sha256, createHash("sha256").update(bytes).digest("hex"));
@@ -689,21 +696,25 @@ test("another editor's changes win both before publication and during rollback",
     }
 });
 
-test("two edits racing rollback keep both revisions and the original backup", async (t) => {
-    const { dir, file, bytes, save, update } = await calibration(t, () => "0.96");
-    const target = await fs.realpath(file);
-    const rename = fs.rename;
-    let moves = 0;
-    const hook = t.mock.method(fs, "rename", async (from, to) => {
-        if (from !== target || ++moves !== 2) return rename(from, to);
-        writeFileSync(file, "edit just before rollback");
-        await rename(from, to);
-        writeFileSync(file, "new occupant");
-    });
+function mockFileOperation(t, method, handler) {
+    const original = fs[method];
+    const hook = t.mock.method(fs, method, (...args) => handler(original, ...args));
     syncBuiltinESMExports();
     t.after(() => {
         hook.mock.restore();
         syncBuiltinESMExports();
+    });
+}
+
+test("two edits racing rollback keep both revisions and the original backup", async (t) => {
+    const { dir, file, bytes, save, update } = await calibration(t, () => "0.96");
+    const target = await fs.realpath(file);
+    let moves = 0;
+    mockFileOperation(t, "rename", async (rename, from, to) => {
+        if (from !== target || ++moves !== 2) return rename(from, to);
+        writeFileSync(file, "edit just before rollback");
+        await rename(from, to);
+        writeFileSync(file, "new occupant");
     });
     await assert.rejects(save(update), (error) => {
         assert.equal(error.code, "preset_conflict");
@@ -771,6 +782,139 @@ test("sidecar edits, orphaned names, wrong owners and unsafe account selectors f
     await assert.rejects(list(), { code: "preset_store" });
     assert.equal(calls.length, 0);
     assert.deepEqual(readFileSync(file), bytes);
+});
+
+const account = { folder: "fixture-owner", metadata: "sync_info = \nuser_id = fixture-owner\nsetting_id = fixture-setting\nbase_id = AcmeFactoryPLA\nupdated_time = 9007199254740993\n" };
+
+test("account saves queue updates with the original revision and no changes to sync preferences", async (t) => {
+    const metadata = `${account.metadata}extra = retained\n`.replaceAll("\n", "\r\n");
+    const { dir, file, info, bytes, calls, save, update, list } = await calibration(t, undefined, { ...account, metadata });
+    const config = path.resolve(dir, "../../..", "OrcaSlicer.conf");
+    const original = readFileSync(config);
+    const saved = await save(update);
+    assert.equal(saved.sync.operation, "update");
+    assert.equal(saved.sync.status, "queued");
+    const queued = metadata.replace("sync_info = ", "sync_info = update");
+    assert.equal(readFileSync(info, "utf8"), queued);
+    assert.deepEqual(readFileSync(path.join(dir, saved.backup.file)), bytes);
+    assert.equal(readFileSync(path.join(dir, saved.backup.sidecar.file), "utf8"), metadata);
+    assert.equal(saved.backup.sidecar.sha256, createHash("sha256").update(metadata).digest("hex"));
+    assert.equal(saved.backup.sidecar.savedSha256, createHash("sha256").update(queued).digest("hex"));
+    assert.equal(saved.backup.sidecar.target, "Matte.info");
+    assert.doesNotMatch(JSON.stringify([saved, await list(), calls.map((c) => c.presets)]), /fixture-owner|fixture-setting|9007199254740993|extra =/);
+    const again = await save({ ...update, expectedSha256: saved.preset.sha256, settings: { filament_flow_ratio: 1.02 } });
+    assert.equal(again.sync.operation, "update");
+    assert.equal(readFileSync(info, "utf8"), queued);
+    assert.deepEqual(readFileSync(config), original);
+    assert.equal(JSON.parse(readFileSync(file)).filament_flow_ratio[0], "1.02");
+});
+
+test("account creations, copies and unsynced edits keep create pending until Orca assigns an ID", async (t) => {
+    const { dir, file, info, save, update } = await calibration(t, undefined, { folder: account.folder });
+    const expected = "sync_info = create\nuser_id = fixture-owner\nsetting_id = \nbase_id = AcmeFactoryPLA\nupdated_time = 0\n";
+    const initial = await save(update);
+    assert.equal(initial.sync.operation, "create");
+    assert.equal(initial.backup.sidecar.file, null);
+    assert.equal(readFileSync(info, "utf8"), expected);
+    const next = await save({ ...update, expectedSha256: initial.preset.sha256, settings: { filament_flow_ratio: 1.02 } });
+    assert.equal(next.sync.operation, "create");
+    assert.equal(readFileSync(info, "utf8"), expected);
+    await save({ ...update, expectedSha256: next.preset.sha256, op: "create", name: "Copy" });
+    await save({ op: "create", source: "Acme PLA", name: "From factory" });
+    for (const name of ["Copy", "From factory"]) assert.equal(readFileSync(path.join(dir, `${name}.info`), "utf8"), expected);
+    assert.equal(JSON.parse(readFileSync(file)).filament_flow_ratio[0], "1.02");
+});
+
+test("derived account presets use the direct local base ID or wait for it, never the grandparent ID", async (t) => {
+    const { dir, put, save, list } = await calibration(t, undefined, account);
+    put("Base", { inherits: "Acme PLA", filament_flow_ratio: ["0.96"] }, true);
+    const derive = async (name) => {
+        const [base] = (await list({ search: "Base" })).presets;
+        return save({ op: "create", name, source: base.presetId, expectedSha256: base.sha256 });
+    };
+    assert.equal((await derive("Waiting")).sync.waitingForParent, true);
+    assert.match(readFileSync(path.join(dir, "Waiting.info"), "utf8"), /^base_id = $/m);
+    writeFileSync(path.join(dir, "base", "Base.info"), account.metadata.replace("fixture-setting", "local-parent"));
+    assert.equal((await derive("Ready")).sync.waitingForParent, false);
+    assert.match(readFileSync(path.join(dir, "Ready.info"), "utf8"), /^base_id = local-parent$/m);
+});
+
+test("held operations, inconsistent identity and invalid revisions cannot be turned into uploads", async (t) => {
+    const { info, file, bytes, calls, save, update, list } = await calibration(t, undefined, account);
+    for (const metadata of [
+        ...["hold", "save", "will_not_sync", "create", "unknown"].map((s) => account.metadata.replace("sync_info = ", `sync_info = ${s}`)),
+        ...["", "oldID", "null"].map((id) => account.metadata.replace("fixture-setting", id)),
+        account.metadata.replace("fixture-owner", ""), account.metadata.replace("AcmeFactoryPLA", "fixture-setting"),
+        account.metadata.replace("9007199254740993", "not-a-time"), account.metadata.replace("9007199254740993", "9223372036854775808"),
+    ]) {
+        writeFileSync(info, metadata);
+        const [preset] = (await list({ search: "Matte" })).presets;
+        await assert.rejects(save({ ...update, expectedSha256: preset.sha256 }), { code: "preset_conflict" });
+        assert.equal(readFileSync(info, "utf8"), metadata);
+    }
+    for (const metadata of [account.metadata.replace("fixture-owner", "different"), account.metadata.replace("sync_info = ", "sync_info = delete")]) {
+        writeFileSync(info, metadata);
+        await assert.rejects(save(update), { code: "preset_conflict" });
+        assert.equal(readFileSync(info, "utf8"), metadata);
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(readFileSync(file), bytes);
+});
+
+test("failed verification restores both account files and removes only newly installed files", async (t) => {
+    const { dir, info, file, bytes, save, update } = await calibration(t, () => "0.96", account);
+    await assert.rejects(save(update), { code: "preset_unverified", message: /previous\.info\.bak/ });
+    assert.deepEqual(readFileSync(file), bytes);
+    assert.equal(readFileSync(info, "utf8"), account.metadata);
+    await assert.rejects(save({ op: "create", name: "New", source: "Acme PLA" }), { code: "preset_unverified" });
+    assert.ok(!existsSync(path.join(dir, "New.json")));
+    assert.ok(!existsSync(path.join(dir, "New.info")));
+    const missing = await calibration(t, () => "0.96", { folder: account.folder });
+    await assert.rejects(missing.save(missing.update), { code: "preset_unverified" });
+    assert.ok(!existsSync(missing.info));
+    assert.deepEqual(readFileSync(missing.file), missing.bytes);
+});
+
+test("failure publishing the second file restores the JSON and sidecar before replay", async (t) => {
+    const { info, file, bytes, save, update, calls } = await calibration(t, undefined, account);
+    const target = await fs.realpath(info);
+    mockFileOperation(t, "link", async (link, from, to) => {
+        if (to === target && from.endsWith(".tmp")) throw Object.assign(new Error(), { code: "ENOSPC" });
+        return link(from, to);
+    });
+    await assert.rejects(save(update), { code: "preset_unverified", message: /ENOSPC/ });
+    assert.deepEqual(readFileSync(file), bytes);
+    assert.equal(readFileSync(info, "utf8"), account.metadata);
+    assert.equal(calls.length, 1);
+});
+
+test("a busy OrcaSlicer user lock blocks both account writes", { skip: process.platform !== "darwin" }, async (t) => {
+    const { dir, info, file, bytes, save, update } = await calibration(t, undefined, account);
+    const lock = await fs.open(path.resolve(dir, "../../..", "user.lock"), constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | 0x20);
+    t.after(() => lock.close());
+    await assert.rejects(save(update), { code: "preset_conflict", message: /changing presets/ });
+    assert.deepEqual(readFileSync(file), bytes);
+    assert.equal(readFileSync(info, "utf8"), account.metadata);
+});
+
+test("a changed account or another editor during verification cannot redirect rollback or lose edits", async (t) => {
+    for (const change of ["store", "json", "info", "removed"]) {
+        const { dir, info, file, bytes, save, update } = await calibration(t, (n) => {
+            if (n !== 2) return;
+            if (change === "store") writeFileSync(path.resolve(dir, "../../..", "OrcaSlicer.conf"), '{"app":{"preset_folder":""}}');
+            else if (change === "removed") rmSync(file);
+            else writeFileSync(change === "json" ? file : info, change === "json" ? "edited" : account.metadata.replace("993", "994"));
+        }, account);
+        await assert.rejects(save(update), { code: "preset_conflict" });
+        if (change === "removed") {
+            assert.ok(!existsSync(file));
+            assert.ok(!existsSync(info));
+            continue;
+        }
+        assert.deepEqual(readFileSync(file), change === "json" ? Buffer.from("edited") : bytes);
+        assert.equal(readFileSync(info, "utf8"), change === "info" ? account.metadata.replace("993", "994") : account.metadata);
+        assert.ok(!existsSync(path.resolve(dir, "../..", "default", "filament", "Matte.info")));
+    }
 });
 
 test("Orca assigns each slot's temperature to all its inherited nozzle variants, not a shared CLI list", async (t) => {

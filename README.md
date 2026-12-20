@@ -109,7 +109,9 @@ Print review lists the active OrcaSlicer account's local filaments alongside fac
 
 Your agent can also update an existing local filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
 
-The save is local. OrcaSlicer may queue a new preset for sync when it loads it. Editing an existing synced preset here leaves its sync status unchanged.
+In an account folder, saving also queues the preset for OrcaCloud. The default folder stays local. OrcaSlicer handles uploads when you’re signed in with preset sync enabled.
+
+**Queued** means the change is on disk. OrcaSlicer 2.5.4 can clear a pending update when it refreshes from the cloud at startup. Check the saved values on another synced device. If the update is missing, check the values in OrcaSlicer after the refresh and save the filament there again.
 
 **Slice profiles** lists reusable setups for this session. Open a profile to see requested presets, filament assignments and overrides without changing the view. Open a toolpath for effective settings and emitted paths.
 

@@ -2195,7 +2195,7 @@
                 },
                 {
                     "name": "save_filament_preset",
-                    "description": "Save chosen numeric calibration values to OrcaSlicer's local filament store. Create a derived preset or update a local preset, keeping a backup. Re-slices the loaded Version before and after with no overrides. Returns verified G-code values and trial keys for Inspect and comparison.",
+                    "description": "Create or update an OrcaSlicer filament with chosen numeric calibration values. Account saves queue changes for OrcaCloud through OrcaSlicer; default saves stay local. Returns local sync status, backups for updates, and verified G-code values and trial keys from slicing the loaded Version before and after without overrides.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,

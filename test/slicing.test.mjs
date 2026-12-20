@@ -888,13 +888,19 @@ test("failure publishing the second file restores the JSON and sidecar before re
     assert.equal(calls.length, 1);
 });
 
-test("a busy OrcaSlicer user lock blocks both account writes", { skip: process.platform !== "darwin" }, async (t) => {
-    const { dir, info, file, bytes, save, update } = await calibration(t, undefined, account);
-    const lock = await fs.open(path.resolve(dir, "../../..", "user.lock"), constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | 0x20);
-    t.after(() => lock.close());
-    await assert.rejects(save(update), { code: "preset_conflict", message: /changing presets/ });
-    assert.deepEqual(readFileSync(file), bytes);
-    assert.equal(readFileSync(info, "utf8"), account.metadata);
+test("a busy OrcaSlicer user lock blocks saves in default and account folders", { skip: process.platform !== "darwin" }, async (t) => {
+    for (const store of [undefined, account]) {
+        const { dir, info, file, bytes, save, update } = await calibration(t, undefined, store);
+        const entries = readdirSync(dir).sort();
+        const lock = await fs.open(path.resolve(dir, "../../..", "user.lock"), constants.O_RDWR | constants.O_CREAT | constants.O_NONBLOCK | 0x20);
+        t.after(() => lock.close());
+        const busy = { code: "preset_conflict", message: /changing presets/ };
+        await assert.rejects(save(update), busy);
+        await assert.rejects(save({ op: "create", name: "New", source: "Acme PLA" }), busy);
+        assert.deepEqual(readdirSync(dir).sort(), entries);
+        assert.deepEqual(readFileSync(file), bytes);
+        if (store) assert.equal(readFileSync(info, "utf8"), store.metadata);
+    }
 });
 
 test("a changed account or another editor during verification cannot redirect rollback or lose edits", async (t) => {

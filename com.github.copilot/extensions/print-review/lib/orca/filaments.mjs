@@ -315,7 +315,7 @@ async function claim(target, destination, hash, root, limit) {
 // Orca's orphan scan can queue a cloud deletion if it sees an ID without its JSON.
 // Share its flock during file moves, never during the potentially long slice.
 async function withPresetLock(store, operation) {
-    if (process.platform !== "darwin" || store.folder === "default") return operation();
+    if (process.platform !== "darwin") return operation();
     const dir = await directory(store.home, []);
     if (!dir) throw changed();
     const O_EXLOCK = 0x20; // Darwin fcntl.h; not exposed by node:fs.

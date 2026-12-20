@@ -6,13 +6,15 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-25796A" alt="MIT license"></a>
 </p>
 
-**[Install print-review](#quick-start)** to open an STL in a shared GitHub Copilot canvas. Ask your agent to check a tight fit, try a different orientation or show where your slicer adds support.
+**[Install print-review](#quick-start)** to review an STL with your agent in a shared GitHub Copilot canvas. Pin a question in **Review**, follow a reply into **Inspect** to check a measurement or compare toolpaths, then go back to the same discussion and draft.
 
-> Which way should I print this to use less support? Show me both orientations side by side.
+While you inspect the part, your agent can try settings and orientations without moving your view or filling the catalogue with trial jobs. Ask it to share just the comparison that matters.
 
-![Upright and tilted Copilot toolpaths at layer 61. Green tree supports branch up to the goggles and earpieces. The inspector compares print time, filament and support.](docs/images/toolpath-comparison.png)
+> Try tilting the model −45° about X in the background. Which orientation uses less support? Share the upright and tilted toolpaths side by side.
 
-**Print it upright.** Tilting the mascot −45° about X adds long support branches under the goggles. Upright uses **0.12 g less support** and cuts **24 seconds** from OrcaSlicer's time estimate.
+![Upright and tilted Copilot toolpaths through layer 61 at 12.2 mm. Inspect shows 0.33 g of green tree supports upright versus 0.45 g tilted, and print estimates of 13m 18s versus 13m 37s.](docs/images/toolpath-comparison.png)
+
+**Print it upright.** For this model and setup, the upright toolpath uses **0.12 g less support** and cuts **19 seconds** from OrcaSlicer's time estimate.
 
 ## Quick start
 
@@ -49,17 +51,27 @@ Try these with the [Copilot mascot STL](https://github.com/martinwoodward/octopr
 
 Open an STL from a file or a Git revision. Measure holes, walls, angles, distances and clearances, or cut a section to look inside.
 
-Switch from **Solid** to **Translucent** beside **View** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
+**Review** holds the discussion. **Inspect** opens the comparison, toolpath or version on screen. A model opens in Inspect unless a specific discussion is selected. From a discussion, **Back to #** restores your working view and draft.
 
-Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Back** restores the view and selection you left. Edits and model colors stay put.
+Use the **Model**, **Slice profiles** and **Comparisons** tabs in **Inspect** to browse without moving the view. In **Comparisons**, choose **Compare…** to pair two prepared versions or toolpaths. Pick A and B in order. **Open comparison** reuses an existing pair; **Add comparison** saves a new one.
 
-Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, the measurement's chevron folds its details and linked notes together. The eye controls visibility on the model.
+Use **View → Translucent** to see recesses and passages through the outer wall. Open a version's swatch in **Model** and pick a color, enter `#RRGGBB`, or choose **Auto**. Each choice saves immediately and follows that version across placements.
+
+Choose **Measure → Distance**, **Angle**, **Circle** or **Thickness**. Pick again to repeat with the same Snap setting. In a comparison, choose the named side to open its source model. **Back to pair** restores the comparison, then **Back to #** restores the discussion. Use **Attach** in a reply to reference the numbered measurement. On a narrow panel, expand the question at the bottom to write.
+
+Select a number in the viewport or an item in **Review** to return to its camera, section, layer, models and comparison. **Previous view** restores the view and selection you left. Edits and model colors stay put.
+
+Select a measurement to highlight its points and edges, or the full rim of a circle. Use the pin on its label to attach a note without leaving the close-up. In **Review**, open the measurement to see its details and linked notes. The eye controls visibility on the model.
 
 If **Auto** snaps both Distance picks to one edge, check the two marked endpoints. **Keep** records the distance along the edge. **Pick again** starts a new pair without moving the view.
 
-Use **Review → Filter** to combine Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+**Review** opens conversations on their original numbers, including notes on measurements and findings with replies. The tab counts open conversations. Under **Checks**, expand a result to see its scope, exclusions and numbered observations. Select a number to inspect its saved view. **Retry** reruns an interrupted check on the same input when available.
 
-Mark a note **Needs decision** to ask a question with named options and related evidence. Choose **Review → Filter → Needs decision** to see just the outstanding questions. Resolve a question to take it out of the list of decisions and keep its evidence.
+Use **Review → All items** to search by number or text across measurements, notes, findings and resolved discussions. **Filter** combines Subject, source, rule, kind, status and minimum severity. **Subject** is what was reviewed: a Version, a Toolpath, a Geometry comparison or a Toolpath comparison. A comparison's items stay with the pair, apart from those on either side. **Source** narrows the list to what you or an agent added, or to automated checks as a whole or one family such as Unsupported extrusion. **Kind** includes measurements. Open a feature to see the checks that found the same missing material. **Hide all** and **Show all** control the markup independently of the list.
+
+Mark a note **Needs decision** to ask a question with named options and related evidence. **Review → All items → Filter → Needs decision** shows unanswered open questions.
+
+Use **Reply** to discuss the question. To pick a Version or Toolpath, select **Choose…**, pick by name, add an optional condition and select **Post choice**. You can inspect evidence and come back before posting. **Change choice…** lets you change or withdraw your choice; the earlier entries stay in the discussion. Resolving the question changes its status, not your choice.
 
 **Mesh integrity** checks for open borders and flipped faces when you load an STL, then checks for intersections and nested shells in the background. **Geometry → Integrity** counts the findings. In **Review**, filter by the version's **Subject** and select a numbered row to frame the affected edges or faces. If a check stops, Geometry keeps the findings and offers **Retry**. If volume is unavailable, it shows why.
 
@@ -67,11 +79,13 @@ Mark a note **Needs decision** to ask a question with named options and related 
 
 > Open `copilot.stl`. Measure across the earpieces and pin the overall dimensions. Slice it upright in OrcaSlicer for the Prusa MK4S with a 0.4 mm nozzle and 0.2 mm layers. Show just layer 58 and link the Z section so I can see the walls and infill.
 
-![Copilot with an 18.22 mm measurement across the earpieces and colored extrusion paths on the section above the goggles.](docs/images/model-measurement.png)
+![An 18.22 mm span across the earpieces and colored paths on the linked section. Layer 58 ends at Print Z 11.6 mm; Cut Z is 11.5 mm. Review shows both measurements.](docs/images/model-measurement.png)
 
 The mascot measures **18.22 × 15.60 × 14.42 mm**. The rail shows where layer 58 **ends** (11.6 mm). The linked section cuts at its **midpoint** (11.5 mm), so you can check how the paths follow the model.
 
-Use **Line inspector** to hide or show paths. When the slicer reports times by line type, each row shows whole-print time and, for extrusion paths, filament length in metres and weight in grams. Hover for exact values. Changing the layer window or hiding paths doesn't change the figures. **Total** and the **Toolpaths** list use the slicer's estimates for the whole print.
+**Fit** frames the part. **View → Fit whole plate** includes the prime tower and other paths. Click a path to read its G-code line, role, filament and speed. Use the **Role** or **Filament** key to change visibility, including **Travel**. In **Inspect**, open a toolpath's **By line type** for reported times and material use.
+
+Drag either grip or select its value and enter a layer number starting at 1 or a height such as `10 mm`. When the grips meet, drag up to raise the current layer or down to show more layers below it. Select a **Print Z** value in a comparison's **Support interface** table to jump to that height.
 
 **Section** turns the cut on or off. Drag the orange ring at a visible corner in the direction of the chevrons, use the slider or enter a position in mm. Arrow keys on the slider take finer steps as you zoom in.
 
@@ -81,44 +95,35 @@ With a matching placed toolpath visible, the layer rail moves the linked Z cut. 
 
 > Keep `copilot.stl` upright and add a second placement tilted −45° about X. Show me which parts touch the bed.
 
-Expand a model under **Versions** and choose **+ Add placement** to rotate it or put a face down. Save several orientations per version without changing the STL. Choose a placement to see its **Toolpaths**. Both slicers use that placement unless you specify another.
-
-<details>
-<summary>Switch or remove a placement</summary>
-
-Expanding a version doesn't switch models. The line below **Toolpaths** names the version and placement. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
-
-Use the trash icon to remove a custom placement after removing its toolpaths from the list. Removing the active placement returns that version to **Upright**. **Undo** restores it. The STL and toolpath files stay on disk.
-
-</details>
+Ask your agent to prepare orientations. Under **Inspect → Model**, expand a version to see each placement and its matching toolpaths. Expanding a version leaves the view alone. Select a placement to see the model without paths, even before slicing. Showing a saved toolpath recalls its placement; hiding its paths leaves the part in place.
 
 ### Slice
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
-**Profiles** lists reusable setups for this session. Select one to see its presets and global overrides, or open a linked toolpath. Selecting a profile leaves the current view in place.
+**Slice profiles** lists reusable setups for this session. Open a profile to see requested presets, filament assignments and overrides without changing the view. Open a toolpath for effective settings and emitted paths.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
 
-Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
+Each **Toolpath** keeps the version, placement, settings and any local modifier used to produce it. Follow **Model** to inspect the exact loaded revision or **Slice profile** to see its requested setup. On macOS, **Source → Show in Finder** selects the local STL used for the model. Reusing a profile carries over the slicer, printer and nozzle, process, filament order and global overrides. It leaves the placement and local changes with the toolpath.
 
-> Slice both placements in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Show the paths side by side through 12.2 mm.
+> Slice upright in OrcaSlicer for a Prusa MK4S 0.4 mm with 0.20mm SPEED, Generic PLA and automatic tree supports with no interface layers. Try the tilt as a trial with the same settings. Compare support and time, then share the pair through 12.2 mm.
 
-In the opening example, the G-code accounts for **0.32 g of support upright** and **0.44 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.61 g respectively, including support. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
+In the opening example, the G-code accounts for **0.33 g of support upright** and **0.45 g tilted** across all layers. OrcaSlicer's total filament estimates are 1.46 g and 1.62 g respectively, including support. Only the tilted job continues past layer 72. Inspect individual moves or compare support, interface, transition, raft and draft shield paths. A base shared by raft and support counts once, in its own category.
 
 **Support interface** checks which filament reached each face, how many layers the slicer placed there and how much of the face they cover. A tool change can switch nozzles without changing the filament in either nozzle. Compare the two counts separately, alongside print time and length and weight per filament.
 
-Open the **Slice profile** in **Profiles** to check the slot, preset, nozzle and assigned roles. In **Model**, open the **Toolpath** and select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
+Open the toolpath's **Slice profile** to check the slot, preset, nozzle and assigned roles. In the toolpath, select **Tool changes** to step through the switch layers. **Filament estimates** shows metres and grams for each slot, followed by the amounts the slicer reports for the model, support, prime tower, flush and purge. Hover for exact values.
 
-In **Compare**, **Estimates** shows each slot's weight below **Filament**. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates.
+In a job or comparison, **Estimates** shows print time, filament mass and length. **Support material** gives the breakdown from G-code. Expand **Filament estimates** to compare slots. The difference is B minus A. For the tee below, going from Studio to OrcaSlicer uses 0.02 g less PETG and 0.08 g less PLA in the slicers' estimates. **Different time sources** keeps both estimates without calculating a time saving.
 
-In **Line inspector**, **Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** shows length and weight per slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**.
+**Role** shows the slots that printed each line type. Hover over a role name to see each slot's contribution. **Filament** filters paths by slot, even when slots share a nozzle. Both filters stay active until you choose **Show all**. **Inspect** shows estimates per slot.
 
-In **Review**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Back** restores the previous layer and filters.
+In **Review → All items → Filter**, choose the toolpath under **Subject** and **Support interface** under **Source**. Select a finding to see the passes at the contact face. **Previous view** restores the previous layer and filters.
 
 > Slice `fixtures/overhang-tee.stl` on an H2D with PETG for the model and support base and PLA for two interface layers. Use a zero top gap. Compare the actual layers, contact area and filament estimates in Bambu Studio and OrcaSlicer.
 
-On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA layers and OrcaSlicer placed one. Both reached the underside at Z 10 mm. Select the Toolpath as the **Subject** in **Review** and filter by **Support interface** to inspect differences.
+On the [measured toolpaths](docs/development.md#support-interface), Studio placed two PLA interface layers and OrcaSlicer placed one. **Inspect → Support interface** shows where the G-code differs. Select **9.8 mm** to see the extra Studio interface layer, then **10.0 mm** to see the contact layer both jobs print. Expand **Path and filament by role** to check the actual lengths at either height.
 
 **Feature survival** shows which features made it into a placed toolpath. Select the toolpath to see the finding count below **Layers**. In **Review**, filter by the toolpath's **Subject** and choose a numbered row to isolate an affected layer. The dashed outline follows the model at the cut; the solid outline follows the planned extrusion width. Scrub the marked range to follow a wall, gap, hole, pin, boss, rib, roof, floor or raised detail through the print.
 
@@ -136,23 +141,25 @@ Toolpaths of a revised design compare by print height: a finding is **resolved**
 
 ### Compare
 
-> Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a note on the wider earpiece asking for a clearance check.
+> Overlay `copilot-earpiece.stl` on `copilot.stl`. Use my diff report to highlight the added material. Pin a question on the wider earpiece so I can choose between Original and Extended.
 
-![Geometry Overlay shows the teal baseline, the violet earpiece extension and its numbered clearance note.](docs/images/geometry-comparison.png)
+![Review question 35 beside the teal original and violet earpiece extension. A reply asks for the width. The agent links Compare shapes and Show width, with Reply and Choose available.](docs/images/geometry-comparison.png)
 
-**The earpiece extends 2 mm farther.** The [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces. **Overlay** shows the baseline and the [report's added material](docs/development.md#diff-report-format) in the two versions' **Auto** colors.
+**The extension takes the width from 18.22 to 20.22 mm.** Both [example models](docs/screenshots.md#prepare-the-model-and-the-comparison) have intersecting faces, so **Overlay** uses the [report's added material](docs/development.md#diff-report-format) rather than a calculated solid difference.
 
-**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it any time in **Model → Versions**. In **Flip**, choose a version or press **Space** to switch.
+In question **#35**, open **Compare shapes** to see the versions side by side or **Show width** to inspect measurement **#36**. **Back to #35** restores your draft. The question stays unanswered until you post a choice.
+
+**A** and **B** indicate comparison order. Each version keeps its color in **Flip**, **Overlay** and **Side by side**, even when you reverse the pair. Change it with the swatch beside the version in **Model**. In **Flip**, choose a version or press **Space** to switch.
 
 For two closed solids, **Overlay** calculates the material in each version from the original STL coordinates, regardless of print placement. In **Volumes**, compare each version's **Total** with the material **Only here**. **Both** is shared material, shown in ice blue. You can see an enclosed feature through its shell. Stripes show separate regions lined up at different depths. Cut a **Section** to see where each region ends.
 
 For toolpaths, different orientations open side by side on level beds; other toolpath comparisons open in Flip. One rail follows the taller print and marks the shorter one finished above its top. Toolpath Overlay shows matching paths in grey, comparing bed coordinates across the displayed layer window. Drag the lower handle to narrow it from a maximum of 200 layers below the current one.
 
-**Comparisons** names both versions in order. A toolpath row also shows each side's global settings or process preset, then which parts differ. For example, **Original · Walls 2 → Smaller cavity · Walls 4** shows **Version and Slice profile differ**. A local change names its region, such as **Print Z 5–10 mm**.
+**Comparisons** names both sides in order. Job names use distinguishing requests, such as **Walls 2 → Walls 4**, or the names you supplied. Select either toolpath to inspect it without switching sides in **Flip**. The letter beside the job name identifies the side you're inspecting. Follow **Slice profile**, then use **Back** beside the tabs to return to the job and **Back** again for the comparison. Select a tab to go straight to its list. **Exit** in the viewer closes the comparison.
 
-Open the row to see A and B for each part: **Version**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
+Open the row to see A and B for each part: **Model**, **Placement**, **Slice profile** and any **Local modifier**. A part both sides share shows once. A changed part lists what changed inside it, such as **Walls** 2 and 4, or the full printer, process and filament preset names. An **Unverified** row names any check that couldn't be verified. Hover over A or B for that side's source, preset, model hash and job.
 
-Enter the first or next height from **Current layer** on the rail. The A/B rows show which line types changed. Hover for path and filament differences, including when one line type replaces another. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
+Enter the first or next height from **Layers** on the rail with `mm`. The A/B rows show the paths each job prints. Expand **Path and filament by role** for each length and the B minus A difference. If the schedules differ, the inspector identifies the first mismatch. Browse by height and compare whole-print totals instead.
 
 > Find the supported wall counts in Bambu Studio for my printer. Slice the same model in the same placement with the same presets, first with two walls and then with four. Check what the slicer recorded, whether the commands changed and how the time and filament estimates compare.
 
@@ -164,9 +171,9 @@ Check the available settings, units and ranges for the installed presets. An ove
 
 Ask for one height range, box, cylinder, sphere or STL mask per toolpath. A range can change layer height, wall count or sparse infill density. A volume can change walls or infill, enforce normal manual supports or block normal automatic supports.
 
-> Use masks/crown-mask.stl to raise the infill in the head to 40%, and compare it with the plain toolpath.
+> Use `masks/crown-mask.stl` to raise the infill in the head to 40%. Show the mask and paths on layer 45 with the section linked.
 
-**Model → Regions** lists where local changes apply, once for the model and shared by all its versions. A box, cylinder, sphere or STL mask follows the model in every placement. A **Print Z** range is measured from the bed, so it stays at the same height whatever the placement. Select a Region to see it in the view, name it, check its Print Z span on the selected placement or open the toolpaths that use it.
+**Model → Regions** lists where local changes apply, once for the model and shared by all its versions. A box, cylinder, sphere or STL mask follows the model in every placement. A **Print Z** range is measured from the bed, so it stays at the same height whatever the placement. Select a Region to see it in the view, check its Print Z span on the selected placement or open the toolpaths that use it. Ask your agent to name it.
 
 > Use the Print Z 5–10 mm Region on both the original and the smaller cavity, with three walls on one and four on the other.
 
@@ -180,13 +187,13 @@ Boxes, cylinders, spheres and STL masks appear as a glass shell with rings at pr
 
 The model keeps its own eye, color and **Solid** or **Translucent** setting. Use **Section** to expose the paths inside a solid model. Showing a modifier doesn't move the camera, either layer handle or the cut.
 
-![A blue glass shell and contour rings show the ellipsoid crown-mask.stl over the Copilot mascot's head. Section is linked at layer 45, 9 mm. Red crosshatch paths are closer together inside the dashed ring. Modifiers shows a 14 × 12 × 7 mm mask with 3,968 triangles over layers 41–72 and 15% global versus 40% local infill.](docs/images/modifier-mask.png)
+![A blue ellipsoid marks the crown mask above layer 45 at Print Z 9 mm and Cut Z 8.9 mm. Inspect shows a 14 × 12 × 7 mm mask over layers 41–72 with 15% global and 40% local infill.](docs/images/modifier-mask.png)
 
 **Comparisons** shows the resulting paths without the target volume and reports measurements inside and outside the region. **Review** lists mismatches and incomplete checks. A selected finding still marks its affected layers on the rail.
 
 ### Export
 
-> Keep the five-wall reinforcement from 4 to 8 mm. Export that toolpath as an editable Bambu Studio project.
+> Slice the original upright in Bambu Studio for a Bambu Lab A1 with a 0.4 mm nozzle, 0.20mm Standard, Bambu PETG HF and High Temp Plate. Export the project and check what changes when Studio re-slices it.
 
 Bambu Studio writes an editable `.3mf` and re-slices the project on its own. The plugin automatically checks the settings, placement, toolpaths and estimates against the reviewed toolpath without moving your view. Settings discovered only by a sample toolpath work for slicing but can't be saved as project overrides.
 
@@ -194,19 +201,23 @@ For a modifier, the checks also cover each part's shape, position, role, local s
 
 If verification fails, the project and `export.json` stay in the session. Your agent reports the failed checks and whether the re-slice changed where or how much material was deposited. A progress estimate or comment can change without changing extrusion. **Extrusion unchanged** doesn't make the project verified.
 
-When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Back** to return to your view.
+When the re-slice is available and its placement checks out, **Comparisons** lists the reviewed toolpath (A) and **Re-slice** (B). Select a numbered **Review** finding to see the affected pass. Flip to compare, then use **Previous view** to return to your view.
 
-![Comparisons opens an ordinary upright A1 toolpath of the Copilot mascot (A) against Bambu Studio's re-slice of its project (B). Extrusion unchanged, 16m 30s against 16m 25s. Settings that differ ends with X, Y and travel acceleration: 6000 on A, 12000, 12000 and 9000 on B.](docs/images/export-differences.png)
+![Inspect shows that the A1 export failed verification even though standalone extrusion was unchanged. The two M201 commands differ on X and Y, and the print estimate drops from 16m 30s to 16m 25s.](docs/images/export-differences.png)
 
-This ordinary A1 toolpath came from Bambu Studio's command line, which caps acceleration on the A1, A1 mini and A2L. The project keeps the printer's own limits, as the app does, so the re-slice is estimated 5 s faster. Extrusion is unchanged. The drying lists differ because a project keeps each filament's full lists. A modifier toolpath is sliced from a project, so the five-wall export above verifies.
+**This export failed verification.** Bambu Studio's command line capped X, Y and travel acceleration at 6,000 mm/s². Expand **M201 changed** to see the project's X and Y limits of 12,000 mm/s². The separate travel setting rose to 9,000 mm/s². The standalone re-slice shortened the estimate by five seconds without changing extrusion. **Failed checks** lists the checks that failed, and **Filament drying lists** shows the exact values Studio kept.
 
 ## Working with your agent
 
 Explore the model while your agent works in the same 3D canvas. Ask it to capture a screenshot or pin a finding to a comparison. Measurements and notes share numbers, so “check finding 4” points you both to the same spot. Each comparison names its versions or toolpaths and can include a short summary.
 
+Ask your agent to try several settings in the background and share only the comparison you want to inspect. Trial jobs and reports stay in the session, outside Inspect and Review. Sharing copies the chosen jobs into the catalogue and runs the usual checks without switching your view.
+
 Choose **Note**, then pick a point or **Use current view**. Write the note and choose **Post note**. In **Review**, use **Reply** on a note or finding to continue on the same number without moving the view. Ask your agent in chat to read and reply to that number. **Resolve** and **Reopen** change its status separately.
 
-The session saves the scene, comparisons and toolpaths. **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit.
+Choose **Attach** in a reply to share the current view, a Version, a comparison or a numbered item's saved view. Open a link beneath a reply to inspect it. **Back to #1** returns to that discussion, including your working view and draft. The number matches the discussion. A changed or missing target stays named in the reply.
+
+The session saves the scene, comparisons and toolpaths. In **Review → …**, **Save review to repo** writes numbered items with their replies, views, model colors and placements to a JSON file in the working tree. Models and toolpaths stay separate, and you choose when to commit. **Clear measurements** asks you to confirm the full count, including hidden and filtered measurements.
 
 If you open an identical copy of a model, **Toolpaths** can recognize a unique match under **No matching placement**. The copy keeps its own placement. If the panel hasn't opened, ask your agent to reopen the same panel without replacing the scene.
 

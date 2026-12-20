@@ -5,14 +5,15 @@
 import * as THREE from "three";
 import { OrbitControls } from "./vendor/three/OrbitControls.js";
 import { MODEL_COLORS, PRESETS, rgb, SEVERITIES, SIDE_RGB, STATUSES, matchesFinding, sourceChoices, checkFamily, CHECK_FAMILIES, gramsText, filamentText,
-    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth,
+    SUBJECT_TYPES, subjectChoices, subjectKey, subjectLabels, updateCameraDepth, hasAlternatives, discussions, matchesLookup, reviewChecks, wallSeries,
     cutSegments, maskSections, maskOrbit, maskEdges, silhouette, dashChains, triangleGrid, rayHits, regionCaption, regionRow } from "./review.js";
 import { translucentModel, translucentMask } from "./translucent.js";
-import { LIST_TABS, PANEL_TABS, followScene, pruneSelection, restorePanel, tabOf, visibleTabs } from "./panel.js";
-import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts } from "./comparison.js";
+import { PANEL_TABS, COLLECTIONS, collectionOf, comparisonInputs, modifierStatus, pathsByPlacement, pruneSelection, restorePanel, tabTarget, visibleSubject } from "./panel.js";
+import { CHANGE_TYPES, LOCAL_SETTINGS, checkName, comparisonMeta, estimateRows, findingRows, layerParts, localValue, shortHash, sideParts,
+    interfaceStacks, layerPaths, replayOutcome, settingName, settingValue } from "./comparison.js";
 import { materialOverlay, maskContact } from "./overlay.js";
 import { gripMotion, gripPosition } from "./grip.js";
-import { buildBeads, changeMap, followRail, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
+import { buildBeads, changeMap, followRail, gripDirection, railEntry, nearestLayer, overlayWindow, segmentKind, segmentSlot, SEGMENT_FLOATS, EXTRUDE, SWEEP_STEP_RAD, CHANGE_HIDDEN, CHANGE_BOTH, CHANGE_ONLY_A, CHANGE_ONLY_B } from "./beads.js";
 
 const AXIS_INDEX = { x: 0, y: 1, z: 2 };
 const AXIS_VECTORS = [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1)];
@@ -48,8 +49,11 @@ scene.add(new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1));
 const controls = new OrbitControls(camera, glCanvas);
 controls.enableDamping = false;
 const denseOrbit = maskOrbit(controls, requestRender);
+let autoFrame = false, orbitStart;
+controls.addEventListener("start", () => { orbitStart = captureCamera(); });
 let lastUsedReport = 0;
 controls.addEventListener("end", () => {
+    if (orbitStart && JSON.stringify(orbitStart) !== JSON.stringify(captureCamera())) autoFrame = false;
     checkpoint();
     const now = Date.now();
     if (now - lastUsedReport < 300) return;
@@ -197,6 +201,7 @@ function checkpoint() {
 }
 
 function restoreCamera(pose) {
+    autoFrame = false;
     controls.target.copy(toWorld(pose.target));
     camera.position.copy(controls.target).addScaledVector(new THREE.Vector3(...pose.direction), pose.distance);
     camera.up.fromArray(pose.up);
@@ -334,7 +339,9 @@ function halfWidth(width = glCanvas.clientWidth, inset = splitInset(width)) {
 function viewCamera(cam = camera, width = glCanvas.clientWidth, height = glCanvas.clientHeight, inset = splitInset(width)) {
     if (!splitView()) return cam;
     const half = cam.clone(false);
-    half.aspect = halfWidth(width, inset) / (height || 1);
+    const w = halfWidth(width, inset);
+    if (cam === camera) half.setViewOffset(w, height, 0, camera.view?.offsetY ?? 0, w, height);
+    else half.aspect = w / (height || 1);
     half.updateProjectionMatrix();
     return half;
 }
@@ -393,7 +400,7 @@ function drawModels(cam, width, height, mask = null) {
 // Side by side is two viewports of one scene with one camera, so orbiting moves both.
 function drawScene(cam, width, height, inset = splitInset(width)) {
     // Visibility can change without a camera event. Include guides and travel in depth, not Fit.
-    const bounds = visibleBounds();
+    const bounds = visibleBounds({ plate: true });
     if (grid) bounds.expandByObject(grid);
     if (planeGroup.visible) bounds.expandByObject(planeGroup);
     if (overlayGroup.visible) bounds.expandByObject(overlayGroup);
@@ -435,6 +442,15 @@ function drawScene(cam, width, height, inset = splitInset(width)) {
     setFrame(modelMatrix());
 }
 
+// Keep the projection, label positions and picking rays in the same canvas coordinates.
+function clearFrame() {
+    const rect = glCanvas.getBoundingClientRect();
+    const top = Math.max(0, ...["compare-bar", "side-labels", "tool-strip"].map((id) => $(id).getBoundingClientRect().bottom - rect.top));
+    const bottom = Math.max(0, ...["section-card", "section-body", "legend-toggle", "triad"].map((id) =>
+        $(id).offsetHeight ? rect.bottom - $(id).getBoundingClientRect().top : 0));
+    return { top, bottom, height: Math.max(1, rect.height - top - bottom) };
+}
+
 let viewKey = "";
 function resize() {
     const { clientWidth: w, clientHeight: h } = glCanvas;
@@ -444,16 +460,17 @@ function resize() {
     if (size.x !== w || size.y !== h || renderer.getPixelRatio() !== ratio) renderer.setDrawingBufferSize(w, h, ratio);
     // A single view frames the space left of the layer rail and draws on under it.
     const inset = splitView() ? 0 : splitInset(w);
-    const key = `${w}x${h}-${inset}`;
+    const { top, bottom } = clearFrame();
+    const key = `${w}x${h}-${inset}-${top}-${bottom}`;
     if (key === viewKey) return;
     viewKey = key;
-    camera.aspect = (w - inset) / h;
-    if (inset) camera.setViewOffset(w - inset, h, 0, 0, w, h);
-    else camera.clearViewOffset();
-    camera.updateProjectionMatrix();
+    camera.setViewOffset(w - inset, h, 0, (bottom - top) / 2, w, h);
 }
 
-new ResizeObserver(() => requestRender()).observe($("viewport"));
+new ResizeObserver(() => {
+    if (autoFrame) setView(currentPreset, { refitOnly: true, plate: autoFrame === "plate" });
+    requestRender();
+}).observe($("viewport"));
 
 let triadFailureReported = false;
 
@@ -527,16 +544,20 @@ const toolpathBox = (tp) => {
 };
 
 // What is on screen, in world coordinates. `all` includes hidden models when sizing the grid.
-function visibleBounds({ all = false } = {}) {
+function visibleBounds({ all = false, plate = false } = {}) {
     const box = new THREE.Box3();
     const m = modelMatrix();
-    // A toolpath comparison hides the models, so its framing and grid are the two slices alone.
+    const pair = comparePlan();
     const models = all && comparePlan()?.kind !== "toolpath";
-    for (const entry of layers.values()) if (models || layerShown(entry.layer)) box.union(placedBox(entry, m));
+    for (const entry of layers.values()) {
+        if (models || layerShown(entry.layer) || (pair?.kind === "geometry" && [pair.a, pair.b].includes(entry.layer.id))) box.union(placedBox(entry, m));
+    }
     if (toolpathOnScreen()) {
-        box.union(toolpathBox(state.toolpath));
-        // Both sides of a toolpath comparison, so a flip or a split keeps the same framing.
-        if (comparePlan()?.kind === "toolpath" && state.partner) box.union(toolpathBox(state.partner));
+        for (const tp of [state.toolpath, state.partner].filter(Boolean)) {
+            const slice = sliceById(tp.key);
+            const part = slice?.placementId && layers.get(slice.parent);
+            box.union(!all && !plate && part && tp.toBed ? placedBox(part, placementOf(tp)) : toolpathBox(tp));
+        }
     }
     const fallback = state?.viewBounds ?? state?.bounds;
     if (box.isEmpty() && fallback) box.set(new THREE.Vector3(...fallback.min), new THREE.Vector3(...fallback.max)).applyMatrix4(m);
@@ -592,19 +613,22 @@ function frame(cam, direction, box, aspect) {
     return center;
 }
 
-function setView(preset, { refitOnly = false } = {}) {
+function setView(preset, { refitOnly = false, plate = false } = {}) {
     const direction = refitOnly
         ? camera.position.clone().sub(controls.target)
         : new THREE.Vector3(...PRESETS[preset]);
     if (!refitOnly) currentPreset = preset;
-    frameView(direction, visibleBounds());
+    frameView(direction, visibleBounds({ plate }), plate);
 }
 
-function frameView(direction, box) {
+function frameView(direction, box, plate = false) {
     resize();
+    autoFrame = plate ? "plate" : "part";
     const aspect = camera.aspect || 1;
-    // Side by side frames for one half; the camera keeps the full view's aspect for drawing.
-    const center = frame(camera, direction, box, splitView() ? halfWidth() / (glCanvas.clientHeight || 1) : aspect);
+    const height = clearFrame().height;
+    const width = splitView() ? halfWidth() : glCanvas.clientWidth - splitInset();
+    const center = frame(camera, direction, box, width / height);
+    if (center) camera.position.sub(center).multiplyScalar(glCanvas.clientHeight / height).add(center);
     camera.aspect = aspect;
     camera.updateProjectionMatrix();
     if (center) controls.target.copy(center);
@@ -987,6 +1011,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
             polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
         }));
         beads.renderOrder = 30;
+        beads.userData.faceMove = built.faceMove;
         group.add(beads);
     }
     if (built.line.position.length) {
@@ -997,6 +1022,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
             vertexColors: true, transparent: true, blending: THREE.NoBlending,
         }));
         lines.renderOrder = 31;
+        lines.userData.moves = built.lineMoves;
         group.add(lines);
     }
     if (built.travel.length) {
@@ -1004,6 +1030,7 @@ function buildToolpathLayer(data, tp, { current, hidden, travel, linesOnly }) {
         geometry.setAttribute("position", new THREE.BufferAttribute(built.travel, 3));
         const lines = new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: TRAVEL_COLOR, transparent: true, opacity: 0.7 }));
         lines.renderOrder = 32;
+        lines.userData.moves = built.travelMoves;
         group.add(lines);
     }
     return group;
@@ -1039,8 +1066,8 @@ function railSides() {
     });
 }
 
-const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 2)} mm`
-    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}`);
+const sideText = (s) => (s.finished ? `${s.side.toUpperCase()} finished at ${fmt(s.top, 4)} mm`
+    : `${s.side.toUpperCase()} layer ${s.layer + 1} of ${s.tp.layers.length}, ${fmt(s.z, 4)} mm`);
 
 // Builds only the layers in a slot's window (current layer and `below` under it); others are released.
 // `changes` (layer index -> { key, data }) replaces each layer's data with its change map and names it for the cache.
@@ -1092,7 +1119,7 @@ async function applySlot(slot, tp, { layer, below, finished = false, budget = WI
         const group = buildToolpathLayer(datas.get(i), tp, {
             current, hidden: changes ? new Set([CHANGE_HIDDEN]) : hidden, travel: view.travel && current && !changes, linesOnly });
         slot.group.add(group);
-        slot.shown.set(i, { key, group });
+        slot.shown.set(i, { key, group, members: changes?.get(i).members });
     }
     slot.linesOnlyLayers = linesOnlyLayers;
 }
@@ -1131,11 +1158,12 @@ async function overlayMaps(rail, other, layer, below) {
                     hiddenA: hiddenOf(a), hiddenB: hiddenOf(b), toBedA: a.toBed, toBedB: b.toBed,
                     slotsA: new Set(a.view.hiddenFilaments), slotsB: new Set(b.view.hiddenFilaments),
                 });
+                map.members = dp.map((d, j) => ({ layer: members[j], count: d.length / SEGMENT_FLOATS }));
                 changeCacheFloats += map.a.length + map.b.length;
             }
             changeCache.set(key, map);
             railMaps.set(i, { key, data: railIsA ? map.a : map.b });
-            otherMaps.set(i, { key, data: railIsA ? map.b : map.a });
+            otherMaps.set(i, { key, data: railIsA ? map.b : map.a, members: map.members });
         }));
     }
     for (const [k, m] of changeCache) {
@@ -1185,42 +1213,83 @@ let gridKey = "";
 async function applyState(next, local = false) {
     const previous = state;
     const navigate = next.navigation.version !== previous?.navigation.version;
+    const linked = navigate && next.navigation.linked;
+    const returning = navigate && next.navigation.thread;
+    if (linked && previous) rememberThread(next.navigation.returnTo);
+    const resume = returning && threadReturns.get(threadKey(returning));
     const focusedColor = document.activeElement.closest(".color-trigger")?.dataset.layer;
     state = next;
+    if (next.compare?.id !== previous?.compare?.id || inspectionTrail.some(({ id, target }) =>
+        !collectionOf(id, next) || !collectionOf(target, next))) inspectionTrail = [];
+    nameCatalogue();
+    const measuring = previous && navigate && next.navigation.measuring;
+    if (measuring || (navigate && next.navigation.measured)) {
+        setTool(null, { keepComposer: true });
+        if (measuring && pendingMeasure?.version === measuring) setTool(pendingMeasure.name);
+    }
+    if (navigate) pendingMeasure = null;
     selectedFinding = next.navigation.selected;
-    if (navigate) openThread = next.annotations.find((a) => a.id === selectedFinding)?.itemId;
-    if (navigate && selectedFinding) collapsedFeatures.delete(featureOf(next.annotations.find((a) => a.id === selectedFinding)));
-    const panel = navigate && next.navigation.panel;
+    const panel = navigate && (resume?.panel ?? next.navigation.panel);
+    const incomingCreation = previous && !local && next.navigation.created;
+    if (navigate && !incomingCreation) {
+        if (panel?.review) {
+            reviewDetail = panel.review.detail;
+            browseAll = panel.review.all;
+        } else if (linked && !selectedFinding) {
+            reviewDetail = next.annotations.find((a) => a.itemId === next.navigation.returnTo?.itemId)?.id;
+        } else {
+            if (!reviewDetail && previous) rememberList();
+            reviewDetail = selectedFinding;
+        }
+        openThread = returning?.itemId ?? next.annotations.find((a) => a.id === reviewDetail)?.itemId;
+    }
+    if (resume) {
+        threadReturns.delete(threadKey(returning));
+        for (const key of Object.keys(filters)) delete filters[key];
+        Object.assign(filters, resume.filters);
+        $("review-query").value = resume.query;
+        listPosition = resume.listPosition;
+        expandedChecks.clear();
+        for (const key of resume.checks) expandedChecks.add(key);
+        showFilters(resume.filterOpen);
+        collapsedFeatures.clear();
+        for (const key of resume.collapsed) collapsedFeatures.add(key);
+        if (tool !== resume.tool) setTool(resume.tool, { keepComposer: true });
+    }
     // Open new links once. Later redraws and filters respect a closed group.
     if (!panel && next.annotations.some((a) => a.measurementId)) {
         const known = new Set(previous?.annotations.map((a) => a.id));
         for (const a of next.annotations) if (a.measurementId && !known.has(a.id)) expanded.add(a.measurementId);
     }
-    if (panel) {
+    if (measuring || (navigate && next.navigation.measured && panel?.tab === "review" && next.navigation.returnTo)) {
+        inspectVisible(false);
+        if (narrow.matches) setDrawer(false);
+    } else if (panel) {
+        inspectionTrail = [];
         expanded.clear();
         for (const id of panel.expanded) expanded.add(id);
         const restored = restorePanel(panel, next);
         Object.assign(selected, restored.selected);
         showTab(restored.tab, false);
         if (narrow.matches) setDrawer(panel.drawer);
-    } else if (navigate && selectedFinding && !next.navigation.created && !next.navigation.back) {
+    } else if (linked && !selectedFinding) {
+        inspectVisible(false);
+        if (narrow.matches) setDrawer(true);
+    } else if (returning || (navigate && selectedFinding && !next.navigation.created && !next.navigation.back)) {
         const parent = next.annotations.find((a) => a.id === selectedFinding)?.measurementId;
         if (parent) expanded.add(parent);
         showTab("review", false);
-        if (narrow.matches) setDrawer(false);
+        if (narrow.matches) setDrawer(Boolean(previous && (returning || openThread)));
+    } else if (!previous || (activeTab !== "review" && (local || !visibleSubject(previous)) && selected[activeTab] === visibleSubject(previous)
+        && visibleSubject(next) !== visibleSubject(previous) && !incomingCreation)) {
+        inspectVisible(false);
     }
-    if (!panel) {
-        // An agent's change opens its tab on the object; Review navigation selects it quietly.
-        const follow = followScene(previous, next, { local });
-        if (follow.scene !== undefined) selected.scene = follow.scene;
-        if (follow.compare !== undefined) selected.compare = follow.compare;
-        if (follow.tab) showTab(follow.tab, false);
-    }
-    if (next.placement?.version !== previous?.placement?.version) expandedVersions.clear();
     if (next.placement && (next.placement.version !== previous?.placement?.version || next.placement.id !== previous?.placement?.id)) {
         expandedVersions.add(next.placement.version);
     }
     const switched = next.placement?.id !== previous?.placement?.id || next.toolpath?.key !== previous?.toolpath?.key || next.compare?.id !== previous?.compare?.id;
+    if (previous && (switched || navigate && !next.navigation.created || JSON.stringify(next.placement?.toBed) !== JSON.stringify(previous.placement?.toBed))
+        && !measuring && measureOpen) setTool(null);
     if (switched || navigate || !next.toolpath?.view.visible || sliceById(next.toolpath.key)?.modifiers?.[0]?.hidden) {
         modifierHover = false;
         glCanvas.style.cursor = "";
@@ -1276,23 +1345,48 @@ async function applyState(next, local = false) {
     applySection();
     renderOverlays();
     renderPanels();
-    if (pendingSelect && tabOf(pendingSelect, next)) selectObject(pendingSelect);
+    if (pendingSelect && collectionOf(pendingSelect, next)) selectObject(pendingSelect);
     placeColor();
     if (focusedColor && document.activeElement === document.body) colorButton(focusedColor)?.focus({ preventScroll: true });
     if (panel) {
-        $(`panel-${activeTab}`).scrollTop = activeTab === panel.tab ? panel.scroll : 0;
+        currentPanel().scrollTop = activeTab === panel.tab ? panel.scroll : 0;
         scrollPending = false;
     } else if (navigate && selectedFinding && !next.navigation.created) {
-        document.getElementById(`finding-${selectedFinding}`)?.scrollIntoView({ block: "nearest" });
+        $("panel-review").scrollTop = 0;
+        if (previous && !linked && activeTab === "review") $(`finding-${selectedFinding}`)?.focus({ preventScroll: true });
     }
+    if (resume) {
+        const field = $(`reply-${returning.itemId}`);
+        ($(resume.focus) ?? field)?.focus({ preventScroll: true });
+        if (field && resume.selection) {
+            field.setSelectionRange(...resume.selection);
+            field.scrollTop = resume.scroll;
+        }
+    } else if (measuring || (linked && previous)) $("review-back").focus({ preventScroll: true });
+    else if (navigate && next.navigation.measured) $("measure").focus({ preventScroll: true });
     let fitted = false;
     if ((next.layers.length || next.toolpath) && (next.view.version !== appliedViewVersion || appliedVersion < 0)) {
         appliedViewVersion = next.view.version;
         currentPreset = next.view.preset;
         // A move made in this view was applied when it was clicked.
         if (next.view.origin !== viewId || appliedVersion < 0) {
-            if (next.view.camera) restoreCamera(next.view.camera);
-            else {
+            if (measuring) {
+                frameView(new THREE.Vector3(...next.view.camera.direction), visibleBounds());
+                fitted = true;
+            } else if (next.view.camera) {
+                restoreCamera(next.view.camera);
+                // Adapt an initial whole-part overview to the available panes. Never re-fit a
+                // working camera on updates, or an explicit close-up or Back within this viewer.
+                if (!previous && plan && !next.navigation.measuring) {
+                    const box = visibleBounds();
+                    const span = box.getSize(new THREE.Vector3()).length();
+                    const extent = 2 * next.view.camera.distance * Math.tan(THREE.MathUtils.degToRad(camera.getEffectiveFOV() / 2));
+                    if (extent >= span && box.containsPoint(controls.target)) {
+                        setView(currentPreset, { refitOnly: true });
+                        fitted = true;
+                    }
+                }
+            } else {
                 setView(next.view.preset);
                 fitted = true;
             }
@@ -1336,7 +1430,6 @@ const ICONS = {
     circle: "M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11zM8 6.8v2.4M6.8 8h2.4",
     thickness: "M3 2v12M13 2v12M5.5 8h5M5.5 8L7 6.5M5.5 8L7 9.5M10.5 8L9 6.5M10.5 8L9 9.5",
     section: "M2.5 5.5L8 2.5l5.5 3v5L8 13.5l-5.5-3zM1 8.5h14M2.5 8.5l5.5 3 5.5-3",
-    plus: "M8 3v10M3 8h10",
     kindToolpath: "M2 3.5h12L2 8h12L2 12.5h12",
     profile: "M2 4h3m3 0h6M2 12h6m3 0h3M5 2v4h3V2zM8 10v4h3v-4z",
     heightRange: "M1.5 4L8 1.5 14.5 4 8 6.5ZM1.5 12L8 9.5 14.5 12 8 14.5Z",
@@ -1391,6 +1484,7 @@ function decorate(button, name) {
 }
 decorate($("fit"), "fit");
 decorate($("view-button"), "view");
+decorate($("measure"), "distance");
 for (const button of document.querySelectorAll(".toolbar [data-tool]")) decorate(button, button.dataset.tool);
 for (const id of ["layer-up", "layer-down"]) $(id).append(icon(id === "layer-up" ? "up" : "down"));
 
@@ -1443,10 +1537,11 @@ const keepName = (axis, keep) => (axis === "z" ? `Keep ${keep}` : `Keep ${keep =
 
 // ---------- Panel state ----------
 
-// Each list tab's selected object, or null when the tab shows its list. activeTab is the open tab.
+// The route is Review or one of Inspect's collections, using the saved panel keys.
 const selected = { scene: null, profiles: null, compare: null };
 let activeTab = "scene";
-// Scroll positions kept per tab: its list, and the selected object's inspector.
+const destination = (route) => route === "review" ? "review" : "inspect";
+const currentPanel = () => $(activeTab === "review" ? "panel-review" : "inspect-content");
 const listScroll = {}, drillScroll = {};
 let scrollPending = false;
 const expandedVersions = new Set();
@@ -1469,13 +1564,7 @@ function shortDuration(seconds) {
     return m ? `${m}m ${s % 60}s` : `${s}s`;
 }
 
-function printFigures(estimates) {
-    return [
-        ["duration", "Estimated print time", estimates?.printTimeS, shortDuration, "s"],
-        ["filament", "Estimated filament length", estimates?.filamentLengthMm, filamentText, "mm"],
-        ["mass", "Estimated filament weight", estimates?.filamentWeightG, gramsText, "g"],
-    ];
-}
+const estimateFormat = { s: shortDuration, g: gramsText, mm: filamentText };
 
 function figure([cls, label, entry, format, unit]) {
     const present = Number.isFinite(entry?.value);
@@ -1499,17 +1588,17 @@ const engineName = (p) => p.engine === "orca" ? "OrcaSlicer" : "Bambu Studio";
 const profileCaption = (p) => [p.machine.replace(/ nozzle$/, ""), p.process, ...p.filaments]
     .map((name) => name.split("@")[0].trim() || name).join(" · ");
 const recipeFields = [(p) => p.machine, (p) => p.process, (p) => p.filaments?.join(", "), engineName];
-const profileNames = () => distinctNames(state.sliceProfiles, (p) => p.label, recipeFields, (p) => p.profileId.slice(8, 15));
-
-function toolpathName(s) {
-    if (!s.profileLabel) return s.settingsLabel === "Default" ? s.inputs?.process ?? "Preset not recorded" : s.settingsLabel ?? s.label;
-    return [s.profileLabel, s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
-}
-
-function sliceNames(slices, paired = false, labelFor = paired ? sliceSource : toolpathName) {
-    return distinctNames(slices, labelFor,
-        [(s) => s.inputs?.printer, (s) => s.inputs?.process, (s) => s.inputs?.filaments?.join(", "),
-            (s) => s.engine, (s) => s.inputs?.placement, (s) => s.mask], (s) => s.id.slice(-7));
+let profileNames, sliceNames;
+function nameCatalogue() {
+    profileNames = distinctNames(state.sliceProfiles, (p) => p.label, recipeFields, (p) => p.profileId.slice(8, 15));
+    const name = (s) => {
+        if (s.origin === "re-slice") return "Re-slice";
+        const profile = profileNames.get(profileById(s.profileId));
+        if (!profile) return s.settingsLabel === "Default" ? s.inputs?.process ?? "Preset not recorded" : s.settingsLabel ?? s.label;
+        return [profile, s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
+    };
+    sliceNames = distinctNames(state.slices, name, [(s) => inputVersion(s, s.inputs), (s) => slicePlacement(s)?.label ?? s.inputs?.placement,
+        (s) => s.engine, (s) => s.inputs?.printer, (s) => s.inputs?.process, (s) => s.inputs?.filaments?.join(", "), (s) => s.mask], (s) => s.id.slice(-7));
 }
 
 function facts(rows) {
@@ -1529,7 +1618,7 @@ function facts(rows) {
 // A section heading with the one source its facts come from.
 const SOURCES = {
     stl: ["STL", "Computed from the mesh"], gcode: ["G-code", "Read from the toolpath's G-code"], estimate: ["Slicer estimate", "Reported by the slicer"],
-    source: ["Source", "Where the file was read from"], report: ["Report", "Quoted from the saved report"], diff: ["Diff report", "Quoted verbatim from the diff tool"],
+    report: ["Report", "Quoted from the saved report"], diff: ["Diff report", "Quoted verbatim from the diff tool"],
 };
 function heading(text, source) {
     if (!source) return el("h3", { text });
@@ -1544,7 +1633,7 @@ const sliceById = (id) => state?.slices?.find((s) => s.id === id) ?? null;
 const comparisonById = (id) => state?.comparisons?.find((c) => c.id === id) ?? null;
 
 // How a version reads in lists: its git ref, the pinned baseline, the working tree, or its file name.
-function versionName(layer) {
+function versionLabel(layer) {
     if (!layer) return "?";
     if (layer.versionName) return layer.versionName;
     const src = layer.info.source;
@@ -1556,24 +1645,27 @@ function versionName(layer) {
     return "Working tree";
 }
 
-const sizeText = (layer) => `${layer.info.boundsMm.size.map((v) => fmt(v, 1)).join(" × ")} mm`;
+function versionName(layer) {
+    const label = versionLabel(layer);
+    const peers = versionsOf().filter((v) => versionLabel(v) === label);
+    if (!layer || peers.length < 2) return label;
+    const source = layer.info.source;
+    const same = peers.filter((v) => v.info.source.sha256 === source.sha256);
+    const suffix = same.length > 1 ? ` · ${same.indexOf(layer) + 1}` : "";
+    const length = Math.max(...peers.map((v) => shortHash(source, v.info.source).length));
+    return `${label} · ${source.sha256.slice(0, length)}${suffix}`;
+}
+
 const slicePlacement = (sl) => state.placements?.find((p) => p.id === sl.placementId && p.version === sl.parent);
 
 function inputVersion(sl, inputs) {
-    const version = versionsOf().find((v) => v.id === sl?.parent && v.info.source.sha256 === inputs?.sha256);
+    const version = versionsOf().find((v) => v.id === sl?.modelId && v.info.source.sha256 === inputs?.sha256);
     return version ? versionName(version) : inputs?.version;
-}
-
-function inputName(sl, inputs) {
-    if (sl?.origin === "re-slice") return "Re-slice";
-    const name = inputVersion(sl, inputs) ?? inputs?.sha256?.slice(0, 7);
-    return [name ?? sl?.label ?? inputs?.label, sl?.profileLabel ?? inputs?.profile ?? "Profile not recorded"].join(" · ");
 }
 
 function sliceSource(sl) {
     const i = sl.inputs;
-    const local = i?.operation === "settings" && i.local ? `Local ${i.local.toLowerCase()}` : i?.local;
-    return [inputName(sl, i), i?.region, local, slicePlacement(sl)?.label ?? i?.placement, i?.engine ?? sl.engine].filter(Boolean).join(" · ");
+    return [sliceNames.get(sl), inputVersion(sl, i), slicePlacement(sl)?.label ?? i?.placement, i?.engine ?? sl.engine].filter(Boolean).join(" · ");
 }
 
 function geometryVersion(c, side) {
@@ -1584,28 +1676,23 @@ function geometryVersion(c, side) {
 function sideOption(c, side) {
     if (c.id !== state.compare?.id) return;
     const layer = layers.get(c[side])?.layer;
+    const binding = sliceById(c[side])?.binding;
     const question = state.annotations.find((a) => a.id === selectedFinding && a.comparisonId === c.id);
-    return question?.decision?.options.find((o) => o.version.source === layer?.sourceKey);
+    return question?.decision?.options.find((o) => o.version
+        ? o.version.source === layer?.sourceKey && o.version.sha256 === layer.info.source.sha256
+        : o.toolpath.key === c[side] && o.toolpath.sha256 === binding?.gcode
+            && (!o.toolpath.jobSha256 || o.toolpath.jobSha256 === binding.job));
 }
 
 function sideName(c, side) {
+    const option = sideOption(c, side);
+    if (option) return option.role.toLowerCase() === side ? option.name : `${option.role}: ${option.name}`;
     if (c.detail?.origin === "re-slice" && side === "b") return "Re-slice";
     if (c.kind === "geometry") {
-        const option = sideOption(c, side);
-        if (option) return `${option.role}: ${option.name}`;
         const name = geometryVersion(c, side), other = side === "a" ? "b" : "a";
         return name === geometryVersion(c, other) ? `${name} · ${shortHash(c.sides[side], c.sides[other])}` : name;
     }
-    const slice = sliceById(c[side]);
-    const i = c.sides[side], other = side === "a" ? "b" : "a";
-    const name = inputName(slice, i);
-    const j = c.sides[other];
-    if (name !== inputName(sliceById(c[other]), j)) return name;
-    for (const key of ["sha256", "placement", "region", "local", "engine", "printer", "process", "filaments"]) {
-        const value = (s) => Array.isArray(s[key]) ? s[key].join(", ") : s[key];
-        if (value(i) && value(i) !== value(j)) return `${name} · ${key === "sha256" ? shortHash(i, j) : value(i)}`;
-    }
-    return `${name} · ${slice?.sliceId ?? side.toUpperCase()}`;
+    return sliceNames.get(sliceById(c[side])) ?? c.labels[side];
 }
 const comparisonName = (c) => `${sideName(c, "a")} → ${sideName(c, "b")}`;
 
@@ -1696,72 +1783,109 @@ function onFlipSide(view) {
         : view.models.some((l) => l.visible && l.source === side.sourceKey);
 }
 
+function panelPosition() {
+    return { tab: activeTab, drawer: document.body.classList.contains("drawer-open"),
+        review: { detail: reviewDetail, all: browseAll },
+        scroll: currentPanel().scrollTop, expanded: [...expanded], selected: { ...selected } };
+}
+
 function selectFinding(id) {
     const entry = state.annotations.find((a) => a.id === id) ?? state.measurements.find((m) => m.id === id);
     if (!entry) return showToast("This Review item is unavailable.", true);
-    const tab = activeTab;
-    const panel = { tab, drawer: document.body.classList.contains("drawer-open"),
-        scroll: $(`panel-${tab}`).scrollTop, expanded: [...expanded], selected: { ...selected } };
+    const panel = panelPosition();
     // Re-selecting the same pin at the same camera causes no scene update.
-    if (id === selectedFinding && entry.text) {
-        openThread = entry.itemId;
+    if (id === selectedFinding) {
+        if (!reviewDetail) rememberList();
+        reviewDetail = id;
+        openThread = state.annotations.find((a) => a.id === id)?.itemId;
         if (entry.measurementId) expanded.add(entry.measurementId);
         showTab("review");
         renderReview();
-        $(`finding-${id}`)?.scrollIntoView({ block: "nearest" });
+        $("panel-review").scrollTop = 0;
+        $(`finding-${id}`)?.focus({ preventScroll: true });
     }
     postAction({ kind: "select_review_item", itemId: entry.itemId, panel }).catch((error) => showToast(error.message, true));
 }
 
 // An object this view just made is selected once the state that lists it arrives.
 let pendingSelect = null;
+// Local links preserve the inspector, independently of the viewer's Review and measurement history.
+let inspectionTrail = [];
+const expandedSections = () => [...$("inspector").querySelectorAll("details[open][data-section]")].map((d) => d.dataset.section);
 
-// Opens an object's tab with its row pinned above its inspector. The tab it came from keeps its own selection.
-function selectObject(id) {
-    const tab = tabOf(id, state);
+function inspectVisible(render) {
+    inspectionTrail = [];
+    const id = visibleSubject(state);
+    const key = collectionOf(id, state) ?? "scene";
+    if (id !== selected[key]) drillScroll[key] = 0;
+    selected[key] = id;
+    showTab(key, render);
+    if (!render) scrollPending = true;
+}
+
+function selectObject(id, trail = []) {
+    const pair = comparisonById(trail.at(-1)?.id);
+    const tab = pair ? "compare" : collectionOf(id, state);
     pendingSelect = tab ? null : id;
     if (!tab) return;
+    inspectionTrail = trail;
     const region = regionById(id) ?? regionById(selected.scene);
-    if (activeTab === tab && !selected[tab]) listScroll[tab] = $(`panel-${tab}`).scrollTop;
-    selected[tab] = id;
+    if (activeTab === tab && !selected[tab]) listScroll[tab] = currentPanel().scrollTop;
+    selected[tab] = pair?.id ?? id;
     drillScroll[tab] = 0;
     showTab(tab, false);
     renderObjects();
     renderSectionCard();
     if (region) renderOverlays();
-    $(`panel-${tab}`).scrollTop = 0;
+    currentPanel().scrollTop = 0;
+    $("inspector-title").focus({ preventScroll: true });
     scrollPending = false;
 }
 
-// Back to the tab's list, at the place it was left, with focus on the row that was open.
-function clearSelection(tab = activeTab) {
+function backToInspector(index) {
+    const { id, focus, scroll, sections } = inspectionTrail[index];
+    selectObject(id, inspectionTrail.slice(0, index));
+    for (const detail of $("inspector").querySelectorAll("details[data-section]")) detail.open = sections.includes(detail.dataset.section);
+    currentPanel().scrollTop = scroll;
+    const link = [...$("inspector").querySelectorAll("[data-inspector-action]")].find((b) => b.dataset.inspectorAction === focus);
+    link?.focus({ preventScroll: true });
+}
+
+decorate($("collection-back"), "back");
+$("collection-back").addEventListener("click", () => {
+    if (inspectionTrail.length) backToInspector(inspectionTrail.length - 1);
+    else browseCollection(activeTab, true);
+});
+
+function browseCollection(tab, returnToRow = false) {
     pendingSelect = null;
+    inspectionTrail = [];
+    if (tab === activeTab && !selected[tab]) return;
     const id = selected[tab];
-    if (!id) return;
-    const region = regionById(id);
+    const region = tab === "scene" && regionById(id);
+    const slice = sliceById(id);
+    if (returnToRow && slice?.parent && slice.placementId) expandedVersions.add(slice.parent);
+    if (returnToRow && region) regionsCollapsed = false;
+    showTab(tab, false);
     selected[tab] = null;
     renderObjects();
     renderSectionCard();
     if (region) renderOverlays();
-    $(`panel-${tab}`).scrollTop = listScroll[tab] ?? 0;
-    [...$("tree").querySelectorAll(".row-item")].find((row) => row.dataset.id === id)?.querySelector(".select")?.focus({ preventScroll: true });
+    currentPanel().scrollTop = listScroll[tab] ?? 0;
+    scrollPending = false;
+    if (!returnToRow) return;
+    const row = [...$("tree").querySelectorAll(".row-item")].find((row) => row.dataset.id === id);
+    const target = row?.querySelector(".select") ?? $("tree");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "nearest" });
 }
 
 // ---------- Top bar and panels ----------
-
-function renderTabs() {
-    const shown = visibleTabs(state);
-    for (const tab of PANEL_TABS) $(`tab-${tab}`).hidden = !shown.includes(tab);
-    $("profiles-count").textContent = state.sliceProfiles.length ? String(state.sliceProfiles.length) : "";
-    $("compare-count").textContent = state.comparisons?.length ? String(state.comparisons.length) : "";
-    if (!shown.includes(activeTab)) showTab("scene", false);
-}
 
 function renderPanels() {
     $("title").textContent = state.title;
     document.title = state.title;
     Object.assign(selected, pruneSelection(selected, state));
-    renderTabs();
     renderObjects();
     if (scrollPending) restoreScroll(activeTab);
     renderReview();
@@ -1772,26 +1896,30 @@ function renderPanels() {
     renderPop();
 }
 
-// A comparison is reviewed with notes; measuring waits until it's closed.
 const MEASURE_TOOLS = new Set(["distance", "angle", "circle", "thickness"]);
-const toolBlocked = (name) => MEASURE_TOOLS.has(name) && Boolean(comparePlan());
 
 function renderToolbar() {
-    const hasMesh = Boolean(state?.layers.length);
-    $("review-back").hidden = !state.navigation.canGoBack;
+    const available = Boolean(state.layers.length || state.toolpath);
+    const back = $("review-back");
+    back.hidden = !state.navigation.canGoBack;
+    const no = state.navigation.returnTo?.no;
+    const source = state.navigation.returnSource;
+    const label = source ? `Back to ${source}` : no ? `Back to #${no}` : "Previous view";
+    back.title = label;
+    back.setAttribute("aria-label", label);
+    back.querySelector(".btn-label").textContent = label;
+    back.querySelector(".back-number").textContent = source || (no ? `#${no}` : "");
+    $("fit-plate").hidden = !toolpathOnScreen();
     $("render-style").hidden = !modelSurfaces().length;
     for (const [i, button] of [...$("render-style").children].entries()) {
         const checked = i === Number(state.view.translucent);
         button.setAttribute("aria-checked", String(checked));
         button.tabIndex = checked ? 0 : -1;
     }
-    for (const button of document.querySelectorAll(".toolbar [data-tool]")) {
-        const name = TOOL_INFO[button.dataset.tool]?.name ?? button.dataset.tool;
-        const blocked = toolBlocked(button.dataset.tool);
-        button.disabled = !hasMesh || blocked;
-        button.title = blocked ? `${name}: close the comparison to measure` : name;
-    }
-    if (tool && (!hasMesh || toolBlocked(tool))) setTool(null, { keepComposer: hasMesh });
+    $("measure").disabled = !available;
+    document.querySelector('[data-tool="note"]').disabled = !available;
+    if (tool && !available) setTool(null);
+    renderSheet();
     for (const item of document.querySelectorAll("#view-menu [data-camera]")) item.setAttribute("aria-current", String(item.dataset.camera === currentPreset));
 }
 
@@ -1801,55 +1929,29 @@ function eyeButton(label, on, onClick) {
     return iconButton(on ? "eye" : "eyeOff", `${on ? "Hide" : "Show"} ${label}`, onClick, { class: "icon eye", "aria-pressed": String(on) });
 }
 
-// One row shape for every list: optional eye or slice tag, swatch, name, meta, remove.
-// An inert row is dimmed and ignores input: the other kind's items while a comparison is open.
-function rowItem({ id, off = false, inert = false, lead, swatch, name, meta, disclosure, remove, onOpen, title }) {
-    const tab = tabOf(id, state);
+function rowItem({ id, off = false, lead, swatch, name, meta, disclosure, onOpen, title }) {
+    const tab = collectionOf(id, state);
     const isSelected = Boolean(tab) && selected[tab] === id;
-    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${isSelected ? " selected" : ""}${inert ? " inert" : ""}` });
+    const row = el(disclosure ? "div" : "li", { class: `row-item${off ? " off" : ""}${isSelected ? " selected" : ""}` });
     row.dataset.id = id;
-    if (inert) {
-        row.inert = true;
-        title = `${title ?? name} (not part of the open comparison)`;
-    }
     const select = el("button", { type: "button", class: "select", "aria-current": String(isSelected), title: title ?? name });
     const slot = el("span", { class: "slot" }, swatch ?? "");
-    const layer = !inert && !comparingToolpaths() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
+    const layer = !comparingToolpaths() && state.layers.find((l) => l.id === id && l.modelColor && (!state.compare || l.group === "version"));
     if (!layer) select.append(slot);
     select.append(el("span", { class: "body" }, el("span", { class: "name", text: name }), meta ? el("span", { class: "meta", text: meta }) : ""));
-    // Clicking the pinned row again goes back to the list. A hidden object is shown before it opens.
     select.addEventListener("click", () => {
-        if (isSelected) return clearSelection(tab);
         if (onOpen?.() === false) return;
         selectObject(id);
     });
     if (disclosure) row.append(disclosure);
     if (lead) row.append(lead);
     if (layer) row.append(colorTrigger(layer, slot));
-    row.append(select, removeControl(remove));
+    row.append(select);
     return row;
 }
 
-function removeControl(action) {
-    if (!action) return el("span", { class: "icon-space rm-space" });
-    const { title, fn, reason } = action;
-    return iconButton("trash", title, () => {
-        if (!reason) fn();
-    }, { class: "icon rm", ...(reason ? { "aria-disabled": "true", "aria-description": reason, title: reason } : {}) });
-}
-
-function addControl({ title, label = title, fn, disabled, disabledTitle }) {
-    const button = iconButton("plus", title, fn, { class: "add", ...(disabled ? { disabled: "", title: disabledTitle } : {}) });
-    button.append(el("span", { text: label }));
-    return button;
-}
-
-// Who added an item; reviews saved before "user" said "maintainer" or "you".
-
-function listHead(title, add) {
-    const head = el("li", { class: "group-head" }, el("span", { text: title }));
-    if (add) head.append(addControl(add));
-    return head;
+function listHead(title) {
+    return el("li", { class: "group-head" }, el("span", { text: title }));
 }
 
 function swatchOf(color, faded = false) {
@@ -2011,7 +2113,7 @@ document.addEventListener("pointerdown", (event) => {
     if (editingColor && !event.target.closest("#model-color,.color-trigger")) dismissColor(false);
 }, true);
 window.addEventListener("resize", placeColor);
-$("panel-scene").addEventListener("scroll", placeColor, true);
+$("panel-inspect").addEventListener("scroll", placeColor, true);
 
 // Slices carry the toolpath glyph, the same one toolpath comparisons use.
 function sliceSwatch() {
@@ -2031,8 +2133,9 @@ function sliceSideTag(plan, id) {
     return tag;
 }
 
-function versionBranch(v, plan) {
+function versionBranch(v, plan, paths) {
     const name = versionName(v);
+    const placements = state.placements.filter((p) => p.version === v.id);
     const choices = el("ul", { id: `placements-${v.id}`, "aria-label": `Placements for ${name}` });
     const disclosure = iconButton("down", "", () => {
         if (choices.hidden) expandedVersions.add(v.id);
@@ -2047,45 +2150,37 @@ function versionBranch(v, plan) {
     }
     reflectDisclosure();
     const show = (visible, then) => submit({ kind: "show_version", id: v.id, visible }, then);
-    const geometry = plan?.kind === "geometry";
-    const side = geometry && [plan.a, plan.b].includes(v.id);
-    const row = rowItem({ id: v.id, disclosure, off: geometry ? !side : !v.visible, inert: plan?.kind === "toolpath",
-        lead: geometry ? null : eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
+    const row = rowItem({ id: v.id, disclosure, off: !plan && !v.visible,
+        lead: plan ? null : eyeButton(`version ${name}`, v.visible, () => show(!v.visible)),
         swatch: swatchOf(colorCss(v.color)),
-        name, meta: `${sizeText(v)} · ${v.info.source.sha256.slice(0, 7)}`,
+        name, meta: `${placements.length} ${placements.length === 1 ? "placement" : "placements"}`,
         onOpen: () => {
-            if (plan || (v.visible && state.placement.version === v.id)) return;
-            show(true, () => selectObject(v.id));
+            if (plan?.kind === "geometry" && [plan.a, plan.b].includes(v.id)) return;
+            if (!plan && v.visible && state.placement.version === v.id && !toolpathOnScreen()) return;
+            const placement = placements.find((p) => p.selected);
+            if (!placement) return;
+            submit({ kind: "place", version: v.id, id: placement.id }, () => selectObject(v.id));
             return false;
-        },
-        remove: v === baseModel() ? null : { title: `Remove version ${name}`, fn: () => removeItem(v.id, name) } });
-    for (const p of state.placements.filter((p) => p.version === v.id)) {
-        const active = !plan && state.placement.version === v.id && state.placement.id === p.id;
+        } });
+    for (const p of placements) {
+        const active = !plan && !toolpathOnScreen() && state.placement.version === v.id && state.placement.id === p.id;
         const title = `Show ${name} in ${p.label} without toolpaths`;
-        const button = el("button", { type: "button", class: "placement", "aria-pressed": String(active), "aria-label": title, title },
+        const button = el("button", { type: "button", class: "placement", "data-pose": `${v.id}:${p.id}`, "aria-pressed": String(active), "aria-label": title, title },
             el("span", { class: "slot" }, active ? icon("check") : ""), el("span", { text: p.label }));
         button.addEventListener("click", () => submit({ kind: "place", version: v.id, id: p.id }));
-        const remove = p.default ? null : { title: `Remove placement ${p.label} from ${name}`, fn: () => removeItem(p.id, p.label),
-            reason: p.removable ? null : "Remove its toolpaths first" };
-        choices.append(el("li", { class: "pose-row" }, button, removeControl(remove)));
+        const jobs = paths.get(p) ?? [];
+        choices.append(el("li", { class: "pose-row" }, button,
+            jobs.length ? el("ul", { "aria-label": `Toolpaths · ${p.label}` }, ...jobs.map((s) => sliceRow(s, plan)))
+                : el("span", { class: "muted no-paths", text: "No toolpaths" })));
     }
-    choices.append(el("li", { class: "pose-row" }, addControl({ title: `Add placement to ${name}`, label: "Add placement",
-        fn: () => openPop("place", { version: v.id }) })));
-    choices.inert = Boolean(plan);
     return el("li", { class: "version-branch" }, row, choices);
-}
-
-function sliceScope(version, placement) {
-    const name = versionName(version);
-    return el("li", { class: "slice-scope", title: `${name} › ${placement.label}` },
-        el("span", { text: name }), " › ", el("span", { text: placement.label }));
 }
 
 let regionsCollapsed = false;
 
 function regionRows() {
     const regions = regionsOf();
-    if (!regions.length) return [];
+    if (!regions.length) return [listHead(state.regionError ? "Regions" : "Regions (0)")];
     const rows = regions.map((r) => {
         const { name, meta, title } = regionRow(r, r.versions.map((id) => versionsOf().find((v) => v.id === id)).filter(Boolean).map(versionName));
         const row = rowItem({ id: r.regionId, swatch: icon(SHAPE_ICONS[r.target.shape]), name, meta, title });
@@ -2102,14 +2197,13 @@ function regionRows() {
     return [el("li", { class: "group-head" }, disclosure, el("span", { text: `Regions (${regions.length})` })), ...rows];
 }
 
-// Profiles tab: the session's Slice profiles, reused across Versions.
 function profileRows() {
-    const rows = [listHead("Slice profiles")];
+    const rows = [];
     if (state.profileError) rows.push(el("li", { class: "result error", text: state.profileError }));
-    const names = profileNames();
+    else if (!state.sliceProfiles.length) rows.push(el("li", { class: "none muted", text: "No saved profiles" }));
     for (const p of state.sliceProfiles) {
         const title = [p.label, engineName(p), p.machine, p.process, ...p.filaments].join("\n");
-        const row = rowItem({ id: p.profileId, swatch: icon("profile"), name: names.get(p), meta: profileCaption(p), title });
+        const row = rowItem({ id: p.profileId, swatch: icon("profile"), name: profileNames.get(p), meta: profileCaption(p), title });
         row.classList.add("profile-entry");
         row.querySelector(".select").setAttribute("aria-description", title);
         rows.push(row);
@@ -2117,144 +2211,149 @@ function profileRows() {
     return rows;
 }
 
-// Compare tab: pairs of Versions or Toolpaths.
+const COMPARE_NEEDS = "Requires two different versions or two toolpaths.";
+
 function comparisonRows() {
     const comparisons = state.comparisons ?? [];
-    const canCompare = versionsOf().length > 1 || (state.slices?.length ?? 0) > 1;
-    const rows = [listHead("Comparisons", { title: "New comparison", fn: () => openPop("compare"), disabled: !canCompare,
-        disabledTitle: "Needs two versions or two toolpaths" })];
-    if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "None" }));
+    const { geometry, toolpath } = comparisonInputs(state);
+    const rows = [];
+    if (geometry.length > 1 || toolpath.length > 1) {
+        const add = el("button", { type: "button", id: "new-comparison", "aria-haspopup": "dialog", text: "Compare…" });
+        add.addEventListener("click", openPop);
+        rows.push(el("li", {}, add));
+        if (!comparisons.length) rows.push(el("li", { class: "none muted", text: "No comparisons" }));
+    } else rows.push(el("li", { class: "none muted", text: COMPARE_NEEDS }));
     for (const c of comparisons) {
         const open = state.compare?.id === c.id;
-        const kindName = `${KIND_NAMES[c.kind]} comparison`;
         const row = rowItem({ id: c.id, swatch: kindIcon(c.kind), name: comparisonName(c), title: comparisonTitle(c),
             meta: comparisonMeta(c),
             onOpen: () => {
                 if (open) return;
                 submit({ kind: "compare", op: "show", id: c.id }, () => selectObject(c.id));
                 return false;
-            },
-            remove: { title: `Remove ${kindName.toLowerCase()}: ${comparisonTitle(c)}`, fn: () => removeItem(c.id, comparisonTitle(c)) } });
+            } });
         row.classList.add("comparison-entry");
         rows.push(row);
     }
     return rows;
 }
 
-function sliceRow(sl, names, plan) {
+function inspectSlice(slice) {
+    const plan = comparePlan();
+    if ((plan?.kind === "toolpath" && [plan.a, plan.b].includes(slice.id)) || (!plan && slice.shown)) {
+        selectObject(slice.id);
+    } else {
+        submit({ kind: "show_slice", id: slice.id, visible: true }, () => selectObject(slice.id));
+    }
+}
+
+function sliceRow(sl, plan) {
     const comparing = plan?.kind === "toolpath";
-    const figures = printFigures(sl.estimates).map(figure);
-    const values = figures.map((f) => f.text).filter(Boolean);
-    const title = [sl.placementError, sliceSource(sl), sl.engine, sl.preset, sl.sliceId, ...figures.map((f) => f.title)].filter(Boolean).join("\n");
-    const meta = values.length ? `Est. ${values.join(" · ")}` : "Estimates unavailable";
-    const show = (visible, then) => submit({ kind: "show_slice", id: sl.id, visible }, then);
-    const row = rowItem({ id: sl.id, off: !comparing && !sl.shown, inert: plan?.kind === "geometry",
-        lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${names.get(sl)}`, sl.shown, () => show(!sl.shown)),
-        swatch: sliceSwatch(), name: sl.matchedSource ? `${names.get(sl)} · from ${sl.matchedSource}` : names.get(sl), meta, title,
-        onOpen: () => {
-            if (plan || sl.shown) return;
-            show(true, () => selectObject(sl.id));
-            return false;
-        },
-        remove: { title: `Remove toolpath ${sliceSource(sl)}`, fn: () => removeItem(sl.id, names.get(sl)) } });
+    const title = [sl.placementError, sliceSource(sl), sl.preset, sl.sliceId].filter(Boolean).join("\n");
+    const name = sliceNames.get(sl);
+    const row = rowItem({ id: sl.id, off: !comparing && !sl.shown,
+        lead: comparing ? sliceSideTag(plan, sl.id) : eyeButton(`toolpath ${name}`, sl.shown, () =>
+            submit({ kind: "show_slice", id: sl.id, visible: !sl.shown })),
+        swatch: sliceSwatch(), name, meta: sl.matchedSource && `From ${sl.matchedSource}`, title,
+        onOpen: () => { inspectSlice(sl); return false; } });
     row.classList.add("slice-entry");
     row.querySelector(".select").setAttribute("aria-description", title);
     return row;
 }
 
-// Model tab: the model, its Versions and Placements, the Toolpaths they scope, Regions and other models.
 function modelRows() {
-    const base = baseModel();
-    const slices = state.slices ?? [];
-    if (!base && !slices.length && !otherModels().length && !regionsOf().length && !state.regionError) {
-        return [el("li", { class: "empty" }, el("h2", { text: "Nothing loaded" }))];
-    }
     const plan = comparePlan();
-    const rows = [];
-    // The model is fixed once loaded, so it heads the list as a plain title.
-    if (base) {
-        const shown = versionsOf().find((v) => v.visible) ?? base;
-        rows.push(el("li", { class: "model-row" }, el("div", { class: "model-head", title: String(base.info.source.path ?? base.label) },
-            el("span", { class: "name", text: base.label }), el("span", { class: "meta", text: sizeText(shown) }))));
-    }
+    const paths = pathsByPlacement(state);
+    const rows = versionsOf().map((v) => versionBranch(v, plan, paths));
+    if (!rows.length) rows.push(el("li", { class: "none muted", text: "No versions" }));
+    if (paths.has(null)) rows.push(listHead("No matching placement"), ...paths.get(null).map((s) => sliceRow(s, plan)));
 
-    const versions = versionsOf();
-    rows.push(listHead("Versions", base ? { title: "Add version", fn: () => openPop("version") } : null));
-    for (const v of versions) rows.push(versionBranch(v, plan));
-
-    // Browsing is scoped. Comparison sides and the picker use the complete catalogue.
-    const comparing = plan?.kind === "toolpath";
-    const current = versions.find((v) => v.id === state.placement?.version);
-    const listed = comparing ? [sliceById(plan.a), sliceById(plan.b)].filter(Boolean)
-        : slices.filter((sl) => current && sl.parent === current.id && sl.placementId === state.placement.id);
-    const unassigned = comparing ? [] : slices.filter((sl) => !sl.parent || (sl.parent === current?.id && !sl.placementId));
-    rows.push(listHead("Toolpaths"));
-    if (comparing) rows.push(el("li", { class: "slice-scope", text: "Comparison sides" }));
-    else if (current) rows.push(sliceScope(current, state.placement));
-    if (!listed.length && current) rows.push(el("li", { class: "none muted", text: "No toolpaths" }));
-    const catalogue = [...listed, ...unassigned];
-    const names = sliceNames(catalogue, comparing);
-    for (const sl of catalogue) {
-        if (sl === unassigned[0]) rows.push(el("li", { class: "slice-scope", text: "No matching placement" }));
-        rows.push(sliceRow(sl, names, plan));
-    }
-
-    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
     rows.push(...regionRows());
+    if (state.regionError) rows.push(el("li", { class: "result error", text: state.regionError }));
 
     const others = otherModels();
-    if (others.length) {
-        rows.push(listHead("Other models"));
-        for (const m of others) {
-            rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
-                swatch: swatchOf(colorCss(m.color)), name: m.label, meta: sizeText(m), remove: { title: `Remove model ${m.label}`, fn: () => removeItem(m.id, m.label) } }));
-        }
+    rows.push(listHead(`Other models (${others.length})`));
+    for (const m of others) {
+        rows.push(rowItem({ id: m.id, off: !m.visible, lead: eyeButton(m.label, m.visible, () => postUi({ kind: "visibility", object: m.id, visible: !m.visible })),
+            swatch: swatchOf(colorCss(m.color)), name: m.label }));
     }
     return rows;
 }
 
 const LIST_LABELS = { scene: "Model, versions, placements, toolpaths and regions", profiles: "Slice profiles", compare: "Comparisons" };
-const LIST_NAMES = { scene: "Model", profiles: "Slice profiles", compare: "Comparisons" };
 
-// The open tab's list or, with an object selected, its row pinned above the inspector.
+// Keep a keyboard user's place through analysis updates and layer changes. A new
+// selection intentionally focuses its heading instead of the previous control.
+function inspectFocus(node) {
+    const row = node.closest("[data-id]");
+    return node.id || node.dataset.inspectorAction || node.dataset.modifier || node.dataset.pose ||
+        (row ? `${row.dataset.id}:${node.className}` : node.getAttribute("aria-controls") || node.textContent);
+}
+
+const uniqueRegionName = (region) => region.name && !regionsOf().some((r) => r !== region && r.name === region.name);
+
+function inspectorName(id) {
+    if (comparisonById(id)) return inspectorFor(id).kind;
+    const region = regionById(id);
+    if (region) return uniqueRegionName(region) ? region.name : regionCaption(region);
+    const layer = state.layers.find((l) => l.id === id);
+    if (layer) return layer.group === "other" ? layer.label : versionName(layer);
+    return profileNames.get(profileById(id)) ?? sliceNames.get(sliceById(id));
+}
+
 function renderObjects() {
-    if (!state || !LIST_TABS.includes(activeTab)) return;
+    if (!state || activeTab === "review") return;
     const list = $("tree");
     const tab = activeTab;
-    const rows = tab === "profiles" ? profileRows() : tab === "compare" ? comparisonRows() : modelRows();
-    const id = selected[tab];
-    let row = id ? rows.flatMap((node) => [node, ...node.querySelectorAll(".row-item")]).find((node) => node.dataset?.id === id) : null;
-    // A Toolpath opened from a link may sit outside the Version and Placement the list shows.
-    if (!row && sliceById(id)) row = sliceRow(sliceById(id), sliceNames([sliceById(id)], false), comparePlan());
-    list.setAttribute("aria-label", row ? `${LIST_NAMES[tab]}: selected` : LIST_LABELS[tab]);
-    list.classList.toggle("drilled", Boolean(row));
+    const previous = inspectionTrail.at(-1);
+    const id = previous?.target ?? selected[tab];
     const host = $("inspector");
-    host.hidden = !row;
-    host.classList.toggle("comparison", Boolean(row) && tab === "compare");
-    if (!row) {
-        host.replaceChildren();
-        return list.replaceChildren(...rows);
-    }
-    row.querySelector(":scope > .disclosure")?.remove();
-    const pinned = el("div", { class: row.className });
-    pinned.dataset.id = row.dataset.id;
-    pinned.inert = row.inert;
-    pinned.append(...row.childNodes);
-    const back = iconButton("down", `Back to ${LIST_NAMES[tab]}`, () => clearSelection(tab), { class: "icon back" });
-    const { kind, pill, render } = inspectorFor(id);
-    const title = el("h2", { class: "group-head" }, el("span", { text: kind }), pill ? el("span", { class: "pill", text: pill }) : "");
-    list.replaceChildren(el("li", { class: "pinned" }, el("div", { class: "pin-head" }, back, title), pinned));
-
     const active = document.activeElement;
-    if (host.contains(active) && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)) return;
-    const modifier = host.contains(active) && active.dataset.modifier;
-    const action = host.dataset.object === id && host.contains(active) && active.dataset.inspectorAction;
-    const open = host.dataset.object === id ? [...host.querySelectorAll("details[open][data-section]")].map((d) => d.dataset.section) : [];
-    host.dataset.object = id;
-    host.replaceChildren(...render());
-    for (const details of host.querySelectorAll("details[data-section]")) details.open = open.includes(details.dataset.section);
-    if (modifier) [...host.querySelectorAll("[data-modifier]")].find((node) => node.dataset.modifier === modifier)?.focus({ preventScroll: true });
-    if (action) [...host.querySelectorAll("[data-inspector-action]")].find((node) => node.dataset.inspectorAction === action)?.focus({ preventScroll: true });
+    const same = host.dataset.object === (id ?? tab);
+    const focus = same && (host.contains(active) || list.contains(active)) && inspectFocus(active);
+    const top = focus && active.getBoundingClientRect().top;
+    const scroll = currentPanel().scrollTop;
+    const open = same ? expandedSections() : [];
+    host.dataset.object = id ?? tab;
+    list.setAttribute("aria-label", LIST_LABELS[tab]);
+    list.tabIndex = -1;
+    list.hidden = Boolean(id);
+    host.hidden = !id;
+    host.classList.toggle("comparison", Boolean(comparisonById(id)));
+    const back = $("collection-back");
+    back.hidden = !id;
+    if (!id) {
+        host.replaceChildren();
+        list.replaceChildren(...(tab === "profiles" ? profileRows() : tab === "compare" ? comparisonRows() : modelRows()));
+    } else {
+        list.replaceChildren();
+        const { kind, render } = inspectorFor(id);
+        const comparison = comparisonById(id);
+        const title = el("h2", { id: "inspector-title", tabindex: "-1", text: inspectorName(id) });
+        const destination = previous ? inspectorName(previous.id) : $(`tab-${tab}`).textContent;
+        back.title = `Back to ${destination}${previous && sliceById(previous.id) ? " (Toolpath)" : ""}`;
+        back.setAttribute("aria-label", back.title);
+        const heading = el("div", { class: "object-title" }, title, el("span", { class: "muted", text: comparison
+            ? comparison.by === "agent" ? "Agent" : "User" : kind }));
+        const plan = comparePlan();
+        if (plan?.kind === "toolpath" && [plan.a, plan.b].includes(id)) heading.prepend(sideMark(plan.c, id === plan.a ? "a" : "b"));
+        host.replaceChildren(heading, ...render());
+        if (comparison?.by === "user" && !comparison.diff) {
+            const remove = el("button", { type: "button", text: "Remove comparison" });
+            const count = state.annotations.filter((a) => a.comparisonId === id).length;
+            remove.addEventListener("click", () => removeItem(id, comparisonName(comparison)));
+            host.append(el("details", { "data-section": "actions" }, el("summary", { text: "Comparison actions" }),
+                count ? el("p", { text: `${count} Review ${count === 1 ? "item moves" : "items move"} to the model on removal.` }) : "", remove));
+        }
+        for (const details of host.querySelectorAll("details[data-section]")) details.open = open.includes(details.dataset.section);
+    }
+    currentPanel().scrollTop = same ? scroll : 0;
+    if (focus) {
+        const root = id ? host : list;
+        const target = [root, ...root.querySelectorAll("button, summary, [tabindex]")].find((node) => inspectFocus(node) === focus);
+        target?.focus({ preventScroll: true });
+        if (target) currentPanel().scrollTop += target.getBoundingClientRect().top - top;
+    }
 }
 
 // Removes a list item; the toast offers Undo.
@@ -2272,10 +2371,9 @@ async function removeItem(id, name) {
 
 // ---------- Inspectors ----------
 
-// The type above the pinned row and the facts below it describe the same selection.
 function inspectorFor(id) {
     const comparison = comparisonById(id);
-    if (comparison) return { kind: `${KIND_NAMES[comparison.kind]} comparison`, pill: comparison.by === "agent" ? "Agent" : "User",
+    if (comparison) return { kind: `${KIND_NAMES[comparison.kind]} comparison`,
         render: () => comparisonInspector(comparison) };
     const profile = profileById(id);
     if (profile) return { kind: "Slice profile", render: () => profileInspector(profile) };
@@ -2285,6 +2383,22 @@ function inspectorFor(id) {
     if (slice) return { kind: "Toolpath", render: () => sliceInspector(slice) };
     const layer = state.layers.find((l) => l.id === id);
     return { kind: layer.group === "other" ? "Other model" : "Version", render: () => modelInspector(layer) };
+}
+
+function retryCheck(input) {
+    const run = el("button", { type: "button", class: "retry", text: "Retry" });
+    run.addEventListener("click", async () => {
+        run.disabled = true;
+        run.textContent = "Checking…";
+        try {
+            await postAction({ kind: "analyze", ...input });
+        } catch (error) {
+            run.disabled = false;
+            run.textContent = "Retry";
+            showToast(error.message, true);
+        }
+    });
+    return run;
 }
 
 function analysisFact(summary, inputHash, input) {
@@ -2301,21 +2415,7 @@ function analysisFact(summary, inputHash, input) {
         slot.append(el("span", { class: "muted", text: `${label} · ${(interrupted ?? incomplete[0]).reason}` }));
         if (coverage?.checked) slot.append(el("span", { class: "muted", text: `${coverage.checked}/${coverage.total} layers checked` }));
     }
-    if (interrupted && !pending) {
-        const run = el("button", { type: "button", text: "Retry" });
-        run.addEventListener("click", async () => {
-            run.disabled = true;
-            run.textContent = "Checking…";
-            try {
-                await postAction({ kind: "analyze", ...input });
-            } catch (error) {
-                run.disabled = false;
-                run.textContent = "Retry";
-                showToast(error.message, true);
-            }
-        });
-        slot.append(run);
-    }
+    if (interrupted && !pending) slot.append(retryCheck(input));
     return slot;
 }
 
@@ -2324,6 +2424,15 @@ const volumeText = (v, reason) => Number.isFinite(v) ? `${fmt(v)} mm³` : `Unava
 function modelInspector(layer) {
     const { size, min } = layer.info.boundsMm;
     const source = layer.info.source;
+    const placement = state.placements.find((p) => p.version === layer.id && p.selected);
+    const jobs = [state.toolpath, state.partner].filter((tp) => tp && (comparingToolpaths() || tp.view.visible))
+        .map((tp) => sliceById(tp.key)).filter((slice) => slice?.modelId === layer.id);
+    const path = el("div", { class: "source-path" }, el("span", { text: source.path }));
+    if (layer.canReveal) {
+        const reveal = el("button", { type: "button", class: "review-link", text: "Show in Finder", "data-inspector-action": "reveal" });
+        reveal.addEventListener("click", () => postUi({ kind: "reveal_model", id: layer.id }));
+        path.append(reveal);
+    }
     return [
         heading("Geometry", "stl"),
         facts([
@@ -2333,9 +2442,11 @@ function modelInspector(layer) {
             ["Triangles", layer.info.triangles.toLocaleString()],
             layer.meshIntegrity ? ["Integrity", analysisFact(layer.meshIntegrity, layer.info.source.sha256, { version: layer.id })] : null,
         ]),
-        heading("Source", "source"),
+        placement ? facts([["Placement", placement.label], ...jobs.map((slice) =>
+            ["Toolpath", relatedLink(sliceNames.get(slice), slice.id)])]) : "",
+        heading("Source"),
         facts([
-            source.path ? ["Path", source.path, { cls: "mono" }] : null,
+            source.path ? ["Path", path, { cls: "mono" }] : null,
             source.ref ? ["Ref", source.ref] : null,
             source.commit ? ["Commit", source.commit.slice(0, 12), { cls: "mono" }] : null,
             ["sha256", source.sha256.slice(0, 16), { cls: "mono", title: source.sha256 }],
@@ -2371,24 +2482,13 @@ function chooseRegion(slice, m, toggle = false) {
 const maskSource = (file) => file ? [file.path, file.ref && `@ ${file.ref}`, file.commit?.slice(0, 12), file.manifest && `pinned in ${file.manifest}`,
     `sha256 ${file.sha256}`].filter(Boolean).join(" · ") : "";
 
-function modifierFacts(slice, settings) {
-    const m = slice?.modifiers?.[0];
-    if (!m) return [];
-    const { target, observed, requested } = m;
+function modifierControl(slice, m, summary) {
     const name = regionName(m);
-    const changes = [], summary = [];
-    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
-        const value = requested[key];
-        if (value == null) continue;
-        const base = settings?.find((s) => s.key === key)?.value;
-        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
-        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
-    }
     const id = `${slice.id}:modifier:${m.id}`;
     const eye = eyeButton(name, m.selected, () => chooseRegion(slice, m, true));
     const row = rowItem({
-        id, lead: eye, swatch: icon(SHAPE_ICONS[target.shape]),
-        name: modifierCaption(m), meta: m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " ")),
+        id, lead: eye, swatch: icon(SHAPE_ICONS[m.target.shape]),
+        name: modifierCaption(m), meta: summary,
         onOpen: () => { chooseRegion(slice, m); return false; },
     });
     // A single target always owns the detail area. Its eye controls only the 3D overlay.
@@ -2408,7 +2508,26 @@ function modifierFacts(slice, settings) {
     button.addEventListener("pointerleave", () => highlightModifier(button.matches(":focus-visible") && !m.hidden));
     button.addEventListener("focusin", () => { if (!m.hidden && button.matches(":focus-visible")) highlightModifier(true); });
     button.addEventListener("focusout", () => highlightModifier(false));
+    return el("ul", { class: "region-list", "aria-label": "Modifiers" }, row);
+}
 
+function modifierFacts(slice, settings) {
+    const m = slice.modifiers?.[0];
+    if (!m || slice.binding.state === "stale") return [];
+    const { target, observed, requested } = m;
+    const name = regionName(m);
+    const changes = [], summary = [];
+    for (const [key, [label, unit]] of Object.entries(LOCAL_SETTINGS)) {
+        const value = requested[key];
+        if (value == null) continue;
+        const base = settings?.find((s) => s.key === key)?.value;
+        changes.push([label, base == null ? "–" : localValue(base, unit), localValue(value, unit)]);
+        summary.push(`${localValue(value, unit)} ${key === "layer_height" ? "layers" : label.toLowerCase()}`);
+    }
+    const description = m.kind === "settings" ? summary.join(" · ") : titleCase(m.kind.replace("_", " "));
+    const control = !state.compare && toolpathOnScreen() && state.toolpath.key === slice.id
+        ? modifierControl(slice, m, description)
+        : el("p", { class: "modifier-label", text: [modifierCaption(m), description].filter(Boolean).join(" · ") });
     const mask = target.shape === "mesh" && m.mask;
     const shape = {
         height: ["Print Z", regionExtent(m)],
@@ -2433,13 +2552,24 @@ function modifierFacts(slice, settings) {
         details.append(el("p", { role: "status", text: observed?.reason ? `${status}: ${observed.reason}` : status }));
     }
     return [el("section", { class: "modifier-section" }, heading(`Modifiers (${slice.modifiers.length})`),
-        el("div", { class: "region-group" }, el("ul", { class: "region-list", "aria-label": "Modifiers" }, row), details))];
+        el("div", { class: "region-group" }, control, details))];
 }
 
-// Opens a related object in the tab that lists it.
+// Opens a related object in place.
 function inspectorLink(text, open) {
     const button = el("button", { type: "button", class: "review-link", text: `${text} ›` });
     button.addEventListener("click", open);
+    return button;
+}
+
+function relatedLink(text, target, focus = target) {
+    const button = inspectorLink(text, () => {
+        const index = inspectionTrail.findIndex((entry) => entry.id === target);
+        if (index >= 0) return backToInspector(index);
+        const entry = { id: $("inspector").dataset.object, target, focus, scroll: currentPanel().scrollTop, sections: expandedSections() };
+        selectObject(target, [...inspectionTrail, entry]);
+    });
+    button.dataset.inspectorAction = focus;
     return button;
 }
 
@@ -2469,6 +2599,10 @@ function profileSlots(p) {
             el("span", {}, name.split(" @")[0], roles.length ? el("span", { class: "muted", text: roles.join(", ") }) : ""),
             el("span", { class: "muted", text: nozzle[i] ? `Nozzle ${nozzle[i]}` : "Auto" }));
     }));
+}
+
+function overrideFacts(entries) {
+    return facts(entries.map(([key, value]) => [settingName(key), settingValue(key, value), { title: key }]));
 }
 
 function profileOverrides(o) {
@@ -2501,16 +2635,11 @@ function profileOverrides(o) {
     const more = Object.entries(rest);
     if (!rows.length && !more.length) return [el("p", { class: "muted", text: "None beyond filament assignments" })];
     return [rows.length ? facts(rows) : "", more.length ? el("details", { "data-section": "overrides" },
-        el("summary", { "data-inspector-action": "overrides", text: `Other overrides (${more.length})` }), facts(more)) : ""];
+        el("summary", { "data-inspector-action": "overrides", text: `Other overrides (${more.length})` }), overrideFacts(more)) : ""];
 }
 
 function profileInspector(p) {
-    const links = p.toolpathKeys.map(sliceById);
-    const names = distinctNames(links, (s) => {
-        const version = versionsOf().find((v) => v.id === s.parent);
-        return [version ? versionName(version) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement,
-            s.inputs?.region, s.inputs?.local].filter(Boolean).join(" · ");
-    }, [(s) => s.engine], (s) => s.id.slice(-7));
+    const links = p.toolpathKeys.map(sliceById).filter(Boolean);
     const overrides = Object.entries(p.overrides);
     const multi = p.filaments.length > 1;
     return [
@@ -2521,11 +2650,12 @@ function profileInspector(p) {
             p.resolution.vendor && ["Preset source", [p.resolution.vendor, p.resolution.sourceVersion].filter(Boolean).join(" ")],
         ]),
         ...(multi ? [heading("Filaments"), profileSlots(p)] : []),
-        heading("Global overrides"),
-        ...(!overrides.length ? [el("p", { class: "muted", text: "None" })] : multi ? profileOverrides(p.overrides) : [facts(overrides)]),
-        heading(`Toolpaths (${p.usageCount})`),
-        ...links.map((s) => el("p", {}, inspectorLink(names.get(s), () =>
-            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))),
+        heading("Requested overrides"),
+        ...(!overrides.length ? [el("p", { class: "muted", text: "None" })] : multi ? profileOverrides(p.overrides) : [overrideFacts(overrides)]),
+        overrides.length ? el("details", { "data-section": "raw" }, el("summary", { text: "Raw settings" }),
+            facts(overrides.map(([k, v]) => [k, JSON.stringify(v)]))) : "",
+        heading(`Toolpaths (${links.length})`),
+        ...links.map((s) => el("p", {}, relatedLink(sliceNames.get(s), s.id),
         s.resolutionChanges?.length ? el("span", { class: "muted", text: ` Different ${s.resolutionChanges.join(", ")}` }) : "")),
     ];
 }
@@ -2538,7 +2668,7 @@ function regionFacts(r) {
     return [
         ["Frame", r.frame === "print" ? "Print Z, above the bed" : "Model coordinates"],
         {
-            height: ["Print Z", range(target.fromMm, target.toMm)],
+            height: uniqueRegionName(r) && ["Print Z", range(target.fromMm, target.toMm)],
             box: ["Box", `${target.sizeMm?.map((v) => fmt(v)).join(" × ")} mm`],
             cylinder: ["Cylinder", `Ø${fmt(2 * target.radiusMm)} × ${fmt(target.lengthMm)} mm`],
             sphere: ["Sphere", `Ø${fmt(2 * target.radiusMm)} mm`],
@@ -2557,39 +2687,36 @@ function regionInspector(r) {
     const version = versionsOf().find((v) => v.id === state.placement?.version);
     const scope = version && `${versionName(version)} › ${state.placement.label}`;
     const links = r.toolpathKeys.map(sliceById).filter(Boolean);
-    const names = distinctNames(links, (s) => {
-        const v = versionsOf().find((x) => x.id === s.parent);
-        return [v ? versionName(v) : s.inputs?.version ?? s.label, slicePlacement(s)?.label ?? s.inputs?.placement, s.profileLabel, s.inputs?.local].filter(Boolean).join(" · ");
-    }, [(s) => s.engine], (s) => s.id.slice(-7));
+    const fixed = r.target.shape === "height";
     return [
-        facts(regionFacts(r)),
-        scope && heading(scope),
-        scope && (r.span ? facts([["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]])
-            : el("p", { class: "result error", text: r.spanError ?? "Print Z unavailable" })),
-        heading(`Toolpaths (${r.usageCount})`),
-        ...links.map((s) => el("p", {}, inspectorLink(names.get(s), () =>
-            submit({ kind: "show_slice", id: s.id, visible: true }, () => selectObject(s.id))))),
+        facts([...regionFacts(r), scope && ["Placement", scope],
+            scope && r.span && !fixed && ["Print Z", `${fmt(r.span.fromMm)}–${fmt(r.span.toMm)} mm`]]),
+        scope && !r.span && el("p", { class: "result error", text: r.spanError ?? "Print Z unavailable" }),
+        heading(`Toolpaths (${links.length})`),
+        ...links.map((s) => el("p", {}, relatedLink(sliceNames.get(s), s.id))),
     ].filter(Boolean);
 }
 
 function sliceInspector(slice) {
     const tp = state.toolpath?.key === slice.id ? state.toolpath : state.partner?.key === slice.id ? state.partner : null;
     const note = slice.placementError ? el("p", { class: "muted", text: slice.placementError }) : "";
-    const version = versionsOf().find((v) => v.id === slice.parent);
+    const version = versionsOf().find((v) => v.id === slice.modelId);
     const profile = profileById(slice.profileId);
     const inputs = slice.inputs;
+    const modifiers = modifierStatus(slice);
+    const region = regionById(slice.regionId);
     const placement = slicePlacement(slice);
     const center = placement?.options.center;
     const pose = center && !inputs?.placement?.includes(" mm") ? placement.label : inputs?.placement ?? placement?.label;
     const header = [facts([
-        ["Version", version ? versionName(version) : inputs?.version ?? "Not recorded"],
+        ["Model", version ? relatedLink(versionName(version), version.id) : inputs?.version ?? "Not recorded"],
         ["Placement", pose ?? "Not recorded"],
-        ["Slice profile", profile ? inspectorLink(profileNames().get(profile), () => selectObject(profile.profileId)) : inputs ? "Preset not recorded" : "Profile not recorded"],
+        ["Slice profile", profile ? relatedLink(profileNames.get(profile), profile.profileId) : state.profileError ? "Unavailable" : "Not recorded"],
         slice.resolutionChanges?.length && ["Different", slice.resolutionChanges.join(", ")],
         slice.binding.state === "stale" && ["Job", "Changed since listing"],
-        inputs?.operation && ["Local modifier", regionById(slice.regionId)
-            ? el("span", {}, inspectorLink(regionCaption(regionById(slice.regionId)), () => selectObject(slice.regionId)), inputs.local ? ` · ${inputs.local}` : "")
-            : [inputs.region, inputs.local].filter(Boolean).join(" · ")],
+        region && ["Region", relatedLink(regionCaption(region), region.regionId)],
+        (modifiers || !tp || !slice.modifiers?.length) && ["Modifiers", modifiers ??
+            ([inputs?.region, inputs?.local].filter(Boolean).join(" · ") || "Details unavailable")],
     ]), note];
     if (tp) return [...header, ...toolpathInspector(tp)];
     return [
@@ -2632,11 +2759,11 @@ function comparisonFigures({ a, b, delta, reason, source }, format, unit) {
     return [value(a), value(b), el("span", { text: text || "–", title: text ? `${delta} ${unit}` : reason ?? "" })];
 }
 
-function replayDifferences(c) {
+function replayDifferences(c, lead) {
     const diff = c.detail.differences;
     if (!diff.reasons.length && !Object.values(diff.counts).some(Boolean)) return [];
-    const out = [heading("Differences", "gcode")];
-    for (const reason of diff.reasons) out.push(el("p", { class: "muted", text: reason }));
+    const out = [];
+    for (const reason of diff.reasons) lead.push(el("p", { class: "muted", text: reason }));
     const describe = (move) => {
         if (!move) return "–";
         const layer = move.layer == null ? "" : `Layer ${move.layer + 1} · `;
@@ -2646,7 +2773,8 @@ function replayDifferences(c) {
     };
     for (const [key, label] of [["extrusion", "Extrusion"], ["travel", "Travel and other commands"], ["progress", "Progress"], ["annotations", "Annotations"]]) {
         if (!diff.counts[key]) continue;
-        const details = el("details", { class: "replay-details" }, el("summary", { text: `${label} · ${diff.counts[key]}` }));
+        const command = key === "travel" && c.detail.verification?.command;
+        const details = el("details", { class: "replay-details" }, el("summary", { text: command ? `${command} changed` : `${label} · ${diff.counts[key]}` }));
         const render = async () => {
             if (!details.open || details.childElementCount > 1) return;
             const pending = el("p", { role: "status", text: "Loading…" });
@@ -2668,9 +2796,10 @@ function replayDifferences(c) {
             else expanded.delete(id);
             render();
         });
-        out.push(details);
+        if (command || key === "extrusion") lead.push(details);
+        else out.push(details);
     }
-    return out;
+    return out.length ? [heading("Differences", "gcode"), ...out] : [];
 }
 
 function geometryText(name) {
@@ -2693,6 +2822,7 @@ function geometryVolumes(c) {
     if (totals) rows.push(["Total", volumeAmount(totals.a), volumeAmount(totals.b), signed(totals.delta, (n) => fmt(n, n < 0.005 ? 3 : 2)) || "–"]);
     if (material) rows.push(["Only here", volumeAmount(material.a?.volumeMm3), volumeAmount(material.b?.volumeMm3), ""]);
     const table = deltaTable(["", sideMark(c, "a"), sideMark(c, "b"), "Δ"], rows);
+    table.classList.add("numeric");
     if (material) table.append(el("tr", {}, el("td", { text: "Both" }), el("td", { colspan: "2", text: volumeAmount(material.both?.volumeMm3) }), el("td")));
     const reasons = ["a", "b"].flatMap((side) => {
         const letter = side.toUpperCase(), reason = totals?.[`reason${letter}`];
@@ -2703,13 +2833,55 @@ function geometryVolumes(c) {
 
 function comparisonInspector(c) {
     const version = (side) => c.kind === "geometry" ? geometryVersion(c, side) : inputVersion(sliceById(c[side]), c.sides[side]);
-    const out = [
-        c.summary ? el("p", { class: "description", text: c.summary }) : "",
-        abTable(c, sideParts(c, { a: version("a"), b: c.b && version("b") })),
-        ...findingsFor(c.id),
-    ];
+    const parts = sideParts(c, { a: version("a"), b: c.b && version("b") });
+    const profile = parts.find((p) => p.label === "Slice profile");
+    if (profile && !c.detail?.unavailable && c.detail?.origin !== "re-slice") {
+        for (const side of ["a", "b"]) {
+            const p = profileById(c.sides[side].profileId);
+            if (p) profile[side] = profileNames.get(p);
+        }
+        profile.changed = profile.a !== profile.b;
+    }
+    const link = (side) => {
+        const button = relatedLink(sideName(c, side), c[side], side);
+        return el("div", { class: "side-link" }, sideMark(c, side), button);
+    };
+    const jobs = c.kind === "toolpath" && !c.detail?.unavailable;
+    const namedByProfile = jobs && profile?.changed && ["a", "b"].every((k) => profile[k] === sideName(c, k));
+    const outcome = replayOutcome(c.detail);
+    const out = [];
+    if (outcome.length) {
+        out.push(facts(outcome));
+        const { project = [], standalone = [] } = c.detail.verification ?? {};
+        if (project.length || standalone.length) {
+            out.push(el("details", { "data-section": "verification" },
+                el("summary", { text: `Failed checks · ${project.length + standalone.length}` }),
+                facts([project.length && ["Project", project.join(", ")], standalone.length && ["Standalone", standalone.join(", ")]])));
+        }
+    }
+    if (jobs) out.push(link("a"), link("b"));
+    if (!outcome.length && c.summary) out.push(el("p", { class: "description", text: c.summary }));
+    const differences = c.detail?.differences ? replayDifferences(c, out) : [];
+    if (jobs && c.open && c.layers && state.toolpath && state.partner) {
+        const rail = railTp().layers;
+        const stacks = interfaceStacks(sliceById(c.a), sliceById(c.b), rail);
+        if (stacks.length) out.push(heading("Support interface", "gcode"), ...stacks.map((s) => interfaceTable(c, s, stacks.length > 1)));
+        const linked = stacks.some((s) => s.rows.some((r) => r.z === c.currentLayer?.zMm));
+        const rows = [...(linked ? [] : layerPaths(c.currentLayer)), ...layerParts(c.detail.layers, c.currentLayer)];
+        if (rows.length || c.currentLayer) out.push(heading("Layers", "gcode"));
+        if (rows.length) out.push(rows.every((row) => row.span) ? facts(rows.map((row) => [row.label, row.span])) : abTable(c, rows));
+        if (c.currentLayer) out.push(layerAmounts(c));
+    }
+    const drying = outcome.length ? new Set(c.detail.verification?.drying) : new Set();
+    const lists = parts.filter((p) => drying.has(p.title));
+    out.push(abTable(c, parts.filter((p) => (!namedByProfile || p !== profile) && !drying.has(p.title))));
     if (c.kind === "toolpath") {
         const d = c.detail ?? {};
+        const common = Object.entries(c.sides.a.overrides ?? {}).filter(([key, v]) =>
+            JSON.stringify(v) === JSON.stringify(c.sides.b.overrides?.[key]));
+        if (common.length && !d.unavailable && d.origin !== "re-slice") {
+            out.push(el("details", { "data-section": "common" }, el("summary", { text: "Shared requests" }), overrideFacts(common)));
+        }
         const sideColumns = () => [toolpathMark("a"), toolpathMark("b")];
         const measured = (d.modifiers ?? []).filter((r) => r.inside);
         if (measured.length) {
@@ -2738,35 +2910,34 @@ function comparisonInspector(c) {
                 if (rows.length) out.push(deltaTable(["", ...sideColumns()], rows));
             }
         }
-        const estimates = estimateRows(d);
-        if (estimates.length) {
-            const formats = { s: shortDuration, g: gramsText, mm: filamentText };
-            out.push(heading("Estimates", "estimate"), deltaTable(["", ...sideColumns(), "Δ"], estimates.map(({ label, index, unit, values }) =>
-                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, formats[unit], unit)])));
-        }
+        const estimates = (rows) => {
+            const content = [deltaTable(["", ...sideColumns(), "Δ"], rows.map(({ label, index, unit, values }) =>
+                [index ? slotLabel(index, label) : label, ...comparisonFigures(values, estimateFormat[unit], unit)]))];
+            for (const { label, values } of rows) {
+                if (!values.reason) continue;
+                const text = label === "Print time" && values.reason.includes("different sources") ? "Different time sources" : `${label}: ${values.reason}`;
+                content.push(el("p", { class: "muted", title: values.reason, text }));
+            }
+            return content;
+        };
+        const totals = estimateRows(d);
+        if (totals.length) out.push(heading("Estimates", "estimate"), ...estimates(totals));
         for (const [label, block] of [["Support material", d.support], ["Raft and draft shield", d.auxiliary]]) {
             if (!block) continue;
             const row = (s) => [s.role === "total" ? "Total" : roleName(s.role), ...comparisonFigures(s, gramsText, "g")];
             const rows = block.total && block.rows.length > 1 ? [...block.rows, block.total] : block.rows;
             out.push(heading(label, "gcode"), deltaTable(["", ...sideColumns(), "Δ"], rows.map(row)));
         }
+        if (d.filaments?.length) out.push(filamentDetails(d.filaments.length, ...estimates(
+            d.filaments.map((slot) => ({ label: slot.material, index: slot.index, unit: "g", values: slot })))));
         if (d.resets?.length) {
             out.push(heading("Reset on open", "report"), deltaTable(["Setting", "Project", "On open"], d.resets.map((r) =>
                 [el("span", { title: r.key, text: r.label }), String(r.project), String(r.system)])));
         }
-        if (c.layers && state.toolpath && state.partner) {
-            const [ta, tb] = state.toolpath.key === c.a ? [state.toolpath, state.partner] : [state.partner, state.toolpath];
-            const z = (side, tp, i) => {
-                if (!tp || !Number.isInteger(i)) return "–";
-                if (c.rail?.finished?.side === side) return `Finished at ${fmt(c.rail.finished.topMm, 2)} mm`;
-                return `${i + 1} · ${fmt(tp.layers[i][0], 4)} mm`;
-            };
-            const [ca, cb] = ["a", "b"].map((side) => layerChange(c.currentLayer, side));
-            const parts = [...layerParts(d.layers, c.currentLayer), { label: "Current", a: z("a", ta, c.layers.a), b: z("b", tb, c.layers.b) }];
-            if (ca.text || cb.text) parts.push({ label: "Paths", a: ca.text ?? "–", b: cb.text ?? "–", changed: true, title: cb.title ?? ca.title });
-            out.push(heading("Layers", "gcode"), abTable(c, parts));
-        }
-        if (d.differences) out.push(...replayDifferences(c));
+        out.push(...differences);
+        if (lists.length) out.push(el("details", { "data-section": "drying" },
+            el("summary", { text: `Filament drying lists · ${lists.length}` }), abTable(c, lists)));
+        out.push(...findingsFor(c.id));
         return out;
     }
     out.push(...geometryVolumes(c));
@@ -2785,22 +2956,43 @@ function comparisonInspector(c) {
         }
         out.push(heading("Result", "diff"), facts(rows));
     }
-    return out;
+    return [...out, ...findingsFor(c.id)];
 }
 
-function layerChange(current, side) {
-    if (!current) return {};
-    const roles = Object.entries(current.roles).filter(([, r]) => r.change !== "same");
-    const delta = (r) => `${signed(r.pathMm.delta, String)} mm path, ${signed(r.filamentMm.delta, String)} mm filament`;
-    const title = [`B − A: ${delta(current)}`, ...roles.map(([name, r]) =>
-        `${roleName(name)}: ${r.change === "unavailable" ? r.pathMm.reason : `${r.change}, ${delta(r)}`}`)].join("\n");
-    const highlights = roles.filter(([, r]) => r.change === (side === "a" ? "removed" : "added"));
-    if (side === "b") {
-        highlights.push(...roles.filter(([, r]) => r.change === "changed")
-            .sort(([, x], [, y]) => Math.abs(y.filamentMm.delta) - Math.abs(x.filamentMm.delta)));
+function interfaceTable(c, stack, multiple) {
+    const count = (side) => el("th", { scope: "col" }, sideMark(c, side), ` ${stack[side]} layer${stack[side] === 1 ? "" : "s"}`);
+    const table = el("table", { class: "sides interface" });
+    const surface = `${titleCase(stack.face)} · ${stack.surfaceMm} mm`;
+    if (multiple) table.append(el("caption", { text: surface }));
+    table.append(el("tr", {}, el("th", { scope: "col", text: "Print Z" }), count("a"), count("b")));
+    for (const { z, index, contact, a, b } of stack.rows) {
+        const height = `${Number.isInteger(z) ? z.toFixed(1) : z} mm`;
+        const jump = el("button", { type: "button", class: "review-link", text: height, "aria-label": `Show Print Z ${height}`,
+            "aria-current": String(index === shownLayer()), "data-inspector-action": `interface-${surface}-${index}` });
+        jump.addEventListener("click", () => railMove("top", index));
+        const cell = (present) => el("td", { text: contact ? "Contact" : present ? "Interface" : "None" });
+        table.append(el("tr", {}, el("th", { scope: "row" }, jump), cell(a), cell(b)));
     }
-    const [first] = highlights;
-    return { title, text: first && `${roleName(first[0])} ${first[1].change}${highlights.length > 1 ? ` +${highlights.length - 1}` : ""}` };
+    return table;
+}
+
+function layerAmounts(c) {
+    const current = c.currentLayer;
+    const details = el("details", { "data-section": "layer-amounts" },
+        el("summary", { "data-inspector-action": "layer-amounts", text: `Path and filament by role · ${current.zMm} mm` }));
+    const roles = Object.entries(current.roles);
+    const reasons = new Set();
+    for (const [key, label] of [["pathMm", "Path"], ["filamentMm", "Filament"]]) {
+        const rows = [...roles, ["total", current]].map(([role, amounts]) => {
+            const { baseline, candidate, delta, reason } = amounts[key];
+            if (reason) reasons.add(`${roleName(role)}: ${reason}`);
+            const value = (v) => Number.isFinite(v) ? String(v) : "Unavailable";
+            return [roleName(role), value(baseline), value(candidate), signed(delta, String) || "Unavailable"];
+        });
+        details.append(deltaTable([`${label} (mm)`, sideMark(c, "a"), sideMark(c, "b"), "B − A"], rows));
+    }
+    for (const reason of reasons) details.append(el("p", { class: "muted", text: reason }));
+    return details;
 }
 
 function sideTitle(c, side) {
@@ -2821,9 +3013,12 @@ function sideMark(c, side) {
 // One table for anything shown per side: a value both sides share spans both columns, muted.
 function abTable(c, parts) {
     const table = el("table", { class: "sides" }, el("tr", {}, el("th", {}), el("th", { scope: "col" }, sideMark(c, "a")), el("th", { scope: "col" }, sideMark(c, "b"))));
+    let group;
     for (const p of parts) {
+        if (p.group && group !== p.group) table.append(el("tr", {}, el("th", { class: "setting-group", colspan: "3", text: p.group })));
+        group = p.group;
         const changed = p.changed ?? p.a !== p.b;
-        const row = el("tr", { class: [p.sub && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
+        const row = el("tr", { class: [p.sub && !p.group && "sub", p.note && "note"].filter(Boolean).join(" "), ...(p.title ? { title: p.title } : {}) },
             el("th", { scope: "row", text: p.label }));
         // A value only one side recorded splits the row without counting as a change.
         const muted = changed ? "" : "same";
@@ -2876,6 +3071,10 @@ function toolSwitches(tp, tools) {
     return el("div", {}, link, details);
 }
 
+function filamentDetails(count, ...content) {
+    return el("details", { "data-section": "filaments" }, el("summary", { text: `Filament estimates (${count})` }), ...content);
+}
+
 function filamentTable(materials) {
     const table = deltaTable(["Filament", "Length", "Weight"], []);
     table.classList.add("filament-table");
@@ -2912,7 +3111,8 @@ function interfaceFacts(slice, materials) {
         const label = `${titleCase(count.face)}${layers.filter((p) => p.face === count.face).length > 1 ? ` Z ${count.surfaceMm}` : ""}`;
         const area = contact[i];
         if (area?.gapMm != null) rows.push([`${label} gap`, `${area.gapMm} mm${area.expectedGapMm != null && area.expectedGapMm !== area.gapMm ? ` · Expected ${area.expectedGapMm} mm` : ""}`]);
-        rows.push([`${label} layers`, `${count.count}${count.expected == null ? "" : ` of ${count.expected}`}`]);
+        rows.push([`${label} layers`, `${count.count} emitted${count.expected == null ? "" : ` · ${count.expected} configured`}`]);
+        if (count.heights?.length) rows.push(["Print Z", `${count.heights.join(", ")} mm`]);
         if (area) rows.push([`${label} overlap`, `${fmt(area.overlapMm2, 2)}${area.targetMm2 != null ? ` of ${fmt(area.targetMm2, 2)}` : ""} mm²`,
             { title: `Sampling difference ${area.samplingDeltaMm2} mm²` }]);
     }
@@ -2928,16 +3128,24 @@ function toolpathInspector(tp) {
     const exportEligible = slice?.modifiers?.[0]?.exportEligible;
     const out = [
         tp.frame !== "model" ? el("p", { class: "sub", text: "Bed coordinates" }) : "",
+        heading("Estimates", "estimate"),
+        facts(estimateRows({ estimates: ov.estimates ?? {} }).map(({ label, unit, values }) => {
+            const f = figure(["", label, values, estimateFormat[unit], unit]);
+            return [label, f.text || "Not recorded", { title: f.title, describe: true }];
+        })),
+        ...materialFacts(ov),
+        ...interfaceFacts(slice, displayMaterials(tp)),
     ];
 
     const multi = ov.materials?.length > 1;
     if (multi) {
-        out.push(facts([["Tool changes", toolSwitches(tp, ov.tools)],
-            ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]),
-        heading("Filament estimates", "estimate"), filamentTable(ov.materials));
+        out.push(filamentDetails(ov.materials.length, filamentTable(ov.materials)),
+            facts([["Tool changes", toolSwitches(tp, ov.tools)],
+                ["Filament changes", ov.filamentChanges?.value == null ? "Not reported" : `${ov.filamentChanges.value} reported`]]));
     }
-    out.push(...interfaceFacts(slice, displayMaterials(tp)));
-    out.push(heading("Settings", "gcode"));
+    const amounts = lineAmounts(tp);
+    if (amounts.length) out.push(el("details", { "data-section": "amounts" }, el("summary", { text: "By line type" }), facts(amounts)));
+    out.push(heading("Job details", "gcode"));
     if (ov.error) out.push(el("p", { class: "result error", text: `Toolpath details unavailable: ${ov.error}` }));
     const engine = ov.engine?.name ? [ov.engine.name, ov.engine.version].filter(Boolean).join(" ") : null;
     const presetText = (p) => (p.used && p.requested && p.used !== p.requested ? `${p.used} (asked for ${p.requested})` : p.used ?? p.requested ?? "Unavailable");
@@ -2952,23 +3160,29 @@ function toolpathInspector(tp) {
     ]));
     const settings = [];
     if (ov.settings?.length) {
-        settings.push(facts(ov.settings.map((s) => [s.label, `${typeof s.value === "boolean" ? (s.value ? "On" : "Off") : s.value}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}${s.source === "override" ? " · override" : ""}`])));
+        settings.push(facts(ov.settings.filter((s) => !ov.overrides?.some((o) => o.key === s.key)).map((s) => [s.label,
+            `${settingValue(s.key, s.value)}${s.unit && s.unit !== "count" && !String(s.value).endsWith("%") ? ` ${s.unit}` : ""}`])));
     } else if (ov.settingsUnavailable) {
         out.push(el("p", { class: "muted", text: ov.settingsUnavailable }));
     }
     if (ov.overrides?.length) {
-        settings.push(heading("Overrides", "gcode"));
         settings.push(facts(ov.overrides.map((o) => {
-            if (o.status === "match") return [o.key, `${o.effective} ✓`, { title: `Requested ${o.requested}; the G-code has ${o.effective}` }];
-            if (o.status === "mismatch") return [o.key, `asked ${o.requested}, got ${o.effective}`, { cls: "bad" }];
-            return [o.key, `asked ${o.requested}; unavailable`, { cls: "na", title: o.reason ?? "" }];
+            const label = settingName(o.key), requested = settingValue(o.key, o.requested), effective = settingValue(o.key, o.effective);
+            if (o.status === "match") return [label, effective, { title: `${o.key} · Requested ${o.requested}` }];
+            if (o.status === "mismatch") return [label, `${effective} · Requested ${requested}`, { cls: "bad" }];
+            return [label, `Not recorded · Requested ${requested}`, { cls: "na", title: o.reason ?? "" }];
         })));
     }
 
     if (multi && settings.length) out.push(el("details", { "data-section": "settings" },
         el("summary", { "data-inspector-action": "settings", text: `Effective settings${ov.mismatches ? ` · ${ov.mismatches} different` : ""}` }), ...settings));
-    else out.push(...settings);
-    if (toolpathOnScreen() && !state.compare) out.push(...modifierFacts(slice, ov.settings));
+    else if (settings.length) out.push(heading("Effective settings", "gcode"), ...settings);
+    out.push(...modifierFacts(slice, ov.settings));
+    return out;
+}
+
+function materialFacts(ov) {
+    const out = [];
     for (const [label, block] of [["Support material", ov.support], ["Raft and draft shield", ov.auxiliary]]) {
         if (!block) continue;
         out.push(heading(label, "gcode"));
@@ -2978,7 +3192,7 @@ function toolpathInspector(tp) {
             out.push(el("p", { class: "muted", text: block.reason ?? "Supports are on, but the G-code has no support lines." }));
         } else {
             out.push(facts([...block.rows.map((r) => mass(roleName(r.role), r.weightG, r.reason)),
-                block.rows.length > 1 && Number.isFinite(block.totalWeightG) ? mass("Total", block.totalWeightG) : null]));
+                block.rows.length > 1 && block.totalWeightG !== undefined ? mass("Total", block.totalWeightG, block.reason) : null]));
         }
     }
     return out;
@@ -3081,7 +3295,7 @@ function geometryName(c, side, suffix = "") {
     const version = geometryVersion(c, side);
     const option = sideOption(c, side);
     const name = version + suffix;
-    if (!option) return name;
+    if (!option || (option.name === version && option.role.toLowerCase() === side)) return name;
     return `${name} · ${option.role}${option.name === version ? "" : `: ${option.name}`}`;
 }
 
@@ -3159,8 +3373,8 @@ function flipSides() {
 
 let pop = null;
 
-function openPop(kind, draft = {}) {
-    pop = { kind, draft };
+function openPop() {
+    pop = { draft: {} };
     renderPop();
     $("pop").querySelector("button[aria-pressed=true], select, input")?.focus();
 }
@@ -3168,29 +3382,34 @@ function openPop(kind, draft = {}) {
 function closePop() {
     pop = null;
     renderPop();
+    const add = $("new-comparison");
+    (activeTab === "compare" && add ? add : $(`tab-${activeTab}`)).focus();
 }
 
 function popFoot(label, fn, disabled) {
     const cancel = el("button", { type: "button", text: "Cancel" });
     cancel.addEventListener("click", closePop);
-    const ok = el("button", { type: "button", class: "primary", text: label, ...(disabled ? { disabled: "" } : {}) });
+    const ok = el("button", { type: "button", text: label, ...(disabled ? { disabled: "" } : {}) });
     ok.addEventListener("click", fn);
     return el("div", { class: "foot" }, cancel, ok);
 }
 
 function comparePop(d) {
-    const slices = state.slices ?? [];
-    const versions = versionsOf();
+    const { toolpath: slices, geometry: versions } = comparisonInputs(state);
     const can = { toolpath: slices.length > 1, geometry: versions.length > 1 };
     d.kind ??= can.toolpath ? "toolpath" : "geometry";
-    const names = sliceNames(slices, true);
-    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, names.get(s)]) : versions.map((v) => [v.id, versionName(v)]);
-    if (!items.some(([id]) => id === d.a)) d.a = items[0]?.[0];
-    if (!items.some(([id]) => id === d.b)) d.b = items[1]?.[0] ?? items[0]?.[0];
+    const items = d.kind === "toolpath" ? slices.map((s) => [s.id, sliceNames.get(s)]) : versions.map((v) => [v.id, versionName(v)]);
+    if (!can[d.kind] || [d.a, d.b].some((chosen) => chosen && !items.some(([id]) => id === chosen))) {
+        const close = el("button", { type: "button", text: "Close" });
+        close.addEventListener("click", closePop);
+        return [el("h3", { text: "Compare" }), el("p", { text: "Selected input unavailable." }), close];
+    }
+    d.a ??= items[0][0];
+    d.b ??= items[1][0];
+    const both = can.geometry && can.toolpath;
     const kinds = el("div", { class: "seg", role: "group", "aria-label": "Kind" });
-    for (const kind of ["toolpath", "geometry"]) {
-        const b = el("button", { type: "button", "aria-pressed": String(d.kind === kind), text: KIND_NAMES[kind], ...(can[kind] ? {} : { disabled: "" }),
-            title: can[kind] ? "" : kind === "toolpath" ? "Needs two toolpaths" : "Needs two versions" });
+    for (const kind of both ? ["toolpath", "geometry"] : []) {
+        const b = el("button", { type: "button", "aria-pressed": String(d.kind === kind), text: KIND_NAMES[kind] });
         b.addEventListener("click", () => {
             pop.draft = { kind };
             renderPop();
@@ -3216,6 +3435,7 @@ function comparePop(d) {
     const add = () => {
         closePop();
         if (existing) {
+            if (existing.id === state.compare?.id) return selectObject(existing.id);
             submit({ kind: "compare", op: "show", id: existing.id }, () => selectObject(existing.id));
             return;
         }
@@ -3225,108 +3445,29 @@ function comparePop(d) {
         });
     };
     return [
-        el("h3", { text: "New comparison" }),
-        el("div", { class: "row" }, el("span", { text: "Kind" }), kinds),
+        el("h3", { text: both ? "Compare" : can.toolpath ? "Compare toolpaths" : "Compare versions" }),
+        both ? el("div", { class: "row" }, el("span", { text: "Kind" }), kinds) : "",
         el("div", { class: "row" }, el("span", { class: "tag-ab a", text: "A" }), pick("a")),
         el("div", { class: "row" }, el("span", { class: "tag-ab b", text: "B" }), pick("b")),
         same ? el("p", { class: "hint", text: "Pick two different items." }) : "",
-        popFoot(existing ? "Open" : "Add comparison", add, same || !items.length),
+        popFoot(existing ? "Open comparison" : "Add comparison", add, same),
     ];
-}
-
-function versionPop(d) {
-    d.from ??= "git";
-    const from = el("div", { class: "seg", role: "group", "aria-label": "From" });
-    for (const [key, label] of [["git", "Git ref"], ["file", "File"]]) {
-        const b = el("button", { type: "button", "aria-pressed": String(d.from === key), text: label });
-        b.addEventListener("click", () => {
-            d.from = key;
-            renderPop();
-        });
-        from.append(b);
-    }
-    const input = el("input", { type: "text", value: d[d.from] ?? "", placeholder: d.from === "git" ? "Branch, tag or commit" : "path/in/checkout.stl",
-        "aria-label": d.from === "git" ? "Git ref" : "File in the checkout", spellcheck: "false" });
-    input.addEventListener("input", () => {
-        d[d.from] = input.value;
-        $("pop").querySelector(".foot .primary").disabled = !input.value.trim();
-    });
-    input.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" && input.value.trim()) add();
-    });
-    const add = () => {
-        const value = (d[d.from] ?? "").trim();
-        closePop();
-        submit({ kind: "add_version", ...(d.from === "git" ? { ref: value } : { path: value }) }, (result) => {
-            if (result?.comparisonId) selectObject(result.comparisonId);
-            const warn = result?.warnings?.[0];
-            showToast(warn ?? `Added ${result?.label ?? value}`, Boolean(warn), result?.id ? { label: "Undo", fn: () => submit({ kind: "remove", id: result.id }) } : null);
-        });
-    };
-    return [
-        el("h3", { text: "Add version" }),
-        el("div", { class: "row" }, el("span", { text: "From" }), from),
-        el("div", { class: "row" }, el("span", { text: d.from === "git" ? "Ref" : "Path" }), input),
-        popFoot("Add and compare", add, !(d[d.from] ?? "").trim()),
-    ];
-}
-
-function placementPop(d) {
-    d.version ??= state.placement.version;
-    const version = versionsOf().find((v) => v.id === d.version);
-    const rows = [el("h3", { text: "Add placement" })];
-    if (versionsOf().length > 1) rows.push(el("p", { class: "hint", text: version ? versionName(version) : "Version no longer loaded" }));
-    const modes = el("div", { class: "seg", role: "group", "aria-label": "Orientation" });
-    for (const [face, label] of [[false, "Rotate"], [true, "Face down"]]) {
-        const mode = el("button", { type: "button", text: label, "aria-pressed": String(Boolean(d.face) === face) });
-        mode.addEventListener("click", () => {
-            d.face = face;
-            renderPop();
-        });
-        modes.append(mode);
-    }
-    rows.push(modes);
-    const fields = (label, keys, unit, defaults = []) => {
-        const row = el("div", { class: "row pose-fields" }, el("span", { text: label }));
-        for (const [i, key] of keys.entries()) {
-            const axis = key.at(-1);
-            const input = el("input", { type: "number", step: "any", "aria-label": `${label} ${axis}`, placeholder: axis,
-                value: d[key] ?? defaults[i] ?? "", ...(unit === "°" ? { min: "-360", max: "360" } : {}) });
-            input.addEventListener("input", () => { d[key] = input.value; });
-            row.append(el("label", {}, axis, input));
-        }
-        rows.push(row);
-    };
-    if (d.face) {
-        fields("Normal", ["nX", "nY", "nZ"], "", [0, 1, 0]);
-        fields("Spin °", ["Z"], "°", [0]);
-    } else fields("Turn °", ["X", "Y", "Z"], "°", [0, 0, 0]);
-    fields("XY mm", ["cX", "cY"], "");
-    rows.push(el("p", { class: "hint", text: `${d.face ? "Use the face’s outward STL normal. " : ""}Leave XY blank to centre on the printer bed.` }));
-    const add = () => {
-        const inputs = [...$("pop").querySelectorAll("input")];
-        if (!inputs.every((input) => input.reportValidity())) return;
-        const values = inputs.map((input) => input.valueAsNumber);
-        const center = values.splice(-2);
-        if (center.some(Number.isFinite) && !center.every(Number.isFinite)) return showToast("Enter both X and Y or leave both blank", true);
-        if (!values.every(Number.isFinite)) return showToast("Enter all orientation values", true);
-        const placement = d.face ? { faceNormal: values.slice(0, 3), rotateZDeg: values[3] }
-            : { rotateXDeg: values[0], rotateYDeg: values[1], rotateZDeg: values[2] };
-        if (center.every(Number.isFinite)) placement.center = center;
-        submit({ kind: "place", version: d.version, placement }, closePop);
-    };
-    rows.push(popFoot("Place", add, !version));
-    return rows;
 }
 
 function renderPop() {
     const host = $("pop");
     host.hidden = !pop;
     if (!pop) return;
-    const render = { compare: comparePop, version: versionPop, place: placementPop }[pop.kind];
-    const rows = render(pop.draft);
+    const focus = host.contains(document.activeElement) && document.activeElement;
+    const rows = comparePop(pop.draft);
     host.setAttribute("aria-label", rows[0].textContent);
     host.replaceChildren(...rows);
+    if (focus) {
+        const controls = [...host.querySelectorAll("button:enabled, select")];
+        const target = controls.find((b) => b.tagName === focus.tagName &&
+            (b.getAttribute("aria-label") ?? b.textContent) === (focus.getAttribute("aria-label") ?? focus.textContent));
+        (target ?? controls[0]).focus();
+    }
 }
 
 function postJson(route, body) {
@@ -3348,21 +3489,23 @@ function fitView() {
     checkpoint();
 }
 $("fit").addEventListener("click", fitView);
+$("fit-plate").addEventListener("click", () => {
+    closeViewMenu(true);
+    setView(currentPreset, { refitOnly: true, plate: true });
+    checkpoint();
+});
 decorate($("review-back"), "back");
-$("review-back").addEventListener("click", () => postUi({ kind: "review_back" }));
+$("review-back").append(el("span", { class: "back-number", "aria-hidden": "true" }));
+$("review-back").addEventListener("click", () => {
+    flushRail();
+    postUi({ kind: "review_back" });
+});
 for (const [i, button] of [...$("render-style").children].entries()) {
     button.addEventListener("click", () => {
         if (state.view.translucent !== Boolean(i)) postUi({ kind: "rendering", translucent: Boolean(i) });
+        closeViewMenu(true);
     });
 }
-$("render-style").addEventListener("keydown", (event) => {
-    if (!["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp", "Home", "End"].includes(event.key)) return;
-    event.preventDefault();
-    const on = event.key === "End" || (event.key !== "Home" && !state.view.translucent);
-    const button = $("render-style").children[Number(on)];
-    button.focus();
-    button.click();
-});
 
 function closeViewMenu(focusButton = false) {
     $("view-menu").hidden = true;
@@ -3379,11 +3522,14 @@ $("view-button").addEventListener("click", (event) => {
     (menu.querySelector("[aria-current=\"true\"]") ?? menu.querySelector("button")).focus();
 });
 $("view-menu").addEventListener("keydown", (event) => {
-    const items = [...$("view-menu").querySelectorAll("button")];
+    const items = [...$("view-menu").querySelectorAll("button")].filter((b) => b.offsetWidth);
     const i = items.indexOf(document.activeElement);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         items[(i + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length].focus();
+    } else if (event.key === "Home" || event.key === "End") {
+        event.preventDefault();
+        items.at(event.key === "Home" ? 0 : -1)?.focus();
     } else if (event.key === "Escape") {
         event.stopPropagation();
         closeViewMenu(true);
@@ -3406,12 +3552,24 @@ for (const button of document.querySelectorAll("#view-menu [data-camera]")) {
 
 const narrow = window.matchMedia("(max-width: 720px)");
 $("drawer-toggle").append(icon("menu"));
+function renderSheet() {
+    const question = state?.annotations.find((a) => a.itemId === (state.navigation.returnTo?.itemId ?? openThread));
+    const sheet = $("sheet");
+    sheet.textContent = question ? `#${question.no} · ${question.text}` : destination(activeTab) === "review" ? "Review" : "Inspect";
+    sheet.title = sheet.textContent;
+}
+$("sheet").addEventListener("click", () => {
+    setDrawer(true);
+    $(`tab-${destination(activeTab)}`).focus();
+});
 function setDrawer(open) {
     if (!open) highlightModifier(false);
     document.body.classList.toggle("drawer-open", open);
     requestRender();
     const toggle = $("drawer-toggle");
     toggle.setAttribute("aria-expanded", String(open));
+    $("sheet").setAttribute("aria-expanded", String(open));
+    if (state) renderSheet();
     toggle.setAttribute("aria-label", open ? "Hide panel" : "Show panel");
     toggle.title = open ? "Hide panel" : "Show panel";
     toggle.replaceChildren(icon(open ? "close" : "menu"));
@@ -3419,53 +3577,77 @@ function setDrawer(open) {
 $("drawer-toggle").addEventListener("click", () => setDrawer(!document.body.classList.contains("drawer-open")));
 narrow.addEventListener("change", () => setDrawer(false));
 
-// Each list tab keeps its scroll for its list and for its selected object's inspector.
 function rememberScroll(tab) {
-    if (LIST_TABS.includes(tab)) (selected[tab] ? drillScroll : listScroll)[tab] = $(`panel-${tab}`).scrollTop;
+    if (tab !== "review") (selected[tab] ? drillScroll : listScroll)[tab] = currentPanel().scrollTop;
 }
 
 function restoreScroll(tab) {
-    if (LIST_TABS.includes(tab)) $(`panel-${tab}`).scrollTop = (selected[tab] ? drillScroll : listScroll)[tab] ?? 0;
+    if (tab !== "review") currentPanel().scrollTop = (selected[tab] ? drillScroll : listScroll)[tab] ?? 0;
     scrollPending = false;
 }
 
-// The list tabs share one list and one inspector, which move to the open tab.
 function showTab(name, render = true) {
-    if (state && !visibleTabs(state).includes(name)) name = "scene";
     const changed = name !== activeTab;
     if (changed) rememberScroll(activeTab);
     if (name !== "scene") highlightModifier(false);
     activeTab = name;
+    if (state) renderSheet();
     for (const tab of PANEL_TABS) {
-        const on = tab === name;
+        const on = tab === destination(name);
         $(`tab-${tab}`).setAttribute("aria-selected", String(on));
         $(`tab-${tab}`).tabIndex = on ? 0 : -1;
         $(`panel-${tab}`).hidden = !on;
     }
-    if (LIST_TABS.includes(name)) $(`panel-${name}`).append($("tree"), $("inspector"));
+    if (name !== "review") {
+        $("inspect-content").setAttribute("aria-labelledby", `tab-${name}`);
+        for (const tab of COLLECTIONS) {
+            $(`tab-${tab}`).setAttribute("aria-selected", String(tab === name));
+            $(`tab-${tab}`).tabIndex = tab === name ? 0 : -1;
+        }
+    }
     if (render && state && changed) {
         renderObjects();
         renderSectionCard();
         restoreScroll(name);
     } else if (changed) scrollPending = true;
 }
-for (const name of PANEL_TABS) {
-    const tab = $(`tab-${name}`);
-    tab.addEventListener("click", () => {
-        pendingSelect = null;
-        showTab(name);
-    });
-    tab.addEventListener("keydown", (event) => {
-        const shown = visibleTabs(state);
-        const at = shown.indexOf(name);
-        const next = { ArrowLeft: shown[(at + shown.length - 1) % shown.length], ArrowRight: shown[(at + 1) % shown.length],
-            Home: shown[0], End: shown.at(-1) }[event.key];
-        if (!next) return;
-        event.preventDefault();
-        showTab(next);
-        $(`tab-${next}`).focus();
-    });
+async function activateTab(name) {
+    pendingSelect = null;
+    if (!state || destination(activeTab) === name) return;
+    if (name === "review") return showTab(name);
+    const origin = state.navigation.returnTo;
+    if (origin && openThread === origin.itemId) rememberThread(origin);
+    if (openThread && !origin && !state.navigation.returnSource) {
+        const thread = { itemId: openThread, inspect: true };
+        rememberThread(thread);
+        try {
+            await postAction({ kind: "inspect", itemId: openThread, panel: panelPosition() });
+        } catch (error) {
+            threadReturns.delete(threadKey(thread));
+            showToast(error.message, true);
+            return;
+        }
+        if (openThread !== thread.itemId) return;
+    }
+    inspectVisible(true);
 }
+function bindTabs(tabs, activate) {
+    for (const name of tabs) {
+        const tab = $(`tab-${name}`);
+        if (tabs === COLLECTIONS) tab.dataset.label = tab.textContent;
+        tab.addEventListener("click", () => activate(name));
+        tab.addEventListener("keydown", (event) => {
+            if (event.altKey || event.metaKey || event.ctrlKey) return;
+            const next = tabTarget(tabs, name, event.key);
+            if (!next) return;
+            event.preventDefault();
+            if (next !== name) activate(next);
+            $(`tab-${next}`).focus();
+        });
+    }
+}
+bindTabs(PANEL_TABS, activateTab);
+bindTabs(COLLECTIONS, browseCollection);
 
 // ---------- Toolpath layer rail and legend ----------
 
@@ -3503,12 +3685,22 @@ function renderToolpathOverlays() {
     renderSectionCard();
 }
 
-// A comparison's rail is print height, shared by both sides; a single slice's is its layer and print Z.
 function railLabel(node, index) {
     const tp = railTp();
     const [bedZ] = tp.layers[index];
-    if (comparingToolpaths()) node.replaceChildren(el("strong", { text: fmt(bedZ, 2) }), el("span", { text: "mm" }));
-    else node.replaceChildren(el("strong", { text: String(index + 1) }), el("span", { text: `${fmt(bedZ, 2)} mm` }));
+    const top = node.id === "layer-top";
+    node.replaceChildren(el("span", { text: top ? "Print Z" : "From" }), el("strong", { text: `${fmt(bedZ, 4)} mm` }));
+    const sides = railSides();
+    const where = sides.map((s) => {
+        const i = top ? s.layer : Math.max(0, s.layer - s.below);
+        return `${s.side.toUpperCase()} ${top && s.finished ? "done" : i + 1} · ${fmt(s.tp.layers[i][0], 4)}`;
+    });
+    const separate = sides.some((s) => top ? s.finished || s.layer !== index || s.z !== bedZ : s.layer - s.below !== index || s.tp.layers[s.layer - s.below]?.[0] !== bedZ);
+    for (const text of separate ? where : [`Layer ${index + 1}`]) node.append(el("span", { text }));
+    const positions = separate ? ` ${where.join(", ")} mm.` : "";
+    const label = `${top ? "Current" : "Lowest shown"} layer ${index + 1}, Print Z ${fmt(bedZ, 4)} mm.${positions} Enter a layer or height in mm.`;
+    node.title = label;
+    node.setAttribute("aria-label", label);
 }
 
 // A tilted section's position is in bed Z, not model Z.
@@ -3534,7 +3726,7 @@ function renderRail() {
         bracket.style.top = `${at(end)}%`;
         bracket.style.bottom = `${100 - at(start)}%`;
     }
-    const z = (i) => fmt(tp.layers[i][0], 2);
+    const z = (i) => fmt(tp.layers[i][0], 4);
     const sides = railSides();
     if (sides.length) {
         // Print height on both: each side's own layer there, or that it has finished below it.
@@ -3544,8 +3736,6 @@ function renderRail() {
         top.setAttribute("aria-valuenow", String(layer + 1));
         top.setAttribute("aria-valuetext", `Print Z ${z(layer)} mm: ${where}`);
         top.title = `Print Z ${z(layer)} mm on both: ${where}`;
-        $("layer-top").title = "Print Z on both. Click to type a height in mm.";
-        $("layer-top").setAttribute("aria-label", `Print Z ${z(layer)} mm. Type a height in mm`);
         bottom.setAttribute("aria-valuetext", `Lowest shown print Z ${z(low)} mm`);
         bottom.title = `Lowest shown print Z ${z(low)} mm`;
     } else {
@@ -3554,8 +3744,6 @@ function renderRail() {
         top.setAttribute("aria-valuenow", String(layer + 1));
         top.setAttribute("aria-valuetext", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm`);
         top.title = `Layer ${layer + 1} of ${n}, print Z ${z(layer)} mm, ${fmt(tp.layers[layer][1], 3)} mm tall`;
-        $("layer-top").title = `Layer ${layer + 1} of ${n}. Click to type a layer number or height in mm.`;
-        $("layer-top").setAttribute("aria-label", `Layer ${layer + 1} of ${n}, Z ${z(layer)} mm. Type a layer number or height in mm`);
         bottom.setAttribute("aria-valuetext", `Lowest shown layer ${low + 1}, Z ${z(low)} mm`);
         bottom.title = `Lowest shown layer ${low + 1}`;
     }
@@ -3564,7 +3752,6 @@ function renderRail() {
     bottom.setAttribute("aria-valuenow", String(low + 1));
     railLabel($("layer-top"), layer);
     railLabel($("layer-bottom"), low);
-    $("layer-input").setAttribute("aria-label", sides.length ? "Go to print height in mm" : "Go to layer number, or a height in mm");
     $("layer-up").disabled = layer >= n - 1;
     $("layer-down").disabled = layer <= 0;
     renderFinished(sides);
@@ -3652,25 +3839,34 @@ function railIndexAt(event) {
     return Math.round(f * (n - 1));
 }
 $("layer-track").addEventListener("pointerdown", (event) => {
-    if (!state?.toolpath) return;
+    if (!state?.toolpath || railDrag || event.button !== 0) return;
     event.preventDefault();
     const index = railIndexAt(event);
     let handle = event.target.id === "layer-handle-bottom" ? "bottom" : event.target.id === "layer-handle-top" ? "top" : null;
+    const grip = Boolean(handle);
     if (!handle) {
         const low = shownLayer() - shownBelow();
         handle = Math.abs(index - low) < Math.abs(index - shownLayer()) && index < shownLayer() ? "bottom" : "top";
     }
-    railDrag = handle;
+    railDrag = { pointer: event.pointerId, y: event.clientY, index, start: handle === "top" ? shownLayer() : shownLayer() - shownBelow(),
+        handle: grip && !shownBelow() ? null : handle, grip };
     $("layer-track").setPointerCapture(event.pointerId);
     $(`layer-handle-${handle}`).focus();
-    railMove(handle, index, { commit: false });
+    if (!grip) railMove(handle, index, { commit: false });
 });
 $("layer-track").addEventListener("pointermove", (event) => {
-    if (railDrag) railMove(railDrag, railIndexAt(event), { commit: false });
+    if (event.pointerId !== railDrag?.pointer) return;
+    if (!railDrag.handle) {
+        railDrag.handle = gripDirection(event.clientY - railDrag.y);
+        if (!railDrag.handle) return;
+        $(`layer-handle-${railDrag.handle}`).focus();
+    }
+    const index = railIndexAt(event);
+    railMove(railDrag.handle, railDrag.grip ? railDrag.start + index - railDrag.index : index, { commit: false });
 });
-for (const type of ["pointerup", "pointercancel"]) {
-    $("layer-track").addEventListener(type, () => {
-        if (!railDrag) return;
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    $("layer-track").addEventListener(type, (event) => {
+        if (event.pointerId !== railDrag?.pointer) return;
         railDrag = null;
         commitRail();
     });
@@ -3752,7 +3948,7 @@ function showSectionPosition(section) {
     const axis = section.axis.toUpperCase();
     const value = fmt(shownPosition(section), 4);
     if (sectionLinked()) {
-        $("section-body").querySelector(".linked-pos").textContent = `${value} mm`;
+        $("section-body").querySelector(".linked-pos").textContent = `Cut Z ${value} mm`;
         return;
     }
     const [lo, hi] = sectionRange(section.axis, section.plane);
@@ -3812,7 +4008,12 @@ function renderSectionCard() {
         });
         input.addEventListener("keydown", (event) => {
             if (event.key === "Enter") input.blur();
-            else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) {
+            else if (event.key === "Escape") {
+                event.stopPropagation();
+                input.value = fmt(shownPosition(effectiveSection()), 4);
+                input.blur();
+                $("section-toggle").focus();
+            } else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(event.key)) {
                 stepSection(event);
                 input.value = fmt(shownPosition(effectiveSection()), 4);
             }
@@ -3834,10 +4035,11 @@ function renderSectionCard() {
         icon(linked ? "link" : "unlink"));
         follow.addEventListener("click", () => postUi(sectionMessage({ layerLink: !linked })));
     }
-    const refocus = document.activeElement?.classList?.contains("link-toggle") && follow;
-    $("section-body").replaceChildren(axes, ...(linked ? [] : [slider]), el("span", { class: "z-pos" }, where, follow), keep);
+    const controls = $("section-body");
+    const focusIndex = [...controls.querySelectorAll("button")].indexOf(document.activeElement);
+    controls.replaceChildren(el("div", { class: "cut-side" }, axes, keep), ...(linked ? [] : [slider]), el("span", { class: "z-pos" }, where, follow));
     showSectionPosition(section);
-    if (refocus) follow.focus();
+    if (focusIndex >= 0) controls.querySelectorAll("button")[focusIndex]?.focus({ preventScroll: true });
 }
 
 const gripRay = new THREE.Raycaster();
@@ -3886,7 +4088,7 @@ function visibleCorner() {
 function placePlaneHandle() {
     const section = effectiveSection();
     if (planeDrag && (!section?.enabled || sectionLinked() || planeDrag.axis !== section.axis)) stopPlaneDrag();
-    grip = document.body.classList.contains("drawer-open") ? null : visibleCorner();
+    grip = visibleCorner();
     handle.hidden = !grip;
     if (!grip) {
         delete handle.dataset.corner;
@@ -3966,27 +4168,19 @@ function editValue(button, input, { value, apply, raw = false }) {
     });
     input.addEventListener("blur", close);
 }
-// The layer bubble takes a layer number ("12") or a print Z in mm ("3.2 mm" or "3.2"); a comparison's
-// rail takes print Z only.
-function layerFromText(text) {
-    const tp = railTp();
-    const t = text.trim().toLowerCase();
-    const n = Number.parseFloat(t);
-    if (!tp || !Number.isFinite(n)) return null;
-    if (!comparingToolpaths() && !t.endsWith("mm") && Number.isInteger(n) && !t.includes(".")) return n - 1;
-    return nearestLayer(tp.layers, n);
-}
-editValue($("layer-top"), $("layer-input"), {
-    value: () => (comparingToolpaths() ? fmt(railTp().layers[shownLayer()][0], 2) : String(shownLayer() + 1)),
+for (const handle of ["top", "bottom"]) editValue($(`layer-${handle}`), $(handle === "top" ? "layer-input" : "layer-low-input"), {
+    value: () => String(shownLayer() + 1 - (handle === "top" ? 0 : shownBelow())),
     apply: (text) => {
-        const i = layerFromText(text);
-        if (i !== null) railMove("top", i);
+        const i = railEntry(text, railTp().layers);
+        if (i === null || (handle === "bottom" && (i > shownLayer() || i < shownLayer() - MAX_BELOW))) {
+            return showToast("Enter a layer or Print Z in the available range.", true);
+        }
+        railMove(handle, i);
     },
     raw: true,
 });
 
-// The legend starts folded where it would cover much of a small view.
-let legendOpen = !window.matchMedia("(max-width: 720px), (max-height: 560px)").matches;
+let legendOpen = false;
 $("legend-toggle").addEventListener("click", () => {
     legendOpen = !legendOpen;
     renderLegend();
@@ -4000,33 +4194,23 @@ function legendSwatch(color, { dashed = false, line = false } = {}) {
     return swatch;
 }
 
-function legendTimes(tp, side) {
+function lineAmounts(tp) {
     const times = tp.overview?.featureTimes ?? [];
-    const byRole = new Map(), extra = new Map();
-    for (const f of times) {
-        const present = f.role === "travel" || tp.roles.some((r) => r.role === f.role);
-        // Keep distinct engine categories when they share a single visibility switch.
-        if (present && times.filter((other) => other.role === f.role).length === 1) byRole.set(f.role, f);
-        else extra.set(f.name, f);
+    const rows = new Map();
+    const add = (name, value) => {
+        if (!value.text) return;
+        if (!rows.has(name)) rows.set(name, []);
+        rows.get(name).push(value);
+    };
+    for (const f of times) add(f.name, figure(["duration", "Estimated print time",
+        { value: f.seconds, source: tp.overview.featureTimesSource }, shortDuration, "s"]));
+    for (const [key, m] of Object.entries(tp.overview?.lineMaterial ?? {})) {
+        const features = times.filter((f) => f.role === key);
+        const name = features.length === 1 ? features[0].name : roleName(key);
+        add(name, figure(["filament", "Filament length", m.filamentMm, filamentText, "mm"]));
+        add(name, figure(["mass", "Filament weight", m.weightG, gramsText, "g"]));
     }
-    return { tp, side, byRole, extra };
-}
-
-function lineFigures({ tp, side, byRole, extra }, key, kind, paired) {
-    const total = kind === "total";
-    const feature = (kind === "extra" ? extra : byRole).get(key);
-    const time = feature && { value: feature.seconds, source: tp.overview.featureTimesSource };
-    const metrics = total ? printFigures(tp.overview?.estimates) : [["duration", "Estimated print time", time, shortDuration, "s"]];
-    if (kind === "role" && key !== "travel" && tp.roles.some((r) => r.role === key)) {
-        const material = tp.overview?.lineMaterial?.[key];
-        metrics.push(["filament", "Filament length", material?.filamentMm, filamentText, "mm"],
-            ["mass", "Filament weight", material?.weightG, gramsText, "g"]);
-    }
-    const cells = metrics.map(figure);
-    const name = total ? "Total" : feature?.name ?? (kind === "extra" ? key : roleName(key));
-    const description = [side, tp.label, name, "Whole print", ...cells.map((c) => c.title)].filter(Boolean).join(" · ");
-    return el("span", { class: "line-figures", title: description }, paired ? toolpathMark(side.toLowerCase()) : "",
-        ...cells.map((cell) => el("span", { ...cell, text: cell.text || "—" })));
+    return [...rows].map(([name, cells]) => [name, cells.map((c) => c.text).join(" · "), { title: cells.map((c) => c.title).join("\n"), describe: true }]);
 }
 
 for (const button of $("line-mode").querySelectorAll("[data-color-by]")) {
@@ -4055,17 +4239,7 @@ function filamentRows(sides) {
             const label = `${prefix}${routedSlot(m)}`;
             const button = el("button", { type: "button", "data-role": `slot-${prefix}${index}`, "aria-label": label, "aria-pressed": !on && visible.length ? "mixed" : String(on),
                 title: [label, m.preset, `T${index - 1}`].filter(Boolean).join(" · ") },
-            legendSwatch(slotColor(m)), slotLabel(index, routedName(m)));
-            for (const i of group) {
-                const slot = i ? right : left;
-                const amounts = el("span", { class: "line-figures slot-figures" }, paired ? toolpathMark(sides[i].side.toLowerCase()) : "");
-                for (const [value, format, unit, source] of [[slot.lengthMm, filamentText, "mm", slot.lengthSource], [slot.weightG, gramsText, "g", slot.weightSource]]) {
-                    amounts.append(el("span", { text: Number.isFinite(value) ? format(value) : "—",
-                        title: Number.isFinite(value) ? [`${value} ${unit}`, source ?? slot.source].filter(Boolean).join(" · ") : "Not reported" }));
-                }
-                amounts.title = [sides[i].side, ...[...amounts.children].map((cell) => cell.title)].filter(Boolean).join(" · ");
-                button.append(amounts);
-            }
+            legendSwatch(slotColor(m)), slotLabel(index, prefix + routedName(m)));
             button.addEventListener("click", () => {
                 const message = { kind: "toolpath", shown: sides[0].tp.key, partner: state.partner?.key };
                 for (const i of group) {
@@ -4091,8 +4265,8 @@ function renderLegend() {
     // hides on both halves; Flip and Overlay list what the main slice has.
     const plan = comparePlan();
     const partner = plan?.mode === "side" ? state.partner : null;
-    const sides = partner ? [legendTimes(tp, "A"), legendTimes(partner, "B")] :
-        [legendTimes(tp, plan?.mode === "flip" ? plan.showing.toUpperCase() : "")];
+    const sides = partner ? [{ tp, side: "A" }, { tp: partner, side: "B" }] :
+        [{ tp, side: plan?.mode === "flip" ? plan.showing.toUpperCase() : "" }];
     const filament = tp.view.colorBy === "filament";
     const multi = filament || sides.some((s) => s.tp.overview?.materials?.length > 1);
     const hidden = sides.map((s) => s.tp.view.hiddenFilaments.length);
@@ -4106,15 +4280,12 @@ function renderLegend() {
     $("line-hidden").textContent = !filament && partner && hidden.some(Boolean) ? `Hidden slots: A ${hidden[0]} · B ${hidden[1]}`
         : count ? `${count} ${filament ? "role" : "slot"}${count === 1 ? "" : "s"} hidden` : "";
     $("line-reset").hidden = !filtered;
-    const timed = filament || sides.some((s) => s.byRole.size || s.extra.size);
+    $("legend-toggle").querySelector("span").textContent = `${filament ? "Filament" : "Role"}${filtered ? " •" : ""}`;
+    $("legend-toggle").setAttribute("aria-label", `${filament ? "Filament" : "Role"} visibility${filtered ? ", filtered" : ""}`);
     const list = $("legend-list");
     const active = list.contains(document.activeElement) ? document.activeElement.dataset.role : null;
     const scroll = $("legend-body").scrollTop;
-    $("legend").classList.toggle("timed", timed);
-    $("legend").classList.toggle("multi", multi);
-    $("legend").classList.toggle("paired", timed && Boolean(partner));
     const lineLabel = (name, numbers = "") => multi ? slotLabel(numbers, name) : el("span", { text: name });
-    const figures = (key, kind = "role") => timed ? sides.map((s) => lineFigures(s, key, kind, Boolean(partner))) : [];
     const shown = [...tp.roles, ...(partner?.roles ?? []).filter((r) => !tp.roles.some((x) => x.role === r.role))].sort((a, b) => a.index - b.index);
     const rows = filament ? filamentRows(sides) : shown.map((r) => {
         const on = !tp.view.hidden.includes(r.role);
@@ -4126,7 +4297,7 @@ function renderLegend() {
             amount.weightG == null ? "—" : gramsText(amount.weightG)].filter(Boolean).join(" · "));
         const button = el("button", { type: "button", "data-role": r.role, "aria-pressed": String(on), "aria-label": name,
             title: [`${on ? "Hide" : "Show"} ${name}`, ...detail].join("\n") },
-            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")), ...figures(r.role));
+            legendSwatch(colorCss(r.color)), lineLabel(name, slots.join(", ")));
         if (detail.length) button.setAttribute("aria-description", detail.join("; "));
         button.addEventListener("click", () => {
             const hidden = new Set(state.toolpath.view.hidden);
@@ -4138,20 +4309,9 @@ function renderLegend() {
     });
     const travelSwatch = legendSwatch(`#${TRAVEL_COLOR.toString(16).padStart(6, "0")}`, { line: true });
     const travel = el("button", { type: "button", "data-role": "travel", "aria-pressed": String(tp.view.travel), title: `${tp.view.travel ? "Hide" : "Show"} travel moves on the current layer` },
-        travelSwatch, lineLabel("Travel"), ...(filament ? [] : figures("travel")));
+        travelSwatch, lineLabel("Travel"));
     travel.addEventListener("click", () => postUi({ kind: "toolpath", travel: !state.toolpath.view.travel }));
     rows.push(el("li", {}, travel));
-    if (timed) {
-        const names = new Set(sides.flatMap((s) => [...s.extra.keys()]));
-        if (!filament) for (const name of names) rows.push(el("li", { class: "time-only" }, lineLabel(name), ...figures(name, "extra")));
-        rows.push(el("li", { class: "print-total" }, lineLabel("Total"), ...figures("total", "total")));
-        for (const row of rows) {
-            const button = row.querySelector("button");
-            if (button && !button.hasAttribute("aria-label")) button.setAttribute("aria-label", button.children[1].textContent);
-            const descriptions = [...row.querySelectorAll(".line-figures")].map((f) => f.title);
-            (button ?? row).setAttribute("aria-description", [button?.getAttribute("aria-description"), ...descriptions].filter(Boolean).join("; "));
-        }
-    }
     list.replaceChildren(...rows);
     if (active) [...list.querySelectorAll("button")].find((b) => b.dataset.role === active)?.focus({ preventScroll: true });
     $("legend-body").scrollTop = scroll;
@@ -4816,9 +4976,7 @@ function placeSnaps(placed, width, height) {
     for (const point of projected) if (point) add("circle", { cx: point[0], cy: point[1], r: 6 });
 }
 
-// First visible surface under the pointer, ignoring material removed by the section cut.
-// In side by side each half picks from what it draws.
-function pickSurface(event) {
+function pointRay(event) {
     const rect = glCanvas.getBoundingClientRect();
     const split = splitView();
     const halfW = halfWidth(rect.width);
@@ -4826,6 +4984,44 @@ function pickSurface(event) {
     const x = event.clientX - rect.left - (half === 1 ? halfW : 0);
     const ndc = new THREE.Vector2((x / halfW) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(ndc, viewCamera());
+    return half;
+}
+
+async function pickPath(event) {
+    const half = pointRay(event);
+    const plan = comparePlan(), snapshot = state;
+    const sources = new Map();
+    for (const [i, slot] of [slots.main, slots.partner].entries()) {
+        if (half !== null ? half !== i : i && plan?.mode !== "overlay") continue;
+        for (const [layer, entry] of slot.shown) {
+            for (const child of entry.group.children) sources.set(child, { slot, layer, entry });
+        }
+    }
+    raycaster.params.Line.threshold = 6 * camera.position.distanceTo(controls.target) * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / (camera.zoom * glCanvas.clientHeight);
+    const hit = raycaster.intersectObjects([...sources.keys()], false)[0];
+    if (!hit) return;
+    const { slot, layer, entry } = sources.get(hit.object);
+    const { faceMove, moves } = hit.object.userData;
+    let segment = faceMove ? faceMove(hit.faceIndex) : moves[hit.index / 2];
+    let index = layer;
+    for (const member of entry.members ?? []) {
+        if (segment < member.count) {
+            index = member.layer;
+            break;
+        }
+        segment -= member.count;
+    }
+    const move = await postAction({ kind: "pick_path", id: slot.id, layer: index, segment });
+    if (snapshot !== state || slot.shown.get(layer) !== entry) return;
+    const tp = slot === slots.main ? state.toolpath : state.partner;
+    const side = plan ? `${tp.key === plan.a ? "A" : "B"} · ` : "";
+    const name = move.kind === "extrude" ? roleName(move.role) : titleCase(move.kind);
+    showToast(`${side}${name} · Filament ${move.slot} · Layer ${move.layer + 1} · Line ${move.gcodeLine} · ${move.speedMmPerS} mm/s${move.widthMm ? ` · ${move.widthMm} mm wide` : ""}`);
+}
+
+// First visible model surface under the pointer, ignoring material removed by the section cut.
+function pickSurface(event) {
+    const half = pointRay(event);
     const targets = [...layers.values()].filter((entry) => layerShown(entry.layer, half)).map((entry) => entry.mesh);
     for (const hit of raycaster.intersectObjects(targets, false)) {
         const entry = [...layers.values()].find((e) => e.mesh === hit.object);
@@ -4855,10 +5051,17 @@ function pointSpec(pick, snap = $("measure-snap").value) {
 async function postAction(message) {
     const create = message.kind === "measure" && !message.preview ||
         message.kind === "annotate" && !message.input.id && !message.input.remove && !message.input.itemId;
-    if (create || message.kind === "select_review_item") {
+    if (create || message.kind === "select_review_item" || message.kind === "prepare_reply_link" || message.kind === "inspect" || message.kind === "measure_source") {
+        const source = state;
         flushRail();
         await pendingView;
         await chain;
+        if ((message.kind === "measure" || message.kind === "measure_source") && source !== state &&
+            (source.compare?.id !== state.compare?.id || source.toolpath?.id !== state.toolpath?.id ||
+                source.placement?.version !== state.placement?.version || source.placement?.id !== state.placement?.id ||
+                JSON.stringify(source.placement?.toBed) !== JSON.stringify(state.placement?.toBed))) {
+            throw new Error("The view changed. Try again.");
+        }
         message = { ...message, capture: { revision: appliedVersion, camera: captureCamera() } };
     }
     const response = await postJson("ui", { ...message, view: viewId });
@@ -4875,16 +5078,25 @@ const TOOL_INFO = {
     note: { name: "Note", hint: ["Pick a point"], snap: false },
 };
 
+let measureOpen = false, pendingMeasure = null;
 function renderToolStrip() {
     const strip = $("tool-strip");
-    strip.hidden = !tool;
+    strip.hidden = !tool && !measureOpen;
+    $("measure").setAttribute("aria-expanded", String(measureOpen));
+    $("measure-tools").hidden = !measureOpen;
+    $("tool-name").hidden = tool !== "note" && !state?.navigation.returnSource;
+    $("tool-hint").hidden = !tool;
     $("snap-options").hidden = !snapCheck;
-    $("viewport").classList.toggle("tool-active", Boolean(tool));
-    if (!tool) return;
+    $("viewport").classList.toggle("tool-active", !strip.hidden);
+    if (!tool) {
+        $("tool-name").hidden = $("snap-field").hidden = $("thinnest").hidden = $("note-view").hidden = true;
+        return;
+    }
     const info = TOOL_INFO[tool];
-    $("tool-name").textContent = info.name;
+    $("tool-name").textContent = tool === "note" ? info.name : versionName(state.layers.find((l) => l.id === state.placement?.version) ?? baseModel());
     const hint = info.hint[Math.min(picks.length, info.hint.length - 1)];
-    $("tool-hint").textContent = snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
+    $("tool-hint").textContent = tool === "note" && !modelOnScreen() ? "" :
+        snapCheck ? `Both points snapped to the same edge · ${snapCheck.headline}` : hoverText ?? `${hint}.`;
     $("snap-field").hidden = !info.snap;
     $("thinnest").hidden = tool !== "thickness";
     $("note-view").hidden = tool !== "note";
@@ -4916,9 +5128,10 @@ $("measure-snap").addEventListener("change", () => {
 });
 
 function setTool(next, { keepComposer = false } = {}) {
-    if (next && toolBlocked(next)) return;
+    $("measure-targets").hidden = true;
     highlightModifier(false);
     tool = tool === next ? null : next;
+    measureOpen = MEASURE_TOOLS.has(tool);
     picks = [];
     clearHover();
     clearSnapCheck();
@@ -4927,7 +5140,59 @@ function setTool(next, { keepComposer = false } = {}) {
     $("viewport").classList.toggle("picking", Boolean(tool));
 }
 
-$("tool-cancel").addEventListener("click", () => setTool(null));
+function cancelTool() {
+    const returning = MEASURE_TOOLS.has(tool) && state.navigation.returnSource;
+    const button = tool === "note" ? document.querySelector('[data-tool="note"]') : $("measure");
+    setTool(null);
+    if (returning) $("review-back").click();
+    else button.focus();
+}
+$("tool-cancel").addEventListener("click", cancelTool);
+$("measure").addEventListener("click", () => {
+    if (measureOpen) return cancelTool();
+    setTool(null);
+    measureOpen = true;
+    renderToolStrip();
+    $("measure-tools").querySelector("button").focus();
+});
+
+async function measureOn(name, key, plan, side) {
+    if (pendingMeasure) return;
+    const itemId = activeTab === "review" ? openThread : null;
+    if (itemId) rememberThread(state.navigation.returnTo?.itemId === itemId ? state.navigation.returnTo : { itemId, inspect: true });
+    pendingMeasure = { name, version: plan?.kind === "geometry" ? key : sliceById(key).parent };
+    try {
+        await postAction({ kind: "measure_source", comparisonId: plan?.id, side, key, panel: panelPosition(), itemId });
+    } catch (error) {
+        pendingMeasure = null;
+        showToast(error.message, true);
+    }
+}
+
+function chooseTool(name) {
+    const plan = comparePlan();
+    if (name === "note" || (!plan && !toolpathOnScreen())) return setTool(name);
+    const targets = $("measure-targets");
+    targets.hidden = false;
+    targets.replaceChildren();
+    for (const side of plan ? ["a", "b"] : [null]) {
+        const key = plan ? plan[side] : state.toolpath.key;
+        const slice = sliceById(key);
+        const available = plan?.kind === "geometry" ? key : slice?.placementId && !slice.origin;
+        const label = plan ? `${side.toUpperCase()} · ${key ? sideName(plan.c, side) : "Diff report"}` : "";
+        if (!available) {
+            targets.append(el("span", { text: `${label ? `${label}: ` : ""}No matching model` }));
+        } else if (!plan) return measureOn(name, key);
+        else {
+            const button = el("button", { type: "button", text: label });
+            button.addEventListener("click", () => measureOn(name, key, plan, side));
+            targets.append(button);
+        }
+    }
+    targets.dataset.toolName = name;
+    if (targets.querySelector("button")) targets.prepend(el("strong", { text: `${TOOL_INFO[name].name} on` }));
+    targets.querySelector("button")?.focus();
+}
 $("thinnest").addEventListener("click", () => {
     const layer = versionsOf().find((v) => layerShown(v)) ?? baseModel();
     if (!layer) return;
@@ -4986,6 +5251,8 @@ async function submit(message, done) {
             // Set, not toggled: the scene update may have drawn it already.
             expanded.add(result.id);
             selectedFinding = result.id;
+            reviewDetail = result.id;
+            openThread = null;
             renderOverlays();
             renderReview();
         }
@@ -5274,14 +5541,15 @@ let composing = null;
 
 function decisionFields() {
     const plan = comparePlan();
-    const models = plan?.kind === "geometry" ? [plan.a, plan.b].map((id) => state.layers.find((l) => l.id === id))
+    const jobs = plan?.kind === "toolpath";
+    const targets = plan ? [plan.a, plan.b].map((id) => jobs ? sliceById(id) : state.layers.find((l) => l.id === id)).filter(Boolean)
         : versionsOf().filter(layerShown);
-    if (!models.length && baseModel()) models.push(baseModel());
-    const rows = models.map((model, i) => {
-        const label = model.versionName ?? model.label;
+    if (!jobs && !targets.length && baseModel()) targets.push(baseModel());
+    const rows = targets.map((model, i) => {
+        const label = jobs ? sliceNames.get(model) : model.versionName ?? model.label;
         const role = i === 0 ? "Current" : i === 1 ? "Alternative" : "";
-        const row = el("div", { class: "option", "data-version": model.id },
-            el("span", { text: `${versionName(model)} · ${model.info.source.sha256.slice(0, 7)}` }),
+        const row = el("div", { class: "option", [jobs ? "data-toolpath" : "data-version"]: model.id },
+            el("span", { text: jobs ? `${label} · ${model.binding.gcode?.slice(0, 7) ?? model.id}` : `${versionName(model)} · ${model.info.source.sha256.slice(0, 7)}` }),
             el("input", { type: "text", placeholder: "Role", value: role, "aria-label": `Role for ${label}` }),
             el("input", { type: "text", placeholder: "Option", value: label, "aria-label": `Option for ${label}` }));
         return row;
@@ -5370,7 +5638,8 @@ $("composer").addEventListener("submit", async (event) => {
     if ($("note-decision").checked) {
         const options = [...$("decision-fields").querySelectorAll(".option")].map((row) => {
             const [role, name] = row.querySelectorAll("input");
-            return { role: role.value, name: name.value, version: row.dataset.version };
+            const target = row.dataset.toolpath ? { toolpathKey: row.dataset.toolpath } : { version: row.dataset.version };
+            return { role: role.value, name: name.value, ...target };
         });
         const evidence = [...$("decision-fields").querySelectorAll("input:checked")].map((item) => item.value);
         input.decision = { options, evidence };
@@ -5444,7 +5713,7 @@ glCanvas.addEventListener("pointerup", (event) => {
             selectObject(slice.id);
             if (narrow.matches) setDrawer(true);
             $("inspector").querySelector(".modifier-section")?.scrollIntoView({ block: "nearest" });
-        }
+        } else if (toolpathOnScreen()) pickPath(event).catch((error) => showToast(error.message, true));
         return;
     }
     const pick = pickSurface(event);
@@ -5461,21 +5730,30 @@ glCanvas.addEventListener("pointerup", (event) => {
 const typing = (target) => /^(INPUT|SELECT|TEXTAREA)$/.test(target?.tagName ?? "") || target?.isContentEditable;
 window.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
+        if (document.querySelector(":popover-open")) return;
         if (pop) closePop();
         else if (!$("composer").hidden) closeComposer();
-        else if (tool) setTool(null);
+        else if (!$("measure-targets").hidden) {
+            $("measure-targets").hidden = true;
+            document.querySelector(`[data-tool="${$("measure-targets").dataset.toolName}"]`)?.focus();
+        } else if (snapCheck) clearSnapCheck();
+        else if (picks.length) {
+            picks = [];
+            clearHover();
+            clearSnapCheck();
+        } else if (tool || measureOpen) cancelTool();
         else if (document.body.classList.contains("drawer-open")) setDrawer(false);
         return;
     }
     if (typing(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "f" || event.key === "F") fitView();
-    else if (event.key === " " && !event.target.closest?.("button") && flipSides()) event.preventDefault();
+    else if (event.key === " " && !event.target.closest?.("button, summary, a, [role=slider]") && flipSides()) event.preventDefault();
     else if (toolpathOnScreen() && (event.key === "PageUp" || event.key === "PageDown") && !event.target.closest?.("[role=slider]")) {
         event.preventDefault();
         railMove("top", shownLayer() + (event.key === "PageUp" ? 1 : -1));
     }
 });
-for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => setTool(button.dataset.tool));
+for (const button of document.querySelectorAll("[data-tool]")) button.addEventListener("click", () => chooseTool(button.dataset.tool));
 
 // ---------- Review list ----------
 
@@ -5529,7 +5807,7 @@ function analysisDetails(a, text, grouped) {
         }
         const coverage = isUnsupported(a.analysis.rule);
         if (a.id !== selectedFinding) {
-            values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+            values.push(coverage ? roleName(observed.role) : `Planned ${fmt(observed.plannedWidthMm, 4)} mm`);
             text.append(el("span", { class: "in-compare", text: values.join(" · ") }));
             return;
         }
@@ -5552,7 +5830,7 @@ function analysisDetails(a, text, grouped) {
         }
         const roles = observed.roles.length ? observed.roles : [observed.expectedRole];
         for (const role of roles) values.push(`${roleName(role)}${findingPath(a) && state.toolpath.view.hidden.includes(role) ? " hidden" : ""}`);
-        values.push(`Model ${fmt(observed.modelWidthMm, 3)} mm`, `Planned ${fmt(observed.plannedWidthMm, 3)} mm`);
+        values.push(`Model ${fmt(observed.modelWidthMm, 4)} mm`, `Planned ${fmt(observed.plannedWidthMm, 4)} mm`);
         if (observed.expectedPerimeters !== undefined) values.push(`${observed.plannedPerimeters}/${observed.expectedPerimeters} perimeters`);
         if (observed.requiredDepthMm !== undefined) values.push(`Depth ${fmt(observed.plannedDepthMm, 3)}/${fmt(observed.requiredDepthMm, 3)} mm`);
         values.push(`${observed.checkedLayers}/${observed.totalLayers} layers checked`);
@@ -5573,12 +5851,47 @@ function analysisDetails(a, text, grouped) {
 }
 
 let openThread;
+let reviewDetail = null;
+let browseAll = false;
+let listPosition;
+const expandedChecks = new Set();
+const expandedMethods = new Set();
+
+function rememberList() {
+    listPosition = { scroll: $("panel-review").scrollTop, focus: document.activeElement.id };
+}
+
+function showDiscussion(a) {
+    if (!reviewDetail) rememberList();
+    reviewDetail = a.id;
+    openThread = a.itemId;
+    renderReview();
+    $("panel-review").scrollTop = 0;
+    $(`reply-${a.itemId}`)?.focus();
+}
 const replyDrafts = new Map();
+const threadReturns = new Map();
+const threadKey = ({ itemId, replyId, linkIndex, evidenceId, inspect }) => inspect ? `inspect-${itemId}`
+    : evidenceId ? `${itemId}-${evidenceId}` : `${itemId}-${replyId}-${linkIndex}`;
+const hasDraft = (draft) => draft?.choice || draft?.text || draft?.links.length || draft?.preparing;
+
+// Keep editing state in this renderer. A reply arriving while away must not
+// replace the draft or send its text, selection or focus to other panels.
+function rememberThread(thread) {
+    const field = $(`reply-${thread.itemId}`);
+    if (!field || activeTab !== "review" || openThread !== thread.itemId) return;
+    const focus = hasDraft(replyDrafts.get(thread.itemId)) ? field.id : document.activeElement.id;
+    threadReturns.set(threadKey(thread), {
+        panel: panelPosition(), filters: { ...filters }, filterOpen: $("filter-toggle").getAttribute("aria-expanded") === "true",
+        collapsed: [...collapsedFeatures], query: $("review-query").value, checks: [...expandedChecks], listPosition,
+        tool, focus, selection: [field.selectionStart, field.selectionEnd, field.selectionDirection], scroll: field.scrollTop,
+    });
+}
 const authorName = (by) => by === "user" ? "You" : by ? titleCase(by) : "Unknown";
 const replyCount = (n) => n ? `${n} ${n === 1 ? "reply" : "replies"}` : "Reply";
 
 function deleteLabel(a) {
-    if (a.replies?.length || replyDrafts.get(a.itemId)?.text) return "Delete discussion…";
+    if (a.replies?.length || hasDraft(replyDrafts.get(a.itemId))) return "Delete discussion…";
     return a.kind === "finding" ? "Delete finding" : "Delete note";
 }
 
@@ -5594,7 +5907,7 @@ function offerDelete(a, button) {
     const { itemId, replies = [] } = a;
     const lastReplyId = replies.at(-1)?.replyId;
     const remove = () => submit({ kind: "annotate", input: { remove: a.id }, lastReplyId }, () => replyDrafts.delete(itemId));
-    const draft = replyDrafts.get(itemId)?.text;
+    const draft = hasDraft(replyDrafts.get(itemId));
     if (!replies.length && !draft) return remove();
 
     const kind = a.kind === "finding" ? "finding" : "note";
@@ -5625,26 +5938,174 @@ function offerDelete(a, button) {
     cancel.focus();
 }
 
-function appendReplies(list, replies) {
+function appendReplies(list, itemId, replies) {
     for (const reply of replies.slice(list.childElementCount)) {
         const date = new Date(reply.createdAt);
-        list.append(el("li", {},
+        const row = el("li", {},
             el("strong", { text: authorName(reply.createdBy) }), " ",
             el("time", { class: "muted", datetime: reply.createdAt, title: date.toLocaleString(),
                 text: date.toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }),
-            el("p", { text: reply.text })));
+            reply.choice ? el("p", { class: "choice-record" }, el("strong", {
+                text: reply.choice.withdraw ? "Choice withdrawn" : `Chose ${reply.choice.option.name}`,
+                ...(reply.choice.option && { title: optionSource(reply.choice.option) }),
+            })) : "",
+            reply.text ? el("p", { text: reply.text }) : "");
+        list.append(row);
+        if (!reply.links) continue;
+        const links = el("div", { class: "reply-links" });
+        row.append(links);
+        reply.links.forEach(({ label, detail, issue, retryable }, linkIndex) => {
+            const target = { itemId, replyId: reply.replyId, linkIndex };
+            const link = el("button", { type: "button", class: "review-link", text: label, title: detail,
+                id: `link-${threadKey(target)}`, "aria-description": detail });
+            const error = el("span", { role: "alert", class: "muted" });
+            if (issue) {
+                link.disabled = !retryable;
+                error.textContent = ` · ${issue}`;
+            }
+            link.addEventListener("click", async () => {
+                if (link.getAttribute("aria-busy") === "true") return;
+                link.setAttribute("aria-busy", "true");
+                try {
+                    await postAction({ kind: "select_review_item", ...target, panel: panelPosition() });
+                } catch (failure) {
+                    error.textContent = ` · ${failure.message}`;
+                } finally {
+                    link.removeAttribute("aria-busy");
+                }
+            });
+            links.append(el("span", {}, link, error,
+                detail === label ? "" : el("span", { class: "muted link-detail", text: detail })));
+        });
     }
 }
 
-function updateReplies({ itemId, replies }) {
+function updateReplies({ itemId, replies, decision }) {
     const a = state.annotations.find((item) => item.itemId === itemId);
     if (!a) return;
     a.replies = replies;
+    if (decision || !reviewDetail || a.analysis) {
+        if (decision) a.decision = decision;
+        renderReview();
+        return;
+    }
     refreshDelete(a);
     const list = $(`replies-${itemId}`);
-    if (list) appendReplies(list, replies);
+    if (list) {
+        const field = $(`reply-${itemId}`);
+        const top = field === document.activeElement ? field.getBoundingClientRect().top : null;
+        appendReplies(list, itemId, replies);
+        if (top !== null) $("panel-review").scrollTop += field.getBoundingClientRect().top - top;
+    }
     const count = $(`reply-count-${itemId}`);
     if (count) count.textContent = replyCount(replies.length);
+}
+
+function attachmentPicker(itemId, add) {
+    const select = el("select", { id: `attach-${itemId}`, "aria-label": "Attach a link" },
+        el("option", { value: "", text: "Attach…" }));
+    const choices = [];
+    const option = (parent, label, target) => {
+        choices.push({ label: label.length > 80 ? `${label.slice(0, 79)}…` : label, ...target });
+        parent.append(el("option", { value: choices.length, text: label }));
+    };
+    const group = (name, entries, make) => {
+        if (!entries.length) return;
+        const parent = el("optgroup", { label: name });
+        for (const entry of entries) make(parent, entry);
+        select.append(parent);
+    };
+    option(select, "Current view", { view: {} });
+    group("Versions", versionsOf(), (parent, v) => option(parent, versionName(v), { version: v.id }));
+    group("Comparisons", state.comparisons, (parent, c) => option(parent, comparisonName(c), { comparisonId: c.id }));
+    group("Review", [...state.measurements, ...state.annotations].filter((e) => e.view).sort((a, b) => a.no - b.no),
+        (parent, e) => option(parent, `#${e.no} · ${e.text ?? measureText(e)}`, { itemId: e.itemId }));
+    select.addEventListener("change", () => {
+        const link = choices[Number(select.value) - 1];
+        select.value = "";
+        if (link) add(link);
+    });
+    return select;
+}
+
+function optionSource(option) {
+    const { version, toolpath } = option;
+    return version ? `${version.label} · ${version.sha256}` : `${toolpath.key} · ${toolpath.plateHash ?? toolpath.sha256}`;
+}
+
+function choiceForm(a, draft, list) {
+    const { itemId, no } = a;
+    const choice = draft.choice;
+    const group = el("div", { class: "choice-options", role: "radiogroup", "aria-label": `Choose for item ${no}` });
+    const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000,
+        placeholder: "Condition or note (optional)", "aria-label": `Condition or note for item ${no}` });
+    field.value = choice.text;
+    field.readOnly = Boolean(draft.pending);
+    const stale = choice.revision !== a.decision?.revision || (choice.previous !== a.decision.lastChoiceId
+        && choice.attempt?.replyId !== a.decision.lastChoiceId);
+    const error = el("p", { role: "alert", text: stale ? "The question or choice changed. Cancel to review it." : choice.error ?? "" });
+    const cancel = el("button", { type: "button", id: `cancel-choice-${itemId}`, class: "review-link", text: "Cancel choice" });
+    const post = el("button", { type: "button", class: "primary", id: `post-choice-${itemId}` });
+    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, group, field, error,
+        el("div", { class: "composer-row" }, cancel, el("span", { class: "spacer" }), post));
+    const refresh = () => {
+        cancel.disabled = Boolean(draft.pending);
+        post.disabled = Boolean(draft.pending || stale || !choice.selected);
+        post.textContent = draft.pending ? "Posting…" : choice.selected === "withdraw" ? "Withdraw choice" : "Post choice";
+    };
+    const radio = (value, name, title, role) => {
+        const input = el("input", { type: "radio", name: "option", value, id: `option-${itemId}-${value}`, "aria-description": title });
+        input.checked = choice.selected === value;
+        input.disabled = Boolean(draft.pending || stale);
+        input.addEventListener("change", () => {
+            choice.selected = value;
+            choice.error = error.textContent = "";
+            refresh();
+        });
+        group.append(el("label", { class: "check-line", title }, input,
+            role ? el("span", { class: "choice-role", text: role }) : "", el("strong", { text: name })));
+    };
+    for (const option of choice.options) radio(option.optionId, option.name, optionSource(option), option.role);
+    if (choice.canWithdraw) radio("withdraw", "Withdraw my choice", "Keep the choice history");
+    field.addEventListener("input", () => { choice.text = field.value; });
+    const close = () => {
+        delete draft.choice;
+        renderReview();
+        $(`reply-${itemId}`)?.focus();
+    };
+    cancel.addEventListener("click", close);
+    form.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || draft.pending) return;
+        event.stopPropagation();
+        close();
+    });
+    form.addEventListener("submit", (event) => event.preventDefault());
+    post.addEventListener("click", async () => {
+        if (!choice.selected || draft.pending) return;
+        const { revision, previous, selected } = choice;
+        const text = choice.text.trim();
+        if (choice.attempt?.selected !== selected || choice.attempt.text !== text) {
+            choice.attempt = { selected, text, replyId: crypto.randomUUID() };
+        }
+        const { replyId } = choice.attempt;
+        const target = selected === "withdraw" ? { withdraw: true } : { optionId: selected };
+        draft.pending = true;
+        choice.error = "";
+        renderReview();
+        try {
+            const result = await postAction({ kind: "post_choice", itemId, replyId, text, choice: { revision, previous, ...target } });
+            if (result?.replyId !== replyId) throw new Error("Could not confirm the choice. Try again.");
+            delete draft.choice;
+        } catch (failure) {
+            choice.error = failure.message;
+        } finally {
+            draft.pending = false;
+            renderReview();
+            if (openThread === itemId && activeTab === "review") $(`reply-${itemId}`)?.focus({ preventScroll: true });
+        }
+    });
+    refresh();
+    return form;
 }
 
 function conversation(a) {
@@ -5653,30 +6114,73 @@ function conversation(a) {
         const toggle = el("button", { type: "button", id: `thread-${itemId}`, class: "review-link",
             "aria-label": `Reply to item ${no}` }, icon("reply"),
             el("span", { id: `reply-count-${itemId}`, text: replyCount(replies.length) }));
-        toggle.addEventListener("click", () => {
-            openThread = itemId;
-            renderReview();
-            $(`reply-${itemId}`).focus();
-        });
+        toggle.addEventListener("click", () => showDiscussion(a));
         return el("div", { class: "conversation" }, toggle);
     }
 
     const list = el("ul", { id: `replies-${itemId}`, role: "log", "aria-label": `Replies to item ${no}` });
-    appendReplies(list, replies);
-    const draft = replyDrafts.get(itemId) ?? { text: "" };
+    appendReplies(list, itemId, replies);
+    const draft = replyDrafts.get(itemId) ?? { text: "", links: [] };
+    if (draft.choice) return choiceForm(a, draft, list);
     const field = el("textarea", { id: `reply-${itemId}`, rows: 2, maxlength: 2000, placeholder: "Write a reply…",
         "aria-label": `Reply to item ${no}`, "aria-keyshortcuts": "Meta+Enter Control+Enter" });
     const send = el("button", { type: "submit", id: `send-${itemId}`, class: "primary" });
     const error = el("p", { role: "alert" });
-    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field, error,
-        el("div", { class: "composer-row" }, el("span", { class: "spacer" }), send));
+    const picker = attachmentPicker(itemId, async (link) => {
+        if (draft.pending || draft.preparing) return;
+        draft.preparing = true;
+        draft.error = "";
+        replyDrafts.set(itemId, draft);
+        $(`delete-question-${itemId}`)?.remove();
+        refresh();
+        try {
+            draft.links.push(await postAction({ kind: "prepare_reply_link", itemId, link }));
+        } catch (failure) {
+            draft.error = failure.message;
+        } finally {
+            draft.preparing = false;
+            refresh($(`conversation-${itemId}`) ?? form);
+        }
+    });
+    const actions = el("div", { class: "composer-row" }, picker, el("span", { class: "spacer" }), send);
+    if (hasAlternatives(a.decision)) {
+        const choose = el("button", { type: "button", id: `choose-${itemId}`, class: "review-link", text: a.decision.answer ? "Change choice…" : "Choose…" });
+        choose.addEventListener("click", () => {
+            if (draft.pending || draft.preparing) return;
+            const { options, revision, lastChoiceId, answer } = a.decision;
+            draft.choice = { options, revision, previous: lastChoiceId, canWithdraw: Boolean(answer), text: "" };
+            replyDrafts.set(itemId, draft);
+            $(`delete-question-${itemId}`)?.remove();
+            renderReview();
+            $(`conversation-${itemId}`).querySelector("input[type=radio]").focus();
+        });
+        actions.insertBefore(choose, send);
+    }
+    const form = el("form", { class: "conversation", id: `conversation-${itemId}` }, list, field,
+        el("div", { class: "draft-links" }), error, actions);
     function refresh(current = form) {
         const submit = current.querySelector("button[type=submit]");
         const input = current.querySelector("textarea");
         if (input.value !== draft.text) input.value = draft.text;
-        current.querySelector("[role=alert]").textContent = draft.error ?? "";
+        current.querySelector(":scope > [role=alert]").textContent = draft.error ?? "";
         submit.textContent = draft.pending ? "Posting…" : "Reply";
-        submit.setAttribute("aria-disabled", String(Boolean(draft.pending) || !draft.text.trim()));
+        submit.setAttribute("aria-disabled", String(Boolean(draft.pending || draft.preparing) || !draft.text.trim()));
+        const select = current.querySelector("select");
+        select.disabled = Boolean(draft.pending || draft.preparing);
+        const choose = current.querySelector(".composer-row > .review-link");
+        if (choose) choose.disabled = select.disabled;
+        select.options[0].textContent = draft.preparing ? "Attaching…" : "Attach…";
+        current.querySelector(".draft-links").replaceChildren(...draft.links.map(({ label, detail }, i) => {
+            const remove = iconButton("close", `Remove ${label}`, () => {
+                draft.links.splice(i, 1);
+                draft.error = "";
+                refresh(current);
+                select.focus({ preventScroll: true });
+            });
+            remove.id = `detach-${itemId}-${i}`;
+            remove.disabled = Boolean(draft.pending);
+            return el("div", { title: detail }, el("span", { text: label }), remove);
+        }));
         refreshDelete(a);
     }
     field.addEventListener("input", () => {
@@ -5695,16 +6199,22 @@ function conversation(a) {
     form.addEventListener("submit", async (event) => {
         event.preventDefault();
         const text = draft.text.trim();
-        if (!text || draft.pending) return;
+        if (!text || draft.pending || draft.preparing) return;
         $(`delete-question-${itemId}`)?.remove();
-        if (draft.attempt?.text !== text) draft.attempt = { itemId, text, replyId: crypto.randomUUID() };
+        const links = draft.links.map(({ draft }) => ({ draft }));
+        const signatures = links.map(({ draft }) => draft.signature).join(".");
+        if (draft.attempt?.text !== text || draft.attempt.signatures !== signatures) {
+            draft.attempt = { text, signatures, replyId: crypto.randomUUID() };
+        }
         draft.pending = true;
         draft.error = "";
         refresh();
         try {
-            const receipt = await postAction({ kind: "annotate", input: draft.attempt });
+            const input = { itemId, text, replyId: draft.attempt.replyId, ...(links.length && { links }) };
+            const receipt = await postAction({ kind: "annotate", input });
             if (receipt?.replyId !== draft.attempt.replyId) throw new Error("Could not confirm the reply. Try again.");
             if (draft.text.trim() === text) draft.text = "";
+            draft.links = [];
             draft.attempt = null;
             showToast(`Reply posted on item ${no}`, false, null, true);
         } catch (error) {
@@ -5725,7 +6235,7 @@ function noteLine(a, grouped = false) {
     if (a.position) {
         const shown = a.visible !== false;
         actions.append(iconButton(shown ? "eye" : "eyeOff", shown ? "Hide in the view" : "Show in the view", () =>
-            submit({ kind: "annotation", id: a.id, visible: !shown })));
+            submit({ kind: "annotation", id: a.id, visible: !shown }), { id: `visible-${a.itemId}` }));
     } else actions.append(el("span", { class: "icon-space" }));
     const open = a.status === "open";
     actions.append(iconButton(open ? "check" : "back", open ? "Resolve" : "Reopen", () =>
@@ -5738,38 +6248,45 @@ function noteLine(a, grouped = false) {
     const text = el("button", { type: "button", class: "note-text", title: a.position ? "Show on the model" : a.text },
         el("span", { class: `sev-line${a.status !== "open" ? " resolved" : ""}` }, el("strong", { text: authorName(a.createdBy) }),
             el("span", { class: `sev-dot ${sev}`, "aria-hidden": "true" }),
-            el("span", { text: a.decision && a.status === "open" ? "Needs decision"
+            el("span", { text: a.decision && a.status === "open" ? (a.decision.answer ? "Question" : "Needs decision")
                 : a.status === "open" && !grouped ? titleCase(sev) : `${titleCase(sev)} · ${statusName(a.status)}` })),
         el("span", { class: "opening", text: a.text }),
         c && !a.decision && !(grouped && a.analysis?.rule === "export.extrusion")
             ? el("span", { class: "in-compare", title: comparisonTitle(c) }, kindIcon(c.kind), el("span", { text: comparisonTitle(c) })) : "");
-    for (const option of a.decision?.options ?? []) {
-        text.append(el("span", { class: "option", title: `${option.version.label} · ${option.version.sha256}` },
+    const choosing = openThread === a.itemId && replyDrafts.get(a.itemId)?.choice;
+    for (const option of choosing ? [] : a.decision?.options ?? []) {
+        text.append(el("span", { class: "option", title: optionSource(option) },
             `${option.role}: `, el("strong", { text: option.name })));
     }
+    if (a.decision?.answer) text.append(el("strong", { class: "choice-record", title: optionSource(a.decision.answer),
+        text: `Your choice: ${a.decision.answer.name}` }));
     text.id = `finding-${a.id}`;
     if (a.analysis) analysisDetails(a, text, grouped);
-    if (!matchesFinding(a, filters)) text.prepend(el("span", { class: "review-context", text: "Outside filter" }));
     text.addEventListener("click", () => selectFinding(a.id));
     const line = el("div", { class: `note-line${a.id === selectedFinding ? " lit" : ""}`, title: `${a.id}, ${a.createdBy}` },
         no ? el("span", { class: "pin-no", text: String(no) }) : "",
         annotationMark(a), text, actions);
     const detail = el("div", { class: a.decision ? "decision" : "annotation" }, line);
-    if (a.decision) detail.append(evidenceLinks(a));
+    if (openThread === a.itemId && (a.decision || a.measurementId)) detail.append(evidenceLinks(a));
     detail.append(conversation(a));
     return detail;
 }
 
 function evidenceLinks(a) {
     const links = el("div", { class: "evidence" });
-    for (const id of a.decision.evidence) {
+    const targets = new Set(a.decision?.evidence);
+    const measurement = state.measurements.find((m) => m.id === a.measurementId);
+    if (measurement) targets.add(measurement.itemId);
+    else if (a.measurementId) links.append(el("span", { class: "muted", text: "Measurement unavailable" }));
+    for (const id of targets) {
         const entry = [...state.measurements, ...state.annotations].find((item) => item.itemId === id);
         if (!entry) {
             links.append(el("span", { class: "muted", text: "Evidence unavailable" }));
             continue;
         }
-        const link = el("button", { type: "button", class: "review-link", text: `${entry.no} · ${entry.text ?? measureText(entry)}` });
-        link.addEventListener("click", () => selectFinding(entry.id));
+        const link = el("button", { type: "button", class: "review-link", id: `evidence-${a.itemId}-${id}`, text: `${entry.no} · ${entry.text ?? measureText(entry)}` });
+        link.addEventListener("click", () => postAction({ kind: "select_review_item", itemId: id, questionId: a.itemId,
+            panel: panelPosition() }).catch((error) => showToast(error.message, true)));
         links.append(link);
     }
     return links;
@@ -5811,12 +6328,10 @@ const earlierGcode = (bound, current) => bound && current && bound !== current ?
 const keyRef = (key) => String(key).replace(/^slice:/, "").split("-").pop();
 let subjectNaming = new Map();
 function nameSubjects(subjects) {
-    const keys = new Set(subjects.flatMap((s) => s.type === "toolpath" ? [s.key] : s.type === "toolpathComparison" ? [s.a, s.b] : []));
-    const toolpaths = sliceNames([...keys].map(sliceById).filter(Boolean), false, (sl) => sl.name ?? sl.label);
     const toolpath = (key, gcode) => {
         const sl = sliceById(key);
         if (!sl) return { label: `Toolpath unavailable · ${keyRef(key)}`, resolved: false };
-        return { label: [toolpaths.get(sl), earlierGcode(gcode, sl.binding?.gcode)].filter(Boolean).join(" · "), resolved: true };
+        return { label: [sliceNames.get(sl), earlierGcode(gcode, sl.binding?.gcode)].filter(Boolean).join(" · "), resolved: true };
     };
     const version = (sha) => {
         const layer = [...versionsOf(), ...otherModels()].find((l) => l.info.source.sha256 === sha);
@@ -5876,6 +6391,29 @@ function showFilters(show) {
     $("filter-toggle").setAttribute("aria-expanded", String(show));
     $("filter-panel").hidden = !show;
 }
+$("review-home").addEventListener("click", () => {
+    const back = reviewDetail && listPosition;
+    if (!reviewDetail) browseAll = false;
+    reviewDetail = openThread = null;
+    renderReview();
+    $("panel-review").scrollTop = back?.scroll ?? 0;
+    ($(back?.focus) ?? (browseAll ? $("review-query") : $("review-all"))).focus({ preventScroll: true });
+});
+$("review-all").addEventListener("click", () => {
+    reviewDetail = openThread = null;
+    browseAll = true;
+    renderReview();
+    $("panel-review").scrollTop = 0;
+    $("review-query").focus();
+});
+$("review-query").addEventListener("input", renderReview);
+$("review-query").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") event.stopPropagation();
+    if (event.key !== "Enter") return;
+    const results = $("review-list").querySelectorAll('[id^="finding-"]');
+    if (results.length === 1) results[0].click();
+    else results[0]?.focus();
+});
 $("filter-toggle").addEventListener("click", () => showFilters($("filter-panel").hidden));
 $("filter-clear").addEventListener("click", () => {
     for (const key of Object.keys(filters)) delete filters[key];
@@ -5916,27 +6454,25 @@ function applyFilters(annotations, measurements) {
         select.value = filters[key] ?? "";
         select.title = key === "source" ? choices.get(select.value) : select.value;
     }
-    const matched = annotations.filter((a) => matchesFinding(a, filters));
-    const direct = new Set(measurements.filter((m) => matchesFinding(m, filters, true)).map((m) => m.id));
+    const query = $("review-query").value;
+    const matched = annotations.filter((a) => matchesFinding(a, filters) && matchesLookup(a, query));
+    const direct = new Set(measurements.filter((m) => matchesFinding(m, filters, true) && matchesLookup(m, query)).map((m) => m.id));
     const count = matched.length + direct.size;
     $("filter-count").hidden = !active;
     $("filter-count").firstElementChild.textContent = `${filters.needsDecision ? "Needs decision · " : ""}${count} ${count === 1 ? "match" : "matches"}`;
-    const included = new Set(matched.map((a) => a.id));
-    if (selectedFinding) included.add(selectedFinding);
-    return { annotations: annotations.filter((a) => included.has(a.id)), direct };
+    return { annotations: matched, direct };
 }
 
-function featureGroup(key, members, shown) {
+function featureGroup(key, members) {
     const open = !collapsedFeatures.has(key);
     const { inputHash, location } = members[0].analysis;
     const label = analysisName(members[0]);
     const [x, y] = location.at;
-    const count = shown.filter((a) => matchesFinding(a, filters)).length;
-    const head = el("button", { type: "button", class: "feature-head", "aria-expanded": String(open) },
+    const head = el("button", { type: "button", id: `feature-${key}`, class: "feature-head", "aria-expanded": String(open) },
         icon(open ? "down" : "right"), el("strong", { text: members[0].analysis.rule === "export.extrusion" ? "Re-slice" : `X ${fmt(x, 2)} · Y ${fmt(y, 2)}` }),
         el("span", { class: "muted source", text: label, title: `${label} · ${inputHash}` }),
-        el("span", { class: "muted", text: count === members.length ? String(count) : `${count}/${members.length}` }));
-    const children = el("ul", {}, ...shown.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));
+        el("span", { class: "muted", text: String(members.length) }));
+    const children = el("ul", {}, ...members.map((a) => el("li", { class: "review-row" }, noteLine(a, true))));
     children.hidden = !open;
     head.addEventListener("click", () => {
         if (children.hidden) collapsedFeatures.delete(key);
@@ -5948,7 +6484,7 @@ function featureGroup(key, members, shown) {
     return el("li", { class: "feature-group" }, head, children);
 }
 
-function measurementRow(m, notes, filtering, direct) {
+function measurementRow(m, notes = []) {
     const no = pinNo(m.id);
     const kind = el("span", { class: "kind" });
     const what = el("button", { type: "button", class: "what", title: "Show on the model", id: `finding-${m.id}` },
@@ -5957,8 +6493,6 @@ function measurementRow(m, notes, filtering, direct) {
     const details = el("div", { id: `details-${m.id}` },
         notes.length ? el("div", { class: "linked" }, ...notes.map((a) => noteLine(a))) : "",
         el("p", { class: "details", text: `${m.summary} (${m.id}, ${m.createdBy})` }));
-    const count = notes.filter((a) => matchesFinding(a, filters)).length;
-    const summary = filtering ? `${count} ${count === 1 ? "match" : "matches"}` : `${count} linked`;
     const toggle = iconButton("down", "Show details", () => {
         if (expanded.has(m.id)) expanded.delete(m.id);
         else expanded.add(m.id);
@@ -5971,7 +6505,7 @@ function measurementRow(m, notes, filtering, direct) {
         toggle.setAttribute("aria-label", toggle.title);
         toggle.setAttribute("aria-expanded", String(open));
         toggle.replaceChildren(icon(open ? "up" : "down"));
-        kind.textContent = [!open && notes.length && summary, m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ");
+        kind.textContent = [!open && notes.length && `${notes.length} linked`, m.label, MEASURE_NAMES[m.kind] ?? m.kind].filter(Boolean).join(" · ");
     }
     reflectDetails();
     const actions = el("span", { class: "row-actions" },
@@ -5979,61 +6513,216 @@ function measurementRow(m, notes, filtering, direct) {
         toggle,
         iconButton("trash", "Delete measurement", () => submit({ kind: "annotate", input: { remove: m.id } })));
     return el("li", { class: `review-row${m.visible ? "" : " dim"}${m.id === selectedFinding ? " lit" : ""}` },
-        filtering && !direct ? el("span", { class: "review-context", text: "Outside filter" }) : "",
         el("div", { class: "review-main" }, no ? el("span", { class: "pin-no", text: String(no) }) : "", measurementMark(m), what, actions),
         details);
 }
 
-function renderReview() {
-    const measurements = state?.measurements ?? [];
-    const annotations = state?.annotations ?? [];
-    const subjects = new Map([...annotations, ...measurements, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
-    nameSubjects([...subjects.values()]);
-    const total = measurements.length + annotations.length;
-    $("review-count").textContent = total ? String(total) : "";
-    const byMeasurement = new Map();
-    const loose = [];
+function allItems(annotations, measurements) {
     const shown = applyFilters(annotations, measurements);
-    for (const a of shown.annotations) {
-        if (a.measurementId && measurements.some((m) => m.id === a.measurementId)) {
-            if (!byMeasurement.has(a.measurementId)) byMeasurement.set(a.measurementId, []);
-            byMeasurement.get(a.measurementId).push(a);
-        } else loose.push(a);
-    }
-    const hasMesh = Boolean(state?.layers.length);
-    $("review-empty").hidden = total > 0;
-    if (!total) {
-        $("review-empty").replaceChildren(
-            el("h2", { text: hasMesh ? "No measurements or notes" : "Nothing to review yet" }),
-            hasMesh ? el("p", { class: "muted", text: "Measure or pin a note from the toolbar." }) : "");
-    }
-    const filtering = Object.keys(filters).length > 0;
-    const rows = measurements.filter((m) => !filtering || shown.direct.has(m.id) || byMeasurement.has(m.id) || m.id === selectedFinding)
-        .map((m) => measurementRow(m, byMeasurement.get(m.id) ?? [], filtering, shown.direct.has(m.id)));
+    const rows = [];
     const features = new Map();
-    for (const a of annotations) {
+    for (const a of shown.annotations) {
         const key = featureOf(a);
-        if (!key || a.measurementId) continue;
+        if (!key) continue;
         if (!features.has(key)) features.set(key, []);
         features.get(key).push(a);
     }
-    for (const a of loose) {
+    const items = [...shown.annotations, ...measurements.filter((m) => shown.direct.has(m.id))].sort((a, b) => a.no - b.no);
+    for (const a of items) {
         const key = featureOf(a);
         const members = features.get(key);
         if (members?.length > 1) {
-            const shown = loose.filter((item) => featureOf(item) === key);
-            if (a === shown[0]) rows.push(featureGroup(key, members, shown));
-        } else rows.push(el("li", { class: "review-row" }, noteLine(a)));
+            if (a === members[0]) rows.push(featureGroup(key, members));
+        } else if (shown.direct.has(a.id)) rows.push(measurementRow(a));
+        else rows.push(el("li", { class: "review-row" }, noteLine(a)));
     }
-    if (filtering && !rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
+    if (!rows.length) rows.push(el("li", { class: "empty muted", text: "No matching items" }));
+    return rows;
+}
+
+const checkPurpose = {
+    mesh_integrity: "Open edges, reversed faces and intersecting shells can change the solid the slicer sees.",
+    feature_survival: "Compares model sections with planned lines. Missing or widened material can change the fit.",
+    unsupported_extrusion: "Checks for plastic beneath each line. A free end can start over open space.",
+    support_interface: "Checks contact, layer count and filament against the requested support interface.",
+    modifiers: "Checks whether the requested change reached the target region.",
+    reslice: "Checks whether the editable project reproduces the reviewed extrusion paths.",
+};
+
+function coverageText({ family, rules, incomplete }) {
+    const c = (incomplete ?? rules[0]).coverage;
+    if (c?.triangles !== undefined) return `${c.triangles.toLocaleString()} triangles in scope`;
+    if (!Number.isInteger(c?.checked) || !Number.isInteger(c.total)) return "Coverage not recorded";
+    const excluded = family === "support_interface" ? "without interface paths" : "excluded";
+    return `${c.checked} of ${c.total} layers checked${c.excluded ? ` · ${c.excluded} ${excluded}` : ""}`;
+}
+
+function witness(a, repeated = false) {
+    const range = a.analysis.location?.layerRange;
+    const layer = range && (range[0] === range[1] ? `Layer ${range[0] + 1}` : `Layers ${range[0] + 1}–${range[1] + 1}`);
+    const button = el("button", { type: "button", class: "witness", id: `witness-${a.itemId}` },
+        el("span", { class: "pin-no", text: a.no }),
+        el("span", { text: [!repeated && a.text, layer, a.status !== "open" && statusName(a.status), a.replies?.length && replyCount(a.replies.length)].filter(Boolean).join(" · ") }));
+    button.addEventListener("click", () => selectFinding(a.id));
+    return button;
+}
+
+function checkMethod(check) {
+    const methods = el("details", {}, el("summary", { id: `method-${encodeURIComponent(check.key)}`, text: "Method and scope" }));
+    if (check.inputHash) methods.append(el("p", { text: `Input ${check.inputHash.slice(0, 12)}`, title: check.inputHash }));
+    methods.open = expandedMethods.has(check.key);
+    methods.addEventListener("toggle", () => {
+        if (methods.open) expandedMethods.add(check.key);
+        else expandedMethods.delete(check.key);
+    });
+    const region = check.region;
+    if (region?.centerMm) methods.append(el("p", { text: `Centre ${region.centerMm.join(", ")} mm` }));
+    if (region?.sha256) methods.append(el("p", { text: `Mask ${region.sha256.slice(0, 12)}`, title: region.sha256 }));
+    for (const method of new Set(check.rules.map((r) => r.method).filter(Boolean))) methods.append(el("p", { text: method }));
+    const excluded = new Set();
+    for (const rule of check.rules) {
+        if (rule.status !== "completed") methods.append(el("p", { text: `${rule.rule}: ${rule.reason ?? rule.status}` }));
+        for (const [name, value] of Object.entries(rule.coverage?.excludedRegions ?? {})) {
+            const count = value?.count ?? value;
+            if (count > 0) excluded.add(`${name.replace(/[A-Z]/g, (c) => ` ${c.toLowerCase()}`)}: ${count}`);
+        }
+    }
+    if (excluded.size) methods.append(el("p", { text: `Excluded · ${[...excluded].join(" · ")}` }));
+    return methods;
+}
+
+function checkRow(check) {
+    const { key, family, rules, subject, incomplete, items, live } = check;
+    const shown = expandedChecks.has(key);
+    const label = subjectNaming.get(subjectKey(subject))?.label ?? items[0]?.analysis.label;
+    const region = check.region?.shape === "height" ? `Print Z ${check.region.fromMm}–${check.region.toMm} mm`
+        : check.region?.shape ? `${titleCase(check.region.shape)} region` : check.region && "Region";
+    const copy = el("span", { class: "check-copy" }, el("strong", { text: CHECK_FAMILIES[family] ?? rules[0].rule }),
+        el("span", { class: "muted", text: [label, region, !live && "Saved"].filter(Boolean).join(" · ") }));
+    const toggle = el("button", { type: "button", class: "check-toggle", id: `check-${encodeURIComponent(key)}`, "aria-expanded": String(shown) },
+        icon(shown ? "down" : "right"), copy);
+    const row = el("li", { class: "check-summary" }, toggle);
+    const body = shown && el("div", { class: "check-body" }, el("p", { text: checkPurpose[family] }));
+    if (incomplete) {
+        const status = incomplete.status === "pending" ? "Checking…" : titleCase(incomplete.status);
+        copy.append(el("strong", { class: incomplete.status === "interrupted" ? "problem" : "",
+            text: [status, incomplete.status !== "pending" && incomplete.reason].filter(Boolean).join(" · ") }));
+        if (incomplete.status === "interrupted" && check.retry && !rules.some((r) => r.status === "pending")) {
+            row.append(retryCheck(check.retry));
+        }
+    }
+    const series = incomplete ? [] : wallSeries(items);
+    const repeated = new Set(series.flatMap((s) => s.items));
+    for (const run of series) {
+        const { modelWidthMm, plannedWidthMm } = run.items[0].analysis.observed;
+        const summary = `Wall · ${modelWidthMm} mm planned at ${plannedWidthMm} mm`;
+        const extent = `${run.layers} model layers · Print Z ${run.start}–${run.end} mm`;
+        const parent = run.items.some((a) => check.open.includes(a)) ? copy : body;
+        if (!parent) continue;
+        parent.append(el("strong", { text: summary }), el("span", { text: extent }));
+        if (shown) body.append(el("p", { text: `${run.support} support-only ${run.support === 1 ? "layer separates" : "layers separate"} readings at the same cross-section.` }),
+            ...run.items.map((a) => witness(a, true)));
+    }
+    const issues = new Map();
+    for (const a of check.open) {
+        if (repeated.has(a)) continue;
+        const title = a.text.split(" · ")[0];
+        const group = issues.get(title) ?? [];
+        group.push(a);
+        issues.set(title, group);
+    }
+    for (const [title, group] of issues) {
+        const text = group.length === 1 ? group[0].text : `${title} · ${group.length} observations`;
+        const high = group.some((a) => a.severity === "high");
+        copy.append(el("span", { class: high ? "problem" : "", text: high ? `High · ${text}` : text }));
+    }
+    if (!check.open.length && !incomplete) {
+        const count = rules.reduce((sum, r) => sum + (r.count ?? 0), 0);
+        copy.append(el("span", { text: items.length ? "See discussion or history" : count ? "Findings not listed" : "No findings" }));
+    }
+    copy.append(el("span", { class: "muted", text: coverageText(check) }));
+    if (shown) {
+        for (const a of items) if (!repeated.has(a)) body.append(witness(a));
+        body.append(checkMethod(check));
+        row.append(body);
+    }
+    toggle.addEventListener("click", () => {
+        if (shown) expandedChecks.delete(key);
+        else expandedChecks.add(key);
+        row.replaceWith(checkRow(check));
+        $(toggle.id).focus({ preventScroll: true });
+    });
+    return row;
+}
+
+function reviewOverview(threads, checks) {
+    const rows = [];
+    const heading = el("li", { class: "review-heading" }, el("h3", { text: "Conversations" }));
+    if (threads.length) rows.push(heading);
+    if (threads.length && checks[0]?.priority === 0) {
+        const high = checks.some((c) => c.open.some((a) => a.severity === "high"));
+        const stopped = checks.some((c) => c.incomplete?.status === "interrupted");
+        const jump = el("button", { type: "button", class: "review-link", id: "review-priority",
+            text: `Checks: ${[high && "high severity", stopped && "interrupted"].filter(Boolean).join(" · ")}` });
+        jump.addEventListener("click", () => $("review-list").querySelector(".check-toggle").focus());
+        rows.unshift(el("li", { class: "check-alert" }, jump));
+    }
+    for (const a of threads) rows.push(el("li", { class: "review-row" }, noteLine(a)));
+    if (checks.length) rows.push(el("li", {}, el("h3", { text: "Checks" })));
+    for (const check of checks) rows.push(checkRow(check));
+    return rows;
+}
+
+function renderReview() {
+    renderSheet();
+    const { annotations = [], measurements = [], reviewRuns = [] } = state ?? {};
+    const items = [...annotations, ...measurements];
+    const subjects = new Map([...items, ...reviewRuns, { subject: filters.subject }].filter((x) => x.subject).map((x) => [subjectKey(x.subject), x.subject]));
+    nameSubjects([...subjects.values()]);
+    const threads = discussions(annotations);
+    $("review-count").textContent = threads.length || "";
+    $("tab-review").title = `${threads.length} open ${threads.length === 1 ? "conversation" : "conversations"}`;
+    const current = items.find((a) => a.id === reviewDetail);
+    if (!current) reviewDetail = openThread = null;
+    const searching = browseAll && !current;
+    $("review-search").hidden = !searching;
+    $("review-home").hidden = !current && !browseAll;
+    $("review-home").textContent = current && browseAll ? "← All items" : "← Review";
+    $("review-all").hidden = browseAll;
+    $("filter-panel").hidden = !searching || $("filter-toggle").getAttribute("aria-expanded") !== "true";
+    $("filter-count").hidden = true;
+    let rows;
+    if (current) {
+        if (current.text !== undefined) rows = [el("li", { class: "review-row current-item" }, noteLine(current))];
+        else rows = [measurementRow(current, annotations.filter((a) => a.measurementId === current.id))];
+    } else if (searching) rows = allItems(annotations, measurements);
+    else rows = reviewOverview(threads, reviewChecks(reviewRuns, annotations));
+    const hasMesh = Boolean(state?.layers.length);
+    $("review-empty").hidden = rows.length > 0;
+    if (!rows.length) $("review-empty").replaceChildren(
+        el("h2", { text: hasMesh ? "No open discussions" : "Nothing to review yet" }),
+        hasMesh ? el("p", { text: items.length ? "Find measurements and history in All items." : "Measure or pin a note from the toolbar." }) : "");
     const list = $("review-list");
     const active = document.activeElement;
     const focus = list.contains(active) && active.id;
+    const panel = $("panel-review");
+    const scroll = panel.scrollTop;
+    const top = focus && active.getBoundingClientRect().top;
+    const field = list.querySelector("form.conversation textarea");
+    const fieldScroll = field?.scrollTop;
     list.replaceChildren(...rows);
+    panel.scrollTop = scroll;
     if (focus) {
         const next = $(focus);
         next?.focus({ preventScroll: true });
-        if (next instanceof HTMLTextAreaElement) next.setSelectionRange(active.selectionStart, active.selectionEnd, active.selectionDirection);
+        if (next) panel.scrollTop += next.getBoundingClientRect().top - top;
+    }
+    if (field) {
+        const next = $(field.id);
+        if (next && next.value === field.value) {
+            next.setSelectionRange(field.selectionStart, field.selectionEnd, field.selectionDirection);
+            next.scrollTop = fieldScroll;
+        }
     }
     // Hide all / Show all covers every measurement and pinned note.
     const hideable = [...measurements, ...annotations.filter((a) => a.position)];
@@ -6044,14 +6733,24 @@ function renderReview() {
     all.dataset.visible = String(!anyShown);
     $("save-review").disabled = !hasMesh;
     $("measure-clear").hidden = !measurements.length;
+    if (clearCount !== measurements.length) disarmClear();
 }
 
 $("findings-visible").addEventListener("click", () => submit({ kind: "show_findings", visible: $("findings-visible").dataset.visible === "true" }));
 
 // Clearing removes every measurement, so the first click asks and a second click within a few seconds clears.
-let clearTimer;
+let clearTimer, clearCount;
+$("review-actions").addEventListener("beforetoggle", (event) => {
+    if (event.newState === "closed") return disarmClear();
+    const anchor = $("review-menu").getBoundingClientRect();
+    const menu = $("review-actions");
+    menu.style.top = `${anchor.bottom + 4}px`;
+    menu.style.left = "auto";
+    menu.style.right = `${innerWidth - anchor.right}px`;
+});
 function disarmClear() {
     clearTimeout(clearTimer);
+    clearCount = null;
     const button = $("measure-clear");
     button.classList.remove("armed");
     button.textContent = "Clear measurements…";
@@ -6061,15 +6760,19 @@ $("measure-clear").addEventListener("click", () => {
     if (!button.classList.contains("armed")) {
         const n = state?.measurements?.length ?? 0;
         button.classList.add("armed");
+        clearCount = n;
         button.textContent = `Clear all ${n} measurement${n === 1 ? "" : "s"}?`;
         clearTimer = setTimeout(disarmClear, 4000);
         return;
     }
+    const count = clearCount;
     disarmClear();
-    submit({ kind: "clear_measurements" });
+    $("review-actions").hidePopover();
+    submit({ kind: "clear_measurements", count });
 });
 $("measure-clear").addEventListener("blur", disarmClear);
 $("save-review").addEventListener("click", async () => {
+    $("review-actions").hidePopover();
     const out = $("save-result");
     out.classList.remove("error");
     out.textContent = "Saving…";
@@ -6137,7 +6840,7 @@ async function screenshot(request) {
     if (request.preset && Object.hasOwn(PRESETS, request.preset)) {
         // A preset capture uses its own camera, framed for the screenshot's aspect ratio; the view the
         // user sees is not moved.
-        frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), aspect);
+        frame(shotCamera, new THREE.Vector3(...PRESETS[request.preset]), visibleBounds(), splitView() ? aspect / 2 : aspect);
     } else if (aspect < viewAspect) {
         // Keep the horizontal extent the user sees by backing away from the target.
         const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
@@ -6238,6 +6941,13 @@ function connect() {
             enqueue(() => (latestState === message.state ? applyState(message.state, message.origin === viewId) : undefined));
         }
         else if (message.type === "replies") enqueue(() => updateReplies(message));
+        else if (message.type === "question") enqueue(() => {
+            const item = state.annotations.find((a) => a.itemId === message.itemId);
+            if (!item) return;
+            item.text = message.text;
+            item.decision = message.decision;
+            renderReview();
+        });
         else if (message.type === "screenshot") enqueue(() => answerScreenshot(message));
     };
     events.onerror = () => {

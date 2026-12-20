@@ -6,6 +6,7 @@ import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { finding, ruleResult } from "../analysis.mjs";
 import { settingLabel } from "../catalogue.mjs";
 import { EXTRUDE } from "../gcode.mjs";
+import { sameDryingValue } from "../settings.mjs";
 
 export function replayIdentity(report, key, transform) {
     // The reviewed job binds the source, placement, modifier and presets. A project
@@ -16,16 +17,55 @@ export function replayIdentity(report, key, transform) {
 
 const fields = ["extrusion", "travel", "annotations", "progress"];
 
-// Keep the complete move lists in export.json, not in every scene update and camera checkpoint.
-export async function replayRows(workspace, c, field) {
-    if (!fields.includes(field) || c?.detail?.origin !== "re-slice" || !/^files\/print-review\/projects\/[\w-]+\/export\.json$/.test(c.report)) {
+async function replayReport(workspace, c) {
+    if (c?.detail?.origin !== "re-slice" || !/^files\/print-review\/projects\/[\w-]+\/export\.json$/.test(c.report)) {
         throw new CanvasError("not_found", "Re-slice comparison unavailable");
     }
     const report = JSON.parse(await readFile(path.join(workspace, c.report), "utf8"));
-    if (replayIdentity(report, c.a, c.detail.transform) !== c.detail.inputHash) {
+    if (!report?.roundTrip?.gcode || !report.differences?.standalone || replayIdentity(report, c.a, c.detail.transform) !== c.detail.inputHash) {
         throw new CanvasError("slice_mismatch", "The export report has changed");
     }
-    return report.differences.standalone[field];
+    return report;
+}
+
+// Keep the complete move lists in export.json, not in every scene update and camera checkpoint.
+export async function replayRows(workspace, c, field) {
+    if (!fields.includes(field)) throw new CanvasError("not_found", "Re-slice comparison unavailable");
+    return (await replayReport(workspace, c)).differences.standalone[field];
+}
+
+function verification(report) {
+    const { verified, checks, roundTrip, differences } = report;
+    const failed = (list) => list.filter((entry) => entry?.ok === false).map((entry) => entry.check);
+    const project = failed(checks ?? []), standalone = failed(Array.isArray(roundTrip.checks) ? roundTrip.checks : []);
+    const explained = Array.isArray(roundTrip.explained) ? roundTrip.explained : [];
+    const drying = differences.standalone.settings.filter(({ key, reviewed, roundTrip: value }) =>
+        sameDryingValue(key, reviewed, value) && explained.some((s) =>
+            s?.key === key && s.reviewed === reviewed && s.roundTrip === value)).map((s) => s.key);
+    const { travel = [] } = differences.standalone;
+    const opcode = (move) => move?.text?.match(/^[GM]\d+\b/i)?.[0];
+    const command = travel.length === 1 && opcode(travel[0].a) === opcode(travel[0].b) ? opcode(travel[0].a) : undefined;
+    // The original replay key binds project checks but predates the saved verdict. Never upgrade a contradictory report.
+    const passed = (list) => Array.isArray(list) && list.length && list.every((entry) => entry?.ok === true);
+    const consistent = verified === false ? project.length || standalone.length
+        : verified === true && passed(checks) && passed(roundTrip.checks);
+    return {
+        verified: consistent ? verified : null,
+        project, standalone, drying, command,
+        export: differences.export?.status, embedded: differences.embedded?.status,
+    };
+}
+
+// Older scenes have only the standalone summary. Recover the verdict from the same report as the move rows.
+export async function restoreVerification(workspace, c) {
+    if (c.detail?.origin !== "re-slice" || (c.detail.verification && !c.detail.verification.unavailable)) return;
+    try {
+        c.detail = { ...c.detail, verification: verification(await replayReport(workspace, c)) };
+    } catch (error) {
+        if (!(error instanceof CanvasError || error instanceof SyntaxError || error.syscall)) throw error;
+        const unavailable = error.code === "slice_mismatch" ? "Export report changed" : "Export report unavailable";
+        c.detail = { ...c.detail, verification: { unavailable } };
+    }
 }
 
 export function replayDetail(report, inputHash, transform) {
@@ -39,7 +79,7 @@ export function replayDetail(report, inputHash, transform) {
     const changes = settings.map(({ key, reviewed, roundTrip }) => ({
         key, a: reviewed, b: roundTrip, label: name(key),
     }));
-    return { origin: "re-slice", inputHash, transform, reviewedJob: report.slice.jobSha256, differences, changes, settingCount: changes.length, totals: estimates,
+    return { origin: "re-slice", inputHash, transform, reviewedJob: report.slice.jobSha256, verification: verification(report), differences, changes, settingCount: changes.length, totals: estimates,
         resets: resets.map((r) => ({ ...r, label: name(r.key) })) };
 }
 

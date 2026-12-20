@@ -4,8 +4,8 @@
 // boundary: OrcaSlicer's statistics.json and Bambu Studio's result.json stay as the engines wrote them.
 // A metric no engine output reports is unavailable (null with a reason), never zero or a derived guess.
 
-import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { link, lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
@@ -13,6 +13,9 @@ import { MAX_TOOL, MODEL_ROLES, headerAmount, parseGcode, roleOf, toolSummary } 
 import { KEY_SETTINGS, comparisonInputs, presetRows, sliceInputs } from "./inputs.mjs";
 import { observeModifier } from "./modifier-paths.mjs";
 import { editableModifier, maskPositions, sameRegion } from "./modifiers.mjs";
+import { MASK } from "./mask-geometry.mjs";
+import { MASK_FILE, MASK_KIND } from "./masks.mjs";
+import { checkJobTarget, publishTrials, TRIALS, trialWorkspace } from "./trials.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
 import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, requestedText, sameDryingValue, sameValue, specOf } from "./settings.mjs";
@@ -64,7 +67,7 @@ export async function resolveSliceDir(ref, { workspace, checkout }, what = "tool
  * its hash. A job without `artifacts` (written before they existed) may still have statistics.json; it is
  * read and bound to the hash it has now.
  */
-export async function readArtifacts(dir, job) {
+export async function readArtifacts(dir, job, files) {
     const out = { statistics: null, bambuResult: null, artifacts: [] };
     const list = job.artifacts;
     if (list !== undefined) {
@@ -74,6 +77,11 @@ export async function readArtifacts(dir, job) {
         for (const d of list) {
             if (!isObject(d) || typeof d.kind !== "string" || typeof d.file !== "string" || !NAME.test(d.file) || !HEX64.test(d.sha256 ?? "")) {
                 throw new CanvasError("slice_invalid", "Each job.json artifacts entry needs a kind, a plain file name in the job folder and a sha256");
+            }
+            if (files && !(d.kind === "orca-statistics" && d.file === "statistics.json" ||
+                d.kind === "bambu-result" && d.file === "result.json" ||
+                d.kind === MASK_KIND && d.file === MASK_FILE && files.has(MASK_FILE))) {
+                throw new CanvasError("slice_invalid", "Unsupported trial artifact");
             }
             if (!ARTIFACT_KINDS.has(d.kind)) {
                 out.artifacts.push({ kind: boundedData(d.kind), file: d.file, sha256: d.sha256, read: false, note: "unknown kind; not read" });
@@ -85,6 +93,7 @@ export async function readArtifacts(dir, job) {
             }
             if (d.kind === "orca-statistics") out.statistics = requireStatistics(read.value, d.file);
             else out.bambuResult = requireBambuResult(read.value, d.file);
+            files?.set(d.file, read.bytes);
             out.artifacts.push({ kind: d.kind, file: d.file, sha256: read.sha256, bytes: read.bytes.length, bound: "job.json artifacts descriptor" });
         }
         return out;
@@ -92,6 +101,7 @@ export async function readArtifacts(dir, job) {
     try {
         const read = await readJsonBytes(path.join(dir, "statistics.json"), "statistics.json");
         out.statistics = requireStatistics(read.value, "statistics.json");
+        files?.set("statistics.json", read.bytes);
         out.artifacts.push({ kind: "orca-statistics", file: "statistics.json", sha256: read.sha256, bytes: read.bytes.length,
             bound: "hash taken when read; job.json has no artifacts descriptor" });
     } catch (error) {
@@ -111,12 +121,18 @@ function requireBambuResult(value, file) {
 }
 
 /** A job folder with its G-code, config block, raw outputs and parsed toolpath. */
-export async function readSliceArtifact(dir, { compareCommands = false } = {}) {
+export async function readSliceArtifact(dir, { compareCommands = false, target, files } = {}) {
     const read = await readSliceFolder(dir);
+    checkJobTarget(target, read);
+    if (files) {
+        files.set("job.json", read.jobBytes);
+        files.set(read.file, read.buffer);
+        if (read.modifier?.[MASK]) files.set(MASK_FILE, read.modifier[MASK].bytes);
+    }
     let gcode = read.buffer;
     let plate = null;
-    if (/\.3mf$/i.test(read.file)) ({ buffer: gcode, plate } = gcodeFrom3mf(read.buffer));
-    const raw = await readArtifacts(dir, read.job);
+    if (/\.3mf$/i.test(read.file)) ({ buffer: gcode, plate } = gcodeFrom3mf(read.buffer, target?.plate));
+    const raw = await readArtifacts(dir, read.job, files);
     let tp;
     const commands = compareCommands ? createHash("sha256") : null;
     try {
@@ -522,17 +538,48 @@ function supportOf(art, sources) {
 
 // ---------- Reports ----------
 
-async function saveReport(workspace, name, report) {
+async function saveReport(workspace, name, report, { trial, jobs } = {}) {
+    if (trial) workspace = await trialWorkspace(workspace);
     if (!workspace) return { saved: false, reason: "This session has no workspace folder, so the detailed report was not saved" };
     const dir = path.join(workspace, "files", "print-review", "reports");
     await mkdir(dir, { recursive: true });
     if ((await lstat(dir)).isSymbolicLink()) throw new CanvasError("path_invalid", "The reports folder is a symlink; refusing to write through it");
-    const text = `${JSON.stringify(report, null, report.layers?.all ? 0 : 2)}\n`;
+    const encode = (value) => `${JSON.stringify(value, null, report.layers?.all ? 0 : 2)}\n`;
+    let text = encode(report);
     const target = path.join(dir, name);
-    const tmp = path.join(dir, `.${name}.${process.pid}.${Date.now()}.tmp`);
-    await writeFile(tmp, text, { flag: "wx" });
-    await rename(tmp, target);
-    return { saved: true, path: `files/print-review/reports/${name}`, sha256: sha256(text), bytes: Buffer.byteLength(text) };
+    const tmp = path.join(dir, `.${name}.${randomUUID()}.tmp`);
+    if (jobs?.length) {
+        // Only the report timestamp may differ on retry. Check collisions before promoting either job.
+        const existing = async () => {
+            const info = await lstat(target).catch((error) => {
+                if (error.code !== "ENOENT") throw error;
+                return null;
+            });
+            if (!info) return null;
+            if (info.isFile() && info.size === Buffer.byteLength(text)) {
+                const prior = await readFile(target, "utf8");
+                if (encode({ ...report, createdAt: JSON.parse(prior).createdAt }) === prior) return prior;
+            }
+            throw new CanvasError("slice_mismatch", "The saved comparison report differs");
+        };
+        const prior = await existing();
+        await writeFile(tmp, text, { flag: "wx" });
+        try {
+            await publishTrials(workspace, jobs);
+            if (prior) text = prior;
+            else await link(tmp, target).catch(async (error) => {
+                if (error.code !== "EEXIST") throw error;
+                text = await existing();
+                if (!text) throw error;
+            });
+        } finally {
+            await unlink(tmp);
+        }
+    } else {
+        await writeFile(tmp, text, { flag: "wx" });
+        await rename(tmp, target);
+    }
+    return { saved: true, path: `${trial ? `${TRIALS}/` : ""}files/print-review/reports/${name}`, sha256: sha256(text), bytes: Buffer.byteLength(text) };
 }
 
 const bindingName = (prefix, ...parts) => `${prefix}-${sha256(parts.join("\n")).slice(0, 16)}.json`;
@@ -576,12 +623,12 @@ function settingsView(art) {
 }
 
 /** inspect_settings: requested input (job.json) against the effective settings in the G-code. */
-export async function inspectSettings(input, { workspace, checkout }) {
-    const { dir, shown } = await resolveSliceDir({ sliceId: input.sliceId, sliceDir: input.sliceDir }, { workspace, checkout });
+export async function inspectSettings(input, { workspace, checkout, target }) {
+    const { dir, shown } = target ?? await resolveSliceDir(input, { workspace, checkout });
     if (input.keys !== undefined && (!Array.isArray(input.keys) || input.keys.length > LIMITS.keys || !input.keys.every((k) => typeof k === "string" && /^[A-Za-z0-9_.\-[\]]{1,128}$/.test(k)))) {
         throw new CanvasError("input_invalid", `keys must be a list of up to ${LIMITS.keys} config key names`);
     }
-    const art = await readSliceArtifact(dir);
+    const art = await readSliceArtifact(dir, { target });
     const view = settingsView(art);
     if (!view) {
         throw new CanvasError("gcode_invalid", "The G-code has no slicer config block (; CONFIG_BLOCK_START or ; prusaslicer_config), so its effective settings can't be read");
@@ -602,7 +649,7 @@ export async function inspectSettings(input, { workspace, checkout }) {
             : { value: art.job.durationMs, source: "job.json durationMs: elapsed time of the slicer run" },
     };
     const allSettings = Object.fromEntries([...art.config.entries].map(([key, raw]) => [key, { ...normalizeValue(key, raw), source: Object.hasOwn(overrides, key) ? "override" : "preset" }]));
-    const id = identity(art, shown);
+    const id = identity(art, target?.folder ?? shown);
     const local = art.job.modifiers ? {
         modifierDigest: art.job.modifierDigest, exportEligible: editableModifier(art.job) && Boolean(art.raw.bambuResult),
         modifiers: art.job.modifiers.map((m) => ({ ...m, serialized: m.overrides,
@@ -614,8 +661,9 @@ export async function inspectSettings(input, { workspace, checkout }) {
         mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support, auxiliary: metrics.auxiliary,
         materials: metrics.materials, tools: metrics.tools, filamentChanges: metrics.totals.filamentChanges,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
-    });
+    }, { trial: input.trial });
     return {
+        ...(input.trial && { trial: true }),
         slice: id,
         engine,
         ...local,
@@ -1083,12 +1131,20 @@ function regionChanges(a, b, comp) {
 }
 
 /** compare_slices: settings, comparability checks and output deltas of two toolpaths. */
-export async function compareSlices(input, { workspace, checkout }) {
+export async function compareSlices(input, { workspace, checkout, targets = {} }) {
     if (input.baseline === undefined || input.candidate === undefined) throw new CanvasError("input_invalid", "Give baseline and candidate toolpaths");
-    const ra = await resolveSliceDir(input.baseline, { workspace, checkout }, "baseline");
-    const rb = await resolveSliceDir(input.candidate, { workspace, checkout }, "candidate");
-    const a = await readSliceArtifact(ra.dir, { compareCommands: true });
-    const b = await readSliceArtifact(rb.dir, { compareCommands: true });
+    const jobs = [];
+    const read = async (side) => {
+        const target = targets[side];
+        const { dir, shown } = target ?? await resolveSliceDir(input[side], { workspace, checkout }, side);
+        const files = input.share && target?.trial ? new Map() : undefined;
+        const art = await readSliceArtifact(dir, { compareCommands: true, target, files });
+        if (files) jobs.push({ target, files });
+        const folder = input.share ? `slices/${target.sliceId}` : target?.folder ?? shown;
+        return { art, id: identity(art, folder) };
+    };
+    const { art: a, id: aid } = await read("baseline");
+    const { art: b, id: bid } = await read("candidate");
     const va = settingsView(a), vb = settingsView(b);
     const ma = metricsOf(a), mb = metricsOf(b);
     const comp = comparability(a, b, va, vb);
@@ -1146,15 +1202,16 @@ export async function compareSlices(input, { workspace, checkout }) {
     const roles = roleComparison(ma.roles, mb.roles, unavailableRoles, material);
     const layers = layerComparison(ma, mb, unavailableRoles);
     const side = (art, id, view) => ({ ...id, engine: engineOf(art.job), mismatches: boundedData(view?.mismatches.slice(0, LIMITS.list) ?? []) });
-    const baseline = side(a, identity(a, ra.shown), va);
-    const candidate = side(b, identity(b, rb.shown), vb);
+    const baseline = side(a, aid, va);
+    const candidate = side(b, bid, vb);
     const time = { note: "estimatedPrintS is the slicer's estimate for each toolpath", measuredPrintS: MEASURED_PRINT };
     const report = await saveReport(workspace, bindingName("compare", a.jobSha256, a.sha256, b.jobSha256, b.sha256), {
         schema: COMPARE_REPORT_SCHEMA, createdAt: new Date().toISOString(), baseline, candidate, comparability: comp,
         settings, totals, accounting, support, auxiliary, materials, features, roles, layers, time, ...(modifiers.length && { modifiers }),
-    });
+    }, { trial: input.trial, jobs });
     const { all: _all, ...layerSummary } = layers;
     return {
+        ...(input.trial && { trial: true }),
         baseline,
         candidate,
         ...comparisonInputs({ a: sliceInputs(a.job, va?.presets), b: sliceInputs(b.job, vb?.presets) },

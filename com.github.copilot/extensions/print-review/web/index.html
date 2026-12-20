@@ -16,7 +16,7 @@
   <strong id="title">Print review</strong>
   <span class="spacer"></span>
   <div class="toolbar" role="toolbar" aria-label="View and tools">
-    <button type="button" id="review-back" title="Back" hidden>Back</button>
+    <button type="button" id="review-back" title="Previous view" hidden>Previous view</button>
     <button type="button" id="fit" title="Fit (F)">Fit</button>
     <div class="menu">
       <button type="button" id="view-button" aria-haspopup="menu" aria-expanded="false" aria-controls="view-menu">View</button>
@@ -27,26 +27,21 @@
         <button type="button" role="menuitem" data-camera="back" title="Looking along −Y">Back</button>
         <button type="button" role="menuitem" data-camera="left" title="Looking along +X">Left</button>
         <button type="button" role="menuitem" data-camera="right" title="Looking along −X">Right</button>
+        <button type="button" role="menuitem" id="fit-plate" hidden>Fit whole plate</button>
+        <div id="render-style" role="group" aria-label="Rendering" hidden>
+          <button type="button" role="menuitemradio" aria-label="Solid" title="Solid" aria-checked="true">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.6" fill="currentColor" stroke="none"/><path d="M4.4 7a4 4 0 0 1 3-3" stroke="var(--bg)"/></svg>
+            <span class="btn-label">Solid</span>
+          </button>
+          <button type="button" role="menuitemradio" aria-label="Translucent" title="Translucent" aria-checked="false" tabindex="-1">
+            <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="3.1" ry="6.4"/><path d="M2 9Q8 13 14 9"/><path d="M2 9Q8 5 14 9" stroke-dasharray="1 2"/></svg>
+            <span class="btn-label">Translucent</span>
+          </button>
+        </div>
       </div>
     </div>
-    <div class="seg" id="render-style" role="radiogroup" aria-label="Rendering" hidden>
-      <button type="button" role="radio" aria-label="Solid" title="Solid" aria-checked="true">
-        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.6" fill="currentColor" stroke="none"/><path d="M4.4 7a4 4 0 0 1 3-3" stroke="var(--bg)"/></svg>
-        <span class="btn-label">Solid</span>
-      </button>
-      <button type="button" role="radio" aria-label="Translucent" title="Translucent" aria-checked="false" tabindex="-1">
-        <svg viewBox="0 0 16 16" aria-hidden="true" class="i"><circle cx="8" cy="8" r="6.4"/><ellipse cx="8" cy="8" rx="3.1" ry="6.4"/><path d="M2 9Q8 13 14 9"/><path d="M2 9Q8 5 14 9" stroke-dasharray="1 2"/></svg>
-        <span class="btn-label">Translucent</span>
-      </button>
-    </div>
     <span class="sep" aria-hidden="true"></span>
-    <div class="group" role="group" aria-label="Measure">
-      <button type="button" data-tool="distance" aria-pressed="false" title="Distance">Distance</button>
-      <button type="button" data-tool="angle" aria-pressed="false" title="Angle">Angle</button>
-      <button type="button" data-tool="circle" aria-pressed="false" title="Circle">Circle</button>
-      <button type="button" data-tool="thickness" aria-pressed="false" title="Thickness">Thickness</button>
-    </div>
-    <span class="sep" aria-hidden="true"></span>
+    <button type="button" id="measure" aria-expanded="false" aria-controls="tool-strip" title="Measure">Measure</button>
     <button type="button" data-tool="note" aria-pressed="false" title="Note">Note</button>
   </div>
 </header>
@@ -56,6 +51,13 @@
     <svg id="snap-leaders" aria-hidden="true"></svg>
     <div id="labels"></div>
     <div id="tool-strip" class="overlay" hidden>
+      <div id="measure-tools" role="group" aria-label="Measure">
+        <button type="button" data-tool="distance" aria-pressed="false">Distance</button>
+        <button type="button" data-tool="angle" aria-pressed="false">Angle</button>
+        <button type="button" data-tool="circle" aria-pressed="false">Circle</button>
+        <button type="button" data-tool="thickness" aria-pressed="false">Thickness</button>
+      </div>
+      <div id="measure-targets" role="group" aria-label="Model to measure" hidden></div>
       <strong id="tool-name"></strong>
       <span id="tool-hint"></span>
       <span id="snap-options" hidden>
@@ -92,7 +94,7 @@
     <div id="side-labels" aria-hidden="true" hidden></div>
     <div id="view-panels">
       <div id="legend" class="overlay view-panel" hidden>
-        <button type="button" id="legend-toggle" class="panel-toggle" aria-expanded="true" aria-controls="legend-body"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12"/><path d="M2 8h9"/><path d="M2 12.5h11"/></svg>Line inspector</button>
+        <button type="button" id="legend-toggle" class="panel-toggle" aria-expanded="false" aria-controls="legend-body"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12"/><path d="M2 8h9"/><path d="M2 12.5h11"/></svg><span>Role</span></button>
         <div id="legend-body">
           <div id="line-mode" hidden>
             <div class="seg" role="group" aria-label="Colour paths by">
@@ -102,7 +104,7 @@
             <span id="line-hidden" class="muted"></span>
             <button type="button" id="line-reset" class="review-link">Show all</button>
           </div>
-          <ul id="legend-list" aria-label="Line types and whole-print estimates"></ul>
+          <ul id="legend-list" aria-label="Path visibility"></ul>
           <p id="legend-note" class="muted"></p>
         </div>
       </div>
@@ -128,31 +130,49 @@
         <div id="layer-handle-top" class="handle" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Current layer"></div>
         <div id="layer-handle-bottom" class="handle low" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Lowest shown layer"></div>
       </div>
-      <div id="layer-bottom" class="rail-label"></div>
+      <button type="button" id="layer-bottom" class="rail-label value-button"></button>
+      <input type="text" id="layer-low-input" class="value-input" inputmode="decimal" hidden aria-label="Lowest layer number or Print Z in mm">
       <button type="button" id="layer-down" class="icon" aria-label="Layer down" title="Layer down (↓)"></button>
     </div>
     <canvas id="triad" width="88" height="88"></canvas>
     <p id="toast" class="overlay" role="status" hidden></p>
   </div>
-  <aside id="side" aria-label="Model and review">
+  <button type="button" id="sheet" aria-controls="side" aria-expanded="false"></button>
+  <aside id="side" aria-label="Review and inspection">
     <div class="tabs" role="tablist" aria-label="Panel">
-      <button type="button" role="tab" id="tab-scene" aria-controls="panel-scene" aria-selected="true">Model</button>
-      <button type="button" role="tab" id="tab-profiles" aria-controls="panel-profiles" aria-selected="false" tabindex="-1" hidden>Profiles <span id="profiles-count" class="count"></span></button>
-      <button type="button" role="tab" id="tab-compare" aria-controls="panel-compare" aria-selected="false" tabindex="-1" hidden>Compare <span id="compare-count" class="count"></span></button>
       <button type="button" role="tab" id="tab-review" aria-controls="panel-review" aria-selected="false" tabindex="-1">Review <span id="review-count" class="count"></span></button>
+      <button type="button" role="tab" id="tab-inspect" aria-controls="panel-inspect" aria-selected="true">Inspect</button>
     </div>
-    <!-- One list and one inspector move to the open tab. Selecting a row pins it above its inspector. -->
-    <section id="panel-scene" role="tabpanel" aria-labelledby="tab-scene">
-      <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
-      <div id="inspector" hidden></div>
+    <section id="panel-inspect" role="tabpanel" aria-labelledby="tab-inspect">
+      <div class="inspect-bar">
+        <div class="tabs inspect-nav" role="tablist" aria-label="Inspect">
+          <button type="button" role="tab" id="tab-scene" aria-controls="inspect-content" aria-selected="true">Model</button>
+          <button type="button" role="tab" id="tab-profiles" aria-controls="inspect-content" aria-selected="false" tabindex="-1">Slice profiles</button>
+          <button type="button" role="tab" id="tab-compare" aria-controls="inspect-content" aria-selected="false" tabindex="-1">Comparisons</button>
+        </div>
+        <button type="button" id="collection-back" hidden>Back</button>
+      </div>
+      <div id="inspect-content" role="tabpanel" aria-labelledby="tab-scene">
+        <ul id="tree" aria-label="Model, versions, placements, toolpaths and regions"></ul>
+        <div id="inspector" hidden></div>
+      </div>
     </section>
-    <section id="panel-profiles" role="tabpanel" aria-labelledby="tab-profiles" hidden></section>
-    <section id="panel-compare" role="tabpanel" aria-labelledby="tab-compare" hidden></section>
     <section id="panel-review" role="tabpanel" aria-labelledby="tab-review" hidden>
-      <div id="review-empty" class="empty"></div>
       <div class="review-tools">
-        <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false" hidden>Filter</button>
+        <button type="button" id="review-home" hidden>Review</button>
+        <button type="button" id="review-all">All items</button>
+        <span class="spacer"></span>
         <button type="button" id="findings-visible" hidden></button>
+        <button type="button" id="review-menu" popovertarget="review-actions" aria-label="Review actions" title="Review actions">…</button>
+      </div>
+      <div id="review-actions" popover>
+        <button type="button" id="save-review" title="Write the review JSON into the repository working tree">Save review to repo</button>
+        <button type="button" id="measure-clear">Clear measurements…</button>
+      </div>
+      <p id="save-result" class="muted" role="status"></p>
+      <div id="review-search" hidden>
+        <input type="search" id="review-query" placeholder="Find by number or text" aria-label="Find by number or text" autocomplete="off">
+        <button type="button" id="filter-toggle" aria-controls="filter-panel" aria-expanded="false">Filter</button>
       </div>
       <div id="filter-panel" hidden>
         <label class="check-line"><input type="checkbox" id="filter-decisions">Needs decision</label>
@@ -161,12 +181,8 @@
         <span role="status"></span>
         <button type="button" id="filter-clear">Clear</button>
       </div>
-      <ul id="review-list" aria-label="Measurements and notes"></ul>
-      <div id="review-actions">
-        <button type="button" id="save-review" class="primary" title="Write the review JSON into the repository working tree (not committed)">Save review to repo</button>
-        <button type="button" id="measure-clear">Clear measurements…</button>
-      </div>
-      <p id="save-result" class="muted" role="status"></p>
+      <div id="review-empty" class="empty"></div>
+      <ul id="review-list" aria-label="Review"></ul>
     </section>
   </aside>
 </main>

@@ -162,7 +162,7 @@ async function firstLogLine(file) {
  * statistics.json). The G-code must be a plain file name inside the folder and match job.json's sha256.
  */
 export async function readSliceFolder(dir) {
-    const { value: job, sha256: jobSha256 } = await readJsonBytes(path.join(dir, "job.json"), "job.json");
+    const { value: job, sha256: jobSha256, bytes: jobBytes } = await readJsonBytes(path.join(dir, "job.json"), "job.json");
     if (!job || typeof job !== "object" || (job.schema !== undefined && job.schema !== SLICE_SCHEMA)) {
         throw new CanvasError("slice_invalid", `job.json has schema ${JSON.stringify(job?.schema ?? null)}, not ${SLICE_SCHEMA}`);
     }
@@ -215,7 +215,7 @@ export async function readSliceFolder(dir) {
     }
     const modifier = await readRecordedModifier(dir, job);
     if (modifier && (!transform || !job.placement.modelToBed)) throw new CanvasError("slice_invalid", "Modifier placement is missing");
-    return { job, jobSha256, file, buffer, sha256, transform, placementCheck, statistics, modifier };
+    return { job, jobSha256, jobBytes, file, buffer, sha256, transform, placementCheck, statistics, modifier };
 }
 
 let nextId = 0;
@@ -353,6 +353,17 @@ export class ToolpathLayer {
             if (this.packed.size > 64) this.packed.delete(this.packed.keys().next().value);
         }
         return out;
+    }
+
+    // Match the packed stream, which omits non-spatial commands.
+    packedMove(index, segment) {
+        const layer = this.tp.layers[index];
+        if (Number.isInteger(index) && layer && Number.isInteger(segment) && segment >= 0) {
+            for (let i = layer.firstMove; i < layer.endMove; i++) {
+                if (this.tp.kind[i] <= WIPE && segment-- === 0) return this.describeMove(i);
+            }
+        }
+        throw new CanvasError("not_found", "Path unavailable");
     }
 
     packLayer(index) {

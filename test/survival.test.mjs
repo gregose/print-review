@@ -6,6 +6,7 @@ import { box, pin, tube } from "../fixtures/analytic.mjs";
 import { compareAnalysis } from "../com.github.copilot/extensions/print-review/lib/analysis.mjs";
 import { sliceAnalysis, checkSurvival } from "../com.github.copilot/extensions/print-review/lib/survival.mjs";
 import { isUnsupportedRule } from "../com.github.copilot/extensions/print-review/lib/unsupported.mjs";
+import { wallSeries } from "../com.github.copilot/extensions/print-review/web/review.js";
 import "./support/register.mjs";
 
 const { ToolpathLayer } = await import("../com.github.copilot/extensions/print-review/lib/toolpath.mjs");
@@ -121,6 +122,37 @@ test("adjacent losses share a numberable region; recovery and a later loss split
     assert.equal(compareAnalysis(r, await analyze(wall, [away], { heights: [1] }), true).unverified.length, 3);
     const support = await analyze(wall, [path(0.1, 0.2), path(2, 0.4, "Support"), path(0.1, 0.2)], { heights: [0.2, 0.2, 0.6] });
     assert.deepEqual(compareAnalysis(r, support, true).unverified, [{ a: lost[0].id }]);
+});
+
+test("repeated width readings cross only proven support planes and retain their raw witnesses", async () => {
+    const support = path(3, 0.4, "Support");
+    const wide = path(0.1);
+    const observations = async (faces, paths) => {
+        const { inputHash, sliceKey, modelHash, rules } = await analyze(faces, paths);
+        const { findings, ...rule } = rules.find((r) => r.rule === "slice.wallWidened");
+        return findings.map(({ id, observed, location }, i) => ({
+            id, no: i + 1, analysis: { ...rule, inputHash, sliceKey, modelHash, location, observed },
+        }));
+    };
+    const items = await observations(wall, [wide, wide, support, pass(3), wide]);
+    const [run] = wallSeries(items.toReversed());
+    assert.deepEqual([run.start, run.end, run.layers, run.support], [0.2, 1, 3, 2]);
+    assert.deepEqual(run.items.map((a) => [a.no, a.analysis.location.layerRange]), [[1, [0, 1]], [2, [4, 4]]]);
+    assert.equal(new Set(run.items.map((a) => a.id)).size, 2);
+    for (const gap of [away, path(0.1, 0.2), path(3, 0.4, "Skirt"), path(3, 0.4, "Unknown"), `${support}\n${away}`]) {
+        assert.deepEqual(wallSeries(await observations(wall, [wide, gap, wide])), []);
+    }
+    for (const change of [{ sliceKey: "other" }, { modelHash: "other" }, { inputHash: "other" },
+        { status: "interrupted" }, { observed: {} }, { coverage: { checked: 2, total: 5, excluded: 2 } }]) {
+        assert.deepEqual(wallSeries([items[0], { analysis: { ...items[1].analysis, ...change } }]), []);
+    }
+    assert.deepEqual(wallSeries([...items, items[1]]), []);
+    const twin = [...wall, ...box([0.7, 0, 0], [0.9, 6, 1])];
+    const both = `${wide}\n${path(0.8)}`;
+    const adjacent = await observations(twin, [both, support, both]);
+    const separate = wallSeries(adjacent);
+    assert.equal(separate.length, 2);
+    for (const s of separate) assert.equal(new Set(s.items.map((a) => a.analysis.location.at[0])).size, 1);
 });
 
 test("applies the offset before placement; intentional non-model moves cannot recover a rib", async () => {

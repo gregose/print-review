@@ -48,14 +48,14 @@ and check `status` before relying on the current view.
 | `place` | Preview the model on the bed before slicing. Give `placement` to create or reuse a pose, or `id` from `status.placements` to select one. Optional `version` is a loaded version id. Returns the active placement, including its `options` and preview matrix `toBed`. Hides paths without modifying them or the STL. |
 | `diff` | Replaces the scene. Give `baseline` and at least one of `candidate` (classify both solids) or `diffDir` (external `report.json` and optional added/removed meshes). Supply both for a report with both versions. Check `diff.inputHashCheck` before quoting the report. Opens Overlay and returns `comparisonId` and `material`; optional `summary` is one line saying what B tests. |
 | `compare` | `op: "add"` with `kind`, `a` and `b` (`geometry`: version ids; `toolpath`: toolpath keys), optional `show` and `summary` (one line saying what B tests). Returns `id` and, for a repeated pair, `existing: true`. `op: "show"` takes `id`, optional `mode` (`flip`, `overlay`, `side`) and `showing` (`a` or `b` for Flip). Use `retry: true` to rerun an interrupted Overlay. `op: "exit"` closes it; `op: "remove"` takes `id`. See comparison modes below. |
-| `remove` | Remove an added version, custom placement, other model, toolpath (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached toolpath, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or toolpath also removes its comparisons; findings on those move to the model. The panel offers Undo. Source and toolpath files stay on disk. |
+| `remove` | Remove an added version, custom placement, other model, toolpath (key or toolpath id) or comparison by `id`. Check `status.placements[].removable`: the base version and default Upright are protected. A placement with any attached toolpath, even hidden or unparsed, cannot be removed. Removing the active placement selects Upright on that version. Removing a version or toolpath also removes its comparisons. Questions and discussions keep their Subject and view; other findings move to the model. The panel offers Undo. Source and toolpath files stay on disk. |
 | `section` | Cut models, never paths. Choose `axis` (starts at `z`), optional `position` (mm), `height` (mm above the lowest point) or `fraction` (0–1), and optionally `objects` (model ids or labels, or `all`). Z is continuous bed height until a placed toolpath is visible: then the Z cut is linked to the layer by default, following the rail at mid-layer, and an explicit position selects the containing layer. `layerLink: false` unlinks it (the cut stays on where it is and moves on its own); `layerLink: true` links it again at the current layer. X/Y and geometry comparisons use STL axes. Returns outline length and bounds, each model's `cut`, `layerLink` and, unless `measure: false`, loops, hole fits and minimum in-plane wall width with location. |
 | `measure` | Measure in mm and draw the result in the view. See below. |
 | `set_view` | Move the shared camera, choose `translucent` (false for Solid), or set the display together. `status.view` reports the saved inputs. |
 | `set_model_color` | Give `object` (version or Other model ID or unique label) and `color`: Auto, Teal, Violet, Sky, Coral, Leaf, Indigo, Gold, Rose, Slate, Silver or `#RRGGBB`. `modelColor` returns the choice, assigned Auto color, displayed name and hex. This changes display across placements, not filament. |
-| `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. |
-| `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. |
-| `annotate` | Post `text` on the current view, optionally with a pin (`at`), `measurementId`, `severity` for a finding, `status`, `show: false` or `comparisonId`. Returns the item with its `no`, `itemId` and `subject`. Reply with `itemId`, `text` and optional `replyId`. Edit with `id`, delete an annotation or measurement with `remove`. |
+| `select_review_item` | Give `itemId` from `list_findings` to open its view and highlight the item. Add `replyId` and zero-based `linkIndex` to follow one reply link instead. |
+| `review_back` | Restore the previous view and selection. `status.review.canGoBack` says when Back is available. After measuring a source, `status.review.returnSource` identifies the intermediate `pair` or `toolpath` before the discussion. |
+| `annotate` | Post `text` on the current view, optionally with a pin (`at`), `measurementId`, `severity` for a finding, `status`, `show: false` or `comparisonId`. Returns the item with its `no`, `itemId` and `subject`. Reply with `itemId`, `text` and optional `replyId` and `links`. Edit with `id`, delete an annotation or measurement with `remove`. |
 | `analyze` | Wait for active analysis or rerun it. Returns `version`, `meshIntegrity` and, for a matching shown or specified toolpath, `featureSurvival`, `unsupportedExtrusion` and `supportInterface`. Use `toolpathKey` from `status.toolpaths[].toolpathKey` to select its parent, or `version` from `status.versions`. Give `region` (a modifier target in model mm: height, box, cylinder, sphere or STL mask) or a `regionId` from `status.regions` with `toolpathKey` to check unsupported extrusion and support interfaces inside it. Use `deep: false` to read current results immediately. |
 | `list_findings` | Combine `subject`, `status`, minimum `severity`, `kind`, `inputHash`, `rule`, `category`, `source` and `needsDecision`. `subject` is what was reviewed, copied from `status` (each version, toolpath and comparison has one) or a returned item: `{"type":"toolpathComparison","a":"<toolpathKey>","b":"<toolpathKey>"}` finds notes on that pair only, not on either side. Other forms: `{"type":"version","sha256"}`, `{"type":"toolpath","key"}`, `{"type":"geometryComparison","a","b"}` and the fallback `{"type":"modelSet","reviewKey"}`. `kind: "measurement"` lists measurements only. `source` is who created an item (`createdBy`): `user`, `agent`, `user_or_agent` or `analysis` for every automated check, or one family: `mesh_integrity`, `feature_survival`, `unsupported_extrusion`, `support_interface`, `modifiers` or `reslice`. The Review panel's **Source** filter uses the same values. `scope: "session"` includes saved reviews; the default is the current canvas. `includeMeasurements: false` omits the separate measurement list. Each item has its local number `no` and durable `itemId`. |
 | `save_review` | The review autosaves to the session workspace. `to: "checkout"` writes numbered items with their views, model colors and placements into the working tree (default `.print-review/<title>-<key>.json`, or a relative `.json` `path`). Models and toolpaths stay separate. It never commits. |
@@ -69,9 +69,9 @@ and check `status` before relying on the current view.
 | `save_region` | Save a Region on the loaded model without slicing: a `target` (optionally with `source`), or a `toolpathKey` with a local modifier. Give `regionId` and `name` to rename. Returns `regionId`, label and the span on the selected placement. |
 | `slice` | Slice a loaded `version` or one STL in `files`. Give `profileId` or inline `machine`, optional `engine`, `process`, `filaments` and `overrides`. Use `placementId` or `placement` to override the selected pose. A modifier takes `regionId` or `target`. Returns `toolpathKey`, `profileId`, `regionId` with a Region, `sliceId` and artifacts. |
 | `inspect_settings` | A toolpath's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `toolpathKey`, `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
-| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Also requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check for `comparisonId` and confirm with `status`: the report can succeed without the listing or view. |
+| `compare_slices` | Compare `baseline` and `candidate` (each `{toolpathKey}`, a job ID, `{sliceId}` or `{sliceDir}`): comparability, settings, command effect, totals, material, feature, role and (when schedules match) layer deltas. Normally requests a listing in Comparisons; `show: true` requests opening it, `summary` sets its one line (what B tests). Check `comparisonId` and `status`. For unlisted comparisons see [Trials](#trials). |
 | `export_project` | Export a reviewed Bambu Studio toolpath (`toolpathKey`, `sliceId` or `sliceDir`) as an editable Bambu Studio project (`.3mf`), written by Bambu Studio and verified by slicing it again on its own. Optional `file` (the model, if not at the toolpath's recorded path) and `bambustudio`. See below. |
-| `set_visibility` | Show or hide scene objects, as the eye buttons in the panel's Model tab do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
+| `set_visibility` | Show or hide scene objects, as the eye buttons in **Inspect → Model** do: `objects` (ids or labels from `status.objects`; `toolpath`, `section` or `cut` for the section, or `all`) and `visible`. Hiding the section turns the cut off; whether Z is linked to the layer is a separate choice and is kept. Saved with the scene and restored. |
 | `status` | Read-only summary of layers, bounds, section, diff report and review counts, `versions`, `otherModels`, `model` (its `key`), `regions` (with `span` or `spanError` on the selected placement), `sliceProfiles`, `toolpaths`, `comparisons` (with `by`: `agent` or `user`, `open`, `detail` and, for an open toolpath comparison, `rail`: its side, `heightMm` and `finished`), `compare` (the open one, its mode and side), `warnings`, `review.mergeNote`, `objects` (models with `visible` and `cut`, and the toolpath with `visible` and `parent`, the model it was sliced from), `section.layerLink`, plus readiness: `provider.build` (running version and content hash), `scene` (models loaded, last restore) and `renderer` (`state`, `ready`, `diagnosis`). |
 
 ## Mesh integrity
@@ -185,6 +185,8 @@ Every measurement and annotation gets a permanent number, `no`, when it is made 
 share one counter and a number is never reused after a deletion, so "finding 4" stays finding 4.
 Angles in labels and summaries are written with ° (`90.0°`).
 
+Review counts open conversations, not automated records. Use **All items** for a number or text search and **Filter** for exact scope. Reply on the finding or linked note itself. Expand **Checks** for coverage and individual observations. Report interrupted or excluded work separately from completed checks. When widened-wall readings repeat across support-only layers, cite the original numbers and Print Z range; keep each witness available through `list_findings`.
+
 `min_wall` counts signed crossings over all shells, so cavities count as walls and
 overlapping shells don't create false thin spots. Knife edges and sharp corners, where
 the opposite wall is tilted more than `maxOpposingAngleDeg` (default 30°), are counted in
@@ -200,10 +202,7 @@ or with `method: "sections"` and a larger `maxOpposingAngleDeg` over a narrow
 
 ## Slicing
 
-Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile**
-holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful
-job supplies one automatically. The user sees it under **Profiles**, with links to its toolpaths. Name it
-with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
+Read `status.sliceProfiles` for reusable setups and `status.toolpaths` for results. A **Slice profile** holds engine, printer/nozzle, process, filament slots in order and global overrides. Each successful job supplies one automatically. The user sees the same profile name on the Toolpath and under **Inspect → Slice profiles**. Requested overrides belong to that profile. Check **Effective settings** on the Toolpath for the G-code values. Name the profile with `save_slice_profile`; a name change leaves the ID and saved jobs intact. Different settings make a new profile.
 
 To compare two versions with the same setup, call `slice` once per `version` with the same `profileId`.
 Choose each version's placement separately and pass any local modifier on that call. On `profile_changed`,
@@ -244,6 +243,16 @@ this model and these presets, not that a setting is always ignored. Multiple cha
 The check excludes comments and blank lines. It needs controlled, verified inputs and presets,
 complete config blocks and toolpaths, a changed request and matching overrides on both sides.
 Quote the reason when unavailable.
+
+### Trials
+
+To investigate without changing the user's canvas, add `trial: true` to `slice` and retain its `toolpathKey`. The job stays in this session outside catalogue discovery. Its settings and modifiers don't add a shared profile or Region. Use the key, not the artifact path or bare job ID.
+
+Pass `toolpathKey` to `layer_stats` and `inspect_path` for a saved job or trial. Both return the key, `jobSha256`, `gcodeSha256` and `frame` (`model` or `bed`) without loading the job or running checks. Give a zero-based `layer` for statistics or a specific layer pick. Targeted reads default to layer 0 for statistics and `nearestLayer: false`; `at` otherwise uses the nearest layer. Omit the key to inspect the active toolpath as usual.
+
+`inspect_settings` and `compare_slices` automatically keep reports separate when given a trial key. For shared inputs only, add `trial: true` to keep a report separate. A trial comparison runs no Review checks and has no `comparisonId`. `show: false` alone lists an ordinary comparison without opening it.
+
+To share just the chosen pair, call `compare_slices` again with `{"baseline":{"toolpathKey":"<shared or trial key>"},"candidate":{"toolpathKey":"<trial key>"},"share":true}`. Give two distinct session jobs, at least one a trial, in the intended order. Keep `show` off unless the user wants to switch views. Reuse the returned `comparisonId` in a reply link or saved view. The shared copies keep their original job and G-code bytes. Retry with the same keys.
 
 ### Regions
 
@@ -345,7 +354,7 @@ the z and xy distances, `support_base_pattern_spacing`, `raft_layers`, and
 filament: the same material as the object). A value the slicer would reject, truncate or reinterpret is refused with the allowed
 range. Set what the user asked for and then check what was produced: `inspect_settings` `support`
 gives the effective values and whether the toolpath has support lines, `layer_stats` and the
-Line inspector show Support, Support interface and Support transition separately. Many slicer
+Role key show Support, Support interface and Support transition separately. Many slicer
 presets default to tree supports, so asking for `tree(auto)` may change nothing. For example, compare `{"enable_support":false}` with
 `{"enable_support":true,"support_type":"normal(auto)","support_interface_top_layers":2,"support_interface_bottom_layers":2}`.
 To isolate the interface, keep supports on and set both interface counts to zero on one side.
@@ -369,20 +378,11 @@ set both `wipe_tower_x` and `wipe_tower_y` in bed mm or leave placement to the j
 Use the returned `entries` for `flush_volumes_matrix`, `flush_volumes_vector` and `flush_multiplier`.
 Read the effective values with `inspect_settings`; an engine can scale the requested volumes.
 
-Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `lengthMm` and
-`weightG` with their sources. `observed` counts deposited feed and derives mass by role;
-keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately.
-Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
-In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists
-each slot's length and weight and the components reported by the slicer. In **Compare**, read
-`detail.filaments` for **Estimates** → **Filament**. Across engines, same-slot weights with matching
-material and preset names can use `materials[].headerWeightG` from both G-code headers even when
-the preset hashes differ. This compares amounts, not preset contents. In **Line inspector**, **Role** shows the slots
-that printed each role; **Filament** colours by slot. For example, `goto_layer` with
-`{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and
-all tower lines. Both filters stay active across colour changes. Clear both arrays to show
-all extrusion. Travel is independent. In comparisons, action filters apply to both sides;
-Overlay retains its spatial colours. Read `status.toolpath.view` for the shown side.
+Read `materials` by `index` (slot), not by nozzle. `tool` is zero-based. Quote `lengthMm` and `weightG` with their sources. `observed` counts deposited feed and derives mass by role; keep these apart from estimates. Report `tools.changes` and `filamentChanges.value` separately. Use `tools.events` and `layer_stats` to locate a switch, then `inspect_path` for the slot and nozzle.
+
+In the Toolpath inspector, **Tool changes** steps through switch layers. **Filament estimates** lists each slot's length and weight and the components reported by the slicer. In the comparison, read `detail.filaments` for the slot weights under **Filament estimates**. Across engines, same-slot weights with matching material and preset names can use `materials[].headerWeightG` from both G-code headers even when the preset hashes differ. This compares amounts, not preset contents.
+
+**Role** shows the slots that printed each role; **Filament** colours by slot. For example, `goto_layer` with `{"colorBy":"filament","hiddenFilaments":[1],"hidden":["prime_tower"]}` hides slot 1 and all tower lines. Both filters stay active across colour changes. Clear both arrays to show all extrusion. Travel is independent. In comparisons, action filters apply to both sides; Overlay retains its spatial colours. Read `status.toolpath.view` for the shown side.
 
 Read `analyze.supportInterface.rules` for `slice.interfaceMaterial`, `slice.interfaceLayers` and
 `slice.interfaceContact`. Check status and `observed.patches` for actual slots, distinct heights,
@@ -519,8 +519,7 @@ fails and says so.
 
 ## Settings and comparison
 
-`inspect_settings` and `compare_slices` read toolpath artifacts without re-slicing.
-`compare_slices` also registers a comparison and can open it with `show: true`.
+`inspect_settings` and `compare_slices` read toolpath artifacts without re-slicing. Outside [Trials](#trials), `compare_slices` also requests a listing and can open it with `show: true`.
 
 - **Name both sides.** Read `sides.a` and `sides.b` on `compare_slices`, `compare` or
   `status.comparisons`. Give the version and global settings or process for each toolpath. Include
@@ -566,13 +565,13 @@ fails and says so.
   extruding tool, `byTool` in the inspection identifies them. For example, read
   `support.total.weightG.value` on inspection and `support.total.observed.weightG.delta`
   on comparison (candidate minus baseline). Comparison observations have `baseline` and
-  `candidate` fields. **Line inspector** filters paths; the toolpath inspector shows support material.
+  `candidate` fields. **Role** filters paths; the toolpath inspector shows support material.
 - **Raft and draft shield.** Both actions return `auxiliary.roles` with `raft`, `raft_or_support`
   and `draft_shield` using the same `observed` and `estimate` fields. Read `auxiliary.observation`
   before quoting amounts. A shared base that cannot be split is excluded from both raft and support;
   quote it separately. Both slicers may group raft with support and draft shield with skirt in their
   estimates. Do not substitute those estimates for the separate G-code counts. Use these same role
-  keys in `goto_layer.hidden` or toggle the corresponding paths in **Line inspector**.
+  keys in `goto_layer.hidden` or toggle the corresponding paths in **Role**.
 - **Layers.** When `layers.compared`, use `layers.firstChange.zMm` with `goto_layer.height`.
   Read `currentLayer` and `currentLayer.nextZMm` on the open comparison. `roles` gives B minus A
   `pathMm` and `filamentMm` by line type, including `added` and `removed`. Equal amounts don't
@@ -593,17 +592,13 @@ with the totals and per-role deltas.
 
 ## Comparisons the user sees
 
-A canvas reviews one model. Expand a version under **Versions** without switching the model.
-**+ Add placement** is below that version's choices, even when it only has Upright. Selecting
-a placement shows that pose and filters **Toolpaths**, which names the version and placement.
-Unmatched G-code and the two sides of an open toolpath comparison have separate labels.
-**Compare** lists every comparison: either side can be any saved toolpath across placements and versions
-for toolpaths, or any loaded version for geometry in the original STL frame. The user
-adds and removes them in the panel too, so read `status.comparisons` before adding, and don't re-add
-one the user removed unless asked. To hand over a review, add the comparison that matters with
-`show: true` and a one-line `summary`. Confirm the comparison is open in `status` and pass its
-`id` as `annotate.comparisonId` to attach a finding. When preparing a question without
-moving the user's view, use `show: false` and set the item's `view.compare`.
+**Review** holds discussions and numbered evidence. **Inspect** opens the visible pair, Toolpath or Version. First load shows the model. Use `select_review_item` for an explicit handoff to a prepared question. **Back to #** restores the discussion and working view.
+
+Prepare Versions and Placements with `load` and `place`. In **Inspect → Model**, expanding a Version lists its Placements and matching Toolpaths. Selecting a Placement shows that pose without paths. Unassigned G-code appears under **No matching placement**. Follow **Model** on a Toolpath to inspect its exact loaded revision. On macOS the user can select a local STL with **Show in Finder**.
+
+**Comparisons** lists ordered pairs. The user can pair prepared inputs with **Compare…** and remove their own pairs. Check `status.comparisons` before adding. Use keys and hashes for identity: job names highlight distinguishing requests and may change as the catalogue grows. Inspecting either side and its Slice profile leaves the displayed side in place. **Back** beside the tabs returns one step through those details. **Previous view** in the toolbar restores viewer history.
+
+To show a comparison, use `show: true` and a one-line `summary`. Confirm it is open in `status` and pass its `id` as `annotate.comparisonId` to attach a finding. When preparing a question without moving the user's view, use `show: false` and set the item's `view.compare`.
 
 - **Geometry Overlay:** read `material.status` on the open comparison. For `completed`,
   `material.a`, `.b` and `.both` give `volumeMm3` and `triangles` for material unique
@@ -625,16 +620,10 @@ moving the user's view, use `show: false` and set the item's `view.compare`.
   (teal only in A, violet only in B, grey in both). Entering it expands the window downwards,
   up to 200 layers below the current one; adjust `below` afterwards. Different layer schedules
   can narrow the window further. This is approximate path matching, not a geometry diff.
-- **Geometry colors:** identify versions by their name and A/B order in the Flip switch,
-  Overlay key or Side by side captions. Each version keeps its `modelColor` across modes,
-  reversed pairs and Exit. The swatches in **Model → Versions** stay editable.
-- **Controls:** **Line inspector** filters both halves in Side by side; Flip lists the shown side.
-  Times are slicer estimates for the whole print. Per-line filament length comes from extrusion
-  moves and weight uses each tool's diameter and density. Use the reported **Total** or the
-  **Toolpaths** row for the print estimate, not the sum of line times, which can overlap.
-  Overlay shows the change key instead. The **Section** palette and its chain button are hidden
-  in toolpath comparisons. While comparing, only that comparison's notes pin; the user's
-  measuring tools are disabled, but Note and the agent's `measure` remain available.
+- **Geometry colors:** identify versions by their name and A/B order in the Flip switch, Overlay key or Side by side captions. Each version keeps its `modelColor` across modes, reversed pairs and Exit. The swatches in **Model** stay editable.
+- **Controls:** **Fit** frames the part and **View → Fit whole plate** includes other paths. **Role** and **Filament** filter both halves in Side by side; Flip lists the shown side. Overlay shows the change key. Click a path for its G-code line. **Inspect → By line type** shows time and material detail. Use **Estimates** for print time, filament mass and length, and **Support material** for emitted amounts. Line times can overlap. Keep unlike time sources separate.
+- **Layers:** either rail value accepts a one-based layer or Print Z with `mm`. Action layer indexes stay zero-based. The rail shows each side's position when schedules differ. **Inspect → Support interface** links measured Print Z values when stacks differ at a shared contact. **None** means no interface there. Check **Path and filament by role** for the actual extrusion on each side. A linked **Cut Z** follows the layer midpoint. Toolpath comparisons hide the model and Section controls.
+- **Measure:** choose Distance, Angle, Circle or Thickness and a named comparison side. The picker works on that Version at its placement. **Back to pair** restores the comparison before **Back to #** restores the discussion. Reference the numbered measurement with a reply link. Without a matching model, use **Note → Use current view** or inspect a path.
 
 ## Slicing workflow
 
@@ -690,9 +679,17 @@ If the panel is closed, resume `canvas.instanceId` without replacement input and
 item again. A null instance means the matching scene is no longer saved.
 
 To continue that thread, call `annotate` with just `{"itemId":"<parent itemId>","text":"The mounting face stays flat.","replyId":"mounting-face-1"}`.
-Choose a fresh ID before posting and reuse that ID and text on retry. Check the returned
+Choose a fresh ID before posting and reuse that ID, text and links on retry. Check the returned
 `replyId` and `no`. Replies preserve the opening text, author, view and status. Use
 `select_review_item` only for requested navigation; resolve or reopen separately.
+
+To share revisions in the reply, prepare Versions with `load` and `version: true` and pairs
+with `compare` and `show: false`. Add e.g. `links: [{"label":"Compare rims","comparisonId":"<pair ID>"},{"label":"Check diameter","itemId":"<measurement itemId>"}]`.
+Each link takes a `label` and one of `version` (Version ID), `comparisonId`, `itemId`
+(saved measurement, note or finding) or `view` (`{}` for the current view or `set_view` fields).
+Read `replies[].links` for the saved `detail`, `subject`, `view` and any `issue`.
+Use the parent `itemId`, `replyId` and `linkIndex` to open a requested link, then `review_back`
+to return to that number. Keep missing or changed targets named; share any replacement in a new reply.
 
 Prepare evidence without moving the user: stage versions with `load` and `version: true`,
 add comparisons with `show: false`, then pass `show: false` and `view` to `measure` or
@@ -718,8 +715,16 @@ For decisions, read `status` and `list_findings` first. Create related close-ups
 Use `annotate` with the short question as `text`, a `view`, `show: false`, and e.g.
 `decision: {"options":[{"role":"Current","name":"Trimmed taper","version":"<version ID>"},{"role":"Alternative","name":"Curved arch","version":"<other version ID>"}],"evidence":["<related itemId>"]}`.
 Use `measurementId` for a question about a measurement and `comparisonId` for a pair.
-Read back the option roles, version hashes and number. Resolve with `status: "resolved"`
-or withdraw a superseded ask with `decision: null`.
+For a Toolpath comparison use `toolpathKey` instead of `version` in both options, using the
+keys from `status.toolpaths`. Give each option a distinct role and name. Read back the option
+IDs, source bindings and question number. Only the user posts a choice in Review.
+
+Read `list_findings` by `itemId` for `decision.answer` (author, optional `text`, option name,
+`optionId` and exact `version` or `toolpath`). Match `toolpath.key` and `toolpath.sha256`,
+not the displayed side or model alone. Read `replies[].choice` for the history, including
+withdrawals. An ordinary reply, the visible side and `status: "resolved"` are not answers.
+Withdraw an unanswered ask with `decision: null`. Ask a new question for different alternatives
+once the user has chosen.
 
 Find open questions with `list_findings` and `{"scope":"session","needsDecision":true,"includeMeasurements":false}`.
 Hand off `canvas.title`, `no` and the question together, e.g. **Rear · 17 — Which counterbore shape?**

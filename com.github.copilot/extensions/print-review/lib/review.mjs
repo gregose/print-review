@@ -7,7 +7,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, readFile, writeFile, rename, unlink } from "node:fs/promises";
 import path from "node:path";
 import * as M from "./measure.mjs";
-import { matchesFinding, attribution, subjectOf, SEVERITIES } from "../web/review.js";
+import { matchesFinding, attribution, subjectOf, SEVERITIES, hasAlternatives } from "../web/review.js";
 export { SEVERITIES, STATUSES, attribution } from "../web/review.js";
 
 export const REVIEW_SCHEMA = "print-review/review@1";
@@ -46,6 +46,47 @@ const shortId = (prefix) => `${prefix}-${randomBytes(4).toString("hex")}`;
 const now = () => new Date().toISOString();
 const r4 = (p) => p.map((v) => Math.round(v * 1e4) / 1e4);
 const isNo = (v) => Number.isInteger(v) && v > 0;
+
+// Retry identity is the request, not its resolution against a later camera or catalogue.
+export function digest(value) {
+    const json = JSON.stringify(value, (_, v) => v && typeof v === "object" && !Array.isArray(v)
+        ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
+    return createHash("sha256").update(json).digest("hex");
+}
+
+// Names, roles, and the displayed side can change without changing the source.
+export function identifiedOption(option) {
+    const { version, toolpath } = option;
+    const optionId = digest(version ? ["version", version.source, version.sha256] : ["toolpath", toolpath]);
+    return { ...option, optionId };
+}
+
+// The answer is a projection of the append-only conversation, never an editable field.
+export function decisionOf(entry) {
+    if (!entry.decision) return;
+    const options = entry.decision.options.map(identifiedOption);
+    const evidence = entry.decision.evidence ?? [];
+    const revision = digest({ text: entry.text, options, evidence });
+    const latest = entry.replies?.findLast((r) => r.choice);
+    const decision = { options, evidence, revision, lastChoiceId: latest?.replyId ?? null };
+    if (latest && !latest.choice.withdraw) {
+        const { replyId, createdBy, createdAt, text, choice } = latest;
+        decision.answer = { replyId, createdBy, createdAt, text, ...choice.option };
+    }
+    return decision;
+}
+
+function bindChoice(parent, request) {
+    const question = decisionOf(parent);
+    if (!hasAlternatives(question) || request.revision !== question.revision || request.previous !== question.lastChoiceId) {
+        throw new M.MeasureError("discussion_changed", "The question or choice changed. Review it before posting.");
+    }
+    const { revision, previous, optionId, withdraw } = request;
+    if (withdraw === true && optionId === undefined && question.answer) return { revision, previous, withdraw: true };
+    const option = question.options.find((o) => o.optionId === optionId);
+    if (!option || withdraw !== undefined) throw new M.MeasureError("input_invalid", "Choose a named option.");
+    return { revision, previous, option };
+}
 
 // Same measurement request: equal apart from label and show, numbers within 1e-6 (mm).
 const SAME_IGNORES = new Set(["label", "show"]);
@@ -248,6 +289,7 @@ export class ReviewDocument {
         // A random token rather than the time, so two writes in the same millisecond still differ.
         this.syncedAt = null;
         this.savedAnnotations = new Map();
+        this.savedMeasurements = new Set();
         this.revision = null;
         this.mergeNote = null;
         this.comparisons = undefined;
@@ -282,9 +324,10 @@ export class ReviewDocument {
 
     // Annotation edits replace top-level fields. Remember their previous values so
     // a later visibility edit, for example, doesn't undo a resolution in another panel.
-    rememberSaved(revision, annotations = this.annotations) {
+    rememberSaved(revision, annotations = this.annotations, measurements = this.measurements) {
         this.syncedAt = revision;
         this.savedAnnotations = new Map(annotations.map((a) => [a.id, { ...a }]));
+        this.savedMeasurements = new Set(measurements.map((m) => m.id));
     }
 
     // Gives every entry a unique `no`. Entries are walked measurements first, then annotations, each in
@@ -332,7 +375,8 @@ export class ReviewDocument {
                 }
                 const source = result.sliceKey ? { sliceKey: result.sliceKey, modelHash: result.modelHash } : {};
                 if (result.comparisonId) entry.comparisonId = result.comparisonId;
-                if (entry.analysis?.featureKey !== featureKey) added = true;
+                if (entry.analysis?.featureKey !== featureKey || entry.analysis?.observed?.transect !== observed?.transect
+                    || entry.analysis?.status !== rule.status) added = true;
                 entry.analysis = { ...rule, ...source, label, location, observed, ...(featureKey && { featureKey }) };
                 if (!entry.view && viewFor) {
                     entry.view = viewFor(entry.analysis);
@@ -396,7 +440,7 @@ export class ReviewDocument {
         this.nextNo = Math.max(this.nextNo, saved.nextNo);
         this.numberEntries([...this.measurements, ...this.annotations].filter((e) => !local.includes(e)));
         this.createdAt = saved.createdAt ?? this.createdAt;
-        this.rememberSaved(saved.revision, saved.annotations);
+        this.rememberSaved(saved.revision, saved.annotations, saved.measurements);
         this.restoredFrom = "session";
         if (unsaved || saved.migrated || saved.unnumbered) await this.persist();
         return true;
@@ -505,11 +549,12 @@ export class ReviewDocument {
 
     // Append to the stored parent, never to a panel's possibly stale copy. No reply
     // is visible in memory (or eligible for a later autosave) until replace succeeds.
-    async reply({ itemId, text, replyId = randomUUID() }, createdBy) {
-        if (typeof itemId !== "string" || !itemId || typeof text !== "string" || !text.trim() || text.length > 2000 ||
+    async reply({ itemId, text, replyId = randomUUID(), links }, createdBy, { bindLinks, choice, verifyChoice }) {
+        if (typeof itemId !== "string" || !itemId || typeof text !== "string" || (!choice && !text.trim()) || text.length > 2000 ||
             typeof replyId !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(replyId)) {
             throw new M.MeasureError("input_invalid", "A reply needs an itemId, text and a valid reply ID.");
         }
+        if (choice && (createdBy !== "user" || links !== undefined)) throw new M.MeasureError("input_invalid", "Post choices from Review.");
         const file = this.sessionFile;
         if (!file) throw new M.MeasureError("workspace_unavailable", "Saving a reply requires a session workspace.");
         return writeReview(file, async () => {
@@ -519,12 +564,21 @@ export class ReviewDocument {
             if (!parent) throw new M.MeasureError("not_found", "This note or finding is unavailable.");
             const replies = parent.replies ?? [];
             const existing = replies.find((r) => r.replyId === replyId);
-            if (existing && (existing.createdBy !== createdBy || existing.text !== text.trim())) {
+            const linkRequest = links === undefined ? undefined : digest(links);
+            const recorded = existing?.choice;
+            const sameChoice = !recorded && !choice || (recorded && choice && recorded.revision === choice.revision
+                && recorded.previous === choice.previous && recorded.withdraw === choice.withdraw && recorded.option?.optionId === choice.optionId);
+            if (existing && (!sameChoice || existing.createdBy !== createdBy || existing.text !== text.trim() || existing.linkRequest !== linkRequest)) {
                 throw new M.MeasureError("input_invalid", "That reply ID already belongs to a different message.");
             }
             if (!existing) {
+                const evidence = links === undefined ? {} : { links: await bindLinks(links, saved), linkRequest };
+                if (choice) {
+                    evidence.choice = bindChoice(parent, choice);
+                    if (!choice.withdraw) await verifyChoice(parent, saved);
+                }
                 const createdAt = now();
-                replies.push({ replyId, createdBy, createdAt, text: text.trim() });
+                replies.push({ replyId, createdBy, createdAt, text: text.trim(), ...evidence });
                 parent.replies = replies;
                 await writeJson(file, { ...saved.raw, updatedAt: createdAt, revision: randomUUID() });
             }
@@ -532,15 +586,23 @@ export class ReviewDocument {
         });
     }
 
-    async persist(removal) {
+    async persist(removal, edit) {
         const file = this.sessionFile;
         if (!file) return null;
-        return writeReview(file, () => this.persistLocked(file, removal));
+        return writeReview(file, () => this.persistLocked(file, removal, edit));
     }
 
-    async persistLocked(file, removal) {
+    async persistLocked(file, removal, edit) {
         const saved = await this.readSaved();
         if (!saved && ["error", "foreign"].includes(this.savedStatus)) throw new Error("Could not read the saved review.");
+        const current = edit && saved?.annotations.find((a) => a.itemId === edit.itemId);
+        if (edit && (edit.decision || current?.decision || this.annotations.find((a) => a.id === edit.id)?.decision)) {
+            const question = current && decisionOf(current);
+            if (!current || current.text !== edit.text || question?.revision !== decisionOf(edit)?.revision) {
+                throw new M.MeasureError("discussion_changed", "The question changed. Review it before editing.");
+            }
+            if (question?.answer) throw new M.MeasureError("discussion_changed", "This question has a choice. Ask a new question.");
+        }
         // Replies are append-only. Check the offered tail under the same lock as the deletion.
         if (removal) {
             const { entry, lastReplyId } = removal;
@@ -582,11 +644,16 @@ export class ReviewDocument {
                         }
                     } else if (entry.view) own.view = entry.view;
                     if (entry.replies) own.replies = entry.replies;
+                    if ((entry.replies?.length || entry.decision) && entry.view?.compare && !own.view?.compare) {
+                        own.view = entry.view;
+                        own.subject = entry.subject;
+                    }
                     if (unnumbered(own) !== unnumbered(entry)) clashes++;
                 }
                 return [...extra, ...local];
             };
-            this.measurements = merge(this.measurements, saved.measurements).slice(-MAX_MEASUREMENTS);
+            this.measurements = merge(this.measurements, saved.measurements)
+                .filter((m) => !this.savedMeasurements.has(m.id) || inFile.has(m.id)).slice(-MAX_MEASUREMENTS);
             this.annotations = merge(this.annotations, saved.annotations)
                 .filter((a) => !this.savedAnnotations.has(a.id) || inFile.has(a.id));
             this.mergeAnalysis(saved);
@@ -628,8 +695,9 @@ export class ReviewDocument {
     }
 
     // A shown measurement made from the same request, if any.
-    findSameMeasurement(input, hashes) {
+    findSameMeasurement(input, hashes, placement) {
         return this.measurements.find((m) => m.visible && m.kind === input?.kind && sameMeasurementInput(m.input, input)
+            && (!placement || (m.subject?.type === "version" && sameValue(m.view?.placement, placement)))
             && (!hashes || sameValue(m.result.layers.map((l) => l.inputHash), hashes))) ?? null;
     }
 
@@ -714,7 +782,7 @@ export class ReviewDocument {
 
 // Copies with each item's subject, derived for older items without rewriting them.
 export function withSubjects({ annotations, measurements }, context) {
-    const add = (entry) => ({ ...entry, subject: subjectOf(entry, context) });
+    const add = (entry) => ({ ...entry, subject: subjectOf(entry, context), ...(entry.decision && { decision: decisionOf(entry) }) });
     return { annotations: annotations.map(add), measurements: measurements.map(add) };
 }
 

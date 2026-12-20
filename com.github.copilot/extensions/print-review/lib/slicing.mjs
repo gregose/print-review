@@ -17,7 +17,8 @@ import { installedProfile, resolutionChanges, shareJobProfile, storeProfile } fr
 import { metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { headerAmount, headerTotals, parseGcode } from "./gcode.mjs";
 import { readConfigBlock } from "./settings.mjs";
-import { readSliceFolder } from "./toolpath.mjs";
+import { readJsonBytes, readSliceFolder } from "./toolpath.mjs";
+import { trialWorkspace } from "./trials.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 import { listSettings, profileKeys, tuningCatalog } from "./slicer/tuning.mjs";
@@ -219,7 +220,8 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     }
     if (Array.isArray(modifiers) && modifiers.length === 1) modifiers = [await readModifierMask(modifiers[0], checkout)];
     const verifiedCatalog = await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
-    if (profile) await storeProfile(workspace, resolved);
+    const output = input.trial ? await trialWorkspace(workspace) : workspace;
+    if (profile && !input.trial) await storeProfile(workspace, resolved);
     const result = await selected.run({
         engine,
         catalog: verifiedCatalog,
@@ -231,7 +233,7 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         modifiers,
         checkLocal: (presets, modifier) => probe(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
         placement: input.placement === undefined ? placements?.get(sourceKey) : input.placement,
-        artifactRoot: path.join(workspace, "files", "print-review", "slices"),
+        artifactRoot: path.join(output, "files", "print-review", "slices"),
         spawn,
         timeoutMs,
         verify,
@@ -245,8 +247,13 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         summary.tools = metrics.tools;
         summary.filamentChanges = metrics.totals.filamentChanges;
     }
-    shareJobProfile(workspace, resolved);
-    return { ...summary, toolpathKey: `slice:${summary.sliceId}`, profileId: resolved.profileId, ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
+    let toolpathKey = `slice:${summary.sliceId}`;
+    if (input.trial) {
+        const header = await readJsonBytes(path.join(result.artifactDir, "job.json"), "job.json");
+        toolpathKey = `trial:${summary.sliceId}:${header.sha256}`;
+        summary.trial = true;
+    } else shareJobProfile(workspace, resolved);
+    return { ...summary, toolpathKey, profileId: resolved.profileId, ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };

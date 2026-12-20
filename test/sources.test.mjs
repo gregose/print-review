@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
 
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
-const { readDiffFolder, readSource, resolveCheckout, resolveWriteTarget } = await import("../com.github.copilot/extensions/print-review/lib/sources.mjs");
+const { placementSource, readDiffFolder, readSource, resolveCheckout, resolveWriteTarget, revealModel } = await import("../com.github.copilot/extensions/print-review/lib/sources.mjs");
 
 const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -49,6 +49,31 @@ test("reads working-tree files and keeps relative paths inside the checkout", as
     await assert.rejects(readSource("models/part.obj", dir), { code: "path_invalid" });
     await assert.rejects(readSource("models/missing.stl", dir), { code: "file_not_found" });
     await assert.rejects(readSource("models/part.stl", null), { code: "checkout_required" });
+});
+
+test("Finder reveals only the unchanged loaded local STL as one absolute argument", async (t) => {
+    const root = tempDir(t);
+    const spec = { path: "part 1 (left).stl" };
+    const file = path.join(root, spec.path);
+    writeFileSync(file, binaryStl(boxTriangles()));
+    const { origin } = await readSource(spec, root);
+    const layer = { spec, root, info: { source: origin }, sourceKey: placementSource(origin, root) };
+    const calls = [];
+    const launch = (program, args, options, done) => { calls.push([program, args]); done(null); };
+    await revealModel(layer, "darwin", launch);
+    assert.deepEqual(calls, [["/usr/bin/open", ["-R", file]]]);
+    await assert.rejects(revealModel(layer, "darwin", (p, a, o, done) => done(new Error("failed"))), { code: "reveal_failed" });
+    await assert.rejects(revealModel(layer, "linux", launch), { code: "unsupported" });
+    await assert.rejects(revealModel(undefined, "darwin", launch), { code: "source_unavailable" });
+    await assert.rejects(revealModel({ ...layer, group: "diff" }, "darwin", launch), { code: "source_unavailable" });
+    for (const kind of ["git", "pinned"]) {
+        await assert.rejects(revealModel({ ...layer, info: { source: { ...origin, kind } } }, "darwin", launch), { code: "source_unavailable" });
+    }
+    renameSync(file, `${file}.moved`);
+    await assert.rejects(revealModel(layer, "darwin", launch), { code: "file_not_found" });
+    writeFileSync(file, binaryStl(boxTriangles([0, 0, 0], [2, 2, 2])));
+    await assert.rejects(revealModel(layer, "darwin", launch), { code: "model_changed" });
+    assert.equal(calls.length, 1);
 });
 
 test("reads a file at a git ref and rejects unsafe refs", async (t) => {

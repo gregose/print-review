@@ -3,22 +3,12 @@
 import { boundedData } from "./toolpath.mjs";
 import { checkPresets, normalizeValue, requestedText, sameValue, specOf } from "./settings.mjs";
 
-export const KEY_SETTINGS = [
-    ["layer_height", "Layer height"], ["initial_layer_print_height", "First layer height"], ["wall_loops", "Walls"],
-    ["sparse_infill_density", "Infill"], ["sparse_infill_pattern", "Infill pattern"], ["top_shell_layers", "Top layers"],
-    ["bottom_shell_layers", "Bottom layers"], ["nozzle_diameter", "Nozzle"], ["nozzle_temperature", "Nozzle temperature"],
-    ["curr_bed_type", "Plate"], ["enable_support", "Supports"], ["filament_type", "Material"],
-];
-const SETTING_LABELS = new Map(KEY_SETTINGS);
+import { overrideLabel, settingName as settingLabel } from "../web/comparison.js";
+export { KEY_SETTINGS } from "../web/comparison.js";
+export { overrideLabel, settingLabel };
 const BOOKKEEPING = new Set(["different_settings_to_system", "inherits", "inherits_group", "print_settings_id",
     "printer_settings_id", "filament_settings_id", "compatible_printers", "compatible_prints", "setting_id", "name", "version"]);
 export const isBookkeeping = (key) => BOOKKEEPING.has(key) || specOf(key)?.group === "presets";
-
-export function settingLabel(key) {
-    if (SETTING_LABELS.has(key)) return SETTING_LABELS.get(key);
-    const words = String(key).replace(/_/g, " ").trim();
-    return words.charAt(0).toUpperCase() + words.slice(1);
-}
 
 const text = (v) => typeof v === "string" && v.trim() ? v.trim() : null;
 const wrapper = (name) => typeof name === "string" && /^print-review (machine|process|filament \d+)$/.test(name);
@@ -55,12 +45,6 @@ export function poseLabel(placement) {
         .filter(([, v]) => Number.isFinite(v) && n(v) !== 0).map(([axis, v]) => `${axis} ${n(v)}°`);
     if (turns.length) parts.push(`${parts.length ? "turned" : "rotated"} ${turns.join(", ")}`);
     return parts.length ? parts.join(", ") : null;
-}
-
-export function overrideLabel(overrides) {
-    const entries = Object.entries(overrides);
-    const shown = entries.slice(0, 3).map(([k, v]) => `${settingLabel(k)} ${typeof v === "object" ? JSON.stringify(v) : v}`);
-    return shown.length ? `${shown.join(", ")}${entries.length > 3 ? ` +${entries.length - 3}` : ""}` : null;
 }
 
 const mm = (v) => Number.isFinite(v) ? String(Number(v.toFixed(3))) : "?";

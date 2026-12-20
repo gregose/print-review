@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -685,6 +687,34 @@ test("another editor's changes win both before publication and during rollback",
         await assert.rejects(save(update), { code: "preset_conflict" });
         assert.equal(readFileSync(file, "utf8"), "concurrent edit");
     }
+});
+
+test("two edits racing rollback keep both revisions and the original backup", async (t) => {
+    const { dir, file, bytes, save, update } = await calibration(t, () => "0.96");
+    const target = await fs.realpath(file);
+    const rename = fs.rename;
+    let moves = 0;
+    const hook = t.mock.method(fs, "rename", async (from, to) => {
+        if (from !== target || ++moves !== 2) return rename(from, to);
+        writeFileSync(file, "edit just before rollback");
+        await rename(from, to);
+        writeFileSync(file, "new occupant");
+    });
+    syncBuiltinESMExports();
+    t.after(() => {
+        hook.mock.restore();
+        syncBuiltinESMExports();
+    });
+    await assert.rejects(save(update), (error) => {
+        assert.equal(error.code, "preset_conflict");
+        const recovery = readdirSync(dir).find((f) => f.startsWith(".print-review-"));
+        assert.equal(readFileSync(file, "utf8"), "new occupant");
+        assert.deepEqual(readFileSync(path.join(dir, recovery, "previous.bak")), bytes);
+        const displaced = path.join(recovery, "unverified.bak");
+        assert.equal(readFileSync(path.join(dir, displaced), "utf8"), "edit just before rollback");
+        assert.ok(error.message.includes(displaced));
+        return true;
+    });
 });
 
 test("account changes cannot redirect creation, replay or rollback to a same-named preset", async (t) => {

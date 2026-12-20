@@ -252,13 +252,18 @@ async function publish(file, target) {
 
 // A hash check followed by rename over the target could discard a concurrent
 // editor's save. Claim the actual file first and check the bytes we moved.
-async function claim(target, destination, hash) {
+async function claim(target, destination, hash, root) {
     if (digest(await readLocalFile(target)) !== hash) throw changed();
     await rename(target, destination);
     try {
         if (digest(await readLocalFile(destination)) !== hash) throw changed();
     } catch (error) {
-        await publish(destination, target);
+        try {
+            await publish(destination, target);
+        } catch (restore) {
+            const reason = restore instanceof CanvasError ? restore.message : restore.code;
+            throw conflict(`${reason}. Displaced file: ${path.relative(root, destination)}`);
+        }
         throw error;
     }
 }
@@ -278,7 +283,7 @@ async function replacePreset({ store, base, name, bytes, previous, sidecar, veri
         if ((await activeStore(store.home)).id !== store.id) throw switched();
         if (await filamentDir(store, base) !== dir || await sidecarHash(dir, name, store.folder) !== sidecar) throw changed();
         if (previous) {
-            await claim(target, prior, previous);
+            await claim(target, prior, previous, root);
             claimed = true;
         }
         await publish(next, target);
@@ -289,7 +294,9 @@ async function replacePreset({ store, base, name, bytes, previous, sidecar, veri
         if (!claimed && !installed) throw error;
         try {
             if (await filamentDir(store, base) !== dir) throw changed();
-            if (installed) await claim(target, next, digest(bytes));
+            // A racing edit can land here. Never put it in the staging file removed by finally.
+            const displaced = path.join(privateDir, "unverified.bak");
+            if (installed) await claim(target, displaced, digest(bytes), root);
             if (claimed) {
                 const original = await readLocalFile(prior);
                 if (digest(original) !== previous) throw changed();
@@ -297,6 +304,7 @@ async function replacePreset({ store, base, name, bytes, previous, sidecar, veri
                 await writeFile(restore, original, { flag: "wx", mode: 0o600, flush: true });
                 await publish(restore, target);
             }
+            if (installed) await unlink(displaced);
         } catch (rollback) {
             const reason = rollback instanceof CanvasError ? rollback.message : rollback.code;
             throw new CanvasError("preset_conflict", `Could not roll back ${name}: ${reason}.${backup ? ` Backup: ${backup.file}` : ""}`);

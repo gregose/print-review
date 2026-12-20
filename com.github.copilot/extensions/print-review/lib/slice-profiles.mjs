@@ -29,12 +29,17 @@ export const presetHash = (preset) => preset.sha256 ?? digest(sorted(preset._con
 
 // The replayable values stay in the runner's wire format. Only the identity uses
 // typed values, so e.g. 0.20 and 0.2 agree but 20 and 20% don't.
-function identity({ engine, machine, process, filaments, vendors, overrides }) {
+function identity({ engine, machine, process, filaments, filamentIds, vendors, overrides }) {
     const settings = sorted(overrides).map(([key, raw]) => {
         const { type, itemType, value } = normalizeValue(key, requestedText(raw));
         return [key, type, itemType, value];
     });
-    return `profile:${digest(["print-review/recipe@1", engine, machine, process, filaments, vendors, settings])}`;
+    return `profile:${digest(["print-review/recipe@1", engine, machine, process, filaments, vendors, settings, ...(filamentIds ? [filamentIds] : [])])}`;
+}
+
+function localIds(filaments) {
+    const filamentIds = filaments.map((f) => f.local?.presetId ?? null);
+    return filamentIds.some(Boolean) ? { filamentIds } : {};
 }
 
 export function profileFromJob(job) {
@@ -45,11 +50,11 @@ export function profileFromJob(job) {
     const overrides = recordedOverrides(job.overrides);
     if (!overrides) return null;
     const slots = [p.machine, p.process, ...p.filaments];
-    if (!slots.every(object)) return null;
+    if (!slots.every(object) || job.buildPlate !== undefined || p.filaments.some((f) => f.patch)) return null;
     const names = engine === "orca" ? presetRows(job).map((r) => r.requested) : slots.map((s) => text(s.name));
     if (names.length !== slots.length || !names.every(Boolean)) return null;
     const [machine, process, ...filaments] = names;
-    const recipe = { engine, machine, process, filaments, vendors: slots.map((s) => text(s.vendor)), overrides };
+    const recipe = { engine, machine, process, filaments, ...localIds(p.filaments), vendors: slots.map((s) => text(s.vendor)), overrides };
     const source = p.source;
     const resolution = {
         version: text(job.engine.version), format: text(source?.format), vendor: text(source?.vendor),
@@ -62,7 +67,7 @@ export function installedProfile(engine, catalog, presets, overrides) {
     const { machine, process, filaments } = presets;
     const slots = [machine, process, ...filaments];
     const recipe = { engine: engine.id, machine: machine.name, process: process.name, filaments: filaments.map((s) => s.name),
-        vendors: slots.map((s) => text(s.vendor)), overrides };
+        ...localIds(filaments), vendors: slots.map((s) => text(s.vendor)), overrides };
     const resolution = {
         version: engine.version, format: engine.id === "orca" ? "orca-opc" : "bambu-json", vendor: machine.vendor,
         sourceVersion: text(catalog.vendors?.[machine.vendor]?.version), hashes: slots.map(presetHash),
@@ -112,6 +117,8 @@ export async function readProfiles(workspace) {
         for (const p of data.profiles) {
             if (!object(p) || !["orca", "bambu"].includes(p.engine) || !text(p.machine) || !text(p.process) ||
                 !Array.isArray(p.filaments) || !p.filaments.length || !p.filaments.every(text) ||
+                (p.filamentIds !== undefined && (!Array.isArray(p.filamentIds) || p.filamentIds.length !== p.filaments.length ||
+                    !p.filamentIds.every((id) => id === null || /^orca-local:[a-f0-9]{64}$/.test(id)))) ||
                 !Array.isArray(p.vendors) || p.vendors.length !== p.filaments.length + 2 ||
                 !recordedOverrides(p.overrides) || !Array.isArray(p.resolution?.hashes) || p.resolution.hashes.length !== p.vendors.length ||
                 (p.name != null && !text(p.name)) || identity(p) !== p.profileId || ids.has(p.profileId)) throw new Error("invalid recipe");

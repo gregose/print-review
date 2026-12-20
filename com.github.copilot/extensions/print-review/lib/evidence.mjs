@@ -18,7 +18,7 @@ import { MASK_FILE, MASK_KIND } from "./masks.mjs";
 import { checkJobTarget, publishTrials, TRIALS, trialWorkspace } from "./trials.mjs";
 import { readSliceFolder, readJsonBytes, gcodeFrom3mf, boundedData } from "./toolpath.mjs";
 import { resolveFile } from "./sources.mjs";
-import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, requestedText, sameDryingValue, sameValue, specOf } from "./settings.mjs";
+import { readConfigBlock, effectiveSettings, checkOverrides, checkPresets, normalizeValue, requestedText, sameDryingValue, sameValue, settingSource, specOf } from "./settings.mjs";
 
 export const SETTINGS_REPORT_SCHEMA = "print-review/settings-report@1";
 export const COMPARE_REPORT_SCHEMA = "print-review/compare-report@1";
@@ -135,15 +135,22 @@ export async function readSliceArtifact(dir, { compareCommands = false, target, 
     const raw = await readArtifacts(dir, read.job, files);
     let tp;
     const commands = compareCommands ? createHash("sha256") : null;
+    const m900K = new Set();
     try {
-        tp = await parseGcode(gcode, { onCommand: commands ? (line) => commands.update(`${line}\n`) : undefined });
+        tp = await parseGcode(gcode, { onCommand: commands ? (line) => {
+            commands.update(`${line}\n`);
+            if (line.startsWith("M900 ") && m900K.size < 16) {
+                const match = /\sK(\d+(?:\.\d+)?)(?:\s|$)/.exec(line);
+                if (match && Number.isFinite(Number(match[1]))) m900K.add(Number(match[1]));
+            }
+        } : undefined });
     } catch (error) {
         throw new CanvasError("gcode_invalid", `Could not parse the G-code: ${error.message}`);
     }
     return {
         job: read.job, jobSha256: read.jobSha256, file: read.file, sha256: read.sha256, plate, transform: read.transform,
         verified: typeof read.job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp,
-        commandHash: commands?.digest("hex"), modifier: read.modifier,
+        commandHash: commands?.digest("hex"), m900K: [...m900K], modifier: read.modifier,
     };
 }
 
@@ -595,7 +602,7 @@ const MEASURED_PRINT = unavailable("the toolpath has no recorded print time from
 function settingsView(art) {
     const overrides = overridesOf(art.job);
     if (!art.config) return null;
-    const effective = effectiveSettings(art.config.entries, overrides);
+    const effective = effectiveSettings(art.config.entries, overrides, art.job.buildPlate);
     const overrideChecks = checkOverrides(art.config.entries, overrides);
     const assignment = overrideChecks.find((o) => o.key === "model_filament");
     if (assignment && assignment.status === "unavailable") {
@@ -623,22 +630,29 @@ function settingsView(art) {
 }
 
 /** inspect_settings: requested input (job.json) against the effective settings in the G-code. */
-export async function inspectSettings(input, { workspace, checkout, target }) {
+export async function inspectSettings(input, { workspace, checkout, target, requireComplete = false }) {
     const { dir, shown } = target ?? await resolveSliceDir(input, { workspace, checkout });
     if (input.keys !== undefined && (!Array.isArray(input.keys) || input.keys.length > LIMITS.keys || !input.keys.every((k) => typeof k === "string" && /^[A-Za-z0-9_.\-[\]]{1,128}$/.test(k)))) {
         throw new CanvasError("input_invalid", `keys must be a list of up to ${LIMITS.keys} config key names`);
     }
     const art = await readSliceArtifact(dir, { target });
     const view = settingsView(art);
+    if (requireComplete) {
+        const gaps = designEvidence(art, view);
+        if (gaps.length) throw new CanvasError("preset_unverified", gaps.join("; "));
+    }
     if (!view) {
         throw new CanvasError("gcode_invalid", "The G-code has no slicer config block (; CONFIG_BLOCK_START or ; prusaslicer_config), so its effective settings can't be read");
     }
     const metrics = metricsOf(art, { includeLayers: false });
     const overrides = overridesOf(art.job);
+    const { buildPlate } = art.job;
+    const requested = { profiles: art.job.profiles ?? null, overrides, ...(buildPlate && { buildPlate }) };
+    const allSettings = Object.fromEntries([...art.config.entries].map(([key, raw]) => [key, { ...normalizeValue(key, raw), source: settingSource(key, overrides, buildPlate) }]));
     const keys = {};
     for (const key of input.keys ?? []) {
-        keys[key] = art.config.entries.has(key)
-            ? { ...normalizeValue(key, art.config.entries.get(key)), source: Object.hasOwn(overrides, key) ? "override" : "preset" }
+        keys[key] = Object.hasOwn(allSettings, key)
+            ? allSettings[key]
             : { status: "unavailable", reason: "not in the G-code config block" };
     }
     const engine = engineOf(art.job);
@@ -648,7 +662,6 @@ export async function inspectSettings(input, { workspace, checkout, target }) {
         sliceRunMs: num(art.job.durationMs) === null ? unavailable("job.json has no durationMs")
             : { value: art.job.durationMs, source: "job.json durationMs: elapsed time of the slicer run" },
     };
-    const allSettings = Object.fromEntries([...art.config.entries].map(([key, raw]) => [key, { ...normalizeValue(key, raw), source: Object.hasOwn(overrides, key) ? "override" : "preset" }]));
     const id = identity(art, target?.folder ?? shown);
     const local = art.job.modifiers ? {
         modifierDigest: art.job.modifierDigest, exportEligible: editableModifier(art.job) && Boolean(art.raw.bambuResult),
@@ -657,7 +670,7 @@ export async function inspectSettings(input, { workspace, checkout, target }) {
     } : {};
     const report = await saveReport(workspace, bindingName("settings", art.jobSha256, art.sha256), {
         schema: SETTINGS_REPORT_SCHEMA, createdAt: new Date().toISOString(), slice: id, engine, ...local,
-        requested: { profiles: art.job.profiles ?? null, overrides }, presets: view.presets, overrides: view.overrideChecks,
+        requested, presets: view.presets, overrides: view.overrideChecks,
         mismatches: view.mismatches, unavailable: view.missing, derived: view.effective.derived, time, support: metrics.support, auxiliary: metrics.auxiliary,
         materials: metrics.materials, tools: metrics.tools, filamentChanges: metrics.totals.filamentChanges,
         config: { format: art.config.format, closed: art.config.closed, truncated: art.config.truncated, settings: allSettings },
@@ -667,10 +680,11 @@ export async function inspectSettings(input, { workspace, checkout, target }) {
         slice: id,
         engine,
         ...local,
-        requested: boundedData({ note: "job.json: the profiles and overrides that were asked for", profiles: art.job.profiles ?? null, overrides }),
+        requested: boundedData({ note: buildPlate ? "job.json: the requested slice setup" : "job.json: the profiles and overrides that were asked for", ...requested }),
         presets: boundedData(view.presets),
         effective: {
-            note: "G-code config block: the values the slicer used. source is override (requested in job.json) or preset (inherited, not overridden).",
+            note: buildPlate ? "G-code config block: the values the slicer used. The build plate comes from the project, not the filament preset."
+                : "G-code config block: the values the slicer used. source is override (requested in job.json) or preset (inherited, not overridden).",
             format: art.config.format,
             keys: art.config.entries.size,
             ...(art.config.truncated || !art.config.closed ? { warning: "the config block was cut short or not closed; some keys may be missing" } : {}),
@@ -704,6 +718,7 @@ function check(name, baseline, candidate, equal = (x, y) => JSON.stringify(x) ==
 
 function presetIdentity(p) {
     if (!p || p.status === "unavailable" && !p.observed?.settingsId) return null;
+    if (p.requested?.local) return { requested: p.requested.local.name, observed: p.observed?.settingsId, presetId: p.requested.local.presetId };
     return { requested: p.requested?.inherits ?? p.requested?.name ?? null, observed: p.observed?.inherits ?? p.observed?.settingsId ?? null };
 }
 
@@ -730,6 +745,7 @@ function comparability(a, b, va, vb) {
         check("filament presets", va ? va.presets.filaments.map(presetIdentity) : null, vb ? vb.presets.filaments.map(presetIdentity) : null, undefined, "the presets are not recorded"),
     ];
     const ha = profileHashes(a.job), hb = profileHashes(b.job);
+    if (a.job.buildPlate || b.job.buildPlate) checks.push(check("build plate", a.job.buildPlate, b.job.buildPlate));
     if (ha || hb) checks.push(check("preset contents", ha, hb, undefined, "only one toolpath records expanded preset hashes"));
     if (isObject(a.job.profiles?.source) || isObject(b.job.profiles?.source)) {
         checks.push(check("profile source", a.job.profiles?.source ?? null, b.job.profiles?.source ?? null, undefined, "only one toolpath records its profile source"));
@@ -737,7 +753,7 @@ function comparability(a, b, va, vb) {
     checks.push({ name: "G-code hashes", status: a.verified && b.verified ? "verified" : "unverified",
         ...(a.verified && b.verified ? {} : { reason: "job.json lacks a G-code sha256, so the output can't be tied to the job" }) });
     const status = Object.fromEntries(checks.map((c) => [c.name, c.status]));
-    const inputsSame = ["model", "placement", "engine"].every((n) => status[n] === "same");
+    const inputsSame = ["model", "placement", "engine"].every((n) => status[n] === "same") && (status["build plate"] ?? "same") === "same";
     const presetsSame = ["machine preset", "process preset", "filament presets"].every((n) => status[n] === "same")
         && (status["preset contents"] ?? "same") === "same" && (status["profile source"] ?? "same") === "same";
     const verified = status["G-code hashes"] === "verified";
@@ -795,7 +811,9 @@ function designEvidence({ job, config, tp, transform, verified, modifier }, view
     if (inheritsGroup?.note) gaps.push("Preset inheritance incomplete");
     const presets = [["Printer", machine], ["Process", process], ...filaments.map((p, i) => [`Filament ${i + 1}`, p])];
     for (const [name, p] of presets) {
-        if (p.status !== "match" || !named(p.requested?.name) || ((p.observed.inherits || engine.id === "orca") && !named(p.requested.inherits)) ||
+        const localRoot = name.startsWith("Filament ") && p.requested?.local?.name === p.requested?.name &&
+            /^orca-local:[a-f0-9]{64}$/.test(p.requested?.local?.presetId) && !p.requested.inherits && !p.observed.inherits;
+        if (p.status !== "match" || !named(p.requested?.name) || ((p.observed.inherits || (engine.id === "orca" && !localRoot)) && !named(p.requested.inherits)) ||
             (p.requested.inherits && p.requested.inherits !== p.requested.name && p.observed.inherits !== p.requested.inherits)) {
             gaps.push(`${name} preset ${p.status === "mismatch" ? "mismatch" : "unverified"}`);
         }
@@ -1155,6 +1173,10 @@ export async function compareSlices(input, { workspace, checkout, targets = {} }
     }
     const modifiers = regionChanges(a, b, comp);
     settings.effect = settingEffect(a, b, va, vb, comp, settings);
+    if (input.trial && [a, b].every((art) => art.job.engine?.id === "orca" && art.commandHash && art.verified && art.tp.moves)) {
+        settings.commands = a.commandHash === b.commandHash ? "unchanged" : "changed";
+        if (a.m900K.length || b.m900K.length) settings.m900K = { baseline: a.m900K, candidate: b.m900K };
+    }
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
     const support = materialComparison(ma.support, mb.support);
@@ -1257,7 +1279,7 @@ export function sliceOverview(art) {
     };
     const overrides = overridesOf(art.job);
     const settings = entries ? KEY_SETTINGS.filter(([key]) => entries.has(key)).map(([key, label]) => ({
-        key, label, value: plain(key), unit: typed(key).unit ?? null, source: Object.hasOwn(overrides, key) ? "override" : "preset",
+        key, label, value: plain(key), unit: typed(key).unit ?? null, source: settingSource(key, overrides, art.job.buildPlate),
     })) : [];
     const presets = presetRows(art.job, view?.presets);
     const metrics = metricsOf(art, { includeLayers: false });

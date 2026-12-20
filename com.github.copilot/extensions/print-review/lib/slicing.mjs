@@ -4,6 +4,7 @@
 // workspace (contract in docs/development.md).
 
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { detectBambu } from "./bambu/app.mjs";
 import { buildBambuCatalog } from "./bambu/profiles.mjs";
@@ -11,14 +12,16 @@ import { exportBambuProject } from "./bambu/export.mjs";
 import { runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
+import { saveLocalFilament, withLocalFilaments } from "./orca/filaments.mjs";
+import { checkFilamentPatch, filamentPatch, validateInactiveRows } from "./orca/filament-settings.mjs";
 import { newSliceId, normalizeOverrides, resolvePresets, runSlice } from "./orca/runner.mjs";
 import { validateMaterials } from "./slicer/materials.mjs";
-import { installedProfile, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
-import { metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
+import { installedProfile, presetHash, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
+import { compareSlices, inspectSettings, metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { headerAmount, headerTotals, parseGcode } from "./gcode.mjs";
 import { readConfigBlock } from "./settings.mjs";
 import { readJsonBytes, readSliceFolder } from "./toolpath.mjs";
-import { trialWorkspace } from "./trials.mjs";
+import { trialTarget, trialWorkspace } from "./trials.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 import { listSettings, profileKeys, tuningCatalog } from "./slicer/tuning.mjs";
@@ -56,6 +59,13 @@ export function catalogFor(engine) {
     return pending;
 }
 
+async function requestCatalog(engine, input) {
+    const factory = await catalogFor(engine);
+    if (engine.id === "bambu" || (input.type !== "filament" &&
+        !(Array.isArray(input.filaments) && input.filaments.some((name) => !factory.index.filament.has(name))))) return factory;
+    return withLocalFilaments(factory, engine.home);
+}
+
 const engineInfo = (engine) => ({
     id: engine.id,
     name: engine.name,
@@ -71,8 +81,8 @@ const engineInfo = (engine) => ({
 export async function listProfiles(input, { detect, spawn, timeoutMs, verify } = {}) {
     if (input.scope !== undefined && input.type !== "setting") throw new CanvasError("invalid_input", "scope applies to type setting");
     const selected = selectEngine(input);
-    const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
-    const catalog = await catalogFor(engine);
+    const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
+    const catalog = await requestCatalog(engine, input);
     if (input.type === "setting") {
         const result = await listSettings(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
         return { engine: engineInfo(engine), type: input.type, ...result };
@@ -114,6 +124,7 @@ export function sliceSummary({ record, artifactDir, gcode, statistics }, { works
             : `Sliced by ${engineLabel}.`,
         profiles: record.profiles,
         overrides: record.overrides,
+        ...(record.buildPlate && { buildPlate: record.buildPlate }),
         layers: header.layers ?? s.layer_count ?? null,
         maxZ: header.maxZ ?? null,
         timeS: round(s.time, 1),
@@ -169,15 +180,20 @@ export function bambuSummary({ record, artifactDir, gcode, result, warnings }, {
 }
 
 export const setupFields = ["engine", "machine", "process", "filaments", "overrides"];
+const orcaPlates = new Set(["Cool Plate", "Engineering Plate", "High Temp Plate", "Textured PEI Plate", "Textured Cool Plate", "Supertack Plate"]);
 
 export async function resolveProfile(input, { detect, profile, refresh = false } = {}) {
     if (profile) {
         if (setupFields.some((key) => input[key] !== undefined)) throw new CanvasError("invalid_input", "Give profileId or inline settings, not both");
         input = { ...input, ...Object.fromEntries(setupFields.map((key) => [key, profile[key]])) };
+        if (profile.filamentIds) input.filaments = profile.filaments.map((name, i) => profile.filamentIds[i] ?? name);
     }
     const selected = selectEngine(input);
     const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
-    const catalog = await catalogFor(engine);
+    const catalog = await requestCatalog(engine, input);
+    if (profile?.filamentIds?.some((id) => id && !catalog.index.filament.has(id))) {
+        throw new CanvasError("profile_changed", "Local filament missing or no longer readable. Check list_presets.");
+    }
     const presets = resolvePresets(catalog, input);
     const keys = await profileKeys(engine, catalog, presets);
     const overrides = normalizeOverrides(input.overrides, keys, engine.name, presets.machine);
@@ -197,9 +213,30 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     if (input.profileId !== undefined && profile?.profileId !== input.profileId) throw new CanvasError("not_found", "Unknown Slice profile");
     const [source] = input.files ?? [];
     if (!source || input.files.length !== 1) throw new CanvasError("invalid_input", "files must name exactly one STL to slice");
+    if (input.expectedSha256 !== undefined && input.filamentPatch === undefined) {
+        throw new CanvasError("invalid_input", "expectedSha256 requires a filamentPatch");
+    }
+    if (input.filamentPatch !== undefined || input.buildPlate !== undefined) {
+        if (!input.trial || input.filaments?.length !== 1 || profile ||
+            input.overrides !== undefined || input.modifiers !== undefined || (input.engine ?? "orca") !== "orca") {
+            throw new CanvasError("invalid_input", "Use buildPlate or filamentPatch in an OrcaSlicer trial with one filament and no overrides or modifiers");
+        }
+        if (input.buildPlate !== undefined && !orcaPlates.has(input.buildPlate)) {
+            throw new CanvasError("invalid_input", "Choose an OrcaSlicer build plate, for example Textured PEI Plate");
+        }
+    }
     const setup = await resolveProfile(input, { detect, profile });
     const { selected, engine, catalog, resolved } = setup;
     input = setup.input;
+    let patch, filament;
+    if (input.filamentPatch !== undefined) {
+        filament = catalog.index.filament.get(input.filaments[0]);
+        if (filament.local && (input.filaments[0] !== filament.local.presetId || !input.expectedSha256)) {
+            throw new CanvasError("invalid_input", "Use the local presetId and expectedSha256 from list_presets");
+        }
+        if (input.expectedSha256 !== filament.sha256) throw new CanvasError("preset_conflict", "The filament changed. Read list_presets again.");
+        patch = filamentPatch(input.filamentPatch, filament, catalog);
+    }
     const { buffer, label, origin } = await readSource(source, checkout);
     const sourceKey = placementSource(origin, checkout);
     if (expectedSource && sourceKey !== expectedSource) throw new CanvasError("model_changed", "The STL no longer matches the selected Version or Placement");
@@ -222,13 +259,15 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
     const verifiedCatalog = await tuningCatalog(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
     const output = input.trial ? await trialWorkspace(workspace) : workspace;
     if (profile && !input.trial) await storeProfile(workspace, resolved);
-    const result = await selected.run({
+    const job = {
         engine,
         catalog: verifiedCatalog,
         model: { positions: mesh.positions, bounds: mesh.bounds, label, path: origin.path, sha256: origin.sha256, sourceKey },
         machine: input.machine,
         process: input.process,
         filaments: input.filaments,
+        filamentPatch: patch,
+        buildPlate: input.buildPlate,
         overrides: input.overrides,
         modifiers,
         checkLocal: (presets, modifier) => probe(engine, catalog, presets, modifier, { run: selected.run, spawn, timeoutMs, verify }),
@@ -237,7 +276,8 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         spawn,
         timeoutMs,
         verify,
-    });
+    };
+    const result = await selected.run(job);
     const summary = selected.id === "bambu" ? bambuSummary(result, { workspace })
         : sliceSummary(result, { workspace, machineVendor: catalog.index.machine.get(input.machine)?.vendor });
     if (resolved.filaments.length > 1) {
@@ -252,11 +292,75 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         const header = await readJsonBytes(path.join(result.artifactDir, "job.json"), "job.json");
         toolpathKey = `trial:${summary.sliceId}:${header.sha256}`;
         summary.trial = true;
+        if (patch) {
+            const target = await trialTarget(workspace, toolpathKey);
+            const inspection = await inspectFilament(patch, { workspace, checkout, target });
+            summary.filamentPatch = checkFilamentPatch(catalog, filament, patch, inspection);
+            await validateInactiveRows(job, selected.run, summary.filamentPatch);
+        }
     } else shareJobProfile(workspace, resolved);
-    return { ...summary, toolpathKey, profileId: resolved.profileId, ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
+    return { ...summary, toolpathKey, ...(!patch && !input.buildPlate && { profileId: resolved.profileId }), ...(regionId && { regionId }), slicer: engineInfo(engine), ...(result.record.modifiers && {
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };
+}
+
+async function inspectFilament(settings, tools) {
+    const keys = [...Object.keys(settings), "filament_extruder_variant"];
+    const inspection = await inspectSettings({ trial: true, keys }, { ...tools, requireComplete: true });
+    if (Object.keys(inspection.requested.overrides).length) throw new CanvasError("preset_unverified", "Unexpected verification overrides");
+    return inspection;
+}
+
+/** Validate in isolation before publication, then replay from disk without a patch or overrides. */
+export async function saveFilamentPreset(input, { request, ...tools }) {
+    const { machine, process, orcaslicer, settings, buildPlate } = input;
+    const detect = tools.detect ?? ENGINES.orca.detect;
+    const engine = await detect({ location: orcaslicer });
+    const factory = await catalogFor(engine);
+    const job = (preset) => ({ files: request.files, placement: request.placement, machine, process, orcaslicer, buildPlate,
+        filaments: [preset.local?.presetId ?? preset.name], trial: true });
+    const run = async (preset) => {
+        const result = await slice(job(preset), tools);
+        if (result.profiles.filaments[0].sha256 !== presetHash(preset)) {
+            throw new CanvasError("preset_conflict", "The filament changed during verification");
+        }
+        const target = await trialTarget(tools.workspace, result.toolpathKey);
+        const inspection = await inspectFilament(settings, { ...tools, target });
+        return { target, inspection, profiles: result.profiles };
+    };
+    const trial = async (preset, edits) => {
+        const result = await slice({ ...job(preset), filamentPatch: edits, expectedSha256: preset.sha256 }, tools);
+        if (result.profiles.filaments[0].sourceSha256 !== presetHash(preset)) {
+            throw new CanvasError("preset_conflict", "The filament changed during the trial");
+        }
+        return result;
+    };
+    return saveLocalFilament(engine, factory, input, { baseline: run, trial, replay: async (preset, { before, preview, source, edits }) => {
+        const candidate = await run(preset);
+        const evidence = checkFilamentPatch(factory, source, edits, candidate.inspection, preset);
+        if (evidence.selected !== before.inspection.keys.filament_extruder_variant.value ||
+            !isDeepStrictEqual(evidence, preview.filamentPatch)) {
+            throw new CanvasError("preset_unverified", "The selected variant or filament values changed between trial and replay");
+        }
+        const changes = [];
+        for (const { key, effective, unavailable } of evidence.fields) {
+            const prior = before.inspection.keys[key];
+            if (!unavailable) changes.push({ key, before: prior.value ?? null, effective });
+            else if (prior.source === "preset") throw new CanvasError("preset_unverified", `Lost ${key} from the G-code config block`);
+        }
+        const targets = { baseline: before.target, candidate: candidate.target };
+        const compared = await compareSlices({ trial: true, baseline: before.target.key, candidate: candidate.target.key }, { ...tools, targets });
+        const required = ["model", "placement", "engine", "machine preset", "process preset", "profile source"];
+        if (buildPlate) required.push("build plate");
+        if (compared.settings.status !== "compared" || !required.every((name) => compared.comparability.checks.some((c) => c.name === name && c.status === "same")) ||
+            ["machine", "process"].some((key) => before.profiles[key].sha256 !== candidate.profiles[key].sha256)) {
+            throw new CanvasError("preset_unverified", "The model, placement, slicer or printer setup changed during verification");
+        }
+        return { verified: true, changes, ...evidence, ...(buildPlate && { buildPlate }), commands: compared.settings.commands, m900K: compared.settings.m900K, baseline: before.target.key,
+            trial: preview.toolpathKey, candidate: candidate.target.key,
+            inspection: candidate.inspection.report, comparison: compared.report, kind: compared.comparability.kind };
+    } });
 }
 
 /** A file name for the project from the model's label: its base name, without .stl, in safe characters. */

@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { typedSettingsFor } from "../typed-settings.mjs";
+import { listFilamentFields } from "../orca/filament-settings.mjs";
 import { PROJECT_KEYS, materialSizes, validateMaterials } from "./materials.mjs";
 import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
 import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
@@ -108,9 +109,13 @@ export async function tuningCatalog(engine, catalog, input, tools) {
 
 export async function listSettings(engine, catalog, input, tools) {
     const scope = input.scope ?? "global";
-    if (!["global", "object", "height", "volume"].includes(scope)) throw new CanvasError("invalid_input", "Expected global, object, height or volume scope");
+    if (!["global", "object", "height", "volume", "filament"].includes(scope)) throw new CanvasError("invalid_input", "Expected global, object, height, volume or filament scope");
     const presets = resolvePresets(catalog, input);
     const { machine, process, filaments } = presets;
+    if (scope === "filament") {
+        if (engine.id !== "orca" || input.filaments?.length !== 1) throw new CanvasError("invalid_input", "Select one OrcaSlicer filament preset");
+        return listFilamentFields(catalog, filaments[0], input);
+    }
     const sizes = materialSizes(presets);
     const specs = typedSettingsFor(engine.id, machine);
     const keys = scope === "global" ? await verifiedKeys(engine, catalog, presets, specs, tools) : catalog.keys;
@@ -125,6 +130,7 @@ export async function listSettings(engine, catalog, input, tools) {
         const max = spec.unit === "tool" ? filaments.length : key === "filament_map" ? machine.extruders : spec.max;
         const item = { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, presetValue };
         if (scope === "global") return { ...item, supported: source !== null, source,
+            ...(engine.id === "orca" && catalog.filamentFields.has(key) && { filamentPreset: true }),
             ...(sizes[key] && { entries: sizes[key] }),
             ...((input.scope || filaments.length > 1) && { exportEligible: engine.id === "bambu" && (source === "preset" || source === "project") }) };
         if (localCandidate(scope, key, keys)) return item;

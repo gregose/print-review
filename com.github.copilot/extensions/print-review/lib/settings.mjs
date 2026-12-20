@@ -274,8 +274,13 @@ export function inheritsGroup(raw, filamentCount) {
     return { process: items[0] || null, filaments: items.slice(1, -1).map((s) => s || null), machine: items[items.length - 1] || null };
 }
 
+export function settingSource(key, overrides, buildPlate) {
+    if (key === "curr_bed_type" && buildPlate) return "project";
+    return Object.hasOwn(overrides, key) ? "override" : "preset";
+}
+
 /** Effective important settings per group, the derived bed temperature and the important fields the config lacks. */
-export function effectiveSettings(entries, overrides = {}) {
+export function effectiveSettings(entries, overrides = {}, buildPlate) {
     const groups = {};
     const unavailable = [];
     for (const [group, specs] of Object.entries(GROUPS)) {
@@ -287,7 +292,7 @@ export function effectiveSettings(entries, overrides = {}) {
                 continue;
             }
             const value = normalizeValue(key, entries.get(key));
-            value.source = Object.hasOwn(overrides, key) ? "override" : "preset";
+            value.source = settingSource(key, overrides, buildPlate);
             out[key] = value;
         }
         groups[group] = out;
@@ -321,7 +326,8 @@ export function checkOverrides(entries, overrides) {
     return out;
 }
 
-const profileName = (p) => (p && typeof p === "object" ? { name: p.name ?? null, inherits: p.inherits ?? null } : null);
+const profileName = (p) => (p && typeof p === "object" ? { name: p.name ?? null, inherits: p.inherits ?? null,
+    ...(p.local && { local: { name: p.local.name, presetId: p.local.presetId } }) } : null);
 
 /**
  * Requested presets (job.json profiles) against those the G-code says were used. A G-code `*_settings_id`

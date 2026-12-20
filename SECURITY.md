@@ -30,11 +30,16 @@ in the extension under `com.github.copilot/extensions/print-review/`.
   under `sandbox-exec` with a deny-by-default profile: no network, no window server, Dock or
   LaunchServices, reads limited to the app, the job's input and its temporary folders, and writes
   limited to the job's temporary output and profile folders.
-- Each job uses a fresh temporary profile folder, so your own slicer profiles and settings are
-  never read or written. Overrides are checked against the slicer's known settings. A tuning key
-  missing from bundled presets must be explicitly typed and round-trip a changed value in a sandboxed
-  probe. Imported G-code never grants write access. Scripts, G-code templates, profile inputs and
-  settings that rename outputs are refused.
+- Each job uses a fresh temporary profile folder. The slicer has no access to your local preset store. Overrides are checked against the slicer's known settings. A tuning key missing from bundled presets must be explicitly typed and round-trip a changed value in a sandboxed probe. Imported G-code never grants write access. Scripts, G-code templates, profile inputs and settings that rename outputs are refused.
+
+**Local OrcaSlicer filaments** (`lib/orca/filaments.mjs`)
+- The extension uses only `app.preset_folder` from the local `OrcaSlicer.conf` to select the active account folder, or `default` when unset. It reads filament JSON and matching `.info` metadata in that folder's `filament` and `filament/base` directories. The action accepts no account or file path. Directory symlinks, linked files, non-regular files, oversized files (4 MiB configuration, 256 KiB preset, 16 KiB metadata), conflicting names and unsupported parents are refused.
+- The selected folder is part of preset identity. Creation requires the active store ID from discovery. A folder switch, a mismatched metadata owner or a changed sidecar blocks the save. Account names, configuration and sidecar contents stay out of jobs and action results.
+- Explicit saves in an account folder write the matching `.info` file to queue a create or update for OrcaSlicer. Updates retain the cloud ID and server revision. Ambiguous ownership, legacy IDs and blocked sync states stop the write. The default folder’s metadata is unchanged. Print review never contacts OrcaCloud, changes sync preferences or forces an upload.
+- Only the selected filament and any required local base are staged for the slicer. The snapshot uses known filament fields and compatibility rules, not arbitrary metadata, notes, scripts or includes. Session jobs record the preset name, identity, calibration values and hashes of the file and its resolved inheritance.
+- Trial and save patches use native option types and keys present in the signed installation's filament records. They accept bounded arrays of numbers, switches, observed enum choices and restricted text fields. The extension rejects scripts, G-code, paths, includes, compatibility, identity, inheritance, variant labels, ownership and sync metadata. It checks array lengths and validates proposed values with the isolated slicer before writing. A trial cannot change the store or become a reusable profile that silently omits the patch.
+- A calibration can select a build plate by name from OrcaSlicer's plate types. Only the temporary 3MF receives that project setting. The extension checks the plate in each slice's G-code, including the fresh replay. The plate is not a filament edit or a CLI override.
+- Only `save_filament_preset` changes the local store. It checks local source hashes and publishes complete files without overwriting a new occupant. On macOS, saves in both default and account folders use OrcaSlicer’s `user.lock` during file replacement and recovery. Updates keep the original preset and any replaced sidecar in a private backup folder. The extension re-reads the files, checks the patched arrays and verifies a fresh slice with no overrides. If a write or verification fails, it rolls back only its own unchanged files. A conflicting edit stays in place. If another edit takes its place during rollback, the error identifies the displaced file and any original backups.
 
 **Files**
 - STL, G-code, `.gcode.3mf` and slice files are treated as untrusted and their reads are

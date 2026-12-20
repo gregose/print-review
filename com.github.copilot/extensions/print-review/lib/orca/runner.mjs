@@ -5,8 +5,7 @@
 //    denies the network and the WindowServer, with a timeout;
 //  - argv must contain --slice (OrcaSlicer starts its GUI when there is no action) and no --export-3mf;
 //  - every job gets a fresh folder used as cwd, TMPDIR, --outputdir and --datadir, holding only copies of the
-//    needed vendor caches and generated `from: User` presets, so neither the app nor the user's own OrcaSlicer
-//    profile folder is read or written;
+//    needed vendor caches, selected local filament snapshots and generated `from: User` presets;
 //  - presets and filament compatibility are checked against the catalog before anything is spawned (the CLI
 //    itself never checks filaments);
 //  - placement is chosen here, written into the input 3MF and recorded, and sliced with --arrange 0.
@@ -18,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
+import { bindFilamentRows } from "./filament-settings.mjs";
 import { PART_ENCODING, bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
 import { checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { PROJECT_KEYS, jobMaterials, validateMaterials } from "../slicer/materials.mjs";
@@ -25,6 +25,7 @@ import { SANDBOX_EXEC, SANDBOX_PROFILE, runProcess, sandboxArgs } from "./sandbo
 import { orcaModifierProject } from "../bambu/project.mjs";
 import { checkedLaunch, pinMask, recordModifier, resolveModifier } from "../modifiers.mjs";
 import { presetHash } from "../slice-profiles.mjs";
+import { readConfigBlock } from "../settings.mjs";
 
 export { SANDBOX_PROFILE };
 
@@ -140,6 +141,18 @@ export function newSliceId(now = new Date()) {
 
 function userPreset(type, name, inherits, version, edits) {
     return JSON.stringify({ ...edits, type, from: "User", name, inherits, version }, null, 1) + "\n";
+}
+
+// Orca resolves --load-filaments by file identity in its datadir. A derived
+// user preset and its wrapper can't be siblings: Orca loads siblings in parallel.
+async function stageBases(dir, filaments) {
+    const bases = new Set(filaments.map((f) => f.local?.base ? f : f._parent).filter((f) => f?.local?.base));
+    if (!bases.size) return;
+    const folder = path.join(dir, "base");
+    await mkdir(folder);
+    for (const base of bases) {
+        await writeFile(path.join(folder, `${base.name}.json`), JSON.stringify(base._snapshot), { flag: "wx" });
+    }
 }
 
 // Orca treats a numeric CLI list as extruder variants of the first filament.
@@ -309,13 +322,16 @@ async function execute(job) {
         await Promise.all([mkdir(dirs.input), mkdir(tmp, { recursive: true }), mkdir(path.join(dirs.datadir, "system"), { recursive: true }),
             ...["machine", "process", "filament"].map((t) => mkdir(userDir(t), { recursive: true }))]);
 
-        const vendors = new Set([presets.machine.vendor, presets.process.vendor, ...presets.filaments.map((f) => f.vendor), LIBRARY]);
+        const vendors = new Set([presets.machine.vendor, presets.process.vendor, LIBRARY]);
+        for (const f of presets.filaments) if (f.vendor !== "Local") vendors.add(f.vendor);
         await Promise.all([...vendors].map((v) => copyFile(path.join(engine.profilesDir, `${v}.opc`), path.join(dirs.datadir, "system", `${v}.opc`))));
+        await stageBases(userDir("filament"), presets.filaments);
 
         const profiles = {
             machine: { name: "print-review machine", inherits: presets.machine.name },
             process: { name: "print-review process", inherits: presets.process.name },
-            filaments: presets.filaments.map((f, i) => ({ name: `print-review filament ${i + 1}`, inherits: f.name })),
+            filaments: presets.filaments.map((f, i) => f.local && !f.local.base ? { name: f.name, inherits: f.inherits }
+                : { name: `print-review filament ${i + 1}`, inherits: f.name }),
         };
         const machineFile = path.join(userDir("machine"), "machine.json");
         const processFile = path.join(userDir("process"), "process.json");
@@ -324,10 +340,16 @@ async function execute(job) {
         await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits, engine.presetVersion));
         const prepared = jobMaterials(job);
         const edits = filamentEdits(presets.filaments, prepared);
-        await Promise.all(profiles.filaments.map((f, i) => writeFile(filamentFiles[i], userPreset("filament", f.name, f.inherits, engine.presetVersion, edits[i]))));
+        if (job.filamentPatch) edits[0] = bindFilamentRows(presets.filaments[0], job.filamentPatch);
+        await Promise.all(profiles.filaments.map((f, i) => {
+            const preset = presets.filaments[i];
+            const data = preset.local && !preset.local.base ? JSON.stringify({ ...preset._snapshot, ...edits[i] })
+                : userPreset("filament", f.name, f.inherits, engine.presetVersion, edits[i]);
+            return writeFile(filamentFiles[i], data);
+        }));
 
         const input = path.join(dirs.input, "model.3mf");
-        const project = job.modifier || overrides.model_filament ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model");
+        const project = job.modifier || overrides.model_filament ? orcaModifierProject(job) : build3mf(model.positions, placement.modelToBed, "model", job.buildPlate);
         await writeFile(input, project);
 
         const base = { datadir: dirs.datadir, machineFile, processFile, filamentFiles, overrides: prepared, input, out: dirs.out };
@@ -346,10 +368,17 @@ async function execute(job) {
             profiles: {
                 machine: { ...profiles.machine, vendor: presets.machine.vendor, sha256: presetHash(presets.machine) },
                 process: { ...profiles.process, vendor: presets.process.vendor, sha256: presetHash(presets.process) },
-                filaments: profiles.filaments.map((f, i) => ({ ...f, vendor: presets.filaments[i].vendor, sha256: presetHash(presets.filaments[i]) })),
+                filaments: profiles.filaments.map((f, i) => {
+                    const preset = presets.filaments[i];
+                    const sourceSha256 = presetHash(preset);
+                    const trial = job.filamentPatch && { patch: job.filamentPatch, sourceSha256 };
+                    return { ...f, vendor: preset.vendor, sha256: trial ? sha256(JSON.stringify(trial)) : sourceSha256,
+                        ...(preset.local && { local: preset.local }), ...trial };
+                }),
                 source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
             },
             overrides,
+            buildPlate: job.buildPlate,
             placement,
             encoding: PART_ENCODING,
             gcode: null,
@@ -384,11 +413,17 @@ async function execute(job) {
             let why = detail.reasons.length ? `: ${detail.reasons.join(" | ")}` : "";
             why += rangeHint(why, overrides);
             if (/Plate \d+: .* does not support filament/.test(why) && !overrides.curr_bed_type) {
-                why += ". Choose the build plate with overrides.curr_bed_type, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
+                why += ". Choose a compatible plate with buildPlate for filament calibration or overrides.curr_bed_type for ordinary slices, for example \"Textured PEI Plate\" or \"High Temp Plate\"";
             }
             throw new CanvasError("slice_failed", `OrcaSlicer failed (${reason})${why}. Details: ${path.join(artifactDir, "orca.log")}`);
         }
 
+        if (job.buildPlate) {
+            const config = readConfigBlock(gcode);
+            if (!config?.closed || config.truncated || config.malformed || config.conflict || config.entries.get("curr_bed_type") !== job.buildPlate) {
+                throw new CanvasError("preset_unverified", `G-code does not confirm the selected build plate: ${job.buildPlate}`);
+            }
+        }
         const statistics = await readFile(path.join(dirs.out, "plate_1.statistics.json")).catch(() => null);
         await writeFile(path.join(artifactDir, "plate_1.gcode"), gcode);
         if (statistics) await writeFile(path.join(artifactDir, "statistics.json"), statistics);

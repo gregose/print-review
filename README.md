@@ -101,6 +101,20 @@ Ask your agent to prepare orientations. Under **Inspect → Model**, expand a ve
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
+Print review lists the active OrcaSlicer account's local filaments alongside factory presets. When signed out, it uses the default local folder. Try changes on a toolpath first. A trial or a saved **Slice profile** leaves the filament in OrcaSlicer unchanged.
+
+> Compare my Matte PLA preset with a trial at 1.03 flow ratio on this model. Check the effective values and whether the extrusion commands changed.
+
+> Save 1.03 as a new OrcaSlicer filament named Matte PLA tuned. Re-slice without the override and show me the comparison.
+
+> On my H2D with 0.4 mm nozzles and a Textured PEI Plate, try enabling pressure advance at K 0.027 for Standard only on my PETG preset. Keep both High Flow variants unchanged. Compare the commands before saving.
+
+Your agent can read the local and inherited settings for each nozzle variant, try a patch in isolation and update the existing filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. The result separates values saved in the preset from those OrcaSlicer reported for the active nozzle. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
+
+In an account folder, saving also queues the preset for OrcaCloud. The default folder stays local. OrcaSlicer handles uploads when you’re signed in with preset sync enabled.
+
+**Queued** means the change is on disk. OrcaSlicer 2.5.4 can clear a pending update when it refreshes from the cloud at startup. Check the saved values on another synced device. If the update is missing, check the values in OrcaSlicer after the refresh and save the filament there again.
+
 **Slice profiles** lists reusable setups for this session. Open a profile to see requested presets, filament assignments and overrides without changing the view. Open a toolpath for effective settings and emitted paths.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
@@ -228,7 +242,7 @@ The plugin checks the installed slicer's identity, command-line capabilities and
 | Component | Required | Tested with |
 |---|---|---|
 | Bambu Studio | Signed app, supported CLI options and JSON vendor profiles; slicing and export use one model and one plate | 02.09.02.62 |
-| OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3 |
+| OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3, 2.5.4 |
 | Slicing host | macOS with `sandbox-exec` and `codesign` | macOS on Apple silicon |
 | Model review and toolpaths | Copilot with canvas support | Copilot app and CLI on macOS |
 

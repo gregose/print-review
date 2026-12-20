@@ -150,6 +150,15 @@ export const TYPED_SETTINGS = {
     raft_layers: whole(0, 100),
 };
 
+// Only these numeric settings can also be saved to a local Orca filament.
+export const ORCA_FILAMENT_SETTINGS = {
+    filament_flow_ratio: vector(decimal(0.01, 2, "ratio")),
+    filament_max_volumetric_speed: vector(decimal(0.01, 1000, "mm³/s")),
+    pressure_advance: vector(decimal(0, 2, "s")),
+    ...group("nozzle_temperature nozzle_temperature_initial_layer", vector(whole(0, 500, "°C"))),
+    ...group("fan_min_speed fan_max_speed", fan),
+};
+const ORCA_SETTINGS = { ...TYPED_SETTINGS, ...ORCA_FILAMENT_SETTINGS };
 const ENGINE_IDS = { OrcaSlicer: "orca", "Bambu Studio": "bambu" };
 export const engineIdOf = (engineName) => ENGINE_IDS[engineName] ?? "orca";
 
@@ -163,8 +172,9 @@ export function nozzleDiameter(machine, overrides = {}) {
 }
 
 const specFor = (key, engine, nozzle) => {
-    if (!Object.hasOwn(TYPED_SETTINGS, key)) return null;
-    const { per, ...base } = TYPED_SETTINGS[key];
+    const settings = engine === "orca" ? ORCA_SETTINGS : TYPED_SETTINGS;
+    if (!Object.hasOwn(settings, key)) return null;
+    const { per, ...base } = settings[key];
     const spec = { ...base, ...per?.[engine] };
     if (nozzle && ["layer_height", "initial_layer_print_height", "bridge_line_width"].includes(key)) spec.max = Math.min(spec.max, nozzle);
     return spec;
@@ -238,5 +248,6 @@ export function checkFilamentIndexes(overrides, loaded) {
 /** The typed settings for one engine, for the tool schema and docs: key, type, range or values. */
 export function typedSettingsFor(engine, machine) {
     const nozzle = nozzleDiameter(machine);
-    return Object.keys(TYPED_SETTINGS).map((key) => ({ key, ...specFor(key, engine, nozzle) })).filter((spec) => !spec.unsupported);
+    return Object.keys(engine === "orca" ? ORCA_SETTINGS : TYPED_SETTINGS)
+        .map((key) => ({ key, ...specFor(key, engine, nozzle) })).filter((spec) => !spec.unsupported);
 }

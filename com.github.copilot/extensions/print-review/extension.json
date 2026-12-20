@@ -5,7 +5,7 @@
         {
             "id": "print-review",
             "displayName": "Print review",
-            "description": "Find thin walls, check clearances and compare print orientations with the user. Measure and section STLs, pin findings and inspect G-code layer by layer. On macOS, slice with OrcaSlicer or Bambu Studio, compare support material and settings, and export editable Bambu Studio projects.",
+            "description": "Find thin walls, check clearances and compare print orientations with the user. Measure and section STLs, pin findings and inspect G-code layer by layer. On macOS, slice with OrcaSlicer or Bambu Studio, compare support material and settings, save local OrcaSlicer filament presets and export editable Bambu Studio projects.",
             "icon": "assets/icon.png",
             "inputSchema": {
                 "type": "object",
@@ -2042,7 +2042,7 @@
                                     "minLength": 1,
                                     "maxLength": 200
                                 },
-                                "description": "Ordered filament slots. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
+                                "description": "Ordered filament names or local Orca presetIds. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
                             },
                             "modifiers": {
                                 "type": "array", "minItems": 1, "maxItems": 1,
@@ -2190,6 +2190,44 @@
                                 "pattern": "^/.*\\.app/?$",
                                 "description": "With engine bambu: absolute path of the Bambu Studio .app to use, for an install outside /Applications and ~/Applications. Overrides the PRINT_REVIEW_BAMBUSTUDIO environment variable. Only this app is tried; it must be Bambu Lab's signed app and have the command-line options and JSON profiles print-review needs."
                             }
+                        }
+                    }
+                },
+                {
+                    "name": "save_filament_preset",
+                    "description": "Save chosen numeric calibration values to OrcaSlicer's local filament store. Create a derived preset or update a local preset, keeping a backup. Re-slices the loaded Version before and after with no overrides. Returns verified G-code values and trial keys for Inspect and comparison.",
+                    "inputSchema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["op", "source", "settings", "machine", "version"],
+                        "oneOf": [
+                            { "properties": { "op": { "const": "create" } }, "required": ["name", "storeId"] },
+                            { "properties": { "op": { "const": "update" } }, "required": ["expectedSha256"], "not": { "required": ["name"] } }
+                        ],
+                        "properties": {
+                            "op": { "enum": ["create", "update"] },
+                            "storeId": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Required for create. Use the active local storeId returned by list_presets type filament." },
+                            "source": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Local presetId from list_presets or, for create, a factory filament name." },
+                            "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Required for any local source. Use sha256 from list_presets, not fileSha256." },
+                            "name": { "type": "string", "minLength": 1, "maxLength": 180, "description": "New local filament name for create." },
+                            "settings": {
+                                "type": "object", "minProperties": 1, "additionalProperties": false,
+                                "description": "Use keys marked filamentPreset in list_presets type setting. One number per key across the filament's nozzle variants.",
+                                "properties": {
+                                    "filament_flow_ratio": { "type": "number" },
+                                    "filament_max_volumetric_speed": { "type": "number" },
+                                    "pressure_advance": { "type": "number" },
+                                    "nozzle_temperature": { "type": "integer" },
+                                    "nozzle_temperature_initial_layer": { "type": "integer" },
+                                    "fan_min_speed": { "type": "number" },
+                                    "fan_max_speed": { "type": "number" }
+                                }
+                            },
+                            "machine": { "type": "string", "minLength": 1, "maxLength": 200 },
+                            "process": { "type": "string", "minLength": 1, "maxLength": 200 },
+                            "version": { "type": "string", "minLength": 1, "description": "Loaded Version ID for verification." },
+                            "placementId": { "type": "string", "minLength": 1 },
+                            "orcaslicer": { "type": "string", "pattern": "^/.*\\.app/?$", "maxLength": 1024 }
                         }
                     }
                 },
@@ -2380,7 +2418,7 @@
                                     "minLength": 1,
                                     "maxLength": 200
                                 },
-                                "description": "Ordered filament slots. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
+                                "description": "Ordered filament names or local Orca presetIds. Repeated presets and shared nozzles are allowed. Set overrides.model_filament (default 1), support_filament and support_interface_filament by slot, and filament_map by nozzle (all one-based)."
                             },
                             "overrides": {
                                 "type": "object",
@@ -2497,7 +2535,7 @@
                 },
                 {
                     "name": "list_presets",
-                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed verification and cannot be exported as preset edits.",
+                    "description": "List installed machine, process or filament presets for OrcaSlicer (default) or Bambu Studio. Filter by machine and process compatibility. Orca filament listings return the active storeId and local entries with presetId, sha256, parent and inherited values. For type setting, give machine and optional process and filaments as for slice. Page with offset and limit. Use supported types, units, bounds and enums. presetValue is inherited, not effective. Only filamentPreset keys can be saved to local Orca filaments. Probe-only keys cannot be exported as preset edits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2543,7 +2581,7 @@
                                 "minItems": 1,
                                 "maxItems": 16,
                                 "items": { "type": "string", "minLength": 1, "maxLength": 200 },
-                                "description": "With type setting: filament preset names as for slice (default: machine's)."
+                                "description": "With type setting: filament names or local Orca presetIds as for slice (default: machine's)."
                             },
                             "vendor": {
                                 "type": "string",
@@ -2598,7 +2636,7 @@
                 },
                 {
                     "name": "list_profiles",
-                    "description": "List installed OrcaSlicer (default) or Bambu Studio (engine bambu) presets by type: machine, process or filament. Filter by compatibility with machine and process. For type setting, give machine and optional process and filaments as for slice. Page through settings with offset and limit; use supported entries and their types, units, bounds and enums. presetValue is inherited, not effective. Probe-only keys require sandboxed verification and cannot be exported as preset edits.",
+                    "description": "List installed machine, process or filament presets for OrcaSlicer (default) or Bambu Studio. Filter by machine and process compatibility. Orca filament listings return the active storeId and local entries with presetId, sha256, parent and inherited values. For type setting, give machine and optional process and filaments as for slice. Page with offset and limit. Use supported types, units, bounds and enums. presetValue is inherited, not effective. Only filamentPreset keys can be saved to local Orca filaments. Probe-only keys cannot be exported as preset edits.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2644,7 +2682,7 @@
                                 "minItems": 1,
                                 "maxItems": 16,
                                 "items": { "type": "string", "minLength": 1, "maxLength": 200 },
-                                "description": "With type setting: filament preset names as for slice (default: machine's)."
+                                "description": "With type setting: filament names or local Orca presetIds as for slice (default: machine's)."
                             },
                             "vendor": {
                                 "type": "string",

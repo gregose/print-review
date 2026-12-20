@@ -101,6 +101,16 @@ Ask your agent to prepare orientations. Under **Inspect → Model**, expand a ve
 
 Ask your agent to find compatible printer, nozzle, process and filament presets. Adjust walls, infill and supports, including the interface layers between the supports and the part.
 
+Print review lists the active OrcaSlicer account's local filaments alongside factory presets. When signed out, it uses the default local folder. Try changes on a toolpath first. A trial or a saved **Slice profile** leaves the filament in OrcaSlicer unchanged.
+
+> Compare my Matte PLA preset with a trial at 1.03 flow ratio on this model. Check the effective values and whether the extrusion commands changed.
+
+> Save 1.03 as a new OrcaSlicer filament named Matte PLA tuned. Re-slice without the override and show me the comparison.
+
+Your agent can also update an existing local filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
+
+The save is local. OrcaSlicer may queue a new preset for sync when it loads it. Editing an existing synced preset here leaves its sync status unchanged.
+
 **Slice profiles** lists reusable setups for this session. Open a profile to see requested presets, filament assignments and overrides without changing the view. Open a toolpath for effective settings and emitted paths.
 
 > Name this profile “Walls 2”. Use it to slice the smaller cavity upright, then compare the two toolpaths.
@@ -228,7 +238,7 @@ The plugin checks the installed slicer's identity, command-line capabilities and
 | Component | Required | Tested with |
 |---|---|---|
 | Bambu Studio | Signed app, supported CLI options and JSON vendor profiles; slicing and export use one model and one plate | 02.09.02.62 |
-| OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3 |
+| OrcaSlicer | Signed app, supported CLI options and format-2 preset caches | 2.5.3, 2.5.4 |
 | Slicing host | macOS with `sandbox-exec` and `codesign` | macOS on Apple silicon |
 | Model review and toolpaths | Copilot with canvas support | Copilot app and CLI on macOS |
 

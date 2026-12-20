@@ -2,11 +2,12 @@
 // The runtime compares the registered canvas with its extension.json entry; any
 // difference fails the first open. Check the entry point spreads it unchanged.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import { joined } from "./support/sdk-stub.mjs";
-import { tempDir } from "./support/fixtures.mjs";
-import { fakeApp } from "./support/orca-fixtures.mjs";
+import { binaryStl, boxTriangles, tempDir } from "./support/fixtures.mjs";
+import { fakeApp, FIXTURE_PROFILES, writeProfiles } from "./support/orca-fixtures.mjs";
 
 // Registered here too so a plain `node --test` resolves the app-provided SDK import.
 await import("./support/register.mjs");
@@ -46,6 +47,32 @@ test("list_presets and list_profiles discover the same compatible installed choi
     const result = await current.handler({ input });
     assert.deepEqual(result.presets.map((p) => p.name), ["0.20mm Acme"]);
     assert.deepEqual(await alias.handler({ input }), result);
+});
+
+test("saving a filament requires a loaded, unchanged model and a matching placement", async (t) => {
+    const { open, onClose, actions } = await registered();
+    const root = tempDir(t);
+    const { engine } = fakeApp(root);
+    const presets = structuredClone(FIXTURE_PROFILES);
+    presets.Acme.filament[0].config.fan_min_speed = "70";
+    writeProfiles(engine.profilesDir, presets);
+    const { ENGINES } = await import(new URL("lib/slicing.mjs", base));
+    t.mock.method(ENGINES.orca, "detect", async () => engine);
+    const model = path.join(root, "model.stl");
+    writeFileSync(model, binaryStl(boxTriangles()));
+    const ctx = (input) => ({ instanceId: "preset", input, session: { workspacePath: root }, workingDirectory: root });
+    const act = (name, input) => actions.find((a) => a.name === name).handler(ctx(input));
+    await open(ctx({ files: [model] }));
+    t.after(() => onClose(ctx({})));
+    const [{ id: version }] = (await act("status", {})).versions;
+    const { storeId } = await act("list_presets", { type: "filament" });
+    const save = (extra) => act("save_filament_preset", { op: "create", source: "Acme PLA", storeId, name: "Derived",
+        settings: { fan_min_speed: 55 }, machine: "Acme One 0.4 nozzle", version, ...extra });
+    await assert.rejects(save({ version: undefined }), { code: "invalid_input" });
+    await assert.rejects(save({ version: "another" }), { code: "not_found" });
+    await assert.rejects(save({ placementId: "another" }), /Placement/);
+    writeFileSync(model, binaryStl(boxTriangles([1, 1, 1])));
+    await assert.rejects(save({}), { code: "model_changed" });
 });
 
 test("overlapping opens for one instance share a single server", async () => {

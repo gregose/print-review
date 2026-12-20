@@ -66,6 +66,7 @@ com.github.copilot/extensions/print-review/
   lib/orca/app.mjs                          # find the installed OrcaSlicer, check signature and capabilities
   lib/orca/opc.mjs                          # reader for OrcaSlicer's binary preset caches (.opc)
   lib/orca/catalog.mjs                      # profile catalog: inherits, compatibility, queries
+  lib/orca/filaments.mjs                    # local filament snapshots, guarded saves and recovery
   lib/orca/condition.mjs                    # compatible_*_condition expression subset
   lib/orca/project.mjs                      # bed placement matrices and the input 3MF
   lib/orca/runner.mjs                       # sandboxed CLI run and the toolpath artifact
@@ -108,6 +109,8 @@ node scripts/check-manifests.mjs
 
 CI runs these commands without installing either slicer. The tests use fake engines and
 recorded outputs. The following opt-in scripts run installed apps on macOS.
+
+`node --import ./test/support/register.mjs scripts/check-filaments.mjs` exercises the registered actions against signed OrcaSlicer with a disposable home and session. It checks a flow-ratio trial, command changes, all seven calibration fields, local and base presets, backups, stale Slice profiles, fresh replay and factory cache hashes. Synthetic default and account folders cover switching stores and rolling back after a sidecar edit.
 
 `node --import ./test/support/register.mjs scripts/check-modifiers.mjs` runs the H2D PETG block and
 tee controls on both signed apps, including sphere, two-shell inside-out STL and STL blocker masks,
@@ -1243,25 +1246,19 @@ compatible, as in OrcaSlicer), and the library-filament exclusion for printers w
 same-alias filament. The CLI does not check filament compatibility, so the plugin does, before
 anything runs.
 
-**Run.** Each run gets a fresh temp folder that is the working directory, `TMPDIR`, `--outputdir`
-and `--datadir`. The datadir holds copies of only the needed vendor caches plus the filament library,
-and generated `from: User` presets that `inherit` the chosen system presets. Overrides are validated
-against preset keys, verified tuning keys and `PROJECT_KEYS` in `lib/slicer/materials.mjs` (plate,
-model filament, nozzle routing, colours, tower position and flushing). A non-default model slot
-goes in the 3MF object metadata. Per-slot filament settings go on each inherited preset, repeated
-across its nozzle variants. Other overrides use kebab-case `--key=value` arguments.
-Scripts, G-code templates, profile inputs and output
-renaming are refused even if listed in presets. The model
-is written as a one-object 3MF with an explicit build transform (in the part encoding described under
-**Project export**) and sliced with `--arrange 0
---ensure-on-bed --slice 0 --export-statistics`. The binary is spawned directly with an argument
-array, never through a shell or `open`, under `sandbox-exec` with a deny-by-default profile: reads of
-the app and the job folder, writes to the job's output and datadir only, no network, and no
-WindowServer, Dock or LaunchServices lookups, so even a fallback to the GUI cannot open a window. The
-argument list must contain `--slice` (OrcaSlicer starts its GUI when there is no action) and no
-`--export-3mf`. Runs time out after 180 s and are serialised. On failure the run is repeated once
-with a debug log, and its relevant lines (job paths replaced by placeholders) are reported and
-kept as `orca.log`. The temp folder is deleted afterwards.
+**Local filaments.** For OrcaSlicer, `list_presets` overlays fresh `user/<active>/filament` and `filament/base` JSON on the signed catalog. As in [OrcaSlicer 2.5.4](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/PresetBundle.cpp#L1105-L1110), the saved `app.preset_folder` selects the active folder and an empty selection means `default`. Only a single folder component is accepted. Local presets resolve against a factory or base preset. Conflicting names and unreadable formats are reported in `skipped`. `presetId` identifies the store, name and folder independently of edits. The job and Slice profile pin a hash covering the file, matching `.info` sidecar and parent chain. Local IDs join the ordered slots in recipe identity; recipes without them keep their existing IDs.
+
+`save_filament_preset` requires the listing's `storeId` to create a preset and the local source's ID and expected hash to update or copy it. The supported numeric fields come from `ORCA_FILAMENT_SETTINGS` and the installed filament keys. A factory or base source becomes the parent; a regular local source produces a sibling with the same parent. Updates preserve unrelated fields and keep the original bytes. `backup.file` and `backup.target` are relative to the local filament folder. To restore, close OrcaSlicer, check that the store and sidecar still match, check the backup against `backup.sha256` and the target against the saved `preset.fileSha256`, then copy the backup over that target. If the target changed, reconcile those edits first.
+
+An orphaned `.info` reserves its name. New presets get no sidecar from Print review. OrcaSlicer can [initialize them for sync](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Preset.cpp#L3736-L3776) when it loads the account folder. Updates preserve the sidecar byte for byte. OrcaSlicer [skips an existing ID with an empty sync flag](https://github.com/OrcaSlicer/OrcaSlicer/blob/v2.5.4/src/libslic3r/Preset.cpp#L2489-L2505). The action verifies local settings only.
+
+The action binds two trial jobs to the loaded model and placement, one before publication and one from the reloaded file. Neither takes overrides. Inspect checks the effective values and comparison checks the common inputs. A failed replay restores the original or removes a creation only while the target still matches the attempted write. Jobs and reports remain outside the shared catalogue until shared as a comparison.
+
+**Run.** Each run gets a fresh temp folder that is the working directory, `TMPDIR`, `--outputdir` and `--datadir`. It contains only the required vendor caches, the filament library, generated `from: User` wrappers and selected local filament snapshots. Orca loads `filament/base` before regular presets. Pass a regular local snapshot directly to `--load-filaments` rather than depending on the order in which sibling presets load.
+
+Overrides are validated against preset keys, verified tuning keys and `PROJECT_KEYS` in `lib/slicer/materials.mjs` (plate, model filament, nozzle routing, colours, tower position and flushing). A non-default model slot goes in the 3MF object metadata. Per-slot filament settings go on each inherited preset, repeated across its nozzle variants. Other overrides use kebab-case `--key=value` arguments. Scripts, G-code templates, profile inputs and output renaming are refused even if listed in presets.
+
+The model is written as a one-object 3MF with an explicit build transform (in the part encoding described under **Project export**) and sliced with `--arrange 0 --ensure-on-bed --slice 0 --export-statistics`. The binary is spawned directly with an argument array, never through a shell or `open`, under `sandbox-exec` with a deny-by-default profile: reads of the app and the job folder, writes to the job's output and datadir only, no network, and no WindowServer, Dock or LaunchServices lookups, so even a fallback to the GUI cannot open a window. The argument list must contain `--slice` (OrcaSlicer starts its GUI when there is no action) and no `--export-3mf`. Runs time out after 180 s and are serialised. On failure the run is repeated once with a debug log, and its relevant lines (job paths replaced by placeholders) are reported and kept as `orca.log`. The temp folder is deleted afterwards.
 
 **Typed settings.** `lib/typed-settings.mjs` describes layers, walls and shells, infill, speeds and
 accelerations, cooling, seams, bridges and overhangs, brim and skirt, ironing, supports and raft layers.

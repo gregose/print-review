@@ -3,7 +3,7 @@
 // argv and override guards, placement, app detection, and the runner and actions against a fake engine.
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -19,7 +19,7 @@ const { buildCatalog, queryCatalog, compatibleWithPrinter } = await import(`${li
 const { detectOrca, parseHelp } = await import(`${lib}/orca/app.mjs`);
 const { apply, computePlacement, bedFromPrintableArea, build3mf, encodeParts, multiply, partMatrix, placementRotation, zipStore } = await import(`${lib}/orca/project.mjs`);
 const runner = await import(`${lib}/orca/runner.mjs`);
-const { slice, listProfiles, gcodeHeader } = await import(`${lib}/slicing.mjs`);
+const { slice, listProfiles, saveFilamentPreset, gcodeHeader } = await import(`${lib}/slicing.mjs`);
 const { checkFilamentIndexes } = await import(`${lib}/typed-settings.mjs`);
 
 async function catalogIn(t) {
@@ -445,9 +445,9 @@ function fakeEngine(behaviour = () => ({ code: 0 })) {
             call.datadir = readdirSync(path.join(argv[argv.indexOf("--datadir") + 1], "system")).sort();
             call.presets = argv[argv.indexOf("--load-settings") + 1].split(";").concat(argv[argv.indexOf("--load-filaments") + 1].split(";")).map((f) => JSON.parse(readFileSync(f, "utf8")));
             call.input = readFileSync(argv.at(-1));
-            const { code, log } = behaviour(argv, calls.length);
+            const { code, log, gcode } = behaviour(argv, calls.length);
             if (code === 0) {
-                writeFileSync(path.join(out, "plate_1.gcode"), "; HEADER_BLOCK_START\n; total layer number: 50\n; max_z_height: 10.00\n; HEADER_BLOCK_END\n;LAYER_CHANGE\nG1 X1 Y1 E1\n");
+                writeFileSync(path.join(out, "plate_1.gcode"), gcode ?? "; HEADER_BLOCK_START\n; total layer number: 50\n; max_z_height: 10.00\n; HEADER_BLOCK_END\n;LAYER_CHANGE\nG1 X1 Y1 E1\n");
                 writeFileSync(path.join(out, "plate_1.statistics.json"), JSON.stringify({ version: 1, summary: { time: 600.25, weight: 3.5, layer_count: 50, filaments: [{ id: 1, length: 1000.123, weight: 3.5, volume: 2800 }], features: { "Outer wall": { time: 100, volume: 600, weight: 0.75 } } } }));
             }
             if (log && argv.includes("--logfile")) writeFileSync(argv[argv.indexOf("--logfile") + 1], log);
@@ -466,6 +466,282 @@ async function sliceSetup(t) {
     writeFileSync(model, binaryStl(boxTriangles([-5, -5, -2], [5, 5, 8])));
     return { root, engine, workspace, model, detect: async () => engine };
 }
+
+async function filamentSetup(t) {
+    const tools = await sliceSetup(t);
+    const presets = structuredClone(FIXTURE_PROFILES);
+    Object.assign(presets.OrcaFilamentLibrary.filament[0].config, { filament_flow_ratio: "1", nozzle_temperature: "215" });
+    writeProfiles(tools.engine.profilesDir, presets);
+    const dir = path.join(tools.root, "Library", "Application Support", "OrcaSlicer", "user", "default", "filament");
+    mkdirSync(path.join(dir, "base"), { recursive: true });
+    const put = (name, values, base = false) => {
+        const file = path.join(dir, base ? "base" : "", `${name}.json`);
+        writeFileSync(file, JSON.stringify({ name, from: "User", version: "2.5.3.0", ...values }));
+        return file;
+    };
+    const machine = "Acme One 0.4 nozzle";
+    const list = (extra) => listProfiles({ type: "filament", machine, ...extra }, tools);
+    return { ...tools, dir, put, machine, list };
+}
+
+test("local Orca filaments resolve base and factory values, compatibility and content without polluting the signed catalog", async (t) => {
+    const { put, list, machine } = await filamentSetup(t);
+    const base = put("Base", { inherits: "Acme PLA", filament_flow_ratio: ["0.96"] }, true);
+    put("Blue", { inherits: "Base", compatible_prints: ["0.20mm Acme"], filament_notes: "private" });
+    const { presets } = await list({ process: "0.20mm Acme" });
+    const blue = presets.find((f) => f.name === "Blue");
+    assert.equal(blue.inherits, "Base");
+    assert.equal(blue.filamentType, "PLA");
+    assert.deepEqual(blue.compatible, { machine: true, process: true });
+    assert.deepEqual(blue.values, { filament_flow_ratio: ["0.96"], nozzle_temperature: "215" });
+    assert.ok(presets.some((p) => p.name === "Acme PLA"));
+    assert.ok(!JSON.stringify(presets).includes("private"));
+    assert.equal((await list({ search: "Blue", machine: "Acme Two 0.6 nozzle" })).total, 0);
+    assert.equal((await list({ search: "Blue", machine, process: "0.30mm Acme Two" })).total, 0);
+    const { settings } = await list({ type: "setting", scope: "object", filaments: [blue.presetId], search: "filament_flow_ratio" });
+    assert.deepEqual(settings[0].presetValue, ["0.96"]);
+    appendFileSync(base, "\n");
+    const [changed] = (await list({ search: "Blue" })).presets;
+    assert.equal(changed.presetId, blue.presetId);
+    assert.notEqual(changed.sha256, blue.sha256);
+    assert.equal(changed.fileSha256, blue.fileSha256);
+});
+
+test("only local regular user filaments can participate; duplicates, unsafe files and broken parents are reported", async (t) => {
+    const { put, list, dir, root } = await filamentSetup(t);
+    const parent = { inherits: "Acme PLA" };
+    put("Bad", { ...parent, filament_start_gcode: ["M123"] });
+    put("Wrong", { ...parent, type: "process" });
+    put("Missing", { inherits: "Not here" });
+    put("Loop", { inherits: "Loop" });
+    put("Duplicate", parent, true);
+    put("duplicate", parent);
+    put("Acme PLA", parent);
+    symlinkSync(path.join(root, "missing"), path.join(dir, "Link.json"));
+    linkSync(put("Linked", parent), path.join(root, "other"));
+    const { presets, skipped } = await list();
+    assert.equal(skipped.length, 9);
+    assert.ok(!presets.some((f) => f.origin === "local"));
+    assert.equal(presets.filter((p) => p.name === "Acme PLA").length, 1);
+    rmSync(path.join(dir, "base"), { recursive: true });
+    symlinkSync(root, path.join(dir, "base"));
+    await assert.rejects(list(), { code: "preset_store" });
+});
+
+test("local slots are isolated from trials, and saved Slice profiles pin the exact preset and parent", async (t) => {
+    const { resolveProfile } = await import(`${lib}/slicing.mjs`);
+    const { profileFromJob, storeProfile, readProfiles } = await import(`${lib}/slice-profiles.mjs`);
+    const tools = await filamentSetup(t);
+    const { workspace, machine, put, model, list, dir } = tools;
+    const root = put("Root", { filament_type: ["PLA"], filament_flow_ratio: ["0.97"] }, true);
+    const file = put("Green", { inherits: "Root", compatible_printers: [machine], filament_notes: "private", other: "metadata" });
+    const bytes = readFileSync(file);
+    put("Unselected", { inherits: "Acme PLA" });
+    const [green] = (await list({ search: "Green" })).presets;
+    const snapshots = [];
+    const fake = fakeEngine((argv) => {
+        const staged = path.join(argv[argv.indexOf("--datadir") + 1], "user", "default", "filament");
+        snapshots.push([readdirSync(staged).sort(), readdirSync(path.join(staged, "base"))]);
+        return { code: 0 };
+    });
+    tools.spawn = fake.spawn;
+    const request = { files: [model], machine, filaments: [green.presetId] };
+    const result = await slice(request, tools);
+    const job = JSON.parse(readFileSync(path.join(result.artifact.path, "job.json")));
+    assert.equal(job.profiles.filaments[0].local.fileSha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.equal(job.profiles.filaments[0].sha256, green.sha256);
+    assert.ok(!JSON.stringify(job.profiles).includes("private"));
+    const profile = profileFromJob(job);
+    assert.deepEqual(profile, (await resolveProfile({ machine, filaments: ["Green"] }, tools)).resolved);
+    assert.deepEqual(profile.filaments, ["Green"]);
+    await storeProfile(workspace, profile);
+    const saved = (await readProfiles(workspace)).profiles[0];
+    const trial = await slice({ ...request, trial: true, overrides: { filament_flow_ratio: 1.02 } }, tools);
+    assert.ok(trial.trial);
+    assert.deepEqual(readFileSync(file), bytes);
+    assert.deepEqual(snapshots, Array(2).fill([["base", "filament-1.json"], ["Root.json"]]));
+    assert.notEqual(fake.calls[0].options.cwd, fake.calls[1].options.cwd);
+    for (const call of fake.calls) {
+        assert.ok(!call.args.join(" ").includes(dir));
+        assert.equal(call.presets[2].inherits, "Root");
+        assert.equal(call.presets[2].filament_notes, undefined);
+        assert.equal(call.presets[2].other, undefined);
+    }
+    await assert.rejects(slice({ ...request, machine: "Acme Two 0.6 nozzle" }, tools), { code: "incompatible_profile" });
+    appendFileSync(root, "\n");
+    const replay = () => slice({ files: [model], profileId: saved.profileId }, { ...tools, profile: saved });
+    await assert.rejects(replay(), { code: "profile_changed" });
+    rmSync(file);
+    await assert.rejects(replay(), { code: "profile_changed" });
+    assert.equal(fake.calls.length, 2);
+});
+
+async function calibration(t, onSlice = () => {}) {
+    const tools = await filamentSetup(t);
+    const { machine, model, list, put } = tools;
+    const original = { inherits: "Acme PLA", compatible_prints: ["0.20mm Acme"], filament_flow_ratio: ["0.96"],
+        nozzle_temperature: ["218"], filament_settings_id: ["Matte"], filament_notes: "Batch 4", custom_metadata: { value: 37 } };
+    const file = put("Matte", original);
+    const bytes = readFileSync(file);
+    const { presets: [preset], storeId } = await list({ search: "Matte" });
+    const { spawn, calls } = fakeEngine((argv, n) => {
+        const { name, inherits, filament_flow_ratio } = calls[n - 1].presets[2];
+        const value = onSlice(n, file) ?? filament_flow_ratio?.[0] ?? "1";
+        return { code: 0, gcode: `; CONFIG_BLOCK_START
+; printer_settings_id = print-review machine
+; print_settings_id = print-review process
+; filament_settings_id = "${name}"
+; inherits_group = "0.20mm Acme";"${inherits}";"${machine}"
+; nozzle_diameter = 0.4
+; filament_diameter = 1.75
+; filament_type = PLA
+; layer_height = 0.2
+; initial_layer_print_height = 0.2
+; wall_loops = 2
+; sparse_infill_density = 15%
+; enable_support = 0
+; filament_flow_ratio = ${value}
+; CONFIG_BLOCK_END
+;LAYER_CHANGE
+;Z:0.2
+;HEIGHT:0.2
+G1 Z0.2
+G1 X1 Y1 E1
+G1 X10 E2
+` };
+    });
+    const update = { op: "update", source: preset.presetId, expectedSha256: preset.sha256 };
+    const save = (input) => saveFilamentPreset({ machine, storeId, settings: { filament_flow_ratio: 1.01 }, ...input },
+        { ...tools, spawn, request: { files: [model] } });
+    return { ...tools, file, bytes, calls, update, save };
+}
+
+test("saving a local calibration preserves all other fields, backs up exact bytes and verifies by reloading without overrides", async (t) => {
+    const { dir, file, bytes, calls, save, update, list } = await calibration(t);
+    const saved = await save(update);
+    assert.deepEqual(readFileSync(path.join(dir, saved.backup.file)), bytes);
+    assert.equal(saved.backup.target, "Matte.json");
+    assert.equal(saved.backup.sha256, createHash("sha256").update(bytes).digest("hex"));
+    assert.deepEqual(JSON.parse(readFileSync(file)), { ...JSON.parse(bytes), filament_flow_ratio: ["1.01"] });
+    assert.deepEqual(saved.verification.changes, [{ key: "filament_flow_ratio", before: 0.96, effective: 1.01 }]);
+    assert.ok(saved.verification.verified);
+    assert.match(saved.verification.candidate, /^trial:/);
+    assert.equal(saved.preset.sha256, (await list({ search: "Matte" })).presets[0].sha256);
+    assert.equal(calls.length, 2);
+    assert.ok(calls.every((c) => !c.args.some((arg) => arg.startsWith("--filament-flow-ratio"))));
+    await assert.rejects(save(update), { code: "preset_conflict" });
+    const derived = await save({ op: "create", name: "Matte Plus", source: saved.preset.presetId, expectedSha256: saved.preset.sha256 });
+    assert.equal(derived.backup, null);
+    const sibling = JSON.parse(readFileSync(path.join(dir, "Matte Plus.json")));
+    assert.equal(sibling.inherits, "Acme PLA");
+    assert.deepEqual(sibling.nozzle_temperature, ["218"]);
+    assert.deepEqual(sibling.compatible_prints, ["0.20mm Acme"]);
+    assert.deepEqual(sibling.filament_settings_id, ["Matte Plus"]);
+    assert.equal(sibling.filament_notes, "Batch 4");
+    assert.deepEqual(sibling.custom_metadata, { value: 37 });
+    assert.ok(!JSON.stringify(calls.map((c) => c.presets)).includes("Batch 4"));
+});
+
+test("factory writes, conflicting names, paths, scripts and invalid settings fail before any calibration runs", async (t) => {
+    const { file, bytes, calls, save, update } = await calibration(t);
+    await assert.rejects(save({ ...update, source: "Acme PLA" }), { code: "factory_preset" });
+    await assert.rejects(save({ ...update, expectedSha256: undefined }), { code: "invalid_input" });
+    await assert.rejects(save({ op: "create", name: "New", storeId: undefined, source: "Acme PLA" }), { code: "invalid_input" });
+    for (const name of ["Matte", "MATTE", "Acme PLA", "fdm_filament_common"]) {
+        await assert.rejects(save({ op: "create", name, source: "Acme PLA" }), { code: "preset_conflict" });
+    }
+    for (const name of ["../escape", ".hidden", "base/Blue", "a\\b", "invalid.json"]) {
+        await assert.rejects(save({ op: "create", name, source: "Acme PLA" }), { code: "invalid_input" });
+    }
+    for (const settings of [{}, { inherits: 1 }, { wall_loops: 3 }, { filament_start_gcode: 1 }, { post_process: "no" },
+        { nozzle_temperature: 218.5 }, ...[true, "1.02", [1], null, NaN, -1, 0, 2.1].map((filament_flow_ratio) => ({ filament_flow_ratio }))]) {
+        await assert.rejects(save({ ...update, settings }), { code: "invalid_input" });
+    }
+    assert.equal(calls.length, 0);
+    assert.deepEqual(readFileSync(file), bytes);
+});
+
+test("failed G-code verification restores an update and removes an unverified creation", async (t) => {
+    const { dir, file, bytes, save, update } = await calibration(t, () => "0.96");
+    await assert.rejects(save(update), { code: "preset_unverified", message: /rolled back.*0\.96.*Backup/ });
+    assert.deepEqual(readFileSync(file), bytes);
+    const saved = readdirSync(dir).find((f) => f.startsWith(".print-review-"));
+    assert.deepEqual(readFileSync(path.join(dir, saved, "previous.bak")), bytes);
+    await assert.rejects(save({ op: "create", name: "New", source: "Acme PLA" }), { code: "preset_unverified" });
+    assert.ok(!existsSync(path.join(dir, "New.json")));
+});
+
+test("conflicting G-code values cannot verify a calibration even when the first matches", async (t) => {
+    const { file, bytes, save, update } = await calibration(t, (n) => n === 2 ? "1.01\n; filament_flow_ratio = 0.96" : undefined);
+    await assert.rejects(save(update), { code: "preset_unverified", message: /rolled back.*Conflicting values/ });
+    assert.deepEqual(readFileSync(file), bytes);
+});
+
+test("another editor's changes win both before publication and during rollback", async (t) => {
+    for (const when of [1, 2]) {
+        const { file, save, update } = await calibration(t, (n, file) => {
+            if (n === when) writeFileSync(file, "concurrent edit");
+        });
+        await assert.rejects(save(update), { code: "preset_conflict" });
+        assert.equal(readFileSync(file, "utf8"), "concurrent edit");
+    }
+});
+
+test("account changes cannot redirect creation, replay or rollback to a same-named preset", async (t) => {
+    for (const when of [1, 2]) {
+        const { dir, file, bytes, save, update, list, calls } = await calibration(t, (n) => {
+            if (n === when) writeFileSync(config, JSON.stringify({ app: { preset_folder: "account-B" } }));
+        });
+        const config = path.resolve(dir, "../../..", "OrcaSlicer.conf");
+        const other = path.resolve(dir, "../..", "account-B", "filament");
+        mkdirSync(other, { recursive: true });
+        writeFileSync(path.join(other, "Matte.json"), bytes);
+        const original = await list();
+        assert.equal(original.store, "default");
+        await assert.rejects(save(update), { code: "preset_conflict" });
+        assert.equal(calls.length, when);
+        assert.deepEqual(readFileSync(file), bytes);
+        assert.deepEqual(readFileSync(path.join(other, "Matte.json")), bytes);
+        const current = await list({ search: "Matte" });
+        assert.equal(current.store, "account");
+        assert.notEqual(current.presets[0].presetId, update.source);
+        assert.notEqual(current.storeId, original.storeId);
+        assert.ok(!JSON.stringify(current).includes("account-B"));
+        await assert.rejects(save({ op: "create", source: "Acme PLA", name: "New" }), { code: "preset_conflict" });
+        await assert.rejects(save({ ...update, storeId: undefined }), { code: "preset_conflict" });
+        assert.ok(!existsSync(path.join(other, "New.json")));
+    }
+});
+
+test("sidecar edits, orphaned names, wrong owners and unsafe account selectors fail closed", async (t) => {
+    const { dir, save, update, calls, list, put, file, bytes } = await calibration(t);
+    const sidecar = path.join(dir, "Matte.info");
+    writeFileSync(sidecar, "sync_info = \nsetting_id = existing-id\n");
+    await assert.rejects(save(update), { code: "preset_conflict" });
+    const [latest] = (await list({ search: "Matte" })).presets;
+    appendFileSync(sidecar, "updated_time = 72\n");
+    await assert.rejects(save({ ...update, expectedSha256: latest.sha256 }), { code: "preset_conflict" });
+    writeFileSync(path.join(dir, "Taken.info"), "sync_info = delete\n");
+    await assert.rejects(save({ op: "create", name: "taken", source: "Acme PLA" }), { code: "preset_conflict" });
+    appendFileSync(sidecar, "user_id = another-account\n");
+    put("Link", { inherits: "Acme PLA" });
+    symlinkSync(sidecar, path.join(dir, "Link.info"));
+    const refused = await list();
+    assert.equal(refused.skipped.length, 2);
+    assert.ok(!JSON.stringify(refused).includes("another-account"));
+    const config = path.resolve(dir, "../../..", "OrcaSlicer.conf");
+    for (const preset_folder of ["../default", "/elsewhere", "a/b", "..", null, false]) {
+        writeFileSync(config, JSON.stringify({ app: { preset_folder } }));
+        await assert.rejects(list(), { code: "preset_store" });
+    }
+    writeFileSync(config, "{");
+    await assert.rejects(save(update), { code: "preset_store" });
+    rmSync(config);
+    symlinkSync(file, config);
+    await assert.rejects(list(), { code: "preset_store" });
+    assert.equal(calls.length, 0);
+    assert.deepEqual(readFileSync(file), bytes);
+});
 
 test("Orca assigns each slot's temperature to all its inherited nozzle variants, not a shared CLI list", async (t) => {
     const { workspace, model, detect, engine } = await sliceSetup(t);

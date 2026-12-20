@@ -30,11 +30,13 @@ in the extension under `com.github.copilot/extensions/print-review/`.
   under `sandbox-exec` with a deny-by-default profile: no network, no window server, Dock or
   LaunchServices, reads limited to the app, the job's input and its temporary folders, and writes
   limited to the job's temporary output and profile folders.
-- Each job uses a fresh temporary profile folder, so your own slicer profiles and settings are
-  never read or written. Overrides are checked against the slicer's known settings. A tuning key
-  missing from bundled presets must be explicitly typed and round-trip a changed value in a sandboxed
-  probe. Imported G-code never grants write access. Scripts, G-code templates, profile inputs and
-  settings that rename outputs are refused.
+- Each job uses a fresh temporary profile folder. The slicer has no access to your local preset store. Overrides are checked against the slicer's known settings. A tuning key missing from bundled presets must be explicitly typed and round-trip a changed value in a sandboxed probe. Imported G-code never grants write access. Scripts, G-code templates, profile inputs and settings that rename outputs are refused.
+
+**Local OrcaSlicer filaments** (`lib/orca/filaments.mjs`)
+- The extension uses only `app.preset_folder` from the local `OrcaSlicer.conf` to select the active account folder, or `default` when unset. It reads filament JSON and matching `.info` metadata in that folder's `filament` and `filament/base` directories. The action accepts no account or file path. Directory symlinks, linked files, non-regular files, oversized files (4 MiB configuration, 256 KiB preset, 16 KiB metadata), conflicting names and unsupported parents are refused.
+- The selected folder is part of preset identity. Creation requires the active store ID from discovery. A folder switch, a mismatched metadata owner or a changed sidecar blocks the save. Account names, configuration and sidecars stay out of jobs and action results. The extension never writes `.info` files or contacts OrcaCloud. OrcaSlicer manages sync when it loads the local files.
+- Only the selected filament and any required local base are staged for the slicer. The snapshot uses known filament fields and compatibility rules, not arbitrary metadata, notes, scripts or includes. Session jobs record the preset name, identity, calibration values and hashes of the file and its resolved inheritance.
+- Only `save_filament_preset` changes the local store. It accepts bounded numeric settings, checks local source hashes and publishes complete files without overwriting a new occupant. Updates keep the previous file in a private backup folder. The extension re-reads the preset and verifies a fresh slice with no overrides. If verification fails, it rolls back only its own unchanged write. A conflicting edit is left in place and the error identifies the backup when available.
 
 **Files**
 - STL, G-code, `.gcode.3mf` and slice files are treated as untrusted and their reads are

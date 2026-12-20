@@ -11,14 +11,15 @@ import { exportBambuProject } from "./bambu/export.mjs";
 import { runBambuSlice } from "./bambu/runner.mjs";
 import { detectOrca } from "./orca/app.mjs";
 import { buildCatalog, queryCatalog } from "./orca/catalog.mjs";
+import { saveLocalFilament, withLocalFilaments } from "./orca/filaments.mjs";
 import { newSliceId, normalizeOverrides, resolvePresets, runSlice } from "./orca/runner.mjs";
 import { validateMaterials } from "./slicer/materials.mjs";
-import { installedProfile, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
-import { metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
+import { installedProfile, presetHash, resolutionChanges, shareJobProfile, storeProfile } from "./slice-profiles.mjs";
+import { compareSlices, inspectSettings, metricsOf, readArtifacts, resolveSliceDir } from "./evidence.mjs";
 import { headerAmount, headerTotals, parseGcode } from "./gcode.mjs";
-import { readConfigBlock } from "./settings.mjs";
+import { normalizeValue, readConfigBlock, sameValue } from "./settings.mjs";
 import { readJsonBytes, readSliceFolder } from "./toolpath.mjs";
-import { trialWorkspace } from "./trials.mjs";
+import { trialTarget, trialWorkspace } from "./trials.mjs";
 import { placementSource, readSource } from "./sources.mjs";
 import { parseStl } from "./stl.mjs";
 import { listSettings, profileKeys, tuningCatalog } from "./slicer/tuning.mjs";
@@ -56,6 +57,13 @@ export function catalogFor(engine) {
     return pending;
 }
 
+async function requestCatalog(engine, input) {
+    const factory = await catalogFor(engine);
+    if (engine.id === "bambu" || (input.type !== "filament" &&
+        !(Array.isArray(input.filaments) && input.filaments.some((name) => !factory.index.filament.has(name))))) return factory;
+    return withLocalFilaments(factory, engine.home);
+}
+
 const engineInfo = (engine) => ({
     id: engine.id,
     name: engine.name,
@@ -71,8 +79,8 @@ const engineInfo = (engine) => ({
 export async function listProfiles(input, { detect, spawn, timeoutMs, verify } = {}) {
     if (input.scope !== undefined && input.type !== "setting") throw new CanvasError("invalid_input", "scope applies to type setting");
     const selected = selectEngine(input);
-    const engine = await (detect ?? selected.detect)({ location: input[selected.location] });
-    const catalog = await catalogFor(engine);
+    const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
+    const catalog = await requestCatalog(engine, input);
     if (input.type === "setting") {
         const result = await listSettings(engine, catalog, input, { run: selected.run, spawn, timeoutMs, verify });
         return { engine: engineInfo(engine), type: input.type, ...result };
@@ -174,10 +182,14 @@ export async function resolveProfile(input, { detect, profile, refresh = false }
     if (profile) {
         if (setupFields.some((key) => input[key] !== undefined)) throw new CanvasError("invalid_input", "Give profileId or inline settings, not both");
         input = { ...input, ...Object.fromEntries(setupFields.map((key) => [key, profile[key]])) };
+        if (profile.filamentIds) input.filaments = profile.filaments.map((name, i) => profile.filamentIds[i] ?? name);
     }
     const selected = selectEngine(input);
     const engine = { id: selected.id, ...await (detect ?? selected.detect)({ location: input[selected.location] }) };
-    const catalog = await catalogFor(engine);
+    const catalog = await requestCatalog(engine, input);
+    if (profile?.filamentIds?.some((id) => id && !catalog.index.filament.has(id))) {
+        throw new CanvasError("profile_changed", "Local filament missing or no longer readable. Check list_presets.");
+    }
     const presets = resolvePresets(catalog, input);
     const keys = await profileKeys(engine, catalog, presets);
     const overrides = normalizeOverrides(input.overrides, keys, engine.name, presets.machine);
@@ -257,6 +269,48 @@ export async function slice(input, { workspace, checkout, detect, spawn, timeout
         modifiers: result.record.modifiers, modifierDigest: result.record.modifierDigest,
         exportEligible: editableModifier(result.record) && Boolean(result.result),
     }) };
+}
+
+/** Bind both checks to the loaded Version and its selected placement. Neither job takes trial overrides. */
+export async function saveFilamentPreset(input, { request, ...tools }) {
+    const { machine, process, orcaslicer, settings } = input;
+    const detect = tools.detect ?? ENGINES.orca.detect;
+    const engine = await detect({ location: orcaslicer });
+    const factory = await catalogFor(engine);
+    const run = async (preset) => {
+        const result = await slice({ files: request.files, placement: request.placement, machine, process, orcaslicer,
+            filaments: [preset.local?.presetId ?? preset.name], trial: true }, tools);
+        if (result.profiles.filaments[0].sha256 !== presetHash(preset)) {
+            throw new CanvasError("preset_conflict", "The filament changed during verification");
+        }
+        const target = await trialTarget(tools.workspace, result.toolpathKey);
+        const inspection = await inspectSettings({ trial: true, keys: Object.keys(settings) }, { ...tools, target, requireComplete: true });
+        if (Object.keys(inspection.requested.overrides).length) throw new CanvasError("preset_unverified", "Unexpected verification overrides");
+        for (const [key, actual] of Object.entries(inspection.keys)) {
+            if (actual.source !== "preset") throw new CanvasError("preset_unverified", `Missing preset value for ${key} in G-code`);
+        }
+        return { target, inspection, profiles: result.profiles };
+    };
+    return saveLocalFilament(engine, factory, input, { baseline: run, replay: async (preset, baseline) => {
+        const candidate = await run(preset);
+        const changes = [];
+        for (const [key, value] of Object.entries(settings)) {
+            const actual = candidate.inspection.keys[key];
+            if (!sameValue(normalizeValue(key, value), actual)) {
+                throw new CanvasError("preset_unverified", `Expected ${key} ${value}, got ${actual.raw ?? "no value"} in G-code`);
+            }
+            changes.push({ key, before: baseline.inspection.keys[key].value, effective: actual.value });
+        }
+        const targets = { baseline: baseline.target, candidate: candidate.target };
+        const compared = await compareSlices({ trial: true, baseline: baseline.target.key, candidate: candidate.target.key }, { ...tools, targets });
+        const required = ["model", "placement", "engine", "machine preset", "process preset", "profile source"];
+        if (compared.settings.status !== "compared" || !required.every((name) => compared.comparability.checks.some((c) => c.name === name && c.status === "same")) ||
+            ["machine", "process"].some((key) => baseline.profiles[key].sha256 !== candidate.profiles[key].sha256)) {
+            throw new CanvasError("preset_unverified", "The model, placement, slicer or printer setup changed during verification");
+        }
+        return { verified: true, changes, baseline: baseline.target.key, candidate: candidate.target.key,
+            inspection: candidate.inspection.report, comparison: compared.report, kind: compared.comparability.kind };
+    } });
 }
 
 /** A file name for the project from the model's label: its base name, without .stl, in safe characters. */

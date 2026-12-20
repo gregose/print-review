@@ -321,7 +321,8 @@ export function checkOverrides(entries, overrides) {
     return out;
 }
 
-const profileName = (p) => (p && typeof p === "object" ? { name: p.name ?? null, inherits: p.inherits ?? null } : null);
+const profileName = (p) => (p && typeof p === "object" ? { name: p.name ?? null, inherits: p.inherits ?? null,
+    ...(p.local && { local: { name: p.local.name, presetId: p.local.presetId } }) } : null);
 
 /**
  * Requested presets (job.json profiles) against those the G-code says were used. A G-code `*_settings_id`

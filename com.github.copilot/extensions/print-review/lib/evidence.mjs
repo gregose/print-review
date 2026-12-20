@@ -623,13 +623,17 @@ function settingsView(art) {
 }
 
 /** inspect_settings: requested input (job.json) against the effective settings in the G-code. */
-export async function inspectSettings(input, { workspace, checkout, target }) {
+export async function inspectSettings(input, { workspace, checkout, target, requireComplete = false }) {
     const { dir, shown } = target ?? await resolveSliceDir(input, { workspace, checkout });
     if (input.keys !== undefined && (!Array.isArray(input.keys) || input.keys.length > LIMITS.keys || !input.keys.every((k) => typeof k === "string" && /^[A-Za-z0-9_.\-[\]]{1,128}$/.test(k)))) {
         throw new CanvasError("input_invalid", `keys must be a list of up to ${LIMITS.keys} config key names`);
     }
     const art = await readSliceArtifact(dir, { target });
     const view = settingsView(art);
+    if (requireComplete) {
+        const gaps = designEvidence(art, view);
+        if (gaps.length) throw new CanvasError("preset_unverified", gaps.join("; "));
+    }
     if (!view) {
         throw new CanvasError("gcode_invalid", "The G-code has no slicer config block (; CONFIG_BLOCK_START or ; prusaslicer_config), so its effective settings can't be read");
     }
@@ -704,6 +708,7 @@ function check(name, baseline, candidate, equal = (x, y) => JSON.stringify(x) ==
 
 function presetIdentity(p) {
     if (!p || p.status === "unavailable" && !p.observed?.settingsId) return null;
+    if (p.requested?.local) return { requested: p.requested.local.name, observed: p.observed?.settingsId, presetId: p.requested.local.presetId };
     return { requested: p.requested?.inherits ?? p.requested?.name ?? null, observed: p.observed?.inherits ?? p.observed?.settingsId ?? null };
 }
 
@@ -795,7 +800,9 @@ function designEvidence({ job, config, tp, transform, verified, modifier }, view
     if (inheritsGroup?.note) gaps.push("Preset inheritance incomplete");
     const presets = [["Printer", machine], ["Process", process], ...filaments.map((p, i) => [`Filament ${i + 1}`, p])];
     for (const [name, p] of presets) {
-        if (p.status !== "match" || !named(p.requested?.name) || ((p.observed.inherits || engine.id === "orca") && !named(p.requested.inherits)) ||
+        const localRoot = name.startsWith("Filament ") && p.requested?.local?.name === p.requested?.name &&
+            /^orca-local:[a-f0-9]{64}$/.test(p.requested?.local?.presetId) && !p.requested.inherits && !p.observed.inherits;
+        if (p.status !== "match" || !named(p.requested?.name) || ((p.observed.inherits || (engine.id === "orca" && !localRoot)) && !named(p.requested.inherits)) ||
             (p.requested.inherits && p.requested.inherits !== p.requested.name && p.observed.inherits !== p.requested.inherits)) {
             gaps.push(`${name} preset ${p.status === "mismatch" ? "mismatch" : "unverified"}`);
         }

@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
-import { typedSettingsFor } from "../typed-settings.mjs";
+import { ORCA_FILAMENT_SETTINGS, typedSettingsFor } from "../typed-settings.mjs";
 import { PROJECT_KEYS, materialSizes, validateMaterials } from "./materials.mjs";
 import { checkOverrides, plateTemperatureKey, readConfigBlock } from "../settings.mjs";
 import { normalizeOverrides, resolvePresets } from "../orca/runner.mjs";
@@ -125,6 +125,7 @@ export async function listSettings(engine, catalog, input, tools) {
         const max = spec.unit === "tool" ? filaments.length : key === "filament_map" ? machine.extruders : spec.max;
         const item = { ...spec, ...(max !== undefined ? { max } : {}), unit: spec.unit ?? null, presetValue };
         if (scope === "global") return { ...item, supported: source !== null, source,
+            ...(engine.id === "orca" && Object.hasOwn(ORCA_FILAMENT_SETTINGS, key) && catalog.filamentKeys.has(key) && { filamentPreset: true }),
             ...(sizes[key] && { entries: sizes[key] }),
             ...((input.scope || filaments.length > 1) && { exportEligible: engine.id === "bambu" && (source === "preset" || source === "project") }) };
         if (localCandidate(scope, key, keys)) return item;

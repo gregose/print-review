@@ -151,7 +151,7 @@ export function fakeApp(root) {
     return {
         app,
         engine: {
-            name: "OrcaSlicer", version: "2.5.3", presetVersion: "2.5.3.0", path: app, binary: path.join(app, "Contents", "MacOS", "OrcaSlicer"), profilesDir,
+            name: "OrcaSlicer", version: "2.5.3", presetVersion: "2.5.3.0", path: app, binary: path.join(app, "Contents", "MacOS", "OrcaSlicer"), profilesDir, home: root,
             teamId: "XQK7C38HH5", source: "standard", profiles: { format: "opc", version: 2, vendors: Object.keys(FIXTURE_PROFILES).length },
             candidates: [{ path: app, status: "selected" }],
         },

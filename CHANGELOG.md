@@ -8,6 +8,7 @@ Earlier versions were not tagged.
 ## Unreleased
 
 ### Added
+- **Local OrcaSlicer filaments** appear alongside factory presets. Try calibration values in a slice, compare the G-code, then ask the agent to create or update a local preset. Updates keep a backup. A fresh slice verifies the saved values without overrides.
 - **Trial slices** let the agent inspect layers, paths and settings and compare candidates outside the shared catalogue. Share just the chosen comparison and its Review evidence.
 - **Measure** a named side of a comparison on its source Version, then return to the pair and discussion. Fit the part or the whole plate, pick a G-code line, edit either layer bound and jump between measured interface differences and contact. Narrow panels keep the rail above the discussion sheet.
 - **Inspect** opens the evidence in view. The Model, Slice profiles and Comparisons tabs stay available even when empty. **Comparisons → Compare…** pairs prepared inputs. A Toolpath links to its exact loaded Model and named Slice profile. On macOS, **Show in Finder** selects the local STL. Estimates and support material precede detailed settings.

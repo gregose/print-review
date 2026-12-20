@@ -9,7 +9,7 @@ import { joinSession, createCanvas, CanvasError } from "@microsoft/copilot-sdk/e
 import { Review, canvasRecordPath, readCanvasRecord } from "./lib/scene.mjs";
 import { installedBuild } from "./lib/build.mjs";
 import { isDeepStrictEqual } from "node:util";
-import { exportProject, listProfiles, slice } from "./lib/slicing.mjs";
+import { exportProject, listProfiles, saveFilamentPreset, slice } from "./lib/slicing.mjs";
 import { compareSlices, inspectSettings } from "./lib/evidence.mjs";
 import { isTrial } from "./lib/trials.mjs";
 
@@ -126,6 +126,13 @@ const actionHandlers = {
     remove: async (ctx) => (await review(ctx)).run((r) => r.remove(ctx.input, "agent")),
     status: async (ctx) => (await review(ctx)).run((r) => r.status()),
     save_slice_profile: async (ctx) => (await review(ctx)).run((r) => r.saveProfile(ctx.input)),
+    save_filament_preset: async (ctx) => {
+        const entry = await review(ctx);
+        const { version, placementId, machine } = ctx.input;
+        const options = await entry.run((r) => r.sliceRequest({ version, placementId, machine }));
+        const checkout = await entry.checkout(options.request.checkout, workingDirectory(ctx));
+        return saveFilamentPreset(ctx.input, { ...options, workspace: workspaceOf(ctx), checkout });
+    },
     save_region: async (ctx) => (await review(ctx)).run((r) => r.saveRegion(ctx.input, workingDirectory(ctx))),
     // Not queued behind the scene: a slice runs in its own process and the runner serialises slices.
     slice: async (ctx) => {

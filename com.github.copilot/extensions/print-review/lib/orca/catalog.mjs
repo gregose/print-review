@@ -82,7 +82,7 @@ function processRecord(vendor, { entry, config }) {
     };
 }
 
-function filamentRecord(vendor, { entry, config }) {
+export function filamentRecord(vendor, { entry, config }) {
     return {
         type: "filament", name: entry.name, vendor, inherits: entry.inherits || null,
         filamentType: first(config.filament_type) ?? null,
@@ -107,9 +107,13 @@ export async function buildCatalog(profilesDir) {
     const parsed = new Map();
     for (const f of files) parsed.set(path.basename(f, ".opc"), readOpc(await readFile(path.join(profilesDir, f))));
     const library = flattenVendor(parsed.get(LIBRARY));
-    const catalog = { vendors: {}, keys: new Set(), machine: [], process: [], filament: [] };
+    const catalog = { vendors: {}, keys: new Set(), filamentKeys: new Set(), filamentNames: new Set(), machine: [], process: [], filament: [] };
     for (const [file, opc] of parsed) {
         for (const k of opc.keys) catalog.keys.add(k);
+        for (const f of opc.filament) {
+            catalog.filamentNames.add(f.name);
+            for (const key of Object.keys(f.config)) catalog.filamentKeys.add(key);
+        }
         if (opc.vendor !== file) throw new Error(`profiles: ${file}.opc names vendor ${opc.vendor}`);
         const flat = file === LIBRARY ? library : flattenVendor(opc, library);
         catalog.vendors[file] = {
@@ -177,7 +181,11 @@ const PUBLIC_KEYS = {
 };
 
 export function publicPreset(p) {
-    return Object.fromEntries(PUBLIC_KEYS[p.type].map((k) => [k, p[k]]));
+    const fields = Object.fromEntries(PUBLIC_KEYS[p.type].map((k) => [k, p[k]]));
+    if (!p.local) return fields;
+    return { ...fields, ...p.local, sha256: p.sha256, origin: "local", compatiblePrinters: p.compatiblePrinters,
+        compatiblePrints: p.compatiblePrints, compatiblePrintersCondition: p.compatiblePrintersCondition,
+        compatiblePrintsCondition: p.compatiblePrintsCondition };
 }
 
 /**
@@ -200,5 +208,11 @@ export function queryCatalog(catalog, { type, machine, process, vendor, search, 
         if (print && type === "filament" && !compatibleWithPrint(p, print)) return false;
         return true;
     });
-    return { total: matches.length, offset, presets: matches.slice(offset, offset + limit).map(publicPreset) };
+    const presets = matches.slice(offset, offset + limit).map((p) => ({
+        ...publicPreset(p),
+        ...(p.local && { compatible: { machine: printer ? true : null, process: print ? true : null } }),
+    }));
+    return { total: matches.length, offset, presets,
+        ...(catalog.store && { storeId: catalog.store.id, store: catalog.store.folder === "default" ? "default" : "account" }),
+        ...(catalog.skipped?.length && { skipped: catalog.skipped.slice(0, 20) }) };
 }

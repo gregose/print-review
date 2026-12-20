@@ -1,6 +1,6 @@
 ---
 name: print-review
-description: Use the print-review canvas to inspect, measure, section, orient or compare STL models, review G-code or prepare a print. Slice with an installed OrcaSlicer or Bambu Studio on macOS, discover supported settings, compare commands, support material and toolpaths, export an editable Bambu Studio project, record findings and capture screenshots.
+description: Use the print-review canvas to inspect, measure, section, orient or compare STL models, review G-code or prepare a print. Slice with an installed OrcaSlicer or Bambu Studio on macOS, tune and save local OrcaSlicer filament presets, discover supported settings, compare commands, support material and toolpaths, export an editable Bambu Studio project, record findings and capture screenshots.
 ---
 
 # Print review
@@ -66,6 +66,7 @@ and check `status` before relying on the current view.
 | `screenshot` | Capture the 3D view, not the controls. The PNG includes measurements and pins unless `overlays: false` and a caption unless `caption: false`. The text result still includes the caption. Pass `saveTo` to also write the file. A `camera` preset (`iso`, `top`, `bottom`, `front`, `back`, `left`, `right`) affects only this capture. To move the shared view, use `camera` on `load`, `diff`, `load_gcode` or `goto_layer`. The most recently used attached view renders it (otherwise the most recently connected). If none is attached, check `status.renderer` for the reason (`view_not_attached`). |
 | `list_presets` | `list_profiles` is an alias. List the installed slicer's printer (`type: "machine"`), process or filament presets. `type: "setting"` discovers typed overrides for `machine`, optional `process` and `filaments`. `engine`: `orca` (default, OrcaSlicer) or `bambu` (Bambu Studio). Pass `machine` (and `process`) to list only compatible presets; filter with `vendor`, `search`, `filamentType` or `nozzle`. Optional `orcaslicer` or `bambustudio`: the `.app` to use. |
 | `save_slice_profile` | Save an inline setup or a job's `toolpathKey` without slicing. Optional `name`. Give `profileId` and `name` to rename, or `profileId` and `refresh: true` to accept a new installed resolution. Returns `profileId` and label. |
+| `save_filament_preset` | Save selected numeric settings in OrcaSlicer. Give `op` (`create` or `update`), `source`, `settings`, loaded `version`, `machine` and optional `process` and `placementId`. Give `name` and `storeId` for creation and `expectedSha256` for every local source. Returns the preset, backup, verified values, trial keys and reload instructions. |
 | `save_region` | Save a Region on the loaded model without slicing: a `target` (optionally with `source`), or a `toolpathKey` with a local modifier. Give `regionId` and `name` to rename. Returns `regionId`, label and the span on the selected placement. |
 | `slice` | Slice a loaded `version` or one STL in `files`. Give `profileId` or inline `machine`, optional `engine`, `process`, `filaments` and `overrides`. Use `placementId` or `placement` to override the selected pose. A modifier takes `regionId` or `target`. Returns `toolpathKey`, `profileId`, `regionId` with a Region, `sliceId` and artifacts. |
 | `inspect_settings` | A toolpath's effective settings (from its own G-code) against what `job.json` requested: presets, important settings by group with raw and typed values, override mismatches and unavailable fields. Give `toolpathKey`, `sliceId` or `sliceDir`; `keys` returns other config keys. See below. |
@@ -213,11 +214,7 @@ when slicing. For a job missing required presets, provide an inline setup.
 Use `{toolpathKey}` for either side of a Toolpath comparison. `analyze` and `goto_layer` also accept
 the old `sliceKey`. `status.slices` remains available. Raw G-code has no job for settings or export.
 
-`slice` runs the installed OrcaSlicer, or Bambu Studio with `engine: "bambu"` (macOS only), as a
-sandboxed background process: no network, no window, nothing read from or written to the
-user's own slicer profiles. Pass the same `engine` to
-`list_presets` and `slice`; preset names differ between the two slicers. Use preset names exactly as
-`list_presets` returns them:
+`slice` runs the installed OrcaSlicer, or Bambu Studio with `engine: "bambu"` (macOS only), in a fresh sandbox without network or windows. The extension stages selected local Orca filaments there. Pass the same `engine` to `list_presets` and `slice`; use the returned preset names or local filament IDs:
 
 1. `list_presets` with `type: "machine"` (filter with `search` or `nozzle`) to pick the printer.
 2. `list_presets` with `type: "process"` and that `machine`, then `type: "filament"` with the
@@ -243,6 +240,16 @@ this model and these presets, not that a setting is always ignored. Multiple cha
 The check excludes comments and blank lines. It needs controlled, verified inputs and presets,
 complete config blocks and toolpaths, a changed request and matching overrides on both sides.
 Quote the reason when unavailable.
+
+### Calibrate a local OrcaSlicer filament
+
+Use `list_presets` with `type: "filament"`, `machine` and `process`. The response includes `store` (`account` or `default`) and `storeId`. A local result has `origin: "local"`, `presetId`, `inherits`, resolved `values`, compatibility and `sha256`. `skipped` reports conflicts and unsupported files. Use `presetId` in `filaments` for setting discovery, slicing and session Slice profiles. Neither `slice` nor `save_slice_profile` edits OrcaSlicer.
+
+Slice the selected model and placement without overrides, then try a `trial: true` override on the same setup. Inspect both jobs with `inspect_settings` and compare them with `compare_slices`. Use the values the user chooses. Only keys marked `filamentPreset: true` in global setting discovery can be saved: flow ratio, maximum volumetric speed, pressure advance, nozzle and first-layer nozzle temperature, minimum and maximum fan speed. Pass one number per key, applied across nozzle variants.
+
+To update, call `save_filament_preset` with `{"op":"update","source":"<presetId>","expectedSha256":"<sha256>","settings":{"filament_flow_ratio":1.03},"version":"<version ID>","machine":"<printer>","process":"<process>"}`. Use `sha256`, not `fileSha256`: a parent or metadata edit also changes the former. To create, set `op: "create"` and give a new `name` and the `storeId` from the same listing. Use the same local source fields or give a factory filament name as `source` without a hash. Factory presets are read-only. A copy of a regular local preset keeps its parent; a factory or base preset becomes the parent.
+
+The action slices before and after with no overrides. Report the preset name, `verification.changes`, backup and `reload` instructions. For an account folder, report the local result, not an upload. OrcaSlicer can queue new presets on reload; an existing preset's sync flag stays unchanged. Use `verification.baseline` and `verification.candidate` as trial toolpath keys for further inspection or sharing. On `preset_conflict`, list again and reconcile the change rather than retrying with a new hash. On `preset_unverified`, report the reason and rollback. Refresh a stale session Slice profile separately.
 
 ### Trials
 

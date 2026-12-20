@@ -173,5 +173,5 @@ export function readOpc(buf) {
     const machine = readEntries(r, dict);
     r.need(8); // parse_errors
     if (r.pos + 8 !== body.length) throw new Error("opc: trailing bytes after the entries");
-    return { vendor, vendorVersion, keys: dict.keys, profile: vendors[vendor] ?? null, process, filament, machine };
+    return { vendor, vendorVersion, keys: dict.keys, types: dict.types, profile: vendors[vendor] ?? null, process, filament, machine };
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Writes small synthetic OrcaSlicer preset caches (.opc, format 2) and a fake app bundle, so the profile
-// catalog, runner and actions can be tested without OrcaSlicer. Values are strings or string lists
-// (option types string/strings), plus nozzle_diameter as floats.
+// catalog, runner and actions can be tested without OrcaSlicer.
 
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -10,7 +9,15 @@ import { crc32 } from "node:zlib";
 const STRING = 3;
 const STRINGS = 3 + 0x4000;
 const FLOATS = 1 + 0x4000;
-const typeOf = (key, value) => (key === "nozzle_diameter" ? FLOATS : Array.isArray(value) ? STRINGS : STRING);
+const INTS = 2 + 0x4000;
+const BOOLS = 8 + 0x4000;
+const ENUMS = 9 + 0x4000;
+const vectors = new Map([
+    ["nozzle_diameter", FLOATS], ["filament_flow_ratio", FLOATS], ["pressure_advance", FLOATS],
+    ["filament_cost", FLOATS], ["fan_min_speed", FLOATS], ["nozzle_temperature", INTS],
+    ["filament_flush_temp_fast", INTS], ["enable_pressure_advance", BOOLS], ["overhang_fan_threshold", ENUMS],
+]);
+const typeOf = (key, value) => vectors.get(key) ?? (Array.isArray(value) ? STRINGS : STRING);
 
 class Writer {
     constructor() {
@@ -51,7 +58,8 @@ export function writeOpc({ vendor, version = "1.0.0", entries, models = [] }) {
     w.str(version);
     w.list(keys, (k) => w.str(k));
     w.list(types, (t) => w.u16(t));
-    w.list([""], (s) => w.str(s));
+    const enums = ["", "25%", "50%"];
+    w.list(enums, (s) => w.str(s));
     w.size(1);
     w.str(vendor);
     w.str(vendor);
@@ -82,7 +90,15 @@ export function writeOpc({ vendor, version = "1.0.0", entries, models = [] }) {
             w.u32(config.length);
             for (const [k, v] of config) {
                 w.u16(index.get(k));
-                if (k === "nozzle_diameter") w.list(String(v).split(","), (x) => w.f64(Number(x)));
+                const kind = types[index.get(k)];
+                const values = String(v).split(",");
+                if (kind === FLOATS) w.list(values, (x) => w.f64(Number(x)));
+                else if (kind === INTS) w.list(values, (x) => w.u32(Number(x)));
+                else if (kind === BOOLS) w.list(values, (x) => w.u8(Number(x)));
+                else if (kind === ENUMS) {
+                    w.u32(values.length);
+                    for (const value of values) w.u16(enums.indexOf(value));
+                }
                 else if (Array.isArray(v)) w.list(v, (x) => w.str(x));
                 else w.str(String(v));
             }

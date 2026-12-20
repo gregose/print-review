@@ -17,6 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { LIBRARY, compatibleWithPrint, compatibleWithPrinter } from "./catalog.mjs";
+import { bindFilamentRows } from "./filament-settings.mjs";
 import { PART_ENCODING, bedFromPrintableArea, build3mf, computePlacement, fitsPolygon, placedBounds } from "./project.mjs";
 import { checkTypedSetting, engineIdOf, nozzleDiameter } from "../typed-settings.mjs";
 import { PROJECT_KEYS, jobMaterials, validateMaterials } from "../slicer/materials.mjs";
@@ -338,6 +339,7 @@ async function execute(job) {
         await writeFile(processFile, userPreset("process", profiles.process.name, profiles.process.inherits, engine.presetVersion));
         const prepared = jobMaterials(job);
         const edits = filamentEdits(presets.filaments, prepared);
+        if (job.filamentPatch) edits[0] = bindFilamentRows(presets.filaments[0], job.filamentPatch);
         await Promise.all(profiles.filaments.map((f, i) => {
             const preset = presets.filaments[i];
             const data = preset.local && !preset.local.base ? JSON.stringify({ ...preset._snapshot, ...edits[i] })
@@ -367,7 +369,10 @@ async function execute(job) {
                 process: { ...profiles.process, vendor: presets.process.vendor, sha256: presetHash(presets.process) },
                 filaments: profiles.filaments.map((f, i) => {
                     const preset = presets.filaments[i];
-                    return { ...f, vendor: preset.vendor, sha256: presetHash(preset), ...(preset.local && { local: preset.local }) };
+                    const sourceSha256 = presetHash(preset);
+                    const trial = job.filamentPatch && { patch: job.filamentPatch, sourceSha256 };
+                    return { ...f, vendor: preset.vendor, sha256: trial ? sha256(JSON.stringify(trial)) : sourceSha256,
+                        ...(preset.local && { local: preset.local }), ...trial };
                 }),
                 source: { format: "orca-opc", vendor: presets.machine.vendor, version: job.catalog.vendors?.[presets.machine.vendor]?.version ?? null },
             },

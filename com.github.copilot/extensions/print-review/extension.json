@@ -1961,6 +1961,19 @@
                         ],
                         "properties": {
                             "trial": {"type":"boolean","description":"Keep the job outside the shared catalogue and Review. Use its toolpathKey for reads and compare_slices; share a chosen comparison with share: true."},
+                            "filamentPatch": {
+                                "type": "object", "minProperties": 1, "maxProperties": 49,
+                                "description": "OrcaSlicer trial only. Select one filament, with expectedSha256 for a local preset, and omit overrides and modifiers. Use supported settings from list_presets scope filament. Supply all entries in variants order. Reuse this object as save_filament_preset settings.",
+                                "additionalProperties": {
+                                    "anyOf": [
+                                        { "type": "string", "maxLength": 128 }, { "type": "number" }, { "type": "boolean" },
+                                        { "type": "array", "minItems": 1, "maxItems": 64, "items": {
+                                            "anyOf": [{ "type": "string", "maxLength": 128 }, { "type": "number" }, { "type": "boolean" }]
+                                        } }
+                                    ]
+                                }
+                            },
+                            "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "For a local filamentPatch trial, use sha256 from list_presets." },
                             "version": { "type": "string", "minLength": 1, "description": "Loaded Version ID instead of files." },
                             "profileId": { "type": "string", "minLength": 1, "description": "Session Slice profile instead of inline settings." },
                             "placementId": { "type": "string", "minLength": 1, "description": "Placement ID on this Version instead of placement." },
@@ -2195,7 +2208,7 @@
                 },
                 {
                     "name": "save_filament_preset",
-                    "description": "Create or update an OrcaSlicer filament with chosen numeric calibration values. Account saves queue changes for OrcaCloud through OrcaSlicer; default saves stay local. Returns local sync status, backups for updates, and verified G-code values and trial keys from slicing the loaded Version before and after without overrides.",
+                    "description": "Create or update an OrcaSlicer filament with a native settings patch. Validates an isolated trial, reloads the saved preset and re-slices without overrides. Returns field diffs, observed G-code values, comparison and trial keys, backups and sync status. Account saves queue changes for OrcaCloud through OrcaSlicer; default saves stay local.",
                     "inputSchema": {
                         "type": "object",
                         "additionalProperties": false,
@@ -2211,16 +2224,15 @@
                             "expectedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Required for any local source. Use sha256 from list_presets, not fileSha256." },
                             "name": { "type": "string", "minLength": 1, "maxLength": 180, "description": "New local filament name for create." },
                             "settings": {
-                                "type": "object", "minProperties": 1, "additionalProperties": false,
-                                "description": "Use keys marked filamentPreset in list_presets type setting. One number per key across the filament's nozzle variants.",
-                                "properties": {
-                                    "filament_flow_ratio": { "type": "number" },
-                                    "filament_max_volumetric_speed": { "type": "number" },
-                                    "pressure_advance": { "type": "number" },
-                                    "nozzle_temperature": { "type": "integer" },
-                                    "nozzle_temperature_initial_layer": { "type": "integer" },
-                                    "fan_min_speed": { "type": "number" },
-                                    "fan_max_speed": { "type": "number" }
+                                "type": "object", "minProperties": 1, "maxProperties": 49,
+                                "description": "Same object as slice.filamentPatch. Read list_presets type setting, scope filament for this source. Patch only supported keys. For perVariant fields give complete arrays in variants order, preserving untouched rows. A single entry can be a scalar.",
+                                "additionalProperties": {
+                                    "anyOf": [
+                                        { "type": "string", "maxLength": 128 }, { "type": "number" }, { "type": "boolean" },
+                                        { "type": "array", "minItems": 1, "maxItems": 64, "items": {
+                                            "anyOf": [{ "type": "string", "maxLength": 128 }, { "type": "number" }, { "type": "boolean" }]
+                                        } }
+                                    ]
                                 }
                             },
                             "machine": { "type": "string", "minLength": 1, "maxLength": 200 },
@@ -2544,8 +2556,8 @@
                         ],
                         "properties": {
                             "scope": {
-                                "enum": ["global", "object", "height", "volume"],
-                                "description": "For type setting. Global by default. Check supported and exportEligible separately; volume also returns supportMasks."
+                                "enum": ["global", "object", "height", "volume", "filament"],
+                                "description": "For type setting. Global by default. With one Orca filament, scope filament lists native patch fields, localValue, resolved presetValue, entries and ordered variants. Check supported and exportEligible separately; volume also returns supportMasks."
                             },
                             "type": {
                                 "type": "string",
@@ -2645,8 +2657,8 @@
                         ],
                         "properties": {
                             "scope": {
-                                "enum": ["global", "object", "height", "volume"],
-                                "description": "For type setting. Global by default. Check supported and exportEligible separately; volume also returns supportMasks."
+                                "enum": ["global", "object", "height", "volume", "filament"],
+                                "description": "For type setting. Global by default. With one Orca filament, scope filament lists native patch fields, localValue, resolved presetValue, entries and ordered variants. Check supported and exportEligible separately; volume also returns supportMasks."
                             },
                             "type": {
                                 "type": "string",

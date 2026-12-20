@@ -135,15 +135,22 @@ export async function readSliceArtifact(dir, { compareCommands = false, target, 
     const raw = await readArtifacts(dir, read.job, files);
     let tp;
     const commands = compareCommands ? createHash("sha256") : null;
+    const m900K = new Set();
     try {
-        tp = await parseGcode(gcode, { onCommand: commands ? (line) => commands.update(`${line}\n`) : undefined });
+        tp = await parseGcode(gcode, { onCommand: commands ? (line) => {
+            commands.update(`${line}\n`);
+            if (line.startsWith("M900 ") && m900K.size < 16) {
+                const match = /\sK(\d+(?:\.\d+)?)(?:\s|$)/.exec(line);
+                if (match && Number.isFinite(Number(match[1]))) m900K.add(Number(match[1]));
+            }
+        } : undefined });
     } catch (error) {
         throw new CanvasError("gcode_invalid", `Could not parse the G-code: ${error.message}`);
     }
     return {
         job: read.job, jobSha256: read.jobSha256, file: read.file, sha256: read.sha256, plate, transform: read.transform,
         verified: typeof read.job.gcode?.sha256 === "string", config: readConfigBlock(gcode), raw, tp,
-        commandHash: commands?.digest("hex"), modifier: read.modifier,
+        commandHash: commands?.digest("hex"), m900K: [...m900K], modifier: read.modifier,
     };
 }
 
@@ -1162,6 +1169,10 @@ export async function compareSlices(input, { workspace, checkout, targets = {} }
     }
     const modifiers = regionChanges(a, b, comp);
     settings.effect = settingEffect(a, b, va, vb, comp, settings);
+    if (input.trial && [a, b].every((art) => art.job.engine?.id === "orca" && art.commandHash && art.verified && art.tp.moves)) {
+        settings.commands = a.commandHash === b.commandHash ? "unchanged" : "changed";
+        if (a.m900K.length || b.m900K.length) settings.m900K = { baseline: a.m900K, candidate: b.m900K };
+    }
     const totals = Object.fromEntries(Object.keys(ma.totals).map((k) => [k, delta(ma.totals[k], mb.totals[k])]));
     const accounting = Object.fromEntries(Object.keys(ma.accounting).map((k) => [k, delta(ma.accounting[k], mb.accounting[k])]));
     const support = materialComparison(ma.support, mb.support);

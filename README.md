@@ -107,7 +107,9 @@ Print review lists the active OrcaSlicer account's local filaments alongside fac
 
 > Save 1.03 as a new OrcaSlicer filament named Matte PLA tuned. Re-slice without the override and show me the comparison.
 
-Your agent can also update an existing local filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
+> On my H2D, try enabling pressure advance and setting K to 0.027 for Standard only. Keep High Flow unchanged. Compare the commands before saving.
+
+Your agent can read the local and inherited settings for each nozzle variant, try a patch in isolation and update the existing filament. It keeps the original as a backup, reloads the saved preset and checks the G-code from a fresh slice. The result separates values saved in the preset from those OrcaSlicer reported for the active nozzle. If OrcaSlicer is open, restart it to see the change. If a saved Slice profile refers to the earlier preset, refresh the profile before reusing it. Older toolpaths keep their original settings.
 
 In an account folder, saving also queues the preset for OrcaCloud. The default folder stays local. OrcaSlicer handles uploads when you’re signed in with preset sync enabled.
 

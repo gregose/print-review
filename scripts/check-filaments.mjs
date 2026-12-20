@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Opt-in macOS integration check. Only the signed factory catalog is read from the installation.
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -8,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { detectOrca } from "../com.github.copilot/extensions/print-review/lib/orca/app.mjs";
 import { readOpc } from "../com.github.copilot/extensions/print-review/lib/orca/opc.mjs";
-import { ENGINES } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
+import { ENGINES, slice } from "../com.github.copilot/extensions/print-review/lib/slicing.mjs";
 import { joined } from "../test/support/sdk-stub.mjs";
 import { tempDir } from "../test/support/fixtures.mjs";
 
@@ -102,6 +103,80 @@ test("signed OrcaSlicer: calibrate and replay a disposable local filament", asyn
     const standaloneSave = await save({ op: "update", source: independent.presetId, expectedSha256: independent.sha256 });
     assert.deepEqual(standaloneSave.verification.changes, saved.verification.changes);
 
+    const h2d = "Bambu Lab H2D 0.8 nozzle";
+    const parent = "Dual flow base";
+    const material = "Dual flow PLA";
+    const parentFile = path.join(dir, "base", `${parent}.json`);
+    const materialFile = path.join(dir, `${material}.json`);
+    const baseSettings = JSON.stringify({ name: parent, from: "User", version: engine.presetVersion, filament_settings_id: [parent],
+        inherits: "Bambu PLA Basic @BBL H2D 0.8 nozzle", filament_extruder_variant: ["Direct Drive Standard", "Direct Drive High Flow"],
+        enable_pressure_advance: ["0", "1"], pressure_advance: ["0.02", "0.039"], filament_flow_ratio: ["0.97", "nil"] });
+    const materialSettings = { name: material, from: "User", version: engine.presetVersion, filament_settings_id: [material],
+        inherits: parent, filament_density: ["1.24"], filament_notes: "Batch A" };
+    writeFileSync(parentFile, baseSettings);
+    writeFileSync(materialFile, JSON.stringify(materialSettings));
+    const [dual] = (await act("list_presets", { type: "filament", machine: h2d, search: material })).presets;
+    const selectionH2D = { machine: h2d, filaments: [dual.presetId] };
+    const read = () => act("list_presets", { ...selectionH2D, type: "setting", scope: "filament", limit: 200 });
+    const fields = await read();
+    const field = (key) => fields.settings.find((f) => f.key === key);
+    assert.deepEqual(fields.variants, ["Direct Drive Standard", "Direct Drive High Flow"]);
+    assert.deepEqual(field("enable_pressure_advance").presetValue, ["0", "1"]);
+    assert.equal(field("enable_pressure_advance").localValue, null);
+    assert.deepEqual(field("pressure_advance").presetValue, ["0.02", "0.039"]);
+    assert.deepEqual(field("filament_flow_ratio").presetValue, ["0.97", "0.98"]);
+    assert.deepEqual(field("filament_density").localValue, ["1.24"]);
+    const standard = fields.variants.indexOf("Direct Drive Standard");
+    const patch = { enable_pressure_advance: field("enable_pressure_advance").presetValue.with(standard, "1"),
+        pressure_advance: field("pressure_advance").presetValue.with(standard, "0.027") };
+    const job = { ...selectionH2D, expectedSha256: fields.sha256, version, trial: true };
+    for (const invalid of [{ filament_start_gcode: ["G28"] }, { pressure_advance: [0.027] }, { overhang_fan_threshold: ["unknown"] }]) {
+        await assert.rejects(act("slice", { ...job, filamentPatch: invalid }), { code: "invalid_input" });
+    }
+    await assert.rejects(act("slice", { ...job, filamentPatch: { filament_flush_volumetric_speed: [0, 500] } }), { code: "slice_failed" });
+    const candidate = await act("slice", { ...job, filamentPatch: patch });
+    assert.deepEqual(JSON.parse(readFileSync(materialFile)), materialSettings);
+    assert.equal(candidate.filamentPatch.selected, "Direct Drive Standard");
+    // Select the other physical nozzle type only in this test's isolated CLI job.
+    const highFlow = async (extra = {}) => {
+        const result = await slice({ ...selectionH2D, files, trial: true, ...extra }, {
+            workspace: ctx({}).session.workspacePath, checkout: ctx({}).workingDirectory, detect: ENGINES.orca.detect,
+            spawn: (bin, args, options) => spawn(bin, args.toSpliced(args.indexOf("--slice"), 0, "--nozzle-volume-type=High Flow,High Flow"), options),
+        });
+        const gcode = readFileSync(path.join(result.artifact.path, "plate_1.gcode"), "utf8");
+        assert.match(gcode, /^; filament_extruder_variant = "Direct Drive High Flow"/m);
+        assert.match(gcode, /^M900 K0\.039\b/m);
+        assert.doesNotMatch(gcode, /^M900 K0\.027\b/m);
+    };
+    await highFlow();
+    await highFlow({ expectedSha256: fields.sha256, filamentPatch: patch });
+    const calibrated = await save({ op: "update", machine: h2d, source: dual.presetId, expectedSha256: fields.sha256, settings: patch });
+    assert.equal(calibrated.verification.commands, "changed");
+    assert.deepEqual(calibrated.verification.m900K, { baseline: [], candidate: [0.027] });
+    assert.deepEqual(calibrated.verification.changes, [
+        { key: "enable_pressure_advance", before: 0, effective: 1 }, { key: "pressure_advance", before: 0.02, effective: 0.027 },
+    ]);
+    assert.deepEqual(JSON.parse(readFileSync(materialFile)), { ...materialSettings, ...patch, filament_extruder_variant: fields.variants });
+    assert.equal(readFileSync(parentFile, "utf8"), baseSettings);
+    await highFlow();
+    const after = await read();
+    assert.deepEqual(after.settings.filter((f) => !(f.key in patch)), fields.settings.filter((f) => !(f.key in patch)));
+    const fresh = await act("slice", { ...selectionH2D, version, trial: true });
+    assert.deepEqual(fresh.overrides, {});
+    assert.ok(!fresh.profiles.filaments[0].patch);
+    for (const result of [candidate, fresh]) {
+        const gcode = readFileSync(path.join(result.artifact.path, "plate_1.gcode"), "utf8");
+        assert.match(gcode, /^M900 K0\.027\b/m);
+        assert.doesNotMatch(gcode, /^M900 K0\.039\b/m);
+    }
+    const extra = await save({ ...update, expectedSha256: saved.preset.sha256, settings: {
+        filament_vendor: ["Synthetic PLA"], filament_cost: 23.4, overhang_fan_threshold: "25%", filament_flush_temp_fast: [220],
+    } });
+    assert.deepEqual(extra.verification.changes.map((c) => c.effective), ["Synthetic PLA", 23.4, 25]);
+    assert.equal(extra.verification.fields.at(-1).unavailable, "Not in the G-code config block");
+    assert.deepEqual(JSON.parse(readFileSync(file)).filament_flush_temp_fast, ["220"]);
+    t.diagnostic("H2D Standard emitted M900 K0.027 on trial and fresh replay. High Flow emitted M900 K0.039 before, during and after. Inherited fields, parent, enum, string, numeric and persistence-only edits verified.");
+
     const account = "fixture-account";
     const originalDefault = readFileSync(file);
     const accountDir = path.join(rootDir, "user", account, "filament");
@@ -153,7 +228,7 @@ test("signed OrcaSlicer: calibrate and replay a disposable local filament", asyn
     let slices = 0;
     t.mock.method(ENGINES.orca, "run", async (job) => {
         const output = await run(job);
-        if (++slices === 2) writeFileSync(info, changed);
+        if (++slices === 3) writeFileSync(info, changed);
         return output;
     });
     await assert.rejects(save({ ...edit, expectedSha256: result.preset.sha256, settings: { filament_flow_ratio: 1.01 } }),

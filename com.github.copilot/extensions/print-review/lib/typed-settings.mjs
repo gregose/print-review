@@ -150,10 +150,11 @@ export const TYPED_SETTINGS = {
     raft_layers: whole(0, 100),
 };
 
-// Only these numeric settings can also be saved to a local Orca filament.
+// Extra tuning limits for Orca overrides. Preset edits use the installed filament dictionary.
 export const ORCA_FILAMENT_SETTINGS = {
     filament_flow_ratio: vector(decimal(0.01, 2, "ratio")),
     filament_max_volumetric_speed: vector(decimal(0.01, 1000, "mm³/s")),
+    enable_pressure_advance: vector(bool),
     pressure_advance: vector(decimal(0, 2, "s")),
     ...group("nozzle_temperature nozzle_temperature_initial_layer", vector(whole(0, 500, "°C"))),
     ...group("fan_min_speed fan_max_speed", fan),

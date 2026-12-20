@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { CanvasError } from "@microsoft/copilot-sdk/extension";
 import { filamentRecord, publicPreset } from "./catalog.mjs";
+import { bindFilamentRows, executable, filamentPatch, resolveFilamentValues } from "./filament-settings.mjs";
 import { presetHash } from "../slice-profiles.mjs";
 import { ORCA_FILAMENT_SETTINGS, checkTypedSetting } from "../typed-settings.mjs";
 
@@ -156,7 +157,6 @@ function queueSave(store, info, parent) {
 }
 
 const compatibility = new Set(["compatible_printers", "compatible_prints", "compatible_printers_condition", "compatible_prints_condition"]);
-const executable = /(?:^|_)(?:gcodes?|scripts?|commands?|plugins?|post_process|includes?|filename_format|paths?|datadir|outputdir)(?:_|$)|^(?:load|export|import)_/i;
 
 // No raw preset, sidecar, path, notes or arbitrary key crosses into the job.
 function filamentData(raw, allowed) {
@@ -198,14 +198,7 @@ function resolveLocal(factory, index, { name, base, bytes, storeId, sidecar }) {
     }
     const edits = filamentData(raw, factory.filamentKeys);
     if (!parent && !edits.filament_type?.length) invalid("A root filament needs a material type");
-    const config = { ...parent?._config, ...edits };
-    for (const [key, value] of Object.entries(edits)) {
-        if (!Object.hasOwn(ORCA_FILAMENT_SETTINGS, key) || !Array.isArray(value) || !value.includes("nil")) continue;
-        const prior = parent?._config[key];
-        if (prior == null) invalid(`Missing inherited ${key}`);
-        const inherited = Array.isArray(prior) ? prior : String(prior).split(",");
-        config[key] = value.map((v, i) => v === "nil" ? inherited[i] ?? inherited[0] : v);
-    }
+    const config = resolveFilamentValues(factory.filamentFields, parent, edits);
     const record = filamentRecord(parent?.vendor ?? "Local", { entry: { name, inherits }, config });
     if (parent) record.excludedFrom = parent.excludedFrom;
     if (!parent && !record.compatiblePrinters.length && name.includes("@") && !name.endsWith("@")) {
@@ -265,23 +258,6 @@ export async function withLocalFilaments(factory, home, expectedStoreId) {
     if ((await activeStore(home)).id !== store.id) throw switched();
     for (const name of sidecars) names.add(name);
     return { ...factory, filament: [...locals, ...factory.filament], index: { ...factory.index, filament: index }, skipped, names, store };
-}
-
-function editsFor(settings, source, factory) {
-    if (!settings || typeof settings !== "object" || Array.isArray(settings) || !Object.keys(settings).length) {
-        throw new CanvasError("invalid_input", "Give at least one filament setting");
-    }
-    const edits = {};
-    for (const [key, value] of Object.entries(settings)) {
-        if (!Object.hasOwn(ORCA_FILAMENT_SETTINGS, key) || !factory.filamentKeys.has(key) || !Number.isFinite(value)) {
-            throw new CanvasError("invalid_input", `Expected a supported numeric filament setting: ${key}`);
-        }
-        const text = checkTypedSetting(key, String(value), "orca", "OrcaSlicer");
-        const prior = source._config[key];
-        const count = Array.isArray(prior) ? prior.length : String(prior).split(",").length;
-        edits[key] = Array(Math.max(1, count)).fill(text);
-    }
-    return edits;
 }
 
 // Publish without replacing a file another writer may have just created.
@@ -435,7 +411,7 @@ async function replacePreset({ store, base, name, bytes, previous, sidecar, queu
     }
 }
 
-export async function saveLocalFilament(engine, factory, input, { baseline, replay }) {
+export async function saveLocalFilament(engine, factory, input, { baseline, trial, replay }) {
     const { op, source, expectedSha256, settings } = input;
     const create = op === "create";
     if ((!create && op !== "update") || (create ? !validName(input.name) : input.name !== undefined)) {
@@ -457,11 +433,13 @@ export async function saveLocalFilament(engine, factory, input, { baseline, repl
         if (catalog.index.filament.get(source)?.sha256 !== preset.sha256) throw changed();
     };
     check(current);
-    const edits = editsFor(settings, preset, factory);
+    const edits = filamentPatch(settings, preset, factory);
     const sibling = create && preset.local && !preset.local.base;
     const sidecar = create ? null : preset._sidecar;
     const queue = queueSave(store, sidecar, create && !sibling ? preset : preset._parent);
     const before = await baseline(preset);
+    check(await withLocalFilaments(factory, engine.home, store.id));
+    const preview = await trial(preset, edits);
     const fresh = await withLocalFilaments(factory, engine.home, store.id);
     check(fresh);
     const base = !create && preset.local.base;
@@ -483,7 +461,7 @@ export async function saveLocalFilament(engine, factory, input, { baseline, repl
             data = { ...data, type: "filament", from: "User", version: engine.presetVersion,
                 name, filament_settings_id: [name], inherits: sibling ? preset.inherits ?? "" : preset.name };
         }
-        const bytes = Buffer.from(JSON.stringify({ ...data, ...edits }, null, 4) + "\n");
+        const bytes = Buffer.from(JSON.stringify({ ...data, ...bindFilamentRows(preset, edits) }, null, 4) + "\n");
         if (bytes.length > MAX_BYTES) invalid("Filament exceeds 256 KiB");
         const expected = resolveLocal(factory, fresh.index.filament, { name, base, bytes, storeId: store.id,
             sidecar: queue ? { sha256: digest(queue.bytes) } : sidecar });
@@ -496,7 +474,7 @@ export async function saveLocalFilament(engine, factory, input, { baseline, repl
         };
         return await replacePreset({ store, base, name, bytes, previous, sidecar, queue, verify: async () => {
             const loaded = await reload();
-            const verification = await replay(loaded, before);
+            const verification = await replay(loaded, { before, preview, source: preset, edits });
             await reload();
             return { op, preset: publicPreset(loaded), settings, verification, storeId: store.id,
                 store: store.folder === "default" ? "default" : "account",

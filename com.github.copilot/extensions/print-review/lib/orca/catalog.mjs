@@ -9,6 +9,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { readOpc } from "./opc.mjs";
 import { evaluateCondition } from "./condition.mjs";
+import { collectFilamentFields } from "./filament-settings.mjs";
 
 export const LIBRARY = "OrcaFilamentLibrary";
 const TYPES = ["machine", "process", "filament"];
@@ -108,7 +109,7 @@ export async function buildCatalog(profilesDir) {
     const parsed = new Map();
     for (const f of files) parsed.set(path.basename(f, ".opc"), readOpc(await readFile(path.join(profilesDir, f))));
     const library = flattenVendor(parsed.get(LIBRARY));
-    const catalog = { vendors: {}, keys: new Set(), filamentKeys: new Set(), filamentNames: new Set(), machine: [], process: [], filament: [] };
+    const catalog = { vendors: {}, keys: new Set(), filamentKeys: new Set(), filamentFields: new Map(), filamentNames: new Set(), machine: [], process: [], filament: [] };
     for (const [file, opc] of parsed) {
         for (const k of opc.keys) catalog.keys.add(k);
         for (const f of opc.filament) {
@@ -117,6 +118,7 @@ export async function buildCatalog(profilesDir) {
         }
         if (opc.vendor !== file) throw new Error(`profiles: ${file}.opc names vendor ${opc.vendor}`);
         const flat = file === LIBRARY ? library : flattenVendor(opc, library);
+        collectFilamentFields(catalog.filamentFields, opc);
         catalog.vendors[file] = {
             version: opc.vendorVersion,
             file: `${file}.opc`,
